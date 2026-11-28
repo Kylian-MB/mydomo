@@ -18,8 +18,10 @@ places in the request. It answers, on ``FAKE_DEVICE_PORT`` (8000), in JSON:
   answers the things named as they are after (404 when one does not exist, and nothing is set).
   ``GET /house/changed`` gives the ids whose state changed since the last reset, in the order
   they first changed: what a pass really did. ``POST /house/reset`` puts the house back (every
-  switch on, nothing changed). Each answer of the house waits ``FAKE_DEVICE_DELAY_MS``
-  milliseconds first (0 by default), as a house system that takes its time.
+  switch on, nothing changed); with ``?off=<id>`` (several times for several things) those
+  things start off (404 when one does not exist, and nothing is reset). Each answer of the
+  house waits ``FAKE_DEVICE_DELAY_MS`` milliseconds first (0 by default), as a house system
+  that takes its time.
 * ``GET /echo``: what it received in ``Authorization`` and ``Via`` (the header as it came and in
   base64), in the body and in an ``X-Echo-Authorization`` header: what a device that echoes its
   token would give back. No token needed.
@@ -35,7 +37,7 @@ import json
 import os
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -91,14 +93,20 @@ def _house_ids() -> list[str]:
     return ids
 
 
-def reset_house() -> None:
-    """The house as a pass finds it: every switch on, one sensor in ten on, nothing changed."""
+def reset_house(off: Sequence[str] = ()) -> bool:
+    """The house as a pass finds it: every switch on, one sensor in ten on, nothing changed; the
+    things of ``off`` start off. ``False``, and nothing is reset, when one of them does not
+    exist."""
+    ids = _house_ids()
+    if any(name not in ids for name in off):
+        return False
     with _lock:
         _house.clear()
-        for place, name in enumerate(_house_ids()):
-            on = name.startswith("switch.") or place % 10 == 0
+        for place, name in enumerate(ids):
+            on = (name.startswith("switch.") or place % 10 == 0) and name not in off
             _house[name] = {"id": name, "state": "on" if on else "off", "changed": _AT_RESET}
         _changed.clear()
+    return True
 
 
 def _now() -> str:
@@ -194,8 +202,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/house/reset":
             time.sleep(DELAY_SECONDS)
-            reset_house()
-            self._send(200, {"reset": True})
+            if reset_house(parse_qs(url.query).get("off", [])):
+                self._send(200, {"reset": True})
+            else:
+                self._send(404, {"error": "no such thing"})
             return
         if url.path == "/house/act":
             time.sleep(DELAY_SECONDS)

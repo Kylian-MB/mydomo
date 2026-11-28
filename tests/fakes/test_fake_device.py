@@ -91,6 +91,29 @@ def test_after_a_reset_every_switch_is_on_and_nothing_changed(house: httpx.Clien
     assert house.get("/house/changed").json() == []
 
 
+def test_a_reset_may_leave_some_things_off(house: httpx.Client):
+    """A pass that must switch something on starts with it off: nothing has changed yet, and
+    switching it on is then a change the house tells."""
+    reset = house.post("/house/reset", params={"off": ["switch.living_room", "switch.hall"]})
+    assert reset.status_code == 200
+    switches = {
+        item["id"]: item["state"]
+        for item in house.get("/house/states", params={"kind": "switch"}).json()
+    }
+    assert (switches["switch.living_room"], switches["switch.hall"]) == ("off", "off")
+    assert sorted(switches.values()).count("on") == 62
+    assert house.get("/house/changed").json() == []
+    house.post("/house/act", json={"ids": ["switch.living_room"], "state": "on"})
+    assert house.get("/house/changed").json() == ["switch.living_room"]
+    # A thing that does not exist: nothing is reset.
+    assert house.post("/house/reset", params={"off": "switch.nowhere"}).status_code == 404
+    assert house.get("/house/changed").json() == ["switch.living_room"]
+    # A plain reset puts every switch on again.
+    house.post("/house/reset")
+    states = house.get("/house/states", params={"kind": "switch"}).json()
+    assert {item["state"] for item in states} == {"on"}
+
+
 def test_an_act_sets_the_things_named_and_says_how_they_are_after(house: httpx.Client):
     acted = house.post(
         "/house/act", json={"ids": ["switch.office", "switch.kitchen"], "state": "off"}

@@ -17,9 +17,10 @@ The key of the model is read from the file ``EVAL_API_KEY_FILE`` names (``KEY=va
 alone) and typed into the vault's own form: never an argument, never printed, never in the
 environment of a command. ``EVAL_PROVIDER`` is the kind of key (``anthropic`` by default).
 
-Each pass starts from the same state: the house is reset (every switch on), a new person is
-seeded and signs in (a new conversation, nothing said before), one message is sent, and the
-script waits for the reply to settle. With ``--pause-minutes M`` it waits M minutes before a
+Each pass starts from the same state: the house is reset (every switch on, but those the pass
+is expected to switch on, which start off), a new person is seeded and signs in (a new
+conversation, nothing said before), one message is sent, and the script waits for the reply to
+settle. With ``--pause-minutes M`` it waits M minutes before a
 pass (above five the provider's cache has gone) and marks the pass ``after_a_pause``: every pass
 of the run, or only the last K with ``--pause-passes K``. Without ``--warm`` nothing kept aside
 outlives a pass (``DOMO_SHELF_MINUTES=0.02``); with it, the ten minutes of an installation.
@@ -44,12 +45,21 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, cast
+from urllib.parse import urlencode
 
 import httpx
 from playwright.sync_api import Browser, Page, sync_playwright
 
 from scripts.turn_bench import seed
-from scripts.turn_bench.measure import Rows, expected_of, measured, read_passes, report, write_pass
+from scripts.turn_bench.measure import (
+    EVERY_SWITCH,
+    Rows,
+    expected_of,
+    measured,
+    read_passes,
+    report,
+    write_pass,
+)
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
 BENCH_COMPOSE: Final = Path(__file__).resolve().parent / "compose.bench.yaml"
@@ -127,9 +137,11 @@ def arguments(argv: Sequence[str]) -> Asked:
     if given.pause_passes is not None and not 0 <= given.pause_passes <= given.passes:
         parser.error("--pause-passes is between 0 and --passes")
     try:
-        expected_of(given.expects)
+        expected = expected_of(given.expects)
     except ValueError as error:
         parser.error(str(error))
+    if expected.get(EVERY_SWITCH) == "on":
+        parser.error("every switch on is not measured: a pass starts with every switch on")
     return Asked(
         checkout=given.checkout,
         label=given.label,
@@ -152,6 +164,17 @@ def planned(asked: Asked) -> list[Planned]:
     if asked.pause_minutes > 0:
         paused = asked.passes if asked.pause_passes is None else asked.pause_passes
     return [Planned(index, index >= asked.passes - paused) for index in range(asked.passes)]
+
+
+def starting_off(expected: Mapping[str, str]) -> list[str]:
+    """The things a pass starts with off: those it is expected to switch on (every other switch
+    starts on), so that what is expected is always a change the house tells."""
+    return [name for name, state in expected.items() if state == "on" and name != EVERY_SWITCH]
+
+
+def reset_path(off: Sequence[str]) -> str:
+    """The request that puts the fake house back, with the things of ``off`` off."""
+    return "/house/reset" + ("?" + urlencode([("off", name) for name in off]) if off else "")
 
 
 def shelf_minutes(asked: Asked) -> str:
@@ -397,7 +420,7 @@ def _one_pass(
     if one.after_a_pause:
         print(f"pass {one.index}: waiting {asked.pause_minutes} minutes first", flush=True)
         time.sleep(asked.pause_minutes * 60)
-    stack.house("POST", "/house/reset")
+    stack.house("POST", reset_path(starting_off(expected)))
     password = secrets.token_urlsafe(18)
     person_id, username = seed.new_person(stack, one.index, password)
     log_before = len(stack.logs("core").splitlines())

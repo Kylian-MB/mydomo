@@ -137,6 +137,30 @@ def test_every_switch_off_is_right_only_when_every_switch_is_off():
     assert measured(one_left, everything, label="a", phrase="p", index=0)["right"] is False
 
 
+def test_a_pass_that_only_looked_did_not_do_the_right_thing():
+    """He listed the house (an action that was done) and switched nothing: the thing expected
+    did not change, whatever its state says."""
+    looked = rows(changed=[], switches=SWITCHES | {"switch.living_room": "off"})
+    found = measured(looked, LIVING_ROOM_OFF, label="after", phrase="p", index=0)
+    assert (found["acted"], found["right"]) == (True, False)
+
+
+def test_what_must_be_switched_on_starts_off():
+    assert run.starting_off(expected_of("switch.living_room=on, switch.hall=off")) == [
+        "switch.living_room"
+    ]
+    assert run.starting_off(expected_of("switch.*=off")) == []
+    assert run.reset_path(["switch.living_room", "switch.office"]) == (
+        "/house/reset?off=switch.living_room&off=switch.office"
+    )
+    assert run.reset_path([]) == "/house/reset"
+    with pytest.raises(SystemExit):
+        run.arguments(
+            ["--checkout", ".", "--label", "after", "--phrase", "p", "--expects", "switch.*=on",
+             "--passes", "1", "--level", "small", "--out", "o.jsonl"]
+        )  # fmt: skip
+
+
 def test_a_pass_that_did_nothing_or_the_wrong_thing_is_counted_apart():
     nothing = a_pass(1, seconds=3.0, actions=[], launches=[], changed=[], switches=SWITCHES)
     wrong = a_pass(

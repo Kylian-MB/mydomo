@@ -8,7 +8,8 @@ A pass gives (``measured``): how long the turn took, the seconds to its first ac
 last, how many calls of the conversation's model, the tokens (in, read from the cache, written to
 it, out), the dollars, the launches, the calls thrown away, whether a request held the whole
 listing again, and what the pass really did: ``acted`` (at least one action was done) and
-``right`` (the house is as ``--expects`` says, and nothing else changed). On the branch the log
+``right`` (each thing ``--expects`` names changed and is as it says, and nothing else
+changed). On the branch the log
 adds the thinking tokens and the time to the first word.
 
 A summary (``summary``, ``report``) is given per series, and apart for the passes made after a
@@ -87,14 +88,17 @@ def _whole(row: Row, key: str) -> int:
 
 
 def _is_right(rows: Rows, expected: Mapping[str, str]) -> bool:
-    """Whether the house is as expected, and nothing else changed."""
+    """Whether the house is as expected because of the pass, and nothing else changed: each
+    thing expected changed (a pass starts with it the other way, ``run.starting_off``) and is in
+    the state asked, and no other thing changed."""
     wanted = dict(expected)
     every = wanted.pop(EVERY_SWITCH, None)
     if every is not None:
         wanted.update(dict.fromkeys(rows.switches, every))
     if not wanted or any(rows.switches.get(name) != state for name, state in wanted.items()):
         return False
-    return all(name in wanted for name in rows.changed)
+    changed = set(rows.changed)
+    return changed == set(wanted)
 
 
 def _discarded(conversation: Sequence[Row], actions: Sequence[Row]) -> int:
