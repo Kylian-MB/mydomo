@@ -18,6 +18,7 @@ from domo_core.llm.types import (
     ChatMessage,
     ChatUsage,
     ModelCallError,
+    Thinking,
     ToolDefinition,
 )
 from llm_support import (
@@ -683,13 +684,22 @@ async def test_a_type_that_is_refused_too_is_followed_by_one_call_without_the_pa
     ]
 
 
-async def test_a_third_refusal_is_an_ordinary_error(wire_for):
+async def test_a_refusal_with_nothing_left_to_drop_is_an_ordinary_error(wire_for):
     wire = wire_for("anthropic")
     wire.reply_in_turn(USE_BETWEEN_TOOLS, THINKING_UNKNOWN, THINKING_UNKNOWN)
     with pytest.raises(ModelCallError) as excinfo:
         await run(wire.model, think=False)
     assert excinfo.value.kind == "bad_request"
-    assert len(wire.requests) == 3
+    # Four requests at most: disabled, the named type, no type, and nothing at all.
+    assert [
+        (request.json().get("thinking"), request.json().get("output_config"))
+        for request in wire.requests
+    ] == [
+        ({"type": "disabled"}, None),
+        ({"type": "between_tools"}, {"effort": "low"}),
+        (None, {"effort": "low"}),
+        (None, None),
+    ]
     # Nothing was learnt from a call that never worked: the next one starts over.
     wire.reply_text(["yes"])
     await run(wire.model, think=False)
@@ -768,6 +778,194 @@ async def test_a_refusal_about_thinking_never_shows_the_providers_text(wire_for,
         await run(wire.model, think=False)
     assert str(excinfo.value) == "bad_request"
     assert "Extra inputs" not in caplog.text and TOKEN_FRAGMENT not in caplog.text
+
+
+# --- how much a model thinks: a level, and one ceiling for the thinking and the answer ---------
+
+# What a model that knows no effort answers, and one that knows no adaptive thinking.
+EFFORT_UNKNOWN = _refusal("output_config.effort: Extra inputs are not permitted")
+ADAPTIVE_UNKNOWN = _refusal("thinking.type: Input should be 'enabled' or 'disabled'")
+
+
+def _thinking_sent(wire) -> list[tuple[object, object]]:
+    """What each request said about thinking: its ``thinking`` and its ``output_config``."""
+    return [
+        (request.json().get("thinking"), request.json().get("output_config"))
+        for request in wire.requests
+    ]
+
+
+@pytest.mark.parametrize("effort", ["low", "medium", "high"])
+async def test_the_ceiling_is_the_answer_plus_the_thinking_room(wire_for, effort):
+    wire = wire_for("anthropic")
+    wire.reply_text(["ok"])
+    await run(wire.model, max_output_tokens=2048, thinking=Thinking(effort, 2048))
+    body = wire.last.json()
+    # The provider has one ceiling for both.
+    assert body["max_tokens"] == 4096
+    assert body["thinking"] == {"type": "adaptive"}
+    assert body["output_config"] == {"effort": effort}
+    assert len(wire.requests) == 1
+
+
+async def test_none_sends_disabled_and_no_effort(wire_for):
+    wire = wire_for("anthropic")
+    wire.reply_text(["ok"])
+    # The level wins over the flag.
+    await run(wire.model, max_output_tokens=2048, think=True, thinking=Thinking("none", 1024))
+    body = wire.last.json()
+    assert body["thinking"] == {"type": "disabled"} and "output_config" not in body
+    # The room is added all the same: a model that thinks anyway does not eat the answer's.
+    assert body["max_tokens"] == 3072
+    # The flag alone is no thinking and no room.
+    await run(wire.model, max_output_tokens=2048, think=False)
+    body = wire.last.json()
+    assert body["thinking"] == {"type": "disabled"} and "output_config" not in body
+    assert body["max_tokens"] == 2048
+
+
+async def test_a_model_that_cannot_switch_off_gets_the_named_type_and_the_lowest_effort(wire_for):
+    wire = wire_for("anthropic")
+    wire.reply_in_turn(USE_BETWEEN_TOOLS, OK_STREAM)
+    events = await run(wire.model, max_output_tokens=2048, thinking=Thinking("none", 1024))
+    assert text_of(events) == "yes"
+    # With nothing said such a model thinks a lot: it is asked the lowest level there is.
+    assert _thinking_sent(wire) == [
+        ({"type": "disabled"}, None),
+        ({"type": "between_tools"}, {"effort": "low"}),
+    ]
+    assert all(request.json()["max_tokens"] == 3072 for request in wire.requests)
+    # A second call sends it at once, and so does a short call asked not to think.
+    await run(wire.model, max_output_tokens=2048, thinking=Thinking("none", 1024))
+    await run(wire.model, max_output_tokens=4, think=False)
+    assert _thinking_sent(wire)[2:] == [({"type": "between_tools"}, {"effort": "low"})] * 2
+    # A call that thinks is not sent what was learnt for the calls that do not.
+    await run(wire.model, max_output_tokens=2048, thinking=Thinking("low", 2048))
+    assert _thinking_sent(wire)[4:] == [({"type": "adaptive"}, {"effort": "low"})]
+
+
+async def test_a_model_that_names_no_type_is_asked_with_no_thinking_parameter_and_the_lowest_effort(
+    wire_for,
+):
+    wire = wire_for("anthropic")
+    wire.reply_in_turn(THINKING_UNKNOWN, OK_STREAM)
+    events = await run(wire.model, max_output_tokens=2048, thinking=Thinking("none", 1024))
+    assert text_of(events) == "yes"
+    assert _thinking_sent(wire) == [({"type": "disabled"}, None), (None, {"effort": "low"})]
+    await run(wire.model, max_output_tokens=2048, thinking=Thinking("none", 1024))
+    assert _thinking_sent(wire)[2:] == [(None, {"effort": "low"})]
+
+
+async def test_a_model_that_refuses_the_effort_too_is_still_answered(wire_for):
+    wire = wire_for("anthropic")
+    wire.reply_in_turn(THINKING_UNKNOWN, EFFORT_UNKNOWN, OK_STREAM)
+    events = await run(wire.model, max_output_tokens=2048, thinking=Thinking("none", 1024))
+    assert text_of(events) == "yes"
+    assert _thinking_sent(wire) == [
+        ({"type": "disabled"}, None),
+        (None, {"effort": "low"}),
+        (None, None),
+    ]
+    # Remembered: that model is sent neither again.
+    await run(wire.model, max_output_tokens=2048, thinking=Thinking("none", 1024))
+    assert _thinking_sent(wire)[3:] == [(None, None)]
+
+
+async def test_a_model_that_refuses_only_the_effort_keeps_the_type_it_named(wire_for):
+    wire = wire_for("anthropic")
+    wire.reply_in_turn(USE_BETWEEN_TOOLS, EFFORT_UNKNOWN, OK_STREAM)
+    await run(wire.model, max_output_tokens=2048, thinking=Thinking("none", 1024))
+    assert _thinking_sent(wire) == [
+        ({"type": "disabled"}, None),
+        ({"type": "between_tools"}, {"effort": "low"}),
+        ({"type": "between_tools"}, None),
+    ]
+
+
+async def test_a_model_that_knows_no_adaptive_gets_a_budget(wire_for):
+    wire = wire_for("anthropic")
+    wire.reply_in_turn(ADAPTIVE_UNKNOWN, OK_STREAM)
+    events = await run(wire.model, max_output_tokens=2048, thinking=Thinking("low", 2048))
+    assert text_of(events) == "yes"
+    assert _thinking_sent(wire) == [
+        ({"type": "adaptive"}, {"effort": "low"}),
+        ({"type": "enabled", "budget_tokens": 2048}, None),
+    ]
+    assert all(request.json()["max_tokens"] == 4096 for request in wire.requests)
+    # Remembered for the calls that think, whatever their level: the budget is the room.
+    await run(wire.model, max_output_tokens=2048, thinking=Thinking("medium", 8192))
+    assert _thinking_sent(wire)[2:] == [({"type": "enabled", "budget_tokens": 8192}, None)]
+    # And not for the calls that do not.
+    await run(wire.model, max_output_tokens=2048, thinking=Thinking("none", 1024))
+    assert _thinking_sent(wire)[3:] == [({"type": "disabled"}, None)]
+
+
+async def test_a_budget_is_never_under_the_least_the_provider_takes_nor_the_whole_ceiling(
+    wire_for,
+):
+    wire = wire_for("anthropic")
+    wire.reply_in_turn(ADAPTIVE_UNKNOWN, OK_STREAM)
+    # No room left for thinking (the model's limit took it): the least budget there is.
+    await run(wire.model, max_output_tokens=2048, thinking=Thinking("low", 0))
+    assert wire.last.json()["thinking"] == {"type": "enabled", "budget_tokens": 1024}
+    assert wire.last.json()["max_tokens"] == 2048
+
+
+async def test_a_model_that_refuses_the_budget_too_is_asked_with_no_parameter(wire_for):
+    wire = wire_for("anthropic")
+    wire.reply_in_turn(ADAPTIVE_UNKNOWN, THINKING_UNKNOWN, OK_STREAM)
+    events = await run(wire.model, max_output_tokens=2048, thinking=Thinking("high", 16384))
+    assert text_of(events) == "yes"
+    assert _thinking_sent(wire) == [
+        ({"type": "adaptive"}, {"effort": "high"}),
+        ({"type": "enabled", "budget_tokens": 16384}, None),
+        (None, None),
+    ]
+    # The room stays in the ceiling: the caller reserved it.
+    assert wire.last.json()["max_tokens"] == 2048 + 16384
+    await run(wire.model, max_output_tokens=2048, thinking=Thinking("high", 16384))
+    assert _thinking_sent(wire)[3:] == [(None, None)]
+
+
+async def test_a_model_that_refuses_every_way_to_think_fails_and_nothing_is_remembered(wire_for):
+    wire = wire_for("anthropic")
+    wire.reply_in_turn(ADAPTIVE_UNKNOWN, THINKING_UNKNOWN, THINKING_UNKNOWN)
+    with pytest.raises(ModelCallError) as excinfo:
+        await run(wire.model, max_output_tokens=2048, thinking=Thinking("low", 2048))
+    assert excinfo.value.kind == "bad_request"
+    assert len(wire.requests) == 3
+    wire.reply_text(["yes"])
+    await run(wire.model, max_output_tokens=2048, thinking=Thinking("low", 2048))
+    assert _thinking_sent(wire)[3:] == [({"type": "adaptive"}, {"effort": "low"})]
+
+
+@pytest.mark.parametrize("thinking", [Thinking("none", 1024), Thinking("low", 2048)])
+async def test_a_refusal_about_something_else_is_the_call_s_error(wire_for, thinking):
+    wire = wire_for("anthropic")
+    wire.reply_in_turn(_refusal("messages: at least one message is required"))
+    with pytest.raises(ModelCallError) as excinfo:
+        await run(wire.model, max_output_tokens=2048, thinking=thinking)
+    assert excinfo.value.kind == "bad_request"
+    assert len(wire.requests) == 1
+
+
+async def test_thinking_tokens_are_reported(wire_for):
+    wire = wire_for("anthropic")
+    wire.reply_text(["ok"], usage=(10, 40), thinking_tokens=30)
+    events = await run(wire.model, max_output_tokens=2048, thinking=Thinking("low", 2048))
+    # A part of the output tokens, not more of them.
+    assert events[-1] == ChatUsage(10, 40, thinking_tokens=30)
+    wire.reply_text(["ok"], usage=(10, 40))
+    assert (await run(wire.model))[-1] == ChatUsage(10, 40)
+
+
+async def test_a_call_that_says_nothing_about_thinking_sends_nothing(wire_for):
+    wire = wire_for("anthropic")
+    wire.reply_text(["ok"])
+    await run(wire.model, max_output_tokens=8)
+    body = wire.last.json()
+    assert "thinking" not in body and "output_config" not in body
+    assert body["max_tokens"] == 8
 
 
 @pytest.mark.parametrize("kind", ["openai", "openai_compatible", "google"])

@@ -215,13 +215,15 @@ def anthropic_sse(
     stop_reason: str | None = None,
     thinking: Sequence[str] = (),
     cache: tuple[int, int] | None = None,
+    thinking_tokens: int | None = None,
 ) -> bytes:
     """A messages stream: message_start (input tokens), one text delta per text, a tool_use block
     per tool call (its arguments in input_json_delta pieces), message_delta (output tokens),
     message_stop. ``extra_events`` adds a ping and a delta that is not text. A stream of tool
     calls only (no ``texts``) has no text block. ``stop_reason`` replaces the usual one
     ("tool_use" after calls, "end_turn" otherwise), e.g. "max_tokens". ``thinking`` are the pieces
-    of a thinking block, sent first (with its signature), that are not part of the answer."""
+    of a thinking block, sent first (with its signature), that are not part of the answer;
+    ``thinking_tokens`` is how many of the output tokens the provider says were thinking."""
     input_tokens, output_tokens = usage if usage is not None else (0, 0)
     with_text_block = bool(texts) or not tool_calls
     events: list[tuple[str | None, object]] = [
@@ -363,7 +365,14 @@ def anthropic_sse(
                     "stop_reason": stop_reason or ("tool_use" if tool_calls else "end_turn"),
                     "stop_sequence": None,
                 },
-                "usage": {"output_tokens": output_tokens},
+                "usage": {
+                    "output_tokens": output_tokens,
+                    **(
+                        {"output_tokens_details": {"thinking_tokens": thinking_tokens}}
+                        if thinking_tokens is not None
+                        else {}
+                    ),
+                },
             },
         )
     )

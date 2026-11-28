@@ -4,37 +4,59 @@ The SDK is pointed at the gatekeeper's relay and given the core's token as its A
 sends it in ``x-api-key``, or as ``Authorization: Bearer`` from its version 2 on; the relay
 accepts both); the gatekeeper drops it and puts the real key, in ``x-api-key``, on the way out.
 
-**A short answer, asked without thinking first** (``think=False``). The current models think
-before they answer unless told not to, and the thinking counts in ``max_tokens``: asked for one
-word in four tokens, they sent a thinking block cut short and no text (measured 2026-11-15). So
-such a call says ``thinking: {"type": "disabled"}``. Not every model takes that:
+**How much the model thinks** (``types.Thinking``; ``think=False`` is read as no thinking and no
+room). The provider has one ceiling, ``max_tokens``, for the thinking and the answer together: it
+is sent the answer's room plus the thinking's. A call that says nothing about thinking sends
+nothing about it, and the model does what it does by default.
+
+*No thinking* (the level ``none``). The current models think before they answer unless told not
+to, and the thinking counts in ``max_tokens``: asked for one word in four tokens, they sent a
+thinking block cut short and no text (measured 2026-11-15). So such a call says
+``thinking: {"type": "disabled"}``. Not every model takes that:
 
 - a model whose thinking cannot be disabled refuses it (400) and names the type to send instead
   (``"between_tools"`` today: it does not think before it answers, and what it writes between two
   tool calls comes back as thinking blocks). The call is made once more with the type the
   provider named (``_named_instead``: never one that turns thinking on);
-- a model that knows no such parameter refuses it (400, about ``thinking``, naming nothing to
-  send): the call is made once more without it.
+- a model that knows no such parameter, or names nothing to send, refuses it (400, about
+  ``thinking``): the call is made once more without it.
 
-So three requests at most; a refusal after that, a refusal that is not about ``thinking`` and any
-other error are the call's error, as for a call that may think. What worked is remembered for the
-model, for the life of the process (``_what_models_want``: a type's name or nothing, no secret),
-so that the next short call does not pay for the refusal again.
+Every request made after ``disabled`` was refused also asks the lowest level there is,
+``output_config: {"effort": "low"}``: a model that cannot switch its thinking off thinks a lot
+when nothing is said (the answers thrown away in the first real trial). A model that refuses the
+effort is asked once more without it (keeping the type, when the refusal is about the effort
+alone). So four requests at most.
+
+*Some thinking* (``low``, ``medium``, ``high``): ``thinking: {"type": "adaptive"}`` and the level
+in ``output_config``. A model that refuses that (400, about it) is asked once with a budget in
+tokens instead (``{"type": "enabled", "budget_tokens": ...}``: the thinking's room, at least the
+provider's minimum and under the ceiling) and no ``output_config``, then once with nothing. So
+three requests at most.
+
+A refusal after that, a refusal that is not about thinking or the effort, and any other error
+are the call's error. What worked is remembered for the model, apart for the calls that do not
+think and for those that do, for the life of the process (``_what_models_want``: a type's name
+and whether the level is sent, no secret), so that the next call does not pay for the refusal
+again. Nothing is remembered from a call that never went through.
 
 Whatever was asked, thinking never comes out as text: only ``text_delta`` pieces are streamed,
-and a thinking block (its ``thinking_delta`` and ``signature_delta``) is skipped. A model that
-thinks anyway is still bounded by the caller's ``max_output_tokens``, and says so (``cut_short``).
+and a thinking block (its ``thinking_delta`` and ``signature_delta``) is skipped, and not handed
+back with the history. A model that thinks anyway is still bounded by the ceiling, and says so
+(``cut_short``); how many of its output tokens were thinking is reported when the provider says
+(``ChatUsage.thinking_tokens``).
 """
 
 import re
 from collections.abc import AsyncGenerator, Sequence
-from typing import Final, cast
+from dataclasses import dataclass
+from typing import Final, Literal, cast
 
 import httpx2
 from anthropic import APIConnectionError, APIStatusError, AsyncAnthropic, omit
 from anthropic.types import (
     ContentBlockParam,
     MessageParam,
+    OutputConfigParam,
     TextBlockParam,
     ThinkingConfigParam,
     ToolParam,
@@ -74,20 +96,44 @@ _DISABLED: Final = "disabled"
 _THINKING_TYPES: Final = frozenset({"enabled", "adaptive"})
 # A type of ``thinking`` as the provider's refusal writes it: ``{"type": "between_tools"}``.
 _NAMED_TYPE: Final = re.compile(r'\{\s*"type"\s*:\s*"([a-z_]{1,40})"\s*\}')
-# What each model was found to want when it is asked not to think, by model id: the type of
-# ``thinking`` it takes, or ``None`` for a model that is sent no such parameter. A model that is
-# not here is sent ``_DISABLED``. Kept for the life of the process, and learnt again after it.
-_what_models_want: dict[str, str | None] = {}
+# The least budget of thinking the provider takes, in tokens.
+_LEAST_BUDGET: Final = 1024
+# The lowest level there is, for a model whose thinking cannot be switched off.
+_LOWEST_EFFORT: Final = "low"
+
+# The two kinds of calls that say something about thinking: those that ask for none, and those
+# that ask for some. What a model wants is learnt apart for each.
+_Kind = Literal["off", "on"]
+
+
+@dataclass(frozen=True)
+class _Way:
+    """What a request says about thinking: the type of ``thinking`` (``None``: no such
+    parameter) and whether ``output_config`` carries a level."""
+
+    type: str | None
+    effort: bool
+
+
+# What a call is sent first: no thinking, and nothing more; or adaptive thinking at its level.
+_FIRST: Final[dict[_Kind, _Way]] = {
+    "off": _Way(_DISABLED, effort=False),
+    "on": _Way("adaptive", effort=True),
+}
+# What each model was found to want, by model id and kind of call. A model that is not here is
+# sent ``_FIRST``. Kept for the life of the process, and learnt again after it.
+_what_models_want: dict[tuple[str, _Kind], _Way] = {}
 
 
 def forget_what_models_want() -> None:
-    """Forget what the models were found to want when asked not to think (for the tests)."""
+    """Forget what the models were found to want about thinking (for the tests)."""
     _what_models_want.clear()
 
 
 def _refusal_about_thinking(error: APIStatusError) -> str | None:
-    """The provider's words when it refused the request (400) because of ``thinking``, else
-    ``None``. They are read here and nowhere else: never logged, never given to the caller."""
+    """The provider's words when it refused the request (400) because of ``thinking`` or of the
+    level asked (``effort``, ``output_config``), else ``None``. They are read here and nowhere
+    else: never logged, never given to the caller."""
     if error.status_code != 400:
         return None
     body: object = error.body
@@ -97,9 +143,18 @@ def _refusal_about_thinking(error: APIStatusError) -> str | None:
     if not isinstance(inner, dict):
         return None
     message: object = cast(dict[str, object], inner).get("message")
-    if not isinstance(message, str) or "thinking" not in message.casefold():
+    if not isinstance(message, str):
+        return None
+    folded = message.casefold()
+    if not any(word in folded for word in ("thinking", "effort", "output_config")):
         return None
     return message
+
+
+def _about_the_effort_alone(message: str) -> bool:
+    """Whether ``message`` (a refusal about thinking or the level) is about the level and says
+    nothing of ``thinking``."""
+    return "thinking" not in message.casefold()
 
 
 def _named_instead(message: str, sent: Sequence[str | None]) -> str | None:
@@ -110,6 +165,54 @@ def _named_instead(message: str, sent: Sequence[str | None]) -> str | None:
         if name not in sent and name not in _THINKING_TYPES:
             return name
     return None
+
+
+def _next_way(
+    way: _Way,
+    kind: _Kind,
+    told: str,
+    *,
+    sent: Sequence[_Way],
+    followed_a_name: bool,
+    effort_refused: bool,
+) -> _Way | None:
+    """What to send after ``way`` was refused with the words ``told``, or ``None`` when nothing
+    is left to try (see the module docstring). ``sent`` are the ways refused so far, ``way``
+    included; ``followed_a_name`` says that a type the provider named was sent already, and
+    ``effort_refused`` that the level was refused already."""
+    if kind == "on":
+        if way.type == "adaptive":
+            return _Way("enabled", effort=False)
+        return None if way.type is None else _Way(None, effort=False)
+    if way.effort and _about_the_effort_alone(told):
+        # The level is what was refused: the type stays.
+        return _Way(way.type, effort=False)
+    if way.type is not None:
+        # The type is what was refused: the one the provider names instead, once, else none;
+        # and the lowest level with it, unless that was refused before.
+        named = None if followed_a_name else _named_instead(told, [tried.type for tried in sent])
+        return _Way(named, effort=not effort_refused)
+    return _Way(None, effort=False) if way.effort else None
+
+
+def _thinking_param(way: _Way, asked: Thinking, max_tokens: int) -> ThinkingConfigParam | None:
+    """The ``thinking`` of a request made the ``way`` given, or ``None`` for no parameter."""
+    if way.type is None:
+        return None
+    if way.type == "enabled":
+        # A budget in tokens: the thinking's room, at least what the provider takes, and under
+        # the ceiling when it can be.
+        budget = max(_LEAST_BUDGET, min(asked.room, max_tokens - 1))
+        return {"type": "enabled", "budget_tokens": budget}
+    return cast(ThinkingConfigParam, {"type": way.type})
+
+
+def _output_config(way: _Way, asked: Thinking) -> OutputConfigParam | None:
+    """The ``output_config`` of a request made the ``way`` given: the level asked, or the lowest
+    one for a call that asked for no thinking; ``None`` for no parameter."""
+    if not way.effort:
+        return None
+    return {"effort": _LOWEST_EFFORT if asked.effort == "none" else asked.effort}
 
 
 class _EmptyStream(Exception):
@@ -207,16 +310,22 @@ class AnthropicChat:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
-        # Taken so that the adapter is a ``ChatModel``; no caller gives a level yet.
         thinking: Thinking | None = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         request = _request_messages(messages)
+        # What the call says about thinking: its level, else no thinking and no room for a call
+        # asked not to think, else nothing.
+        asked = thinking or (None if think else Thinking("none", 0))
+        # One ceiling for the thinking and the answer.
+        max_tokens = max_output_tokens + (0 if asked is None else asked.room)
+        kind: _Kind = "off" if asked is None or asked.effort == "none" else "on"
 
         failure: ErrorKind | None = None
         input_tokens: int | None = None
         output_tokens: int | None = None
         cache_read = 0
         cache_write = 0
+        thinking_tokens = 0
         # The tool_use blocks being received, by position in the answer, and the finished ones.
         receiving: dict[int, PendingCall] = {}
         finished: list[PendingCall] = []
@@ -231,50 +340,59 @@ class AnthropicChat:
                 timeout=sdk_timeout(),
                 http_client=new_sdk_http_client(self._transport),
             ) as client:
-                # What ``thinking`` says: nothing for a call that may think; else what the model
-                # is known to want, or ``disabled`` (``None``: no parameter either).
-                mode = None if think else _what_models_want.get(self._model, _DISABLED)
-                sent: list[str | None] = []
-                followed_a_name = False
+                # How the request speaks of thinking: what the model is known to want, else
+                # the first thing to try (nothing at all for a call that says nothing).
+                way = _what_models_want.get((self._model, kind), _FIRST[kind])
+                sent: list[_Way] = []
+                followed_a_name = effort_refused = False
                 while True:
+                    about = None if asked is None else _thinking_param(way, asked, max_tokens)
+                    level = None if asked is None else _output_config(way, asked)
                     try:
                         events = await client.messages.create(
                             model=self._model,
-                            max_tokens=max_output_tokens,
+                            max_tokens=max_tokens,
                             system=_request_system(system) if system else omit,
                             messages=request,
                             tools=_request_tools(tools) if tools else omit,
                             tool_choice=(
                                 {"type": "none"} if tools and tool_choice == "none" else omit
                             ),
-                            thinking=(
-                                omit if mode is None else cast(ThinkingConfigParam, {"type": mode})
-                            ),
+                            thinking=omit if about is None else about,
+                            output_config=omit if level is None else level,
                             stream=True,
                         )
                         break
                     except APIStatusError as refused:
                         # A model that does not take what it was sent about thinking is asked
-                        # again: with the type the provider names instead, once, then without
-                        # the parameter, once. Anything else is the call's error.
-                        if think or (told := _refusal_about_thinking(refused)) is None:
+                        # again with the next thing to try (``_next_way``). Anything else is
+                        # the call's error.
+                        if asked is None or (told := _refusal_about_thinking(refused)) is None:
                             raise
-                        sent.append(mode)
-                        named = None if followed_a_name else _named_instead(told, sent)
-                        if named is not None:
+                        sent.append(way)
+                        after = _next_way(
+                            way,
+                            kind,
+                            told,
+                            sent=sent,
+                            followed_a_name=followed_a_name,
+                            effort_refused=effort_refused,
+                        )
+                        if after is None:
+                            raise
+                        if kind == "off" and after.type not in (None, way.type):
                             followed_a_name = True
-                            mode = named
-                        elif None not in sent:
-                            mode = None
-                        else:
-                            raise
+                        effort_refused = effort_refused or (way.effort and not after.effort)
+                        way = after
                 if sent:
                     # The request went through after a refusal: that is what this model wants.
-                    _what_models_want[self._model] = mode
+                    _what_models_want[self._model, kind] = way
                     logger.info(
-                        "The model %s is asked not to think with %s",
+                        "The model %s is asked %s with %s and %s",
                         self._model,
-                        "no parameter" if mode is None else f"the thinking type {mode}",
+                        "not to think" if kind == "off" else "to think",
+                        "no thinking type" if way.type is None else f"the thinking type {way.type}",
+                        "a level" if way.effort else "no level",
                     )
                 async with events:
                     seen_an_event = False
@@ -294,6 +412,8 @@ class AnthropicChat:
                                 cache_read = event.usage.cache_read_input_tokens
                             if event.usage.cache_creation_input_tokens is not None:
                                 cache_write = event.usage.cache_creation_input_tokens
+                            if event.usage.output_tokens_details is not None:
+                                thinking_tokens = event.usage.output_tokens_details.thinking_tokens
                             if event.delta.stop_reason in _LIMIT_STOP_REASONS:
                                 cut_by_the_limit = True
                         elif event.type == "content_block_start":
@@ -335,6 +455,7 @@ class AnthropicChat:
                 cache_read_tokens=cache_read,
                 cache_write_tokens=cache_write,
                 cut_short=cut_by_the_limit,
+                thinking_tokens=thinking_tokens,
             )
         elif cut_by_the_limit:
             yield ChatUsage(0, 0, cut_short=True)
