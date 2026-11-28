@@ -263,6 +263,8 @@ _FIVE_FIELDS: dict[str, Any] = {
                 "removed_since_merge": "boolean",
                 "kept_access_back": "boolean",
                 "owner_withdrew": "boolean",
+                "plain_role_instead": "boolean",
+                "kept_plain_role_instead": "boolean",
             },
         ),
         (

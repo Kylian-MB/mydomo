@@ -780,7 +780,9 @@ _FACTS: dict[str, dict[str, FactType]] = {
     # its stay (the same end is kept), whether that stay ended since the merge (then nothing is
     # given back), whether the kept record had its access removed since the merge, and whether
     # the kept record gets back an access the merge took from it, and whether a withdrawal or a
-    # refusal of the owner's binds the absorbed record after it (a split never lifts one).
+    # refusal of the owner's binds the absorbed record after it (a split never lifts one). For
+    # each record, whether it comes back with the plain base role instead of a made role deleted
+    # or rebased since the merge (the plain role may allow more than the made one did).
     "people.split": {
         "kept": "person",
         "absorbed": "person",
@@ -792,6 +794,8 @@ _FACTS: dict[str, dict[str, FactType]] = {
         "removed_since_merge": "boolean",
         "kept_access_back": "boolean",
         "owner_withdrew": "boolean",
+        "plain_role_instead": "boolean",
+        "kept_plain_role_instead": "boolean",
     },
     "note.leave": {"recipient": "person", "recipient_role": "role", "length": "number"},
     "note.withdraw": {"recipient": "person", "seen": "boolean"},

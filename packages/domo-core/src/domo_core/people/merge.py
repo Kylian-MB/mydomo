@@ -883,6 +883,25 @@ async def _kept_access_back(session: AsyncSession, merged: RecordMerge, now: dat
     return all(str(one) in going_back for one in staying)
 
 
+async def _kept_made_role(
+    session: AsyncSession, kept: Person, before: Mapping[str, str | None]
+) -> tuple[MadeRole | None, bool]:
+    """The made role the kept record carried before the merge (``before``) that a split gives it
+    back (still there, with the same base), and whether it carried one that is deleted or of
+    another base since: then the plain base role comes back instead. Reads only."""
+    role_id = before.get("made_role_id")
+    if role_id is None:
+        return None, False
+    role = await made_roles.by_id(session, uuid.UUID(role_id))
+    if (
+        role is not None
+        and role.deleted_at is None
+        and role.base == (before.get("role") or kept.role)
+    ):
+        return role, False
+    return None, True
+
+
 async def _kept_back(
     session: AsyncSession,
     kept: Person,
@@ -902,21 +921,14 @@ async def _kept_back(
     for name in ("first_access_at", "is_child"):
         if name in before:
             setattr(kept, name, _read_column(name, before[name]))
-    role_id = before.get("made_role_id")
-    role = None if role_id is None else await made_roles.by_id(session, uuid.UUID(role_id))
+    made, _ = await _kept_made_role(session, kept, before)
     end = before.get("expires_at")
     try:
         await records.give_access(
             session,
             kept,
             role=cast(MemberRole, before.get("role") or kept.role),
-            made_role=(
-                role
-                if role is not None
-                and role.deleted_at is None
-                and role.base == (before.get("role") or kept.role)
-                else None
-            ),
+            made_role=made,
             standing=None,
             guest_days=None,
             by=by,
@@ -972,11 +984,13 @@ async def what_a_split_gives(
     whether the absorbed record would get its access back (``gives_access_back``: it had one that
     ran when merged, and no withdrawal or refusal of the owner's binds it), its ``role``, the name
     of its made role (``made_role``: only one given back, still there with that base; else the
-    plain base role comes back),
+    plain base role comes back, which may allow more: ``plain_role_instead`` says so),
     the days left of its stay (``days_left``, ``None`` for none or no end; the same end is kept),
     whether its stay ended since the merge (``stay_over``: then it is not given back), whether the
     kept record had an access removed since the merge (``removed_since_merge``), and whether the
-    kept record gets back an access the merge took from it (``kept_access_back``), and whether a
+    kept record gets back an access the merge took from it (``kept_access_back``; with the plain
+    base role instead of a made role gone or rebased since: ``kept_plain_role_instead``), and
+    whether a
     withdrawal or a refusal of the owner's binds the absorbed record after the split
     (``owner_withdrew``: then nothing is given back to it, and the split lifts nothing).
     ``TraceGone`` when the absorbed record is gone. Reads only."""
@@ -1004,6 +1018,12 @@ async def what_a_split_gives(
     days_left = None
     if gives and absorbed.expires_at is not None:
         days_left = max(math.ceil((absorbed.expires_at - now) / timedelta(days=1)), 1)
+    kept_back = await _kept_access_back(session, merged, now)
+    kept_plain = False
+    kept = await session.get(Person, merged.kept_id)
+    if kept_back and kept is not None:
+        before = cast("dict[str, str | None]", moved.get("kept", {}).get("before", {}))
+        _, kept_plain = await _kept_made_role(session, kept, before)
     removed = await session.scalar(
         select(PersonAct.id)
         .where(
@@ -1017,7 +1037,9 @@ async def what_a_split_gives(
         "gives_access_back": gives,
         "role": absorbed.role,
         "made_role": given_role.name if gives and given_role is not None else None,
-        "kept_access_back": await _kept_access_back(session, merged, now),
+        "plain_role_instead": gives and role_id is not None and given_role is None,
+        "kept_access_back": kept_back,
+        "kept_plain_role_instead": kept_plain,
         "days_left": days_left,
         "stay_over": moved.get("state") == "has_access" and stay_over,
         "removed_since_merge": removed is not None,
@@ -1038,8 +1060,9 @@ async def split(
     what was added to the kept record since stays on it; the absorbed record gets back its state
     and its made role. A withdrawal or a refusal in force then decides where it stands: its own
     (gone back to it), or one set on the kept record since the merge, which binds both; one the
-    kept record had before the merge stays the kept record's alone. Its access is not
-    given back when the made role it carried was deleted (its limits went with it). The kept record
+    kept record had before the merge stays the kept record's alone. When the made role it
+    carried was deleted or has another base since, its access comes back with the plain base role
+    (as for anyone who carried a deleted role); the judge is told so. The kept record
     gets back what the merge changed of it, unless that changed since or a directive is in force
     for it. ``TraceGone`` past the time, once emptied, or split already;
     ``records.NotPossible("merged_since")`` while the kept record is itself merged into another

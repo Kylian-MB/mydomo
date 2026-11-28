@@ -37,7 +37,7 @@ from domo_core.llm.types import ToolCall
 from domo_core.memory.models import Memory
 from domo_core.people import acts, directives, made_roles, merge, records
 from domo_core.people.directives import set_directive
-from domo_core.people.models import OwnerDirective, PersonAct, PersonLink, RecordMerge
+from domo_core.people.models import MadeRole, OwnerDirective, PersonAct, PersonLink, RecordMerge
 from domo_core.people.reach import known_records
 from domo_core.plans.models import Plan
 from domo_core.policy.actions import DescribedAction
@@ -1233,6 +1233,8 @@ async def test_a_split_gives_back_the_plain_role_when_the_made_role_is_gone(sess
     assert role.deleted_at is not None
     gives = await merge.what_a_split_gives(session, trace, NOW)
     assert (gives["gives_access_back"], gives["role"], gives["made_role"]) == (True, "guest", None)
+    # The judge reads that Tom comes back with the plain role instead of the one he carried.
+    assert (gives["plain_role_instead"], gives["kept_plain_role_instead"]) == (True, False)
     done = await merge.split(session, trace, by="domo", reason=SPLIT, turn_of=None, now=NOW)
     assert done.without_access is None
     back = await fresh(session, tom)
@@ -1264,6 +1266,8 @@ async def test_a_split_gives_back_the_plain_role_when_the_made_role_s_base_chang
     await session.flush()
     gives = await merge.what_a_split_gives(session, trace, NOW)
     assert (gives["gives_access_back"], gives["role"], gives["made_role"]) == (True, "guest", None)
+    # The judge reads that Tom comes back with the plain role instead of the one he carried.
+    assert (gives["plain_role_instead"], gives["kept_plain_role_instead"]) == (True, False)
     done = await merge.split(session, trace, by="domo", reason=SPLIT, turn_of=None, now=NOW)
     assert done.without_access is None
     back = await fresh(session, tom)
@@ -1283,6 +1287,7 @@ async def test_a_split_gives_back_an_adult_s_access_with_the_same_end(session, a
     later = NOW + timedelta(days=1)
     gives = await merge.what_a_split_gives(session, trace, later)
     assert (gives["gives_access_back"], gives["days_left"], gives["stay_over"]) == (True, 2, False)
+    assert (gives["plain_role_instead"], gives["kept_plain_role_instead"]) == (False, False)
     await merge.split(session, trace, by="domo", reason=SPLIT, turn_of=None, now=later)
     back = await fresh(session, tom)
     assert (back.state, back.role, back.expires_at) == ("has_access", "adult", end)
@@ -1345,6 +1350,71 @@ async def test_the_kept_record_s_access_comes_back_through_the_single_door(sessi
         )
     )
     assert len(given.all()) == 1
+
+
+async def _sam_with_a_made_role_merged_with_withdrawn_tom(
+    session: Any, add_person: Any
+) -> tuple[Person, MadeRole, RecordMerge]:
+    """Sam, an adult carrying the made role "nanny", lost his access when the assistant merged
+    Tom, whom Alex had withdrawn, into him."""
+    alex = await add_person("Alex", "owner")
+    role = await made_roles.create(
+        session, name="nanny", base="adult", allow=(), deny=(), by="domo", reason=WHY, now=NOW
+    )
+    sam = a_record(
+        "Sam", role="adult", state="has_access", first_access_at=NOW, made_role_id=role.id
+    )
+    tom = a_record("Tom")
+    session.add_all([sam, tom])
+    await session.flush()
+    await _withdrawn(session, alex, tom, NOW)
+    trace = await merged(session, sam, tom)
+    assert (await fresh(session, sam)).state != "has_access"
+    return sam, role, trace
+
+
+async def test_the_kept_record_back_with_the_plain_role_when_its_made_role_is_gone(
+    session, add_person
+):
+    """Sam's made role was deleted since the merge: the split gives Sam the plain adult role,
+    and the judge reads that it is the plain role instead of the one he carried."""
+    sam, role, trace = await _sam_with_a_made_role_merged_with_withdrawn_tom(session, add_person)
+    found = await made_roles.by_id(session, role.id)
+    assert found is not None
+    found.deleted_at = NOW
+    await session.flush()
+    later = NOW + timedelta(hours=1)
+    gives = await merge.what_a_split_gives(session, trace, later)
+    assert (gives["kept_access_back"], gives["kept_plain_role_instead"]) == (True, True)
+    assert gives["plain_role_instead"] is False
+    await merge.split(session, trace, by="domo", reason=SPLIT, turn_of=None, now=later)
+    back = await fresh(session, sam)
+    assert (is_active(back, later), back.role, back.made_role_id) == (True, "adult", None)
+
+
+async def test_the_kept_record_back_with_the_plain_role_when_its_made_role_s_base_changed(
+    session, add_person
+):
+    sam, role, trace = await _sam_with_a_made_role_merged_with_withdrawn_tom(session, add_person)
+    found = await made_roles.by_id(session, role.id)
+    assert found is not None
+    found.base = "guest"
+    await session.flush()
+    later = NOW + timedelta(hours=1)
+    gives = await merge.what_a_split_gives(session, trace, later)
+    assert (gives["kept_access_back"], gives["kept_plain_role_instead"]) == (True, True)
+    await merge.split(session, trace, by="domo", reason=SPLIT, turn_of=None, now=later)
+    back = await fresh(session, sam)
+    assert (is_active(back, later), back.role, back.made_role_id) == (True, "adult", None)
+
+
+async def test_the_kept_record_back_with_its_made_role_is_no_plain_role(session, add_person):
+    sam, role, trace = await _sam_with_a_made_role_merged_with_withdrawn_tom(session, add_person)
+    later = NOW + timedelta(hours=1)
+    gives = await merge.what_a_split_gives(session, trace, later)
+    assert (gives["kept_access_back"], gives["kept_plain_role_instead"]) == (True, False)
+    await merge.split(session, trace, by="domo", reason=SPLIT, turn_of=None, now=later)
+    assert (await fresh(session, sam)).made_role_id == role.id
 
 
 async def test_a_made_role_not_given_back_is_not_named(session, add_person):
@@ -1428,13 +1498,16 @@ async def test_the_owner_s_split_never_lifts_his_withdrawal(session_factory, mon
 async def test_a_withdrawal_set_on_the_kept_record_since_the_merge_is_told_and_kept(
     session_factory, monkeypatch
 ):
-    """Tom (with an access) merged into Sam; Alex then withdrew Sam: it binds both. Alex splits:
-    Tom comes back without access, under the withdrawal, and the facts say so."""
+    """Tom (with an access) merged into Sam, who had one too; Alex then withdrew Sam: it binds
+    both. Alex splits: Tom comes back without access, under the withdrawal, Sam's access stays
+    gone, and the facts say so."""
     people = await _people(session_factory, ("Alex", "owner"), grants=False)
     async with session_factory() as writer:
         alex = await writer.get(Person, people["Alex"].id)
         assert alex is not None
-        sam = a_record("Sam")
+        sam = a_record(
+            "Sam", role="adult", state="has_access", first_access_at=LIVE - timedelta(days=5)
+        )
         tom = a_record("Tom", role="adult", state="has_access", first_access_at=LIVE)
         writer.add_all([sam, tom])
         await writer.flush()
@@ -1456,6 +1529,7 @@ async def test_a_withdrawal_set_on_the_kept_record_since_the_merge_is_told_and_k
         assert await directives.under_directive(reader, tom.id, LIVE) is not None
         kept = await reader.get(Person, sam.id)
         assert kept is not None and not is_active(kept, LIVE)
+        assert await directives.under_directive(reader, sam.id, LIVE) is not None
 
 
 async def test_giving_an_access_back_at_a_split_never_lifts_the_owner_s_withdrawal(
