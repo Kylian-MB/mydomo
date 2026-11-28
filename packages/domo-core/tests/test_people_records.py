@@ -17,6 +17,7 @@ from domo_core.confirmations.judge import Judgement, fallback
 from domo_core.confirmations.models import Confirmation
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.household.nicknames import PersonNickname
+from domo_core.household.service import create_invitation
 from domo_core.llm.types import ToolCall
 from domo_core.madetools.asks import ActAsk, read_ask
 from domo_core.madetools.program_actions import PROGRAM_HANDLERS
@@ -912,6 +913,25 @@ async def test_erasing_gives_the_memories_back_to_free_text(session, add_person)
     assert [(a.act, a.reason) for a in acts] == [("opened", None), ("erased", None)]
     # The row stays, emptied: the journal and every column that names it keep standing.
     assert (await session.scalars(select(Person.id).where(Person.id == tom.id))).all() == [tom.id]
+
+
+async def test_erasing_a_record_cancels_the_links_that_wait_for_it(session, add_person):
+    """The assistant opened Tom by mistake and made him a link; erasing Tom cancels the link: it
+    no longer waits, listed under a name that is gone."""
+    alex = await add_person("Alex", "owner")
+    tom = await _tom(session, alex, is_child=False)
+    invitation, _ = await create_invitation(
+        session,
+        display_name="Tom",
+        role="guest",
+        guest_days=3,
+        created_by=alex.id,
+        now=NOW,
+        record=tom,
+    )
+    await records.erase(session, tom, by="domo", reason="a mistake", turn_of=None, now=NOW)
+    await session.refresh(invitation)
+    assert invitation.cancelled_at == NOW
 
 
 async def test_someone_who_had_access_is_not_erased(session, add_person):

@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Account, Person, Standing
 from domo_core.accounts.sessions import is_active
+from domo_core.household.models import Invitation
 from domo_core.household.nicknames import PersonNickname
 from domo_core.household.service import MemberRole, Removed, disable
 from domo_core.memory.models import Memory
@@ -604,7 +605,8 @@ async def erase(
     """A record opened by mistake, or that nothing comes of, goes: the memories about them become
     free text again (kept, ``about_id`` empty: their ids are returned), their links, nicknames,
     trust facts, channel references and the reasons of the acts done on them are deleted (the act
-    of erasing keeps none either), and the row is emptied (``forget.empty_row``). Only a record
+    of erasing keeps none either), the links that wait for them are cancelled, and the row is
+    emptied (``forget.empty_row``). Only a record
     that never had access and has no account: ``NotPossible("has_been_here")`` otherwise (that is
     forgetting, ``people.forget``), and ``NotPossible("under_directive")`` while the owner's
     withdrawal or refusal is in force for it (erasing would hide it). Flushed."""
@@ -640,6 +642,18 @@ async def erase(
         update(PersonAct)
         .where(or_(PersonAct.person_id == person.id, PersonAct.other_id == person.id))
         .values(reason=None)
+        .execution_options(synchronize_session=False)
+    )
+    # A link that waits for the record opens nothing once it is erased: cancelled, as for a
+    # withdrawal (``directives``).
+    await session.execute(
+        update(Invitation)
+        .where(
+            Invitation.person_id == person.id,
+            Invitation.accepted_at.is_(None),
+            Invitation.cancelled_at.is_(None),
+        )
+        .values(cancelled_at=now)
         .execution_options(synchronize_session=False)
     )
     await leave_role(session, person, now=now)
