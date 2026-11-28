@@ -207,6 +207,7 @@
   "action.card.done.household.change_role.access_ends": "L'assistant a fixé la fin de l'accès de « {name} » : jusqu'au {until}.",
   "action.card.done.household.change_role.access_ends.lifted": "L'assistant a retiré la date de fin de l'accès de « {name} » : son accès ne prend plus fin.",
   "action.card.done.household.change_role.lives_here": "L'assistant a noté que « {name} » vit maintenant ici.",
+  "action.card.done.household.change_role.lives_here.end_lifted": "L'assistant a noté que « {name} » vit maintenant ici : son accès ne prend plus fin.",
   "action.card.done.household.remove": "L'assistant a retiré « {name} » de la maison.",
   "action.card.done.household.leave": "{name} a quitté la maison.",
   "action.card.done.household.cancel_invitation": "L'assistant a annulé l'invitation de « {name} ».",

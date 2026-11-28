@@ -754,6 +754,36 @@ async def test_the_judge_is_told_the_owner_set_the_end_the_assistant_would_lift(
     assert case.action["facts"]["end_set_by_owner"] is False  # type: ignore[index]
 
 
+async def test_an_end_lifted_by_a_change_that_does_not_say_it_is_told_to_the_judge(
+    session_factory, judged
+):
+    """Alex: "Dana's access ends on Sunday". Dana was passing by; the assistant notes that she
+    now lives here, with no days: her end goes with it, and the judge reads it (no_end, and that
+    the end was Alex's)."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    await _the_assistant_may_change_roles(session_factory, people["Alex"])
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    ends = _call("household_change_role", person="Dana", role="adult", guest_days=3)
+    assert (await _run(ctx, reply_id, ends)).status == "done"
+    async with session_factory() as writer:
+        passing = await writer.get(Person, people["Dana"].id)
+        assert passing is not None
+        passing.standing = "visiting"
+        await writer.commit()
+    before = len(judged.cases)
+    lives = _call(
+        "household_change_role", person="Dana", role="adult", lives_here=True, reason=REASON
+    )
+    done = await _run(ctx, reply_id, mark(REASON), lives)
+    assert done.status == "done", done.model_result
+    [case] = [c for c in judged.cases[before:] if c.action["type"] == "household.change_role"]  # type: ignore[index]
+    facts = case.action["facts"]  # type: ignore[index]
+    assert (facts["no_end"], facts["days"], facts["end_set_by_owner"]) == (True, None, True)  # type: ignore[index]
+    assert done.model_result["no_end"] is True
+    assert done.card["key"] == "action.card.done.household.change_role.lives_here.end_lifted"
+    assert (await _person(session_factory, people["Dana"].id)).expires_at is None
+
+
 async def test_an_end_only_kept_does_not_say_who_set_it(session_factory, judged):
     """Alex: "Dana's access ends in three days"; the assistant then makes Dana a guest, with no
     days: her end is only kept, and it stays Alex's. The assistant sets Sam's end; Alex then makes

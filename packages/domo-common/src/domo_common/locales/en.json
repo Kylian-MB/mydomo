@@ -207,6 +207,7 @@
   "action.card.done.household.change_role.access_ends": "The assistant set the end of the access of “{name}”: until {until}.",
   "action.card.done.household.change_role.access_ends.lifted": "The assistant took away the end date of the access of “{name}”: it no longer ends.",
   "action.card.done.household.change_role.lives_here": "The assistant noted that “{name}” now lives here.",
+  "action.card.done.household.change_role.lives_here.end_lifted": "The assistant noted that “{name}” now lives here: their access no longer ends.",
   "action.card.done.household.remove": "The assistant removed “{name}” from the household.",
   "action.card.done.household.leave": "{name} left the household.",
   "action.card.done.household.cancel_invitation": "The assistant cancelled the invitation of “{name}”.",

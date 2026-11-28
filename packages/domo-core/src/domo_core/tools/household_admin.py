@@ -1187,15 +1187,23 @@ class HouseholdChangeRole:
         given, lasts = stay_given(
             role, days, no_end, person=person, has_account=has_account, now=now
         )
+        # An end still to come that goes with this change though the call does not say no_end:
+        # anyone but a guest given another role, or noted as now living here, with no days.
+        changes_something = (
+            role != person.role
+            or (None if made is None else made.id) != person.made_role_id
+            or (_comes_to_live(arguments) and person.standing != "lives_here")
+        )
+        ends_lifted = days_left(person, now) is not None and (no_end or changes_something)
         facts: dict[str, FactValue] = {
             "person": f"person:{person.id}",
             "current_role": person.role,
             "role": role,
             "days": lasts,
             # A guest's stay with no end, or the end of anyone else's access lifted (the call
-            # says no_end while an end is still to come).
-            "no_end": lasts is None
-            and (role == "guest" or (no_end and days_left(person, now) is not None)),
+            # says no_end, or it changes their role or where they stand, while an end is still to
+            # come: the end goes with it).
+            "no_end": lasts is None and (role == "guest" or ends_lifted),
             "returns": records.returns_now(person, now),
             "made_role": None if made is None else made.name,
             "has_account": has_account,
@@ -1381,6 +1389,9 @@ class HouseholdChangeRole:
                 card_key = f"action.card.done.household.change_role.stay{no_end_card}"
                 if role != "guest" and isinstance(stay, int):
                     card_key = "action.card.done.household.change_role.access_ends"
+                elif role != "guest" and facts["no_end"] is True and facts.get("comes_to_live"):
+                    # Living here now, and the end their access had goes with it.
+                    card_key = "action.card.done.household.change_role.lives_here.end_lifted"
                 elif role != "guest" and facts["no_end"] is True:
                     card_key = "action.card.done.household.change_role.access_ends.lifted"
                 elif role != "guest" and facts.get("comes_to_live") is True:
