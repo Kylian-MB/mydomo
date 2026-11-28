@@ -1012,7 +1012,8 @@ async def test_the_owner_s_planned_turn_looks_at_a_record(session_factory, monke
 async def test_a_right_to_look_at_one_record_is_read_with_its_condition(
     session_factory, monkeypatch
 ):
-    """Alex wrote "Dana may look at Paul's record": Dana sees Paul's, not Tom's."""
+    """Alex wrote "Dana may look at Paul's record": Dana sees Paul's, not Tom's, and still her
+    own (the right is about others' records: written as the rights writer is told to)."""
     people = await _people(
         session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "child"), grants=False
     )
@@ -1034,6 +1035,7 @@ async def test_a_right_to_look_at_one_record_is_read_with_its_condition(
                 action_type="people.look",
                 access="allow",
                 limit_expression=(
+                    "action.facts.own_record || "
                     f'action.facts.person == "person:{paul.id}" ? "allow" : "refuse"'
                 ),
                 summary="Dana may look at Paul's record.",
@@ -1052,6 +1054,8 @@ async def test_a_right_to_look_at_one_record_is_read_with_its_condition(
     )
     assert refused.status != "done", refused.model_result
     assert "Dana spoke of him" not in json.dumps(refused.model_result)
+    own = await handle_tool_call(call("record_look", {}), ctx=ctx, reply_id=reply_id)
+    assert own.status == "done", own.model_result
 
 
 async def test_whether_the_owner_is_told_of_his_own_removal_is_his_judgement(

@@ -642,8 +642,9 @@ class RecordLook:
             target=target,
             effect="read",
             destination="household",
-            # Whose record: the condition of a right to look reads it (the barrier).
-            facts={"person": target},
+            # Whose record, and whether it is one's own: the condition of a right to look reads
+            # them (the barrier).
+            facts={"person": target, "own_record": other is None},
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:

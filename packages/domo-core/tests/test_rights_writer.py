@@ -2582,3 +2582,9 @@ async def test_a_real_child_marked_person_asking_to_leave_is_shown_as_asking_an_
         child_ids=frozenset({tom}),
     )
     assert await example_outcome(_leaves(tom, None), Draft((), ()), ctx) == "asks_an_adult"
+
+
+def test_the_writer_is_told_a_look_at_one_s_own_record_is_not_what_a_look_right_is_about():
+    """ "Dana may look at Paul's record" widens what Dana sees: it never takes away her own."""
+    prompt = writer_prompt()
+    assert "own_record" in prompt

@@ -762,7 +762,7 @@
   "rights.example.child.agree": "{who} agrees for a child of the house.",
   "rights.example.people.open": "{who} opens the assistant's record of someone.",
   "rights.example.people.complete": "{who} completes what the assistant knows of someone.",
-  "rights.example.people.look": "{who} looks at what the assistant knows of {person}.",
+  "rights.example.people.look": "{who} looks at what the assistant knows of {person} (their own record: {own_record}).",
   "rights.example.people.erase": "{who} erases a record nobody ever had access with.",
   "rights.example.people.forget": "{who} has the assistant forget someone (someone who lives here and loses their access: {loses_access}).",
   "rights.example.people.forget_me": "{who} has the assistant forget them (they live here and lose their access: {loses_access}).",

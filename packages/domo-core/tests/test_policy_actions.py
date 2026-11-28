@@ -244,7 +244,7 @@ _FIVE_FIELDS: dict[str, Any] = {
             {"person": "person", "born_on": "date", "age": "number", "date_their_word": "boolean"},
         ),
         # Whose record is looked at: a right to look may name it.
-        ("people.look", {"person": "person"}),
+        ("people.look", {"person": "person", "own_record": "boolean"}),
         ("people.link", {"from": "person", "to": "person"}),
         ("people.unlink", {"from": "person", "to": "person"}),
         # The two records a merge makes one, and splits again.
@@ -672,7 +672,7 @@ _CALLS: dict[str, Any] = {
     "people.look": (
         "record_look",
         {},
-        lambda s: {"person": f"person:{s.owner.id}"},
+        lambda s: {"person": f"person:{s.owner.id}", "own_record": True},
     ),
     "people.link": (
         "link_note",

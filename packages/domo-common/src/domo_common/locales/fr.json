@@ -762,7 +762,7 @@
   "rights.example.child.agree": "{who} donne son accord pour un enfant de la maison.",
   "rights.example.people.open": "{who} ouvre la fiche de quelqu'un chez l'assistant.",
   "rights.example.people.complete": "{who} complète ce que l'assistant sait de quelqu'un.",
-  "rights.example.people.look": "{who} regarde ce que l'assistant sait de {person}.",
+  "rights.example.people.look": "{who} regarde ce que l'assistant sait de {person} (sa propre fiche : {own_record}).",
   "rights.example.people.erase": "{who} efface une fiche qui n'a jamais eu d'accès.",
   "rights.example.people.forget": "{who} fait oublier quelqu'un à l'assistant (quelqu'un qui vit ici et perd son accès : {loses_access}).",
   "rights.example.people.forget_me": "{who} se fait oublier de l'assistant (vit ici et perd son accès : {loses_access}).",
