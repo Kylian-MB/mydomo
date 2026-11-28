@@ -665,3 +665,49 @@ async def test_a_child_that_leaves_the_group_does_not_outlive_the_run():
     result = await run(RunRequest(code=code, entry={}, max_seconds=1))
     assert result.status == "timeout"
     assert runner._taken_accounts == set()
+
+
+# --- the run's own process is waited for by its death, not by its pipes ---------------------------
+
+# Writes a megabyte nobody reads to the end (the line is longer than any the launcher takes).
+FLOOD = (
+    "import os\n\n"
+    "def run(entry):\n"
+    "    os.write(3, b'x' * 1_000_000)\n"
+    "    while True:\n"
+    "        pass\n"
+)
+# Leaves a process that holds the run's pipe for a few seconds, then loops.
+HOLDER = (
+    "import subprocess, sys\n\n"
+    "def run(entry):\n"
+    "    subprocess.Popen(\n"
+    "        [sys.executable, '-I', '-S', '-c', 'import time; time.sleep(4)'], stdout=3\n"
+    "    )\n"
+    "    while True:\n"
+    "        pass\n"
+)
+
+
+def child_ms(caplog: pytest.LogCaptureFixture) -> float:
+    """How long the end of the one run timed waited for its own process."""
+    [line] = [r.getMessage() for r in caplog.records if r.name == "domo_sandbox.timing"]
+    found = re.search(r" child_ms=(\d+\.\d)", line)
+    assert found is not None, line
+    return float(found[1])
+
+
+@pytest.mark.parametrize("code", [FLOOD, HOLDER], ids=["unread output", "pipe held by a child"])
+async def test_the_end_does_not_wait_a_second_on_a_pipe_that_stays_open(
+    account: FakeAccount, caplog: pytest.LogCaptureFixture, code: str
+):
+    """The run's process is dead as soon as it is killed, whatever its pipe holds or whoever
+    still holds it: the wait before its account is looked at is for its death alone, never the
+    whole second (what the pipe keeps is the drain's matter, after)."""
+    assert runner._CHILD_GONE_SECONDS == 1.0
+    with caplog.at_level(logging.DEBUG, logger="domo_sandbox.timing"):
+        result = await run(RunRequest(code=code, entry={}, max_seconds=1))
+    assert result.status in {"timeout", "too_big", "error"}
+    assert child_ms(caplog) < 500
+    # Dead and waited for when its account was looked at.
+    assert account.child_was_gone[0] is True

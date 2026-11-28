@@ -107,9 +107,11 @@ _ENVELOPE_ROOM = 64
 _REFUSAL_ROOM = 4096
 
 _REAP_SECONDS = 5
-# How long the run's own process, just killed, is waited for before its account is looked at:
-# dead and waited for, it is no longer a process of the account.
+# How long the run's own process, just killed, is waited for before its account is looked at
+# (dead and waited for, it is no longer a process of the account), and how often it is looked
+# at meanwhile.
 _CHILD_GONE_SECONDS = 1.0
+_CHILD_GONE_EVERY = 0.005
 
 logger = logging.getLogger(__name__)
 # The times of a run's start and end (``domo_common.timing``): the account's number, the names
@@ -197,13 +199,15 @@ async def _end(
     and what the account left in the IPC namespace is removed (``_clear_account``). The child
     itself is waited for a moment before its account is looked at: dead and waited for, it is
     no process of the account any more, and an account that then holds nothing needs no helper
-    (one that still holds it, or anything else, is killed as ever).
+    (one that still holds it, or anything else, is killed as ever). That wait is for its death
+    alone (``returncode``, set as soon as it is reaped): ``process.wait()`` would also wait for
+    its pipes, which unread output or a child that kept them holds open.
     """
     _kill(process)
     if uid is not None:
-        with contextlib.suppress(TimeoutError):
-            async with asyncio.timeout(_CHILD_GONE_SECONDS):
-                await process.wait()
+        deadline = time.monotonic() + _CHILD_GONE_SECONDS
+        while process.returncode is None and time.monotonic() < deadline:
+            await asyncio.sleep(_CHILD_GONE_EVERY)
         if steps is not None:
             steps.done("child")
     cleared = uid is None or await _clear_account(uid, steps)
