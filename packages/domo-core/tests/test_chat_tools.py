@@ -116,6 +116,7 @@ async def test_the_model_only_sees_tools_allowed_for_the_role(guest_chat):
         "key_limit",
         "spending_show",
         "models_step_up",
+        "think_more",
         "texts_find",
         "texts_rewrite",
         "texts_restore",

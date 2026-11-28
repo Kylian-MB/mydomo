@@ -26,6 +26,14 @@ the request take a model one level stronger (``llm.picker.ModelPicker.step_up``,
 ``MAX_STEP_UPS`` at most), audited (``models.stepped_up``). Outside a request (a stored request
 run after a yes) there is nothing to step up.
 
+``think_more`` (``models.think_more``, everyone's, silent, the judge not asked) has the rest of
+the request think one level more (``llm.picker.ModelPicker.think_more``, ``MAX_THINK_UPS`` at
+most): how much he thinks before an act is his own choice, turn by turn (the owner, 2026-11-28:
+« Il décide lui-même »). Its answer says from when the raise holds and never implies a raise that
+does nothing now: where the key cannot change its level mid-request, the raise is carried once to
+his next request in the conversation (``conversation.shelf.Recent``), and refused where nothing
+can carry it. Audited (``models.thought_more``).
+
 ``models_set_level`` (``models.set_level``, the owner's alone, judged) is the owner's word on the
 level of a model (``model_levels``): it counts for every choice, the protected tasks' included,
 since their levels come only from the project's table and from that word (``llm.choice``). The
@@ -72,7 +80,7 @@ from domo_core.llm.choices import (
 from domo_core.llm.lessons import FAILURE_REASONS, record_failure
 from domo_core.llm.levels import LEVELS, Level
 from domo_core.llm.models import ModelChoices, ModelLevel, Provider, ProviderModel
-from domo_core.llm.picker import MAX_STEP_UPS
+from domo_core.llm.picker import MAX_STEP_UPS, MAX_THINK_UPS
 from domo_core.llm.refresh import refresh_catalog, refresh_rate, relist_key
 from domo_core.llm.router import Route
 from domo_core.llm.spending import amount_text, usd_per
@@ -85,6 +93,7 @@ from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 
 CHOOSE_ACTION_TYPE: Final = "models.choose"
 STEP_UP_ACTION_TYPE: Final = "models.step_up"
+THINK_MORE_ACTION_TYPE: Final = "models.think_more"
 SET_LEVEL_ACTION_TYPE: Final = "models.set_level"
 REFRESH_ACTION_TYPE: Final = "models.refresh"
 
@@ -419,9 +428,9 @@ async def _still_theirs(session: AsyncSession, scope: str, ctx: ToolContext) -> 
     return key is not None and key.given_by == ctx.person.id
 
 
-def _why_of(arguments: JsonObject) -> str:
+def _why_of(arguments: JsonObject, tool: str = "models_step_up") -> str:
     if set(arguments) - {"why"}:
-        raise InvalidArguments("invalid", "models_step_up takes only why")
+        raise InvalidArguments("invalid", f"{tool} takes only why")
     return _text(arguments, "why", longest=MAX_WHY_LENGTH).strip()
 
 
@@ -745,6 +754,109 @@ class ModelsStepUp:
             model_result={"level": level, "steps_left": MAX_STEP_UPS - models.step_ups},
             card={"key": "action.card.done.models.step_up", "params": {}},
         )
+
+
+# A silent act of his: no card of its own (``catalog.SILENT_ACTIONS``).
+_SILENT_CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
+# What a raise costs beside the thinking itself, as it was tried on a real model (2026-11-28).
+_READS_AGAIN: Final = "the whole conversation is read again once, outside the cache"
+_READS_NOTHING_AGAIN: Final = "nothing is read again"
+
+
+class ThinkMore:
+    """Think more for the rest of the request."""
+
+    definition = ToolDefinition(
+        name="think_more",
+        description=(
+            "Think more, when a request deserves it (several things to weigh, a mistake to "
+            f"understand). One level up, {MAX_THINK_UPS} times at most in a request; it lasts "
+            "for that request, then your setting applies again. The result says from when it "
+            "holds: your next step, or your next request here when your model cannot change "
+            "mid-request. Thinking is paid like an answer and makes each step slower. Raised "
+            "from none mid-request, the whole conversation is read again once outside the "
+            "cache; raised from a level, nothing is read again. For good, change your setting "
+            "with models_choose."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "why": {
+                    "type": "string",
+                    "maxLength": MAX_WHY_LENGTH,
+                    "description": "Why this request deserves more thinking, in a few words.",
+                }
+            },
+            "required": ["why"],
+            "additionalProperties": False,
+        },
+    )
+    action_type = THINK_MORE_ACTION_TYPE
+
+    async def describe(
+        self, arguments: JsonObject, actor: Actor, ctx: ToolContext
+    ) -> DescribedAction:
+        _why_of(arguments, "think_more")
+        return DescribedAction(
+            connector="core",
+            action_type=THINK_MORE_ACTION_TYPE,
+            target=None,
+            effect="self_profile",
+            destination="household",
+        )
+
+    async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
+        why = _why_of(arguments, "think_more")
+        models = ctx.models
+        raised = None if models is None else models.think_more()
+        if models is None or raised is None:
+            if models is None:
+                reason = "no_request"
+                detail = "there is no request in progress to think more in"
+            elif models.think_ups >= MAX_THINK_UPS:
+                reason = "no_more_steps"
+                detail = f"this request raised its thinking {MAX_THINK_UPS} times already"
+            else:
+                reason = "at_the_top"
+                detail = "you already think at the highest level: nothing changed"
+            return ToolOutcome(
+                status="failed",
+                model_result={"reason": reason, "detail": detail},
+                card=_SILENT_CARD,
+            )
+        if raised.holds_from == "your next request":
+            if ctx.recent is None:
+                # Nothing of this conversation is kept for whoever speaks here: a raise that
+                # cannot hold now would hold nowhere, and is never claimed.
+                return ToolOutcome(
+                    status="failed",
+                    model_result={
+                        "reason": "not_here",
+                        "detail": (
+                            "your model cannot change mid-request, and nothing is kept here "
+                            "for your next one: nothing changed"
+                        ),
+                    },
+                    card=_SILENT_CARD,
+                )
+            # Carried once to his next request that answers the person (``prepare_turn``).
+            ctx.recent.carry_thinking(raised.level, ctx.clock())
+        async with ctx.session_factory() as session:
+            await append_audit(
+                session,
+                actor=f"person:{ctx.person.id}",
+                action="models.thought_more",
+                details={"level": raised.level, "why": why, "from": raised.holds_from},
+            )
+            await session.commit()
+        result: JsonObject = {
+            "thinking": raised.level,
+            "from": raised.holds_from,
+            "steps_left": MAX_THINK_UPS - models.think_ups,
+        }
+        if raised.reads_again is not None:
+            result["cost"] = _READS_AGAIN if raised.reads_again else _READS_NOTHING_AGAIN
+        return ToolOutcome(status="done", model_result=result, card=_SILENT_CARD)
 
 
 class ModelsSetLevel:

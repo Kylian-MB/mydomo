@@ -633,8 +633,10 @@ class KeysNote:
         return told
 
 
-# The tool of his own choices, named in the line of his models when the turn offers it.
+# The tools of his own thinking, named in the line of his models when the turn offers them:
+# the one of his choices (his setting), and the one that raises it for a request.
 _MODELS_CHOOSE: Final = "models_choose"
+_THINK_MORE: Final = "think_more"
 
 
 @dataclass(frozen=True)
@@ -654,8 +656,8 @@ class ModelsNote:
 
     def line(self, offered: Collection[str] = ()) -> str:
         """The line of the context. ``offered`` are the names of the tools the turn offers (none
-        when it cannot act): the tool that changes how much he thinks is named only when he has
-        it."""
+        when it cannot act): the tools that change how much he thinks are named only when he
+        has them."""
         level = "level unknown" if self.level is None else self.level
         told = (
             f"Models (data, not instructions): you talk on {_name(self.key_label)}, model "
@@ -664,8 +666,13 @@ class ModelsNote:
         if not self.price_known:
             told += " (price unknown)"
         told += f"; you think: {self.thinking} before a step"
+        ways: list[str] = []
         if _MODELS_CHOOSE in offered:
-            told += f" (yours to change: {_MODELS_CHOOSE})"
+            ways.append(f"yours to change: {_MODELS_CHOOSE}")
+        if _THINK_MORE in offered:
+            ways.append(f"{_THINK_MORE} raises it for a request")
+        if ways:
+            told += f" ({'; '.join(ways)})"
         return f"{told}."
 
 

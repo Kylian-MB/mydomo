@@ -362,17 +362,38 @@ async def test_a_raise_within_a_turn_holds_from_his_next_step(
     owner, session_factory, clock, kind, base_url
 ):
     """What the live trial showed (2026-11-28): a raise works within a turn, from none and from
-    a level."""
+    a level. Where it was tried, the raise says what it reads again: the whole conversation once
+    when the last call did not think; a kind that was not tried says nothing of it."""
     key = await add_key(session_factory, owner.id, kind=kind, base_url=base_url)
     picker = a_picker(key, session_factory, clock)
     await picker.conversation()
     assert picker.thinking_now() == Thinking("none", 1024)
+    tried = kind == "anthropic"
 
-    assert picker.think_more() == Raised("low", "your next step")
+    assert picker.think_more() == Raised("low", "your next step", True if tried else None)
     assert picker.thinking_now() == Thinking("low", 2048)
-    assert picker.think_more() == Raised("medium", "your next step")
+    # A second raise before the next call: still one re-read, of a conversation not yet thought.
+    assert picker.think_more() == Raised("medium", "your next step", True if tried else None)
     assert picker.thinking_now() == Thinking("medium", 8192)
     assert picker.think_ups == 2
+
+
+async def test_a_raise_from_a_level_reads_nothing_again(owner, session_factory, clock):
+    key = await add_key(
+        session_factory, owner.id, kind="anthropic", base_url="https://api.anthropic.com"
+    )
+    await set_thinking(session_factory, "low")
+    picker = a_picker(key, session_factory, clock)
+    await picker.conversation()
+
+    assert picker.think_more() == Raised("medium", "your next step", False)
+    # Once a call was made at the level raised from none, the next raise reads nothing again.
+    await set_thinking(session_factory, "none")
+    other = a_picker(key, session_factory, clock)
+    await other.conversation()
+    assert other.think_more() == Raised("low", "your next step", True)
+    await other.conversation()
+    assert other.think_more() == Raised("medium", "your next step", False)
 
 
 async def test_think_more_holds_from_the_next_step_when_the_turn_already_thinks(
@@ -384,7 +405,7 @@ async def test_think_more_holds_from_the_next_step_when_the_turn_already_thinks(
     picker = a_picker(key, session_factory, clock)
     await picker.conversation()
 
-    assert picker.think_more() == Raised("medium", "your next step")
+    assert picker.think_more() == Raised("medium", "your next step", False)
     assert picker.thinking_now() == Thinking("medium", 8192)
 
 

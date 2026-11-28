@@ -61,6 +61,7 @@ from domo_core.tools.model_tools import (
     ModelsRefresh,
     ModelsSetLevel,
     ModelsStepUp,
+    ThinkMore,
 )
 from domo_core.tools.nickname_tools import NicknameForget, NicknameKeep
 from domo_core.tools.notes import (
@@ -153,6 +154,7 @@ _TOOLS: tuple[InternalTool, ...] = (
     KeysHouse(),
     ModelsChoose(),
     ModelsStepUp(),
+    ThinkMore(),
     ModelsSetLevel(),
     ModelsRefresh(),
     TextsFind(),

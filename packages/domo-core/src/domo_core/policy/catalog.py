@@ -206,6 +206,9 @@ _KNOWN: Final[tuple[str, ...]] = (
     "models.step_up",
     "models.set_level",
     "models.refresh",
+    # Thinking more for a request is his own judgement, like the step up: nothing changes in the
+    # household.
+    "models.think_more",
     "confirmation.remind",
     "confirmation.expire",
     "confirmation.require_explicit",
@@ -496,6 +499,7 @@ _EVERYONES_ACTIONS: Final = (
     | VOICE_ACTIONS
     | {MANNER_NOTE}
     | {"confirmation.own_idea", ASKING_AGREED}
+    | {"models.think_more"}
 )
 
 # The actions of every member of the household, whatever their role: reading who is in the
@@ -788,6 +792,7 @@ CHANGES_NOTHING: frozenset[str] = frozenset(
         HOUSE_SET,
         "models.choose",
         "models.step_up",
+        "models.think_more",
         "models.refresh",
         "spending.show",
         "texts.find",
@@ -823,6 +828,7 @@ SILENT_ACTIONS: Final[frozenset[str]] = (
     | SILENT_OUTWARD_ACTIONS
     | {PROGRAM_OUT, ASKING_AGREED, "house.name_domo"}
     | {"voice.stop_listening", MANNER_NOTE}
+    | {"models.think_more"}
 )
 
 
@@ -1108,8 +1114,9 @@ _IRREVERSIBLE: Final = frozenset(
         "voice.unlearn",
     }
 )
-# What costs among the code's types: a step up to a stronger model for the rest of a request.
-_COSTS: Final = frozenset({"models.step_up"})
+# What costs among the code's types: a step up to a stronger model for the rest of a request,
+# and more thinking for it.
+_COSTS: Final = frozenset({"models.step_up", "models.think_more"})
 
 # The risks of each type of the code; an open kind carries its own (``risks_of``).
 CODE_RISKS: Mapping[str, Risks] = MappingProxyType(

@@ -144,7 +144,7 @@ from domo_core.llm.models import Provider
 from domo_core.llm.newcomers import newcomers_told
 from domo_core.llm.router import KeyChoice, Route, choose_key, key_label, text_keys
 from domo_core.llm.spending import LimitNote, at_limit, limit_notes
-from domo_core.llm.types import ChatMessage, ErrorKind
+from domo_core.llm.types import ChatMessage, ErrorKind, effort_rank
 from domo_core.madetools.launch import LaunchDeps
 from domo_core.madetools.offered import being_built_for, offer_named, offers, set_aside_for
 from domo_core.madetools.risks import operations_of, reaches_told
@@ -1399,6 +1399,15 @@ async def prepare_turn(
         or any(c.approver_note is not None for c in (*pending, *paused, *for_others))
     )
     shelf, recent = aside_of(deps.shelves, request, reply.conversation_id)
+    # A raise of his thinking that waited for his next request is taken by a turn that answers
+    # a message of the person, once: a turn he starts himself does not use it up.
+    thinking_carried = None if unprompted or recent is None else recent.take_thinking(deps.clock())
+    talks_on = money.models
+    if talks_on is not None and thinking_carried is not None:
+        # The line of his models tells the level the turn starts at.
+        talks_on = replace(
+            talks_on, thinking=max(talks_on.thinking, thinking_carried, key=effort_rank)
+        )
     tool_context = ToolContext(
         session_factory=deps.session_factory,
         actor=actor_of(speaker, role),
@@ -1468,7 +1477,7 @@ async def prepare_turn(
             spending=money.spending,
             newcomers=money.newcomers,
             keys=money.keys,
-            models=money.models,
+            models=talks_on,
             lessons=lessons,
             went_wrong=went_wrong,
             notes_to_tell=notes,
@@ -1516,6 +1525,7 @@ async def prepare_turn(
         arrival=arrival is not None,
         unmarked=money.unmarked,
         news_seen=news_seen,
+        thinking_carried=thinking_carried,
     )
     return Turn(deps, prepared)
 

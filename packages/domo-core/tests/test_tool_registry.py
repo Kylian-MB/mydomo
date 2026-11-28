@@ -101,11 +101,17 @@ MODEL_TOOLS = [
 GUEST_KEY_TOOLS = ["model_rekey", "key_add", "key_remove", "key_limit", "spending_show"]
 # The rules of the house on the keys: the owner's by default.
 HOUSE_KEY_TOOLS = ["keys_house"]
-# The tools of Domo's own choices of models: his choices, a step up for the rest of a request,
-# the owner's word on the level of a model, and the catalog read again.
-CHOICE_TOOLS = ["models_choose", "models_step_up", "models_set_level", "models_refresh"]
-# What every member has of them (a guest has the step up only).
-MEMBER_CHOICE_TOOLS = ["models_choose", "models_step_up", "models_refresh"]
+# The tools of Domo's own choices of models: his choices, a step up and more thinking for the
+# rest of a request, the owner's word on the level of a model, and the catalog read again.
+CHOICE_TOOLS = [
+    "models_choose",
+    "models_step_up",
+    "think_more",
+    "models_set_level",
+    "models_refresh",
+]
+# What every member has of them (a guest has the step up and the thinking only).
+MEMBER_CHOICE_TOOLS = ["models_choose", "models_step_up", "think_more", "models_refresh"]
 # The tools of the texts people read (spec 4.7): each person's own (a guest's too), someone
 # else's (nobody's by default), the version of a language (the owner's by default), and Domo's
 # choices on writing (the members').
@@ -258,6 +264,7 @@ def test_every_tool_is_an_action_of_the_catalog():
         "keys.house",
         "models.choose",
         "models.step_up",
+        "models.think_more",
         "models.set_level",
         "models.refresh",
         "texts.find",
@@ -588,6 +595,7 @@ def test_the_registry_cannot_be_changed():
                 "asking_agreed",
                 *GUEST_KEY_TOOLS,
                 "models_step_up",
+                "think_more",
                 *OWN_TEXT_TOOLS,
                 *OWN_DEVICE_TOOLS,
                 *MEMORY_TOOLS,
@@ -698,6 +706,7 @@ def test_a_right_of_a_role_shows_or_hides_a_tool_to_the_whole_role():
         "asking_agreed",
         *GUEST_KEY_TOOLS,
         "models_step_up",
+        "think_more",
         *OWN_TEXT_TOOLS,
         *OWN_DEVICE_TOOLS,
         *MEMORY_TOOLS,

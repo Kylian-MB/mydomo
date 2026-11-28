@@ -177,6 +177,7 @@ from domo_core.llm.tasks import TaskKind
 from domo_core.llm.types import (
     ChatMessage,
     ChatUsage,
+    Effort,
     ErrorKind,
     JsonObject,
     ToolCall,
@@ -625,6 +626,9 @@ class Prepared:
     arrival: bool = False
     unmarked: News | None = None
     news_seen: datetime | None = None
+    # A raise of his thinking made lately in the conversation that could not hold at once: this
+    # turn starts at least there (``conversation.shelf.Recent.take_thinking``).
+    thinking_carried: Effort | None = None
 
 
 # What a yes that was not enough lacked: a firm yes, or a proof.
@@ -815,6 +819,7 @@ class Turn:
             catalog=prepared.catalog,
             # Someone's first call on a key another gave is news for the giver.
             notify=prepared.tool_context.notify,
+            thinking_carried=prepared.thinking_carried,
         )
 
     async def run(self, listener: Listener) -> TurnEnd:

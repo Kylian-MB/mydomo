@@ -129,9 +129,10 @@ MEMBER_ACTIONS = {
     "chain.run",
     "chain.continue",
     "household.leave",
-    # Domo's own choices of models, and a step up for the rest of a request.
+    # Domo's own choices of models, and a step up and more thinking for the rest of a request.
     "models.choose",
     "models.step_up",
+    "models.think_more",
     # Each member's own keys (0.6.0): add one, give it again, remove it, share it, limit it, give
     # its admin key; what Domo costs; the catalog, the rate and the key's models read again.
     "key.add",
@@ -210,7 +211,7 @@ NOBODYS_ACTIONS = {"texts.for_someone"}
 
 def test_catalog_matches_the_plan_table():
     assert KNOWN_ACTIONS == MEMBER_ACTIONS | ADULT_ACTIONS | OWNER_ACTIONS | NOBODYS_ACTIONS
-    assert len(KNOWN_ACTIONS) == 107  # voice, judge, manner, house name
+    assert len(KNOWN_ACTIONS) == 108  # voice, judge, manner, house name, more thinking
 
 
 def test_handing_the_owners_role_over_is_the_owners_alone_and_judged():
@@ -307,6 +308,7 @@ def test_who_may_use_what_matches_the_plan_table():
             "profile.rename",
             "household.leave",
             "models.step_up",
+            "models.think_more",
             "key.add",
             "model.rekey",
             "key.remove",
@@ -549,6 +551,7 @@ def test_what_changes_nothing_passes_without_the_judge():
         *ASKING_ACTIONS,
         "models.choose",
         "models.step_up",
+        "models.think_more",
         "models.refresh",
         "spending.show",
         "texts.find",
@@ -604,6 +607,7 @@ def test_domo_memory_and_plans_are_never_shown_whatever_came_of_them():  # spec 
         | {"voice.stop_listening"}
         | MANNER_ACTIONS
         | {"house.name_domo"}
+        | {"models.think_more"}
     ) == SILENT_ACTIONS
     assert all(is_silent(action_type) for action_type in SILENT_ACTIONS)
     for action_type in KNOWN_ACTIONS - SILENT_ACTIONS:
@@ -866,3 +870,26 @@ def test_removing_a_phrase_and_forgetting_a_voice_cannot_be_undone():
         assert CODE_RISKS[action_type].irreversible, action_type
     for action_type in ("proof.phrase_agree", "proof.phrase_change", "voice.stop_listening"):
         assert not CODE_RISKS[action_type].irreversible, action_type
+
+
+def test_the_type_is_everyone_s_silent_and_changes_nothing():
+    """Thinking more for a request (``models.think_more``) is his own judgement: known,
+    everyone's whatever their role, never shown, never judged, and it costs."""
+    from domo_core.policy.catalog import (
+        CHANGES_NOTHING,
+        CODE_RISKS,
+        DEFAULT_POLICY,
+        SILENT_ACTIONS,
+        is_silent,
+    )
+
+    action = "models.think_more"
+    assert action in KNOWN_ACTIONS
+    assert ALLOWED_ACTIONS and all(action in allowed for allowed in ALLOWED_ACTIONS.values())
+    assert action in SILENT_ACTIONS and is_silent(action)
+    assert action in CHANGES_NOTHING and not needs_the_judge(action)
+    assert action not in OWNER_ONLY_ACTIONS
+    assert action in DEFAULT_POLICY.domo
+    assert CODE_RISKS[action].costs and not CODE_RISKS[action].irreversible
+    assert dict(ACTION_FACTS[action]) == {}
+    assert TOOLS["think_more"].action_type == action

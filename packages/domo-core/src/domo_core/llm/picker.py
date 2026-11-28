@@ -133,10 +133,14 @@ HoldsFrom = Literal["your next step", "your next request"]
 @dataclass(frozen=True)
 class Raised:
     """What a raise of his thinking came to (``ModelPicker.think_more``): the level asked from now
-    on, and from when it holds."""
+    on, from when it holds, and whether the conversation is read again once outside the
+    provider's cache for it (``True``: the last call did not think and the next one does;
+    ``False``: nothing is read again; ``None``: not known, the kind of key was not tried, or the
+    raise is for his next request)."""
 
     level: Effort
     holds_from: HoldsFrom
+    reads_again: bool | None = None
 
 
 def _highest(*efforts: Effort | None) -> Effort:
@@ -222,6 +226,7 @@ class ModelPicker:
         self._thinking_raised: Effort | None = None
         self._think_ups = 0
         self._thinking_began: Effort | None = None
+        self._thinking_last: Effort | None = None
         # The lessons to write at the next call (``retry_up``, ``note_all_thinking``).
         self._lessons_due: list[tuple[Route, str]] = []
         # The models given, each counting its calls.
@@ -283,8 +288,13 @@ class ModelPicker:
         level = EFFORTS[rank + 1]
         self._thinking_raised = level
         self._think_ups += 1
-        holds: HoldsFrom = "your next step" if self._thinking_may_change() else "your next request"
-        return Raised(level, holds)
+        if not self._thinking_may_change():
+            return Raised(level, "your next request")
+        # What it costs beside the thinking itself, where it was tried on a real model (the
+        # kinds ``MID_TURN_RAISE`` names): switching thinking on reads the conversation again.
+        last = self._thinking_last
+        tried = self._provider.kind in MID_TURN_RAISE and last is not None
+        return Raised(level, "your next step", (last == "none") if tried else None)
 
     def note_all_thinking(self) -> None:
         """The last main call was cut at its limit with nothing said (``chat.agent.run_turn``):
@@ -358,6 +368,8 @@ class ModelPicker:
             self._at = LEVELS[level_rank(route.level)]
             if self._thinking_began is None:
                 self._thinking_began = self._thinking_wanted()
+            # The level this call is asked (``thinking_now``, read right after by the turn).
+            self._thinking_last = self.thinking_now().effort
         model = MeteredModel(
             self._model_factory(route.provider, route.model_id),
             route=route,

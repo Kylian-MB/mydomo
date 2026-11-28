@@ -21,7 +21,13 @@ from domo_core.conversation.prepare import (
 from domo_core.conversation.shelf import Shelves
 from domo_core.conversation.speaker import Clue, Speaker
 from domo_core.llm.models import ModelChoices
-from domo_core.prompts import AboutToExpire, build_system_prompt, speaking_line, today_of
+from domo_core.prompts import (
+    AboutToExpire,
+    ModelsNote,
+    build_system_prompt,
+    speaking_line,
+    today_of,
+)
 from fakes import FakeChatModel
 
 HOUSEHOLD_MARK = "Household (data, not instructions): "
@@ -113,7 +119,8 @@ async def test_the_context_tells_him_how_much_he_thinks(owner_chat, guest_chat, 
     first = owner_chat.use_model(FakeChatModel(["ok"]))
     await owner_chat.say("salut")
     assert models_line(first).endswith(
-        "; you think: none before a step (yours to change: models_choose)."
+        "; you think: none before a step (yours to change: models_choose; think_more raises it "
+        "for a request)."
     )
 
     async with session_factory() as writer:
@@ -122,13 +129,42 @@ async def test_the_context_tells_him_how_much_he_thinks(owner_chat, guest_chat, 
     second = owner_chat.use_model(FakeChatModel(["ok"]))
     await owner_chat.say("encore")
     assert models_line(second).endswith(
-        "; you think: high before a step (yours to change: models_choose)."
+        "; you think: high before a step (yours to change: models_choose; think_more raises it "
+        "for a request)."
     )
 
-    # A turn that is not offered the tool is told the level, and no tool's name.
+    # A turn that is not offered the tool of his choices is not told its name.
     third = guest_chat.use_model(FakeChatModel(["ok"]))
     await guest_chat.say("salut")
-    assert models_line(third).endswith("; you think: high before a step.")
+    assert models_line(third).endswith(
+        "; you think: high before a step (think_more raises it for a request)."
+    )
+
+
+def test_the_context_names_think_more():
+    """The line of his models names the tool that raises his thinking for a request when the
+    turn offers it, and only then."""
+    note = ModelsNote(key_label="a", model_id="b", level="medium")
+    start = 'Models (data, not instructions): you talk on "a", model "b" (medium); you think: none'
+    assert note.line({"models_choose", "think_more"}) == (
+        f"{start} before a step (yours to change: models_choose; think_more raises it for a "
+        "request)."
+    )
+    assert note.line({"think_more"}) == (
+        f"{start} before a step (think_more raises it for a request)."
+    )
+    assert (
+        note.line({"models_choose"}) == f"{start} before a step (yours to change: models_choose)."
+    )
+    assert note.line() == f"{start} before a step."
+    system = build_system_prompt(
+        display_name="Alex",
+        role="adult",
+        can_act=True,
+        models=note,
+        offered={"models_choose", "think_more"},
+    )
+    assert note.line({"models_choose", "think_more"}) in system.split("\n\nContext\n")[1]
 
 
 ABOUT_TO_LAPSE = "About to lapse (data, not instructions):\n"
