@@ -326,6 +326,35 @@ def account_has_ipc(uid: int) -> bool:
     return False
 
 
+def account_is_empty(uid: int) -> bool:
+    """True only when it is certain that no process of the account ``uid`` exists, a dead one
+    nobody waited for yet included: then there is nothing for ``kill_account`` to kill, and its
+    helper need not be started. Anything else is "not certain", and the caller kills as ever.
+
+    The kernel itself is asked: ``getpriority(PRIO_USER, uid)`` looks, in the kernel's own
+    list of tasks, for any task whose real user is ``uid`` (the account a run was started
+    under, which a run cannot change: it has no privilege and can gain none) and fails with
+    ``ESRCH`` when it finds none. Reading it needs no capability. A new process is added at
+    the end of that list, which is walked from its start: one that forks while it is looked
+    for is still met, which a scan of ``/proc`` alone does not promise. The scan
+    (``account_has_processes``) must agree too. A process found (whatever its priority), any
+    other error, a system without the call, or the launcher's own account (0 would ask about
+    the caller) is never "empty"."""
+    if sys.platform == "win32" or uid <= 0:
+        return False
+    getpriority = getattr(os, "getpriority", None)
+    which = getattr(os, "PRIO_USER", None)
+    if getpriority is None or which is None:
+        return False
+    try:
+        getpriority(which, uid)
+    except ProcessLookupError:
+        return not account_has_processes(uid)
+    except OSError:
+        return False
+    return False
+
+
 def account_has_processes(uid: int) -> bool:
     """True when a live process (a zombie is not one) belongs to the account ``uid``."""
     if sys.platform == "win32":

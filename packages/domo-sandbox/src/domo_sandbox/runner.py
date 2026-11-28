@@ -37,6 +37,7 @@ from domo_common.sandbox_api import (
     RunResult,
     RunStatus,
 )
+from domo_common.timing import Steps, timing_logger
 from pydantic import JsonValue
 
 from domo_sandbox import limits
@@ -106,8 +107,14 @@ _ENVELOPE_ROOM = 64
 _REFUSAL_ROOM = 4096
 
 _REAP_SECONDS = 5
+# How long the run's own process, just killed, is waited for before its account is looked at:
+# dead and waited for, it is no longer a process of the account.
+_CHILD_GONE_SECONDS = 1.0
 
 logger = logging.getLogger(__name__)
+# The times of a run's start and end (``domo_common.timing``): the account's number, the names
+# of the steps and milliseconds, never anything of the program.
+_timing = timing_logger("domo_sandbox")
 _NOT_ENDED = "The run could not be ended."
 _NOT_VALID = "The tool's answer is not valid."
 _TOO_BIG = "The answer is bigger than allowed."
@@ -148,35 +155,58 @@ def _kill(process: asyncio.subprocess.Process) -> None:
             os.killpg(process.pid, signal.SIGKILL)
 
 
-async def _clear_account(uid: int) -> bool:
+async def _clear_account(uid: int, steps: Steps | None = None) -> bool:
     """Kill every process of ``uid`` (a child that left the group included), then remove what it
     left in the IPC namespace (shared memory, semaphores, message queues, which outlive a process
-    and which a later run under another account could read), and confirm both."""
+    and which a later run under another account could read), and confirm both.
+
+    Each of the two is done by a helper process that runs as the account. A helper is started
+    only for what may be there: none to kill when the kernel is certain the account holds no
+    process at all (``limits.account_is_empty``), none to clear when, its processes gone, the
+    account holds no IPC object (``limits.account_has_ipc``, the very check that confirms the
+    clearing: nothing of the account lives to make one after it). What decides that an account
+    is clean is unchanged: no live process of it, and no IPC object of it."""
     deadline = time.monotonic() + _REAP_SECONDS
-    while True:
+    while not limits.account_is_empty(uid):
         await limits.kill_account(uid)
         if not limits.account_has_processes(uid):
             break
         if time.monotonic() >= deadline:
             return False
         await asyncio.sleep(0.05)
-    await limits.clear_ipc(uid)
+    if steps is not None:
+        steps.done("kill")
     if limits.account_has_ipc(uid):
-        logger.error("a run left IPC objects that could not be removed (account %s)", uid)
-        return False
+        await limits.clear_ipc(uid)
+        if limits.account_has_ipc(uid):
+            logger.error("a run left IPC objects that could not be removed (account %s)", uid)
+            return False
+    if steps is not None:
+        steps.done("ipc")
     return True
 
 
-async def _end(process: asyncio.subprocess.Process, uid: int | None) -> bool:
+async def _end(
+    process: asyncio.subprocess.Process, uid: int | None, steps: Steps | None = None
+) -> bool:
     """End the run for good; True only when nothing of it is left alive.
 
     The child and its group are killed, the pipe is emptied (a process is not finished while it
     holds data) and the child is waited for. When the run had an account of its own, every
     process of the account is killed too, so a child that left the group cannot outlive the run,
-    and what the account left in the IPC namespace is removed (``_clear_account``).
+    and what the account left in the IPC namespace is removed (``_clear_account``). The child
+    itself is waited for a moment before its account is looked at: dead and waited for, it is
+    no process of the account any more, and an account that then holds nothing needs no helper
+    (one that still holds it, or anything else, is killed as ever).
     """
     _kill(process)
-    cleared = uid is None or await _clear_account(uid)
+    if uid is not None:
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(_CHILD_GONE_SECONDS):
+                await process.wait()
+        if steps is not None:
+            steps.done("child")
+    cleared = uid is None or await _clear_account(uid, steps)
     stdout = process.stdout
     with contextlib.suppress(TimeoutError):
         async with asyncio.timeout(_REAP_SECONDS):
@@ -184,6 +214,8 @@ async def _end(process: asyncio.subprocess.Process, uid: int | None) -> bool:
                 pass
             await process.wait()
     gone = process.returncode is not None and cleared
+    if steps is not None:
+        steps.done("reaped")
     if not gone:
         logger.error("a run could not be ended (account %s): it is kept out of use", uid)
     return gone
@@ -348,6 +380,8 @@ class LiveRun:
         self._process = process
         self._uid = uid
         self._started = started
+        # How long its process took to start (``start``), for the line of its times.
+        self.spawn_seconds = 0.0
         # The core's figure (Domo's ``run_seconds``), past which no clock goes.
         self._budget = float(min(request.max_seconds, LONGEST_SECONDS))
         # A line may be a request or the last answer, whichever is longer (``output_bytes`` is
@@ -456,12 +490,16 @@ class LiveRun:
         # True only once the process and the account are confirmed gone (``_end``): a run
         # stopped anywhere else, ``_end`` included, keeps its account out of use.
         ended = False
+        steps = Steps(_timing, "run", self._uid)
+        steps.add("spawn", self.spawn_seconds)
+        steps.add("lived", time.monotonic() - self._started - self.spawn_seconds)
         try:
             if self._feeder is not None:
                 self._feeder.cancel()
                 await asyncio.gather(self._feeder, return_exceptions=True)
             await self._lines.halt()  # ``_end`` empties the pipe itself
-            ended = await _end(self._process, self._uid)
+            steps.done("halted")
+            ended = await _end(self._process, self._uid, steps)
             if not ended:
                 return self._result("killed", note=_NOT_ENDED)
             if status == "answer":
@@ -473,6 +511,7 @@ class LiveRun:
             # again.
             if self._uid is not None and ended:
                 _taken_accounts.discard(self._uid)
+            steps.log()
             for callback in self._when_ended:
                 callback()
 
@@ -503,6 +542,7 @@ async def start(request: RunRequest) -> LiveRun:
             _taken_accounts.discard(uid)
         raise
     live = LiveRun(request, process, uid, started)
+    live.spawn_seconds = time.monotonic() - started
     try:
         first = {
             "code": request.code,

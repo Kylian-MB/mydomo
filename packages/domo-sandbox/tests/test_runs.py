@@ -76,6 +76,8 @@ def account(monkeypatch: pytest.MonkeyPatch) -> FakeAccount:
     monkeypatch.setattr(limits, "account_has_processes", lambda uid: False)
     monkeypatch.setattr(limits, "clear_ipc", fake.clear_ipc)
     monkeypatch.setattr(limits, "account_has_ipc", lambda uid: False)
+    # As before the check: every run's account is killed (what these tests count).
+    monkeypatch.setattr(limits, "account_is_empty", lambda uid: False, raising=False)
     monkeypatch.setattr(runner, "_account_options", lambda uid: {})
     monkeypatch.setattr(runner, "_taken_accounts", set())
     return fake
