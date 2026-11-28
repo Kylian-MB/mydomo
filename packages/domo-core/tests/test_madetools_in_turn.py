@@ -10,6 +10,7 @@ The turns are tried through the chat pilots on a live server; ``launch`` itself 
 with the sessions of the test database."""
 
 import asyncio
+import contextlib
 import json
 import uuid
 from collections.abc import Callable
@@ -17,14 +18,17 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from chat_support import ChatPilot, ChatServer
+from chat_support import ChatPilot, ChatServer, ToolCallingModel
 from domo_common.sandbox_api import RunRequest, RunResult
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
+from domo_core.channels.page import routes as page_routes
 from domo_core.channels.turns import app_turn_deps
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.service import decide_confirmation
+from domo_core.conversation import execution
 from domo_core.conversation.prepare import made_tool_deps
+from domo_core.conversation.speaker import Clue, Speaker
 from domo_core.conversation.starts import Wakes
 from domo_core.household.service import disable
 from domo_core.llm.types import ToolCall
@@ -1195,3 +1199,187 @@ async def test_a_tool_opened_on_his_own_names_nobody(
     [opened] = await builds(session_factory)
     # The house's, not the owner's: nobody opened it in their turn.
     assert opened.opened_by is None
+
+
+# --- launches of one answer that run together (ruling R3) ----------------------------------------
+
+
+class SeveralCalls(ToolCallingModel):
+    """The model of a turn whose first answer makes every one of ``calls`` at once; every later
+    one answers "ok" (the other calls as ``ToolCallingModel`` answers them)."""
+
+    def __init__(self, *calls: ToolCall) -> None:
+        super().__init__(calls[0])
+        self._all = calls
+        self._answered = False
+
+    async def stream(self, **given: Any):
+        first = bool(given.get("tools")) and given.get("tool_choice", "auto") == "auto"
+        async for item in super().stream(**given):
+            if item is self._all[0] and first and not self._answered:
+                self._answered = True
+                for call in self._all:
+                    yield call
+            else:
+                yield item
+
+
+class RunsSeen:
+    """A sandbox's program that notes how many runs go on at the same time (``most``) and gives
+    back the ``what`` of its arguments. With ``wait_for``, a run waits (three seconds at most)
+    until that many go on at once; without, each lasts a moment."""
+
+    def __init__(self, wait_for: int | None = None) -> None:
+        self.running = 0
+        self.most = 0
+        self._wait_for = wait_for
+        self._all_here = asyncio.Event()
+
+    async def __call__(self, request: RunRequest, ask: FakeAsk) -> Any:
+        self.running += 1
+        self.most = max(self.most, self.running)
+        try:
+            if self._wait_for is None:
+                await asyncio.sleep(0.2)
+            else:
+                if self.running >= self._wait_for:
+                    self._all_here.set()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._all_here.wait(), 3)
+        finally:
+            self.running -= 1
+        arguments = request.entry["arguments"]
+        assert isinstance(arguments, dict)
+        return arguments.get("what")
+
+
+def bill(what: str) -> str:
+    return json.dumps({"what": what, "amount": 10, "people": 2})
+
+
+async def test_two_launches_of_one_answer_are_each_judged_as_their_own_actor_and_recorded(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, monkeypatch
+):
+    """Two launches made in one answer run at the same time; each has its own row, its own
+    audit entry and its own result, in the order of the calls, and who each was judged as is
+    its own (a copy of the context: never written on the turn's, never mixed)."""
+    seen = RunsSeen(wait_for=2)
+    chat_server.sandbox = FakeSandbox(program=seen)
+    await add_tool(session_factory, "split")
+    await add_tool(session_factory, "tally")
+    ran: list[tuple[str, ToolContext, Actor | None, Actor | None]] = []
+    real = execution.execute_allowed
+
+    async def noted(tool, tool_name, action_type, arguments, ctx):
+        before = ctx.judged_as
+        record = await real(tool, tool_name, action_type, arguments, ctx)
+        ran.append((tool_name, ctx, before, ctx.judged_as))
+        return record
+
+    monkeypatch.setattr(execution, "execute_allowed", noted)
+    adult_chat.use_model(
+        SeveralCalls(ToolCall("c1", "t_split", bill("one")), ToolCall("c2", "t_tally", bill("two")))
+    )
+    reply = await adult_chat.say("split both")
+
+    assert seen.most == 2
+    # What the model reads: one result per call, in the order it wrote them.
+    assert [(r["status"], r["result"], r["from"]["program"]) for r in reply.model_results] == [
+        ("done", "one", "split"),
+        ("done", "two", "tally"),
+    ]
+    # Both rows are stored (in the order the launches ended), both launches audited as theirs.
+    assert sorted(action["tool"] for action in reply.actions) == ["t_split", "t_tally"]
+    assert {action["status"] for action in reply.actions} == {"done"}
+    launched = await audit_of(session_factory, LAUNCHED)
+    assert sorted(entry.details["tool"] for entry in launched) == ["split", "tally"]
+    assert {entry.actor for entry in launched} == {f"person:{adult_chat.person.id}"}
+    decided = await decisions_on(session_factory, "made.split")
+    assert len(decided) == 1 and len(await decisions_on(session_factory, "made.tally")) == 1
+    # Each ran on a context of its own, judged as the person from its start to its end.
+    assert sorted(name for name, *_ in ran) == ["t_split", "t_tally"]
+    (_, first, *_), (_, second, *_) = ran
+    assert first is not second
+    for _, _, before, after in ran:
+        assert before is not None and before == after
+        assert (before.person_id, before.subject) == (adult_chat.person.id, "person")
+    # No judge was asked: a launch is silent.
+    assert not [call for call in chat_server.calls if is_judge_call(call.system)]
+
+
+async def test_under_an_unsure_voice_launches_stay_in_order(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, monkeypatch
+):
+    """When the code is not sure of who speaks, the launches of an answer run one after the
+    other, as every other call."""
+
+    def doubted(person_id: uuid.UUID, now: datetime, signed_in_at: datetime | None = None):
+        clues = (
+            Clue("session", "for", "strong", "code", now - timedelta(hours=2)),
+            Clue("voice", "against", "weak", "code", now, degree=0.45),
+        )
+        return Speaker(person_id, "page", clues=clues)
+
+    monkeypatch.setattr(page_routes, "page_speaker", doubted)
+    seen = RunsSeen()
+    chat_server.sandbox = FakeSandbox(program=seen)
+    await add_tool(session_factory, "split")
+    await add_tool(session_factory, "tally")
+    adult_chat.use_model(
+        SeveralCalls(ToolCall("c1", "t_split", bill("one")), ToolCall("c2", "t_tally", bill("two")))
+    )
+    reply = await adult_chat.say("split both")
+
+    assert [r["status"] for r in reply.model_results] == ["done", "done"]
+    assert [action["tool"] for action in reply.actions] == ["t_split", "t_tally"]
+    assert seen.most == 1
+
+
+async def test_a_launch_that_carries_a_yes_stays_in_order(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    """A call that carries a yes (``yes_for``) is never run with others: it is handled alone,
+    in its place, and so cuts the launches around it into what comes before and what comes
+    after."""
+    seen = RunsSeen()
+    chat_server.sandbox = FakeSandbox(program=seen)
+    await add_tool(session_factory, "split")
+    await add_tool(session_factory, "tally")
+    adult_chat.use_model(
+        SeveralCalls(
+            ToolCall("c1", "t_split", bill("one")),
+            ToolCall("c2", "t_tally", json.dumps({"yes_for": str(uuid.uuid4())})),
+            ToolCall("c3", "t_split", bill("three")),
+        )
+    )
+    reply = await adult_chat.say("split, the yes, split")
+
+    assert [r["status"] for r in reply.model_results] == ["done", "invalid", "done"]
+    assert [r.get("result") for r in reply.model_results] == ["one", None, "three"]
+    assert [action["tool"] for action in reply.actions] == ["t_split", "t_tally", "t_split"]
+    assert seen.most == 1
+
+
+async def test_launches_side_by_side_run_together_and_a_tool_of_the_code_between_them_waits(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    """Two launches side by side overlap; a tool of the code between launches is handled in
+    its place, and its card is shown as before."""
+    seen = RunsSeen(wait_for=2)
+    chat_server.sandbox = FakeSandbox(program=seen)
+    await add_tool(session_factory, "split")
+    await add_tool(session_factory, "tally")
+    adult_chat.use_model(
+        SeveralCalls(
+            ToolCall("c1", "t_split", bill("one")),
+            ToolCall("c2", "t_tally", bill("two")),
+            ToolCall("c3", "household_list", "{}"),
+        )
+    )
+    reply = await adult_chat.say("split both, then list")
+
+    assert seen.most == 2
+    assert [r["status"] for r in reply.model_results] == ["done", "done", "done"]
+    assert [r.get("result") for r in reply.model_results[:2]] == ["one", "two"]
+    assert reply.actions[-1] == {"tool": "household_list", "status": "done"}
+    assert sorted(action["tool"] for action in reply.actions[:2]) == ["t_split", "t_tally"]

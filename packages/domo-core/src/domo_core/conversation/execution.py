@@ -2504,6 +2504,14 @@ async def handle_tool_call(
                 record = await execute_allowed(tool, tool_name, action.action_type, arguments, ctx)
             finally:
                 ctx.ask_more = None
+        elif is_made(action.action_type):
+            # A launch of one of his own tools runs on a copy of the context that says who it
+            # was judged as: several launches of one answer run at the same time
+            # (``chat.agent.run_turn``'s ``together``), and none writes it on the turn's. What a
+            # launch marks the turn with (``raise_outside_text``) is shared by every copy.
+            record = await execute_allowed(
+                tool, tool_name, action.action_type, arguments, replace(ctx, judged_as=actor)
+            )
         else:
             # A tool whose facts a judge must weigh first is told what was judged
             # (``ToolContext.described_action``): it never runs on a fact that became true since.

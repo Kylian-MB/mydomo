@@ -32,6 +32,17 @@ One answer may make ``max_calls_per_answer`` calls (8 by default). The calls bey
 handed over with ``over_limit=True``: the handler records them as refused without running them,
 and the model gets a result for each of them all the same (a provider wants one per call).
 
+Calls that run together
+-----------------------
+
+The calls of an answer are handled one after the other, in the order the model wrote them. With
+``together`` (the caller's: which calls may run at the same time, the launches of the assistant's
+own tools in ``conversation.turn``), consecutive calls it says yes to, among those the answer may
+make, are handled at once, ``TOGETHER_AT_ONCE`` at a time; any other call is handled alone, in its
+place, once every call before it ended. Whatever ran together, the ``ActionTaken`` events and the
+results the model gets are in the order of the calls, given once the calls that ran together have
+all ended: one that failed leaves the others done, each with its own result.
+
 A round whose every call could not be acted on (``invalid``: a name that is no tool's, or
 arguments that are not a JSON object or that the tool rejected as such: the reasons
 ``unknown_tool`` and ``invalid``) is a mistake the code sees: ``models.retry_up()`` is asked, and
@@ -92,6 +103,10 @@ _RELEASE_SECONDS = 5.0
 _ROUND_SEPARATOR = "\n\n"
 # How many calls of one answer are run, by default (the others are recorded as refused).
 MAX_CALLS_PER_ANSWER = 8
+# How many calls of one answer run at the same time, among those that may run together
+# (``run_turn``'s ``together``). One constant: each launch holds database sessions of its own
+# (the pool has 5 connections and 10 of overflow), and the sandbox queues what is over its places.
+TOGETHER_AT_ONCE: Final = 4
 
 # An answer that stopped at the token limit before it said anything is asked again with more
 # room: this many times at most, each time with this many times the tokens (the account of the
@@ -208,6 +223,32 @@ def _misfired(record: ActionRecord) -> bool:
     return record.status == "invalid" and record.model_result.get("reason") in _MISFIRES
 
 
+async def _handled_together(
+    handle_tool_call: ToolCallHandler, calls: Sequence[ToolCall]
+) -> list[ActionRecord]:
+    """Handle ``calls`` at the same time, ``TOGETHER_AT_ONCE`` at a time, and give their records
+    in the order of the calls, once all ended. A handler reports every outcome as a record; should
+    one raise all the same, the others go to their end and the first error is raised then, as for
+    a call handled alone."""
+    records: list[ActionRecord | None] = [None] * len(calls)
+    errors: list[Exception] = []
+    places = anyio.CapacityLimiter(TOGETHER_AT_ONCE)
+
+    async def handle(position: int, call: ToolCall) -> None:
+        async with places:
+            try:
+                records[position] = await handle_tool_call(call)
+            except Exception as error:
+                errors.append(error)
+
+    async with anyio.create_task_group() as group:
+        for position, call in enumerate(calls):
+            group.start_soon(handle, position, call)
+    if errors:
+        raise errors[0]
+    return [record for record in records if record is not None]
+
+
 def _added(total: ChatUsage | None, usage: ChatUsage) -> ChatUsage:
     if total is None:
         return usage
@@ -231,6 +272,7 @@ async def run_turn(
     thinking: Callable[[], Thinking | None] | None = None,
     on_all_thinking: Callable[[], None] | None = None,
     tools_now: Callable[[], Sequence[ToolDefinition]] | None = None,
+    together: Callable[[ToolCall], bool] | None = None,
 ) -> AsyncGenerator[TurnEvent]:
     """Ask the model of ``models`` to continue ``history`` and stream what it says and does as
     events (the model is asked for again before each round).
@@ -260,6 +302,12 @@ async def run_turn(
     family of tools opened during the turn is declared from the next call on); without it, and
     once the turn fell back to no tools at all, ``tools`` are declared in every call. What is
     declared is never what may be called: ``handle_tool_call`` decides that.
+
+    ``together`` says of a call whether it may run at the same time as its neighbours: a run of
+    consecutive calls it says yes to (among the first ``max_calls_per_answer``) is handled at
+    once, ``TOGETHER_AT_ONCE`` at a time, and its events and results are given in the order of
+    the calls once the run is over; every other call is handled alone, in its place. Without it,
+    every call is handled alone.
     """
     if tools and handle_tool_call is None:
         raise ValueError("Tools need a handle_tool_call")
@@ -407,15 +455,28 @@ async def run_turn(
             return
         results: list[ToolResult] = []
         records: list[ActionRecord] = []
-        for position, call in enumerate(calls):
-            if position < max_calls_per_answer:
-                record = await handle_tool_call(call)
+        position = 0
+        while position < len(calls):
+            # The calls from here that run together: a run of one is a call handled alone.
+            end = position + 1
+            last = min(len(calls), max_calls_per_answer)
+            if together is not None and position < last and together(calls[position]):
+                while end < last and together(calls[end]):
+                    end += 1
+            if end - position > 1:
+                # Nothing is given while they run: the events and the results come after, in the
+                # order of the calls.
+                handled = await _handled_together(handle_tool_call, calls[position:end])
+            elif position < max_calls_per_answer:
+                handled = [await handle_tool_call(calls[position])]
             else:
-                record = await handle_tool_call(call, over_limit=True)
-            records.append(record)
-            yield ActionTaken(record, round=rounds + 1, closes_round=position == len(calls) - 1)
-            content = json.dumps(record.model_result, ensure_ascii=False)
-            results.append(ToolResult(call.id, call.name, content))
+                handled = [await handle_tool_call(calls[position], over_limit=True)]
+            for call, record in zip(calls[position:end], handled, strict=True):
+                records.append(record)
+                yield ActionTaken(record, round=rounds + 1, closes_round=len(records) == len(calls))
+                content = json.dumps(record.model_result, ensure_ascii=False)
+                results.append(ToolResult(call.id, call.name, content))
+            position = end
         messages.append(AssistantToolCalls("".join(text), tuple(calls)))
         messages.extend(results)
         rounds += 1

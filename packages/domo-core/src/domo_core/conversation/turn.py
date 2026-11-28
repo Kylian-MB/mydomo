@@ -78,6 +78,7 @@ was given count as told when Domo could not say so himself, the news told once o
 count as told, and the news it read are taken away.
 """
 
+import json
 import logging
 import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
@@ -185,6 +186,7 @@ from domo_core.llm.types import (
     ToolDefinition,
 )
 from domo_core.madetools.models import OFFERED_PREFIX
+from domo_core.madetools.offered import YES_FOR
 from domo_core.memory.embedder import Embedder
 from domo_core.memory.search import embed_missing
 from domo_core.memory.service import mark_served
@@ -1183,6 +1185,8 @@ class Turn:
             tools=self._declared(),
             # Read again before each call: a family he opens holds from his next step.
             tools_now=self._declared,
+            # Launches of his own tools made in one answer run at the same time.
+            together=self._together,
             handle_tool_call=self._handle if self._p.tools else None,
             system_prompt_without_tools=self._p.prompt.build(
                 pending, to_approve=others, can_act=False, decided=read.decided
@@ -1231,6 +1235,22 @@ class Turn:
         await self._let_out(listener, held.end())
         # What the turn learned and has not written yet (it never raises).
         await self._models.write_lessons()
+
+    def _together(self, call: ToolCall) -> bool:
+        """Whether ``call`` may run at the same time as its neighbours of the same answer
+        (``chat.agent.run_turn``): a launch of one of his own tools (ruling R3), when the code
+        is sure of who speaks and the call carries no yes (``yes_for``: it is the ask of a stop,
+        and waits). Every other call, and every launch under a voice the code is not sure of,
+        is handled alone, in the order written. Each launch is still read, decided and recorded
+        on its own (``conversation.execution.handle_tool_call``)."""
+        if not call.name.startswith(OFFERED_PREFIX) or not self._ctx.actor.trusted:
+            return False
+        try:
+            arguments = json.loads(call.arguments)
+        except ValueError:
+            # Arguments nobody can read: handled alone, where it is told so.
+            return False
+        return isinstance(arguments, dict) and YES_FOR not in arguments
 
     def _declared(self) -> list[ToolDefinition]:
         """What a call of the turn declares among the tools the person may use

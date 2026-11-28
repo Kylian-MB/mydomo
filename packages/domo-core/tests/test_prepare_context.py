@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from chat_support import GUEST_STAY
 from domo_core.channels.page import routes as page_routes
+from domo_core.chat.agent import MAX_CALLS_PER_ANSWER, TOGETHER_AT_ONCE
 from domo_core.chat.models import Message
 from domo_core.conversation.channel import NOBODY_LISTENS
 from domo_core.conversation.prepare import (
@@ -367,3 +368,27 @@ def test_the_context_lists_what_is_kept_aside_with_its_age():
         in context(shelf=lines).splitlines()
     )
     assert "Kept aside" not in context(offered={"shelf_look"})
+
+
+# --- launches that run together -----------------------------------------------------------------
+
+
+def test_he_is_told_that_his_launches_run_together():
+    """A turn that offers a tool of his own says, in one line of the context, that launches made
+    in one answer run together and everything else in order; no such line without a tool of his,
+    nor in a turn that cannot act."""
+    line = (
+        "Several calls in one answer: launches of your own tools run together (four at a time, "
+        "eight calls per answer), everything else in the order you wrote it. Use it to act on "
+        "several things at once. If one fails the others have gone: each has its own result."
+    )
+
+    def context(**said) -> list[str]:
+        system = build_system_prompt(display_name="Alex", role="adult", **said)
+        return system.split("\n\nContext\n")[1].splitlines()
+
+    assert line in context(can_act=True, offered={"note_leave", "t_house"})
+    assert line not in context(can_act=True, offered={"note_leave", "tools_open"})
+    assert line not in context(can_act=False, offered={"note_leave", "t_house"})
+    # The figures of the line are the code's.
+    assert (TOGETHER_AT_ONCE, MAX_CALLS_PER_ANSWER) == (4, 8)
