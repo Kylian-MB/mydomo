@@ -11,13 +11,19 @@ here.
   conversation (and no word of his own when a page opens: a pass is one turn), and one ready
   tool ``house`` with the three operations of the tool of the
   owner's trial: every state (the listing as the house gives it), the states of one kind, an
-  act on one thing (which answers ``ok``). The key is made the house's general key, so that the
-  person of each pass talks on it.
-* ``new_person``: a new adult with an account of their own, for one pass: a new conversation,
-  with nothing said before.
+  act on one thing (which answers ``ok``). The tool may write and give back the whole listing:
+  both of its bounds are raised (``output_bytes``, which the sandbox weighs, and
+  ``result_bytes``, which the core weighs). The key the first set-up recorded is already the
+  house's general key: the person of each pass talks on it.
+* ``new_person``: a new person (``PASS_ROLE``) with an account of their own, for one pass: a new
+  conversation, with nothing said before.
 
 Only what exists on the product before this piece too is used, so that the same script measures
-it as it is. Never part of an installation.
+it as it is (checked by reading the code of 4aeca85: the imports of ``IN_THE_CORE``, ``ROLES``
+of ``policy.roles``, ``output_bytes`` among the settings a tool carries, and a ``Person`` made
+of a name and a role). The one role named is that of the person of a pass, here and not in the
+core's code: the owner is the one person the house has when it is seeded, and the tool is open
+to every role the code lists. Never part of an installation.
 """
 
 import json
@@ -28,7 +34,7 @@ from dataclasses import dataclass
 from typing import Final, Protocol
 
 import httpx
-from playwright.sync_api import Page
+from playwright.sync_api import Page, expect
 
 OWNER_NAME: Final = "Alex"
 OWNER_USERNAME: Final = "alex"
@@ -37,8 +43,13 @@ ACCOUNT: Final = "house"
 HOUSE_HOST: Final = "device"
 HOUSE_PORT: Final = 8000
 HOUSE_URL: Final = f"http://{HOUSE_HOST}:{HOUSE_PORT}"
-# The listing of the whole house weighs more than a launch's result may by default.
+# The listing of the whole house weighs more than a program may write and than a launch's result
+# may weigh by default: both bounds of the tool are raised to this.
 RESULT_BYTES: Final = 262_144
+# The role of the person of a pass: someone of the house, not its owner.
+PASS_ROLE: Final = "adult"
+# How long the vault's form may take to be ready for the key.
+FORM_TIMEOUT_MS: Final = 60_000
 PAGE_TIMEOUT_MS: Final = 120_000
 SETUP_CODE_WAIT_S: Final = 30
 SETUP_CODE_LINE: Final = re.compile(
@@ -113,7 +124,7 @@ HOUSE_OPERATIONS: Final[dict[str, object]] = {
 IN_THE_CORE: Final = """
 import asyncio, json, sys
 from datetime import UTC, datetime
-from sqlalchemy import select, update
+from sqlalchemy import select
 from domo_common.gatekeeper_api import SecretRequestCreate, location_fields
 from domo_core.accounts.models import Account, Person
 from domo_core.accounts.passwords import hash_password
@@ -122,11 +133,11 @@ from domo_core.db import create_engine, load_models, make_session_factory
 from domo_core.gatekeeper_client import GatekeeperClient, load_core_token
 from domo_core.gatekeeper_client import new_http_client as gatekeeper_http
 from domo_core.llm.choices import Choices, TaskChoice, save_choices
-from domo_core.llm.models import Provider
 from domo_core.madetools.models import ActionKind, MadeTool, MadeToolVersion
 from domo_core.madetools.risks import kept_operations, read_operations
 from domo_core.madetools.service import fingerprint
 from domo_core.outward.service import PLACE, ask_account, bindings_of, open_address
+from domo_core.policy.roles import ROLES
 from domo_core.proofs.service import agree
 
 GIVEN = json.loads(sys.argv[1])
@@ -156,7 +167,10 @@ async def main():
 
 async def house(factory, gatekeeper):
     async with factory() as session:
-        owner = (await session.scalars(select(Person).where(Person.role == "owner"))).one()
+        # The house has one person when it is seeded: the one who set it up.
+        owner = (await session.scalars(select(Person).order_by(Person.created_at))).first()
+        if owner is None:
+            raise SystemExit("the house has no owner yet")
         place = PLACE.validate_python(
             {"kind": "header", "name": "authorization", "template": "Bearer {value}"}
         )
@@ -185,7 +199,10 @@ async def house(factory, gatekeeper):
             description=GIVEN["description"],
             parameters=GIVEN["parameters"],
             operations=operations,
-            settings={"result_bytes": GIVEN["result_bytes"]},
+            settings={
+                "result_bytes": GIVEN["result_bytes"],
+                "output_bytes": GIVEN["result_bytes"],
+            },
         )
         session.add(tool)
         await session.flush()
@@ -202,7 +219,7 @@ async def house(factory, gatekeeper):
             ActionKind(
                 action_type="made." + GIVEN["tool"],
                 physical=True,
-                default_roles=["owner", "adult", "child", "guest"],
+                default_roles=list(ROLES),
                 description="Launch " + GIVEN["tool"] + ".",
             )
         )
@@ -223,14 +240,13 @@ async def house(factory, gatekeeper):
         await save_choices(
             session, "household", choices, by=owner.id, why="the measure", now=now()
         )
-        await session.execute(update(Provider).values(is_general=True))
         await session.commit()
     return {"owner": str(owner.id), "form": view.form_path}
 
 
 async def person(factory):
     async with factory() as session:
-        one = Person(display_name=GIVEN["name"], role="adult")
+        one = Person(display_name=GIVEN["name"], role=GIVEN["role"])
         session.add(one)
         await session.flush()
         session.add(
@@ -282,10 +298,31 @@ def setup_code(stack: Stack) -> str:
         time.sleep(0.5)
 
 
+class Fillable(Protocol):
+    """A field of a page, as ``type_the_key`` needs it."""
+
+    def fill(self, value: str) -> object: ...
+
+
+def type_the_key(field: Fillable, key: str) -> None:
+    """Type ``key`` into ``field``. The browser's driver writes the value it types in the error
+    of a ``fill`` that fails (its call log): that error never goes up. What is raised instead
+    says only that the form could not be filled, and carries nothing of it."""
+    failed = False
+    try:
+        field.fill(key)
+    except Exception:
+        failed = True
+    if failed:
+        # Raised outside the handler: the driver's error is not even kept as its context.
+        raise RuntimeError("the vault's form could not be filled (the key was not typed)")
+
+
 def first_setup(page: Page, stack: Stack, *, kind: str, key: str, password: str) -> None:
     """The owner's first set-up, through the page: the setup code, a name and ``password``, then
     a key of ``kind`` whose value ``key`` is typed into the vault's own form (the core's page
-    never sees it). Ends on the chat page."""
+    never sees it), once the field can be typed in (waited for with a call that carries no
+    value). Ends on the chat page."""
     page.goto(stack.base_url + "/")
     page.wait_for_url("**/setup/owner", timeout=PAGE_TIMEOUT_MS)
     page.fill("[name=code]", setup_code(stack))
@@ -297,7 +334,9 @@ def first_setup(page: Page, stack: Stack, *, kind: str, key: str, password: str)
     page.select_option("[name=kind]", kind)
     page.click("form.model-form button[type=submit]")
     vault = page.frame_locator("iframe[src^='/vault/r/']")
-    vault.locator("[name=value]").fill(key)
+    field = vault.locator("[name=value]")
+    expect(field).to_be_editable(timeout=FORM_TIMEOUT_MS)
+    type_the_key(field, key)
     vault.locator("button[type=submit]").click()
     page.wait_for_url("**/chat", timeout=PAGE_TIMEOUT_MS)
 
@@ -344,10 +383,17 @@ def give_the_token(stack: Stack, form_path: str, token: str) -> None:
 
 
 def new_person(stack: Stack, index: int, password: str) -> tuple[str, str]:
-    """A new adult for the pass ``index``: their id, and the name they sign in with."""
+    """A new person for the pass ``index`` (``PASS_ROLE``): their id, and the name they sign
+    in with."""
     username = f"pass{index:03d}"
     found = in_the_core(
         stack,
-        {"phase": "person", "name": f"Dana {index}", "username": username, "password": password},
+        {
+            "phase": "person",
+            "name": f"Dana {index}",
+            "username": username,
+            "password": password,
+            "role": PASS_ROLE,
+        },
     )
     return found["person"], username

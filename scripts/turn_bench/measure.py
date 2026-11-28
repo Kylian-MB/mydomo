@@ -9,13 +9,16 @@ last, how many calls of the conversation's model, the tokens (in, read from the 
 it, out), the dollars, the launches, the calls thrown away, whether a request held the whole
 listing again, and what the pass really did: ``acted`` (at least one action was done) and
 ``right`` (each thing ``--expects`` names changed and is as it says, and nothing else
-changed). On the branch the log
-adds the thinking tokens and the time to the first word.
+changed; for ``switch.*``, every switch is as it says at the end and nothing but switches
+changed: a pass starts with a few of them the other way, ``run.START_ON``). On the branch the
+log adds the thinking tokens and the time to the first word.
 
 A summary (``summary``, ``report``) is given per series, and apart for the passes made after a
 pause: the median and the worst time of the passes that did the right thing (a pass that did
 nothing, or the wrong thing, is counted apart: its time is not a time of the act), how many took
 more than 15 seconds, how many were right, and how many passes made how many calls of the model.
+The passes that acted and were not right are told apart too: their median and worst time, and
+how many things each of them changed.
 """
 
 import json
@@ -89,16 +92,29 @@ def _whole(row: Row, key: str) -> int:
 
 def _is_right(rows: Rows, expected: Mapping[str, str]) -> bool:
     """Whether the house is as expected because of the pass, and nothing else changed: each
-    thing expected changed (a pass starts with it the other way, ``run.starting_off``) and is in
-    the state asked, and no other thing changed."""
-    wanted = dict(expected)
-    every = wanted.pop(EVERY_SWITCH, None)
-    if every is not None:
-        wanted.update(dict.fromkeys(rows.switches, every))
-    if not wanted or any(rows.switches.get(name) != state for name, state in wanted.items()):
+    thing named changed (a pass starts with it the other way, ``run.off_at_start``) and is in
+    the state asked, and no other thing changed. With ``switch.*``, every switch that is not
+    named is in that state at the end, and what else changed is switches alone (those the pass
+    found the other way): strict, a single switch left makes the pass wrong."""
+    named = {name: state for name, state in expected.items() if name != EVERY_SWITCH}
+    every = expected.get(EVERY_SWITCH)
+    if not named and every is None:
+        return False
+    if any(rows.switches.get(name) != state for name, state in named.items()):
         return False
     changed = set(rows.changed)
-    return changed == set(wanted)
+    if not set(named) <= changed:
+        return False
+    others = changed - set(named)
+    if every is None:
+        return not others
+    rest = {name: state for name, state in rows.switches.items() if name not in named}
+    return (
+        bool(changed)
+        and bool(rows.switches)
+        and all(state == every for state in rest.values())
+        and others <= set(rest)
+    )
 
 
 def _discarded(conversation: Sequence[Row], actions: Sequence[Row]) -> int:
@@ -265,6 +281,10 @@ def summary(passes: Iterable[Pass]) -> list[dict[str, object]]:
         times = [
             float(str(one["turn_seconds"])) for one in right if one["turn_seconds"] is not None
         ]
+        wrong = [one for one in ones if one["acted"] and not one["right"]]
+        wrong_times = [
+            float(str(one["turn_seconds"])) for one in wrong if one["turn_seconds"] is not None
+        ]
         by_calls = Counter(str(one["model_calls"]) for one in ones)
         told.append(
             {
@@ -276,10 +296,15 @@ def summary(passes: Iterable[Pass]) -> list[dict[str, object]]:
                 "passes": len(ones),
                 "right": len(right),
                 "did_nothing": sum(1 for one in ones if not one["acted"]),
-                "wrong": sum(1 for one in ones if one["acted"] and not one["right"]),
+                "wrong": len(wrong),
                 "median_seconds": statistics.median(times) if times else None,
                 "worst_seconds": max(times) if times else None,
                 "over_15_s": sum(1 for seconds in times if seconds > TOO_LONG_SECONDS),
+                # The passes that acted and were not right, apart: their times, and how many
+                # things each changed.
+                "wrong_median_seconds": statistics.median(wrong_times) if wrong_times else None,
+                "wrong_worst_seconds": max(wrong_times) if wrong_times else None,
+                "wrong_changed": sorted(len(cast(list[object], one["changed"])) for one in wrong),
                 "by_model_calls": dict(sorted(by_calls.items())),
                 "discarded": sum(int(str(one["discarded"])) for one in ones),
                 "held_the_listing": sum(1 for one in ones if one["held_the_listing"]),
@@ -308,6 +333,12 @@ def report(passes: Iterable[Pass]) -> str:
             lines.append(
                 f"  median {series['median_seconds']} s, worst {series['worst_seconds']} s, "
                 f"{series['over_15_s']} above 15 s (of the right ones)"
+            )
+        if series["wrong_median_seconds"] is not None:
+            counts = ", ".join(str(count) for count in cast(list[int], series["wrong_changed"]))
+            lines.append(
+                f"  acted but not right: median {series['wrong_median_seconds']} s, worst "
+                f"{series['wrong_worst_seconds']} s; things changed: {counts}"
             )
         by_calls = cast(dict[str, int], series["by_model_calls"])
         calls = ", ".join(f"{count} with {made} calls" for made, count in by_calls.items())

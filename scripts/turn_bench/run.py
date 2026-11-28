@@ -13,21 +13,28 @@ exists before this piece too (the page; the tables ``messages``, ``message_actio
 ``model_calls``, ``made_tool_launches`` and ``audit_log``, read only; the core's log), so the
 same script measures the product as it was.
 
-The key of the model is read from the file ``EVAL_API_KEY_FILE`` names (``KEY=value`` or the key
-alone) and typed into the vault's own form: never an argument, never printed, never in the
-environment of a command. ``EVAL_PROVIDER`` is the kind of key (``anthropic`` by default).
+The key of the model is read from the file ``EVAL_API_KEY_FILE`` names (one line: ``KEY=value``
+or the key alone) and typed into the vault's own form: never an argument, never printed, never in
+the environment of a command. ``EVAL_PROVIDER`` is the kind of key (``anthropic`` by default).
+A ``.env`` of the checkout is not read: Compose is given the empty ``bench.env`` instead.
 
-Each pass starts from the same state: the house is reset (every switch on, but those the pass
-is expected to switch on, which start off), a new person is seeded and signs in (a new
-conversation, nothing said before), one message is sent, and the script waits for the reply to
-settle. With ``--pause-minutes M`` it waits M minutes before a
-pass (above five the provider's cache has gone) and marks the pass ``after_a_pause``: every pass
-of the run, or only the last K with ``--pause-passes K``. Without ``--warm`` nothing kept aside
-outlives a pass (``DOMO_SHELF_MINUTES=0.02``); with it, the ten minutes of an installation.
+Each pass starts from the same state: the house is reset (six of its 64 switches on,
+``START_ON``, the others off; a switch the pass is expected to switch on starts off and one it
+is expected to switch off starts on, so that what is expected is always a change), a new person
+is seeded and signs in (a new conversation, nothing said before), one message is sent, and the
+script waits for the reply to settle. A result kept aside stays the ten minutes of an
+installation; nothing of a pass reaches the next one, which is another person's conversation.
+With ``--warm`` the phrase is said twice in the pass's conversation, the house put back to its
+start between the two, and the second turn is the one measured: what a request costs when he
+already holds the listing. With ``--pause-minutes M`` it waits M minutes before a pass (above
+five the provider's cache has gone) and marks the pass ``after_a_pause``: every pass of the run,
+or only the last K with ``--pause-passes K``.
 
 One JSON line per pass is added to ``--out`` (``measure.measured``), and the summary of the file
 is printed at the end (``measure.report``). ``--dry-run`` starts nothing: it prints the commands
-and the passes it would make. ``--keep`` leaves the stack up at the end, to look at it.
+and the passes it would make. ``--keep`` leaves the stack up at the end, to look at it: the key
+of the model then stays in the vault's volume of the Compose project ``domo-bench-<label>``
+until the next run of that label, or until the command the script prints is run.
 
 A development tool: never part of an installation, never in the usual suites. It spends money on
 the key it is given.
@@ -37,6 +44,7 @@ import argparse
 import io
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -66,9 +74,19 @@ BENCH_COMPOSE: Final = Path(__file__).resolve().parent / "compose.bench.yaml"
 FAKE_DEVICE: Final = REPO_ROOT / "tests" / "fakes" / "fake_device"
 KEY_FILE_VARIABLE: Final = "EVAL_API_KEY_FILE"
 PROVIDER_VARIABLE: Final = "EVAL_PROVIDER"
+# An env file with no setting, given to Compose so that it never reads the checkout's ``.env``.
+BENCH_ENV: Final = Path(__file__).resolve().parent / "bench.env"
 DELAY_MS: Final = "400"
-COLD_SHELF_MINUTES: Final = "0.02"
-WARM_SHELF_MINUTES: Final = "10"
+# The switches that are on when a pass starts, of the 64 of the fake house: six, spread over the
+# rooms, the living room's off. "Switch everything off" is then six acts, which one answer holds.
+START_ON: Final = (
+    "switch.kitchen",
+    "switch.hall",
+    "switch.bedroom",
+    "switch.terrace",
+    "switch.r0007",
+    "switch.r0031",
+)
 UP_TIMEOUT_S: Final = 1800.0
 READY_TIMEOUT_S: Final = 120.0
 # How long a reply may take to settle (the product before this piece took a minute and more).
@@ -141,7 +159,7 @@ def arguments(argv: Sequence[str]) -> Asked:
     except ValueError as error:
         parser.error(str(error))
     if expected.get(EVERY_SWITCH) == "on":
-        parser.error("every switch on is not measured: a pass starts with every switch on")
+        parser.error("every switch on is not measured: no turn switches 58 things on")
     return Asked(
         checkout=given.checkout,
         label=given.label,
@@ -166,10 +184,16 @@ def planned(asked: Asked) -> list[Planned]:
     return [Planned(index, index >= asked.passes - paused) for index in range(asked.passes)]
 
 
-def starting_off(expected: Mapping[str, str]) -> list[str]:
-    """The things a pass starts with off: those it is expected to switch on (every other switch
-    starts on), so that what is expected is always a change the house tells."""
-    return [name for name, state in expected.items() if state == "on" and name != EVERY_SWITCH]
+def off_at_start(switches: Sequence[str], expected: Mapping[str, str]) -> list[str]:
+    """The switches of ``switches`` (every switch of the house, in its order) a pass starts
+    with off: all but ``START_ON``; a switch the pass is expected to switch on starts off and
+    one it is expected to switch off starts on, so that what is expected is always a change
+    the house tells."""
+    return [
+        name
+        for name in switches
+        if expected.get(name) == "on" or (name not in START_ON and expected.get(name) != "off")
+    ]
 
 
 def reset_path(off: Sequence[str]) -> str:
@@ -177,19 +201,22 @@ def reset_path(off: Sequence[str]) -> str:
     return "/house/reset" + ("?" + urlencode([("off", name) for name in off]) if off else "")
 
 
-def shelf_minutes(asked: Asked) -> str:
-    return WARM_SHELF_MINUTES if asked.warm else COLD_SHELF_MINUTES
+# The name of a setting, as a file of settings writes it before ``=``.
+_SETTING_NAME: Final = re.compile(r"[A-Z][A-Z0-9_]*")
 
 
 def key_of(environ: Mapping[str, str]) -> str:
-    """The key of the model: the content of the file ``EVAL_API_KEY_FILE`` names (``KEY=value``
-    or the key alone). Never shown."""
+    """The key of the model: the first line that is neither empty nor a comment of the file
+    ``EVAL_API_KEY_FILE`` names, as ``KEY=value`` (a name in capitals, then the key) or the key
+    alone. A key that holds ``=`` itself is kept whole. Never shown."""
     named = environ.get(KEY_FILE_VARIABLE)
     if not named:
         raise SystemExit(f"set {KEY_FILE_VARIABLE} to a file holding the key of the model")
-    key = Path(named).read_text(encoding="utf-8").strip()
-    if "=" in key:
-        key = key.split("=", 1)[1].strip()
+    lines = [line.strip() for line in Path(named).read_text(encoding="utf-8").splitlines()]
+    key = next((line for line in lines if line and not line.startswith("#")), "")
+    name, equals, value = key.partition("=")
+    if equals and value.strip() and _SETTING_NAME.fullmatch(name.strip()):
+        key = value.strip()
     if not key:
         raise SystemExit(f"the file {KEY_FILE_VARIABLE} names holds no key")
     return key
@@ -200,7 +227,9 @@ def project_of(asked: Asked) -> str:
 
 
 def compose_command(asked: Asked) -> list[str]:
-    """``docker compose`` for the product of the checkout with the fake house on top."""
+    """``docker compose`` for the product of the checkout with the fake house on top. The
+    checkout's own ``.env`` is never read (an installation's settings, maybe its secrets, are
+    not the measure's): Compose is given ``bench.env``, which sets nothing."""
     checkout = asked.checkout.resolve()
     return [
         "docker",
@@ -209,6 +238,8 @@ def compose_command(asked: Asked) -> list[str]:
         project_of(asked),
         "--project-directory",
         str(checkout),
+        "--env-file",
+        str(BENCH_ENV),
         "-f",
         str(checkout / "compose.yaml"),
         "-f",
@@ -236,7 +267,6 @@ def stack_environment(asked: Asked, *, device_token: str) -> dict[str, str]:
         "DOMO_LAN_NET_PREFIX": lan,
         "DOMO_SPEECH_NET_PREFIX": speech,
         "DOMO_SPEECH_EGRESS_NET_PREFIX": speech_egress,
-        "DOMO_SHELF_MINUTES": shelf_minutes(asked),
         "BENCH_FAKE_DEVICE": str(FAKE_DEVICE),
         "FAKE_DEVICE_TOKEN": device_token,
         "FAKE_DEVICE_DELAY_MS": DELAY_MS,
@@ -332,13 +362,14 @@ class Stack:
         return json.loads(done.stdout)
 
 
-def _rows_of(stack: Stack, person_id: str, log_before: int) -> Rows | None:
-    """The rows of the pass of ``person_id`` (their only turn), once its turn is settled;
-    ``None`` while it is not."""
+def _rows_of(stack: Stack, person_id: str, log_before: int, turn: int = 0) -> Rows | None:
+    """The rows of the turn that answers the message number ``turn`` (from 0) of ``person_id``,
+    the last one they sent, once that turn is settled; ``None`` while it is not."""
     asked = stack.rows(
         "SELECT extract(epoch FROM m.created_at) AS at FROM messages m "
         "JOIN conversations c ON c.id = m.conversation_id "
-        f"WHERE c.person_id = '{person_id}' AND m.role = 'user' ORDER BY m.created_at LIMIT 1"
+        f"WHERE c.person_id = '{person_id}' AND m.role = 'user' "
+        f"ORDER BY m.created_at OFFSET {int(turn)} LIMIT 1"
     )
     if not asked:
         return None
@@ -388,8 +419,8 @@ def _rows_of(stack: Stack, person_id: str, log_before: int) -> Rows | None:
     )
 
 
-def _say(page: Page, stack: Stack, username: str, password: str, phrase: str) -> None:
-    """Sign in as the person of the pass, send ``phrase`` and wait for the reply to settle."""
+def _sign_in(page: Page, stack: Stack, username: str, password: str) -> None:
+    """Sign in as the person of the pass."""
     page.goto(stack.base_url + "/login")
     page.fill("[name=username]", username)
     page.fill("[name=password]", password)
@@ -397,6 +428,10 @@ def _say(page: Page, stack: Stack, username: str, password: str, phrase: str) ->
     page.wait_for_url("**/chat", timeout=seed.PAGE_TIMEOUT_MS)
     # What opening the page may have made him write (an arrival) is over first.
     page.wait_for_timeout(3000)
+
+
+def _say(page: Page, phrase: str) -> None:
+    """Send ``phrase`` in the conversation of ``page`` and wait for the reply to settle."""
     replies = page.locator(".message.assistant")
     before = replies.count()
     page.fill("#chat-form [name=text]", phrase)
@@ -414,28 +449,66 @@ def _say(page: Page, stack: Stack, username: str, password: str, phrase: str) ->
     )
 
 
+def switches_of(stack: Stack) -> list[str]:
+    """The ids of the switches of the fake house, in its order."""
+    things = stack.house("GET", "/house/states?kind=switch")
+    found: list[str] = []
+    if isinstance(things, list):
+        for thing in things:  # pyright: ignore[reportUnknownVariableType]
+            if isinstance(thing, dict):
+                found.append(str(thing.get("id")))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+    if not found:
+        raise RuntimeError("the fake house told no switch")
+    return found
+
+
+def _settled(stack: Stack, person_id: str, log_before: int, index: int, turn: int) -> Rows:
+    """The rows of the turn ``turn`` of the pass ``index``, waited for until it is settled."""
+    deadline = time.monotonic() + SETTLED_WAIT_S
+    rows = _rows_of(stack, person_id, log_before, turn)
+    while rows is None and time.monotonic() < deadline:
+        time.sleep(1)
+        rows = _rows_of(stack, person_id, log_before, turn)
+    if rows is None:
+        raise RuntimeError(f"the turn of pass {index} was never settled")
+    return rows
+
+
 def _one_pass(
-    browser: Browser, stack: Stack, asked: Asked, one: Planned, expected: Mapping[str, str]
+    browser: Browser,
+    stack: Stack,
+    asked: Asked,
+    one: Planned,
+    expected: Mapping[str, str],
+    start: str,
 ) -> dict[str, object]:
+    """One pass: the house at its start (``start``, the request that resets it), a new person,
+    the phrase, and what the turn that answered it did. With ``--warm`` the phrase is said
+    once first, the house is put back to its start, and the second turn is the one measured."""
     if one.after_a_pause:
         print(f"pass {one.index}: waiting {asked.pause_minutes} minutes first", flush=True)
         time.sleep(asked.pause_minutes * 60)
-    stack.house("POST", reset_path(starting_off(expected)))
+    stack.house("POST", start)
     password = secrets.token_urlsafe(18)
     person_id, username = seed.new_person(stack, one.index, password)
     log_before = len(stack.logs("core").splitlines())
+    turn = 0
     context = browser.new_context(ignore_https_errors=True, locale="en-US")
     try:
-        _say(context.new_page(), stack, username, password, asked.phrase)
+        page = context.new_page()
+        _sign_in(page, stack, username, password)
+        _say(page, asked.phrase)
+        if asked.warm:
+            # The first turn is over and written; the house goes back to its start, and the
+            # same words are said again in the same conversation.
+            _settled(stack, person_id, log_before, one.index, turn)
+            stack.house("POST", start)
+            log_before = len(stack.logs("core").splitlines())
+            turn = 1
+            _say(page, asked.phrase)
     finally:
         context.close()
-    deadline = time.monotonic() + SETTLED_WAIT_S
-    rows = _rows_of(stack, person_id, log_before)
-    while rows is None and time.monotonic() < deadline:
-        time.sleep(1)
-        rows = _rows_of(stack, person_id, log_before)
-    if rows is None:
-        raise RuntimeError(f"the turn of pass {one.index} was never settled")
+    rows = _settled(stack, person_id, log_before, one.index, turn)
     return measured(
         rows,
         expected,
@@ -469,8 +542,9 @@ def _measure(asked: Asked, key: str) -> None:
                 context.close()
                 seeded = seed.seed_house(stack, level=asked.level)
                 seed.give_the_token(stack, seeded["form"], device_token)
+                start = reset_path(off_at_start(switches_of(stack), expected))
                 for one in planned(asked):
-                    found = _one_pass(browser, stack, asked, one, expected)
+                    found = _one_pass(browser, stack, asked, one, expected, start)
                     write_pass(asked.out, found)
                     print(
                         f"pass {one.index}: {found['turn_seconds']} s, "
@@ -481,8 +555,20 @@ def _measure(asked: Asked, key: str) -> None:
             finally:
                 browser.close()
     finally:
-        if not asked.keep:
+        if asked.keep:
+            print(kept_notice(asked), flush=True)
+        else:
             stack.down()
+
+
+def kept_notice(asked: Asked) -> str:
+    """What ``--keep`` leaves behind, said plainly, with the command that removes it."""
+    down = " ".join([*compose_command(asked), "down", "--volumes", "--remove-orphans"])
+    return (
+        f"--keep: the stack of the project {project_of(asked)} is still up, and the key of the "
+        "model is still in its vault's volume. It stays there until the next run with this "
+        f"label, or until you run:\n  {down}"
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -494,10 +580,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if asked.dry_run:
         command = compose_command(asked)
         print("would run:", " ".join([*command, "up", "--detach", "--build", "--wait"]))
-        print(f"shelf minutes: {shelf_minutes(asked)}; level: {asked.level}; out: {asked.out}")
+        print(f"level: {asked.level}; out: {asked.out}")
+        said = "said twice, the second turn measured" if asked.warm else "said once"
         for one in planned(asked):
             when = f"after {asked.pause_minutes} minutes" if one.after_a_pause else "at once"
-            print(f"pass {one.index}: « {asked.phrase} » {when}, expecting {asked.expects}")
+            print(f"pass {one.index}: « {asked.phrase} » {said}, {when}, expecting {asked.expects}")
+        if asked.keep:
+            print(kept_notice(asked))
         return 0
     key = key_of(os.environ)
     _measure(asked, key)

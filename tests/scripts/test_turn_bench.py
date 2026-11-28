@@ -2,12 +2,15 @@
 done, read from rows; the summary of a series; the lines of the core's log; and that the key of
 the model is never an argument nor printed. No Docker, no model."""
 
+import json
+import traceback
 from typing import Any
 
 import pytest
 
-from scripts.turn_bench import measure, run
+from scripts.turn_bench import measure, run, seed
 from scripts.turn_bench.measure import Rows, expected_of, measured, read_log, report, summary
+from tests.fakes.fake_device import app as fake_device
 
 SWITCHES = {f"switch.r{n:04d}": "on" for n in range(6)} | {"switch.living_room": "on"}
 
@@ -137,6 +140,23 @@ def test_every_switch_off_is_right_only_when_every_switch_is_off():
     assert measured(one_left, everything, label="a", phrase="p", index=0)["right"] is False
 
 
+def test_every_switch_off_is_right_when_only_those_that_were_on_changed():
+    """A pass starts with a few switches on: when it ends with every switch off and only
+    switches changed, it is right, however many were on. A switch left on, or anything else
+    that changed, makes it wrong."""
+    everything = expected_of("switch.*=off")
+    all_off = dict.fromkeys(SWITCHES, "off")
+    were_on = ["switch.r0001", "switch.r0004"]
+    done = rows(changed=were_on, switches=all_off)
+    assert measured(done, everything, label="a", phrase="p", index=0)["right"] is True
+    one_left = rows(changed=were_on[:1], switches=all_off | {"switch.r0004": "on"})
+    assert measured(one_left, everything, label="a", phrase="p", index=0)["right"] is False
+    a_sensor_too = rows(changed=[*were_on, "sensor.r0003"], switches=all_off)
+    assert measured(a_sensor_too, everything, label="a", phrase="p", index=0)["right"] is False
+    nothing = rows(changed=[], switches=all_off)
+    assert measured(nothing, everything, label="a", phrase="p", index=0)["right"] is False
+
+
 def test_a_pass_that_only_looked_did_not_do_the_right_thing():
     """He listed the house (an action that was done) and switched nothing: the thing expected
     did not change, whatever its state says."""
@@ -145,11 +165,33 @@ def test_a_pass_that_only_looked_did_not_do_the_right_thing():
     assert (found["acted"], found["right"]) == (True, False)
 
 
-def test_what_must_be_switched_on_starts_off():
-    assert run.starting_off(expected_of("switch.living_room=on, switch.hall=off")) == [
-        "switch.living_room"
+def test_a_pass_starts_with_six_switches_on_and_what_is_expected_is_a_change():
+    """The house of a pass: six of its 64 switches on (fixed, the living room's off), the
+    others off. What the pass is expected to switch on starts off, and what it is expected to
+    switch off starts on."""
+    switches = [f"switch.{name}" for name in fake_device.PLAIN_SWITCHES] + [
+        f"switch.r{n:04d}" for n in range(52)
     ]
-    assert run.starting_off(expected_of("switch.*=off")) == []
+    assert len(switches) == fake_device.HOUSE_SWITCHES == 64
+    assert len(run.START_ON) == 6 and set(run.START_ON) < set(switches)
+    assert "switch.living_room" not in run.START_ON
+
+    def on_at_start(expects: str) -> set[str]:
+        return set(switches) - set(run.off_at_start(switches, expected_of(expects)))
+
+    assert on_at_start("switch.*=off") == set(run.START_ON)
+    assert on_at_start("switch.living_room=on") == set(run.START_ON)
+    assert on_at_start("switch.kitchen=on") == set(run.START_ON) - {"switch.kitchen"}
+    assert on_at_start("switch.office=off") == {*run.START_ON, "switch.office"}
+    # The fake house takes that start, and its listing weighs what a real one does.
+    assert fake_device.reset_house(run.off_at_start(switches, expected_of("switch.*=off")))
+    try:
+        listing = [dict(thing) for thing in fake_device._house.values()]  # pyright: ignore[reportPrivateUsage]
+        on = [t["id"] for t in listing if t["id"].startswith("switch.") and t["state"] == "on"]
+        assert sorted(on) == sorted(run.START_ON)
+        assert 128_000 <= len(json.dumps(listing, ensure_ascii=False)) <= 136_000
+    finally:
+        fake_device.reset_house()
     assert run.reset_path(["switch.living_room", "switch.office"]) == (
         "/house/reset?off=switch.living_room&off=switch.office"
     )
@@ -185,6 +227,11 @@ def test_a_pass_that_did_nothing_or_the_wrong_thing_is_counted_apart():
     assert (series["right"], series["did_nothing"], series["wrong"]) == (2, 1, 2)
     # Their time is not a time of the act: the median and the worst are of the right ones.
     assert (series["median_seconds"], series["worst_seconds"]) == (7.0, 8.0)
+    # The passes that acted and were not right are told apart, with how many things each changed.
+    assert (series["wrong_median_seconds"], series["wrong_worst_seconds"]) == (4.5, 5.0)
+    assert series["wrong_changed"] == [1, 2]
+    text = report([a_pass(0, seconds=6.0), nothing, wrong, too_much, a_pass(4, seconds=8.0)])
+    assert "acted but not right: median 4.5 s, worst 5.0 s; things changed: 1, 2" in text
 
 
 def test_the_summary_gives_median_worst_and_count_over_15_s():
@@ -280,13 +327,55 @@ def test_the_passes_of_a_series_are_planned_with_their_pauses():
     planned = run.planned(args)
     assert [p.after_a_pause for p in planned] == [False, False, True, True, True]
     assert [p.index for p in planned] == [0, 1, 2, 3, 4]
-    assert run.shelf_minutes(args) == "0.02"
+    # What is kept aside stays the ten minutes of an installation: nothing sets it.
+    assert "DOMO_SHELF_MINUTES" not in run.stack_environment(args, device_token="dt-x")
+    assert args.warm is False
     warm = run.arguments(
         ["--checkout", ".", "--label", "after", "--phrase", "p", "--expects", "switch.office=on",
          "--passes", "2", "--level", "small", "--warm", "--out", "o.jsonl"]
     )  # fmt: skip
-    assert run.shelf_minutes(warm) == "10"
+    assert warm.warm is True
     assert [p.after_a_pause for p in run.planned(warm)] == [False, False]
+
+
+class FakeStack:
+    """A stack that answers the queries of ``run._rows_of`` from what a test gives."""
+
+    base_url = "https://localhost:1"
+
+    def __init__(self, messages: list[float]) -> None:
+        self.messages = messages
+        self.queries: list[str] = []
+
+    def rows(self, query: str) -> list[dict[str, object]]:
+        self.queries.append(query)
+        if "FROM messages m" in query and "message_actions" not in query:
+            offset = int(query.split("OFFSET ")[1].split()[0])
+            return [{"at": at} for at in self.messages[offset : offset + 1]]
+        if "FROM audit_log" in query:
+            since = float(query.split(">= ")[1].split()[0])
+            return [{"at": since + 5.0}]
+        return []
+
+    def house(self, method: str, path: str) -> object:
+        return []
+
+    def logs(self, service: str) -> str:
+        return "first\nsecond\nthird"
+
+
+def test_a_warm_pass_measures_the_second_turn_of_the_same_conversation():
+    """With ``--warm`` the phrase is said twice in the pass's conversation: the rows read are
+    those of the turn that answers the second message, and only what came after it."""
+    stack: Any = FakeStack([1000.0, 1060.0])
+    first = run._rows_of(stack, "p-1", 0, 0)  # pyright: ignore[reportPrivateUsage]
+    second = run._rows_of(stack, "p-1", 2, 1)  # pyright: ignore[reportPrivateUsage]
+    assert first is not None and second is not None
+    assert (first.asked_at, first.ended_at) == (1000.0, 1005.0)
+    assert (second.asked_at, second.ended_at) == (1060.0, 1065.0)
+    assert second.log == "third"
+    # Nothing is read of a message that was not sent yet.
+    assert run._rows_of(FakeStack([1000.0]), "p-1", 0, 1) is None  # pyright: ignore[reportPrivateUsage, reportArgumentType]
 
 
 def test_the_key_file_is_never_in_the_arguments_nor_printed(tmp_path, monkeypatch, capsys):
@@ -302,6 +391,14 @@ def test_the_key_file_is_never_in_the_arguments_nor_printed(tmp_path, monkeypatc
     assert run.key_of({"EVAL_API_KEY_FILE": str(key_file)}) == secret
     key_file.write_text(secret, encoding="utf-8")
     assert run.key_of({"EVAL_API_KEY_FILE": str(key_file)}) == secret
+    # A key that holds "=" itself is kept whole, alone or after a name; only the first line
+    # that says something is read.
+    for holding in ("sk-test-a1=b2==", "abc123=", "x=y"):
+        key_file.write_text(holding + "\n", encoding="utf-8")
+        assert run.key_of({"EVAL_API_KEY_FILE": str(key_file)}) == holding
+        key_file.write_text(f"# the key\n\nEVAL_API_KEY={holding}\nOTHER=1\n", encoding="utf-8")
+        assert run.key_of({"EVAL_API_KEY_FILE": str(key_file)}) == holding
+    key_file.write_text(f"KEY={secret}\n", encoding="utf-8")
     with pytest.raises(SystemExit):
         run.key_of({})
 
@@ -323,6 +420,60 @@ def test_the_key_file_is_never_in_the_arguments_nor_printed(tmp_path, monkeypatc
     # Nothing of the stack's environment the script builds holds it either.
     environment = run.stack_environment(run.arguments(wanted), device_token="dt-x")
     assert secret not in repr(environment)
+
+
+class Refusing:
+    """A field of a page whose ``fill`` fails the way the browser's driver does: with an error
+    that repeats the value it was given."""
+
+    def __init__(self) -> None:
+        self.waited = False
+
+    def fill(self, value: str) -> None:
+        raise TimeoutError(f'Locator.fill: Timeout 30000ms exceeded.\nCall log:\n  fill("{value}")')
+
+
+def test_a_form_that_cannot_be_filled_never_shows_the_key():
+    """The driver of the browser writes the value it types in the error of a ``fill`` that
+    fails: the error that goes up says only that the form could not be filled, and carries
+    neither the value nor the driver's error."""
+    secret = "sk-test-PLUM-7713-never-shown"
+    with pytest.raises(RuntimeError) as caught:
+        seed.type_the_key(Refusing(), secret)
+    shown = "".join(traceback.format_exception(caught.value))
+    assert secret not in shown and secret not in repr(caught.value)
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert "could not be filled" in str(caught.value)
+
+
+def test_the_checkouts_own_settings_are_never_read(tmp_path):
+    """Compose is given an env file of the bench that sets nothing, so that a ``.env`` of the
+    checkout (an installation's settings) is not read."""
+    wanted = run.arguments(
+        ["--checkout", str(tmp_path), "--label", "after", "--phrase", "p", "--expects",
+         "switch.*=off", "--passes", "1", "--level", "small", "--out", "o.jsonl", "--keep"]
+    )  # fmt: skip
+    command = run.compose_command(wanted)
+    assert command[command.index("--env-file") + 1] == str(run.BENCH_ENV)
+    said = [line.strip() for line in run.BENCH_ENV.read_text(encoding="utf-8").splitlines()]
+    assert [line for line in said if line and not line.startswith("#")] == []
+    # What --keep leaves is said plainly.
+    notice = run.kept_notice(wanted)
+    assert "the key of the model is still in its vault's volume" in notice
+    assert "domo-bench-after" in notice and "down --volumes" in notice
+
+
+def test_the_seed_raises_both_bounds_and_names_no_role_but_the_one_of_a_pass():
+    """What a program may write and what a launch's result may weigh are both raised for the
+    listing (the sandbox weighs the first); no key is made general by the seed; and the roles
+    the tool is open to are the code's own list, never written here."""
+    code = seed.IN_THE_CORE
+    assert '"output_bytes": GIVEN["result_bytes"]' in code
+    assert '"result_bytes": GIVEN["result_bytes"]' in code
+    assert "is_general" not in code
+    for name in ('role == "', 'role="', '"child"', '"guest"', '"adult"'):
+        assert name not in code
+    assert "default_roles=list(ROLES)" in code
 
 
 def test_the_bench_modules_say_what_they_are():
