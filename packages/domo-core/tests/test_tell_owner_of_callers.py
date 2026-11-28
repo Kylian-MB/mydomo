@@ -43,8 +43,20 @@ def test_each_caller_reads_its_clock_once_and_tells_with_that_reading() -> None:
         where = f"{path.relative_to(SOURCE)}::{function.name}"
         readings = [node for node in ast.walk(function) if _calls(node, "clock")]
         assert len(readings) == 1, f"{where} reads its clock {len(readings)} times"
+        # The one reading is assigned to a name, and that very name is what the telling gets.
+        [assigned] = [
+            node.targets[0].id
+            for node in ast.walk(function)
+            if isinstance(node, ast.Assign)
+            and node.value is readings[0]
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ] or [None]
+        assert assigned is not None, f"{where} does not keep its clock reading in a name"
         for node in ast.walk(function):
             if _calls(node, "tell_owner_of"):
                 assert isinstance(node, ast.Call)
                 [now] = [one.value for one in node.keywords if one.arg == "now"]
-                assert isinstance(now, ast.Name), where
+                assert isinstance(now, ast.Name) and now.id == assigned, (
+                    f"{where} tells with another time than its clock reading"
+                )
