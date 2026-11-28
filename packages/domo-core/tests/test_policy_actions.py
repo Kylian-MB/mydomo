@@ -233,6 +233,7 @@ _FIVE_FIELDS: dict[str, Any] = {
             {
                 "role": "role",
                 "days": "number",
+                "no_end": "boolean",
                 "exception_of": "text",
                 "serves_the_speaker": "boolean",
             },
@@ -583,6 +584,7 @@ _CALLS: dict[str, Any] = {
         lambda s: {
             "role": "adult",
             "days": None,
+            "no_end": False,
             "exception_of": None,
             "serves_the_speaker": False,
         },

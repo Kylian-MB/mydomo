@@ -784,7 +784,7 @@
   "rights.example.role.delete": "{who} supprime un rôle créé par l'assistant.",
   "rights.example.role.look": "{who} regarde les rôles créés par l'assistant.",
   "rights.example.access.promise": "{who} promet un accès à quelqu'un que l'assistant ne connaît pas encore.",
-  "rights.example.access.promise_keep": "{who} tient une promesse d'accès pour quelqu'un : le rôle {role} ({days}).",
+  "rights.example.access.promise_keep": "{who} tient une promesse d'accès pour quelqu'un : le rôle {role} ({days} ; sans fin : {no_end}).",
   "rights.example.access.promise_drop": "{who} abandonne une promesse d'accès.",
   "rights.example.access.promises_look": "{who} regarde les promesses d'accès.",
   "rights.example.household.send_link": "{who} envoie à quelqu'un un nouveau lien pour entrer.",

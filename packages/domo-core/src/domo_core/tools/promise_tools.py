@@ -26,7 +26,7 @@ from domo_core.people.models import AccessPromise
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
-from domo_core.tools.household_admin import person_named, record_locked, role_named, stay_days
+from domo_core.tools.household_admin import person_named, record_locked, role_named
 from domo_core.tools.people_tools import record_named
 
 # What a call leaves under the reply.
@@ -240,9 +240,16 @@ class PromiseKeep:
     ) -> DescribedAction:
         whose.check(arguments, actor)
         promise_id, name, _ = self._read(arguments)
+        now = ctx.clock()
         async with ctx.session_factory() as session:
             promised = await _promise_named(session, promise_id)
             person = await record_named(session, name, ctx)
+            _, lasts = await promises.stay_of(session, promised, person, now)
+        # No end: a guest's stay with none, or the end of anyone else's access lifted (keeping
+        # the promise gives them a role for good).
+        no_end = lasts is None and (
+            promised.role == "guest" or (person.expires_at is not None and person.expires_at > now)
+        )
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
@@ -257,7 +264,8 @@ class PromiseKeep:
                 # The role and the stay the promise gives: a limit the owner wrote on them reads
                 # them before any judgement, as for a role given.
                 "role": promised.role,
-                "days": stay_days(promised.role, promised.guest_days),
+                "days": lasts,
+                "no_end": no_end,
             },
         )
 

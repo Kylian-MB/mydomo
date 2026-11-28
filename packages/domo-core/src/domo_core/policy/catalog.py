@@ -733,7 +733,9 @@ _FACTS: dict[str, dict[str, FactType]] = {
     "household.leave": {"current_role": "role"},
     # A promise kept gives the role and the stay it names: a limit of the owner's reads them as it
     # does for a role given.
-    "access.promise_keep": {"role": "role", "days": "number"},
+    # ``days`` as for a role given (``people.promises.stay_of``), ``no_end`` when the stay it gives
+    # has no end, or an end the person had goes.
+    "access.promise_keep": {"role": "role", "days": "number", "no_end": "boolean"},
     "household.bring_back": {
         "person": "person",
         "role": "role",

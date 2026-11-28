@@ -17,14 +17,15 @@ Whose act it is follows ``people.whose``: ``by`` is ``domo`` (with his reason) o
 The functions here flush and do not commit: the caller does.
 """
 
-from datetime import datetime
+import math
+from datetime import datetime, timedelta
 from typing import Final
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.accounts.models import Person, Standing
+from domo_core.accounts.models import Account, Person, Standing
 from domo_core.household.service import GUEST_DAYS_DEFAULT, MemberRole
 from domo_core.llm.types import JsonObject
 from domo_core.people import made_roles, records
@@ -40,6 +41,7 @@ __all__ = [
     "keep",
     "promise",
     "shown",
+    "stay_of",
     "waiting",
 ]
 
@@ -79,12 +81,12 @@ async def promise(
 ) -> AccessPromise:
     """Note that access is promised to someone not known yet: ``description`` says who ("my
     partner and her children"), ``role`` (and ``made_role``, whose base it is) what they will have,
-    ``standing`` where they stand, ``guest_days`` how long a guest stays (a guest only; the default
-    stay when none). ``asked_by`` is who asked (``domo`` or ``person:<id>``), ``is_order`` whether
-    it is the owner's own order (the owner's request, in their turn: never the assistant's idea),
-    ``reason`` the assistant's own (a person's has none). ``ValueError`` for a description that is
-    empty or too long, a role that disagrees with its made role, a made role no longer in use,
-    days for someone who is not a guest, an unknown standing. Flushed."""
+    ``standing`` where they stand, ``guest_days`` how long a guest stays (a guest only; when none,
+    as for a role given: ``stay_of``). ``asked_by`` is who asked (``domo`` or ``person:<id>``),
+    ``is_order`` whether it is the owner's own order (the owner's request, in their turn: never the
+    assistant's idea), ``reason`` the assistant's own (a person's has none). ``ValueError`` for a
+    description that is empty or too long, a role that disagrees with its made role, a made role
+    no longer in use, days for someone who is not a guest, an unknown standing. Flushed."""
     _needs_a_reason(asked_by, reason)
     text = " ".join(description.split())
     if not text or len(text) > MAX_DESCRIPTION_LENGTH:
@@ -130,6 +132,27 @@ async def waiting(session: AsyncSession) -> list[AccessPromise]:
     return list(found)
 
 
+async def stay_of(
+    session: AsyncSession, promised: AccessPromise, person: Person, now: datetime
+) -> tuple[int | None, int | None]:
+    """What keeping ``promised`` for ``person`` at ``now`` does to their stay, as for a role given
+    (``tools.household_admin.stay_given``): the days passed to ``records.give_access`` and the
+    days it lasts from now (``None``: no end). The days the promise names; else, for a guest, the
+    end they have when it is still to come, else ``GUEST_DAYS_DEFAULT`` days for one with an
+    account, else no end (a record without an account: the assistant judges when they left);
+    anyone else stays for good. Reads only."""
+    if promised.role != "guest":
+        return None, None
+    if promised.guest_days is not None:
+        return promised.guest_days, promised.guest_days
+    if person.expires_at is not None and person.expires_at > now:
+        return None, max(math.ceil((person.expires_at - now) / timedelta(days=1)), 1)
+    has_account = await session.scalar(select(Account.id).where(Account.person_id == person.id))
+    if has_account is not None:
+        return GUEST_DAYS_DEFAULT, GUEST_DAYS_DEFAULT
+    return None, None
+
+
 async def keep(
     session: AsyncSession,
     promised: AccessPromise,
@@ -160,9 +183,7 @@ async def keep(
         if promised.made_role_id is None
         else await made_roles.by_id(session, promised.made_role_id)
     )
-    days = promised.guest_days
-    if promised.role == "guest" and days is None:
-        days = GUEST_DAYS_DEFAULT
+    days, _ = await stay_of(session, promised, person, now)
     given = await records.give_access(
         session,
         person,

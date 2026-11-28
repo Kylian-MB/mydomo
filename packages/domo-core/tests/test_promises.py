@@ -587,6 +587,45 @@ async def test_a_promised_stay_of_any_length_is_kept_unless_the_owner_limited_it
     assert (await promise_now(session_factory, short_stay)).kept_at is None
 
 
+async def test_a_promised_guest_with_no_days_said_stays_with_no_end_as_elsewhere(
+    session_factory, monkeypatch, grant
+):
+    """Alex: "when Sam comes, he may stay"; no days said. Sam, known without an account, is let in
+    with no end, as a guest given a role with no days is; the judge and the owner's limit read
+    that the stay has no end (no_end), so "60 days at most" stops it."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    judged = _judge(monkeypatch)
+    sam, tom = (await known(session_factory, "Sam", "Tom")).values()
+    for_sam = await promise_row(session_factory, role="guest")
+    for_tom = await promise_row(session_factory, role="guest")
+    ctx, reply_id, _ = await _turn(session_factory, people["Dana"])
+    kept = await run(
+        ctx,
+        reply_id,
+        mark(LATER),
+        call("promise_keep", promise=str(for_sam.id), person="Sam", last=True, reason=LATER),
+    )
+    assert kept.status == "done", kept.model_result
+    [case] = judged.cases
+    assert (case.action["facts"]["days"], case.action["facts"]["no_end"]) == (None, True)  # type: ignore[index]
+    back = await person_now(session_factory, sam)
+    assert (back.state, back.expires_at) == ("has_access", None)
+    await grant(
+        "access.promise_keep",
+        for_domo=True,
+        access="allow",
+        limit='action.facts.days != null && action.facts.days > 60 ? "refuse" : "allow"',
+    )
+    refused = await run(
+        ctx,
+        reply_id,
+        mark(LATER),
+        call("promise_keep", promise=str(for_tom.id), person="Tom", last=True, reason=LATER),
+    )
+    assert refused.status == "refused", refused.model_result
+    assert (await person_now(session_factory, tom)).state == "known"
+
+
 async def test_no_new_people_does_not_stop_a_role_change_by_a_promise_but_a_withdrawal_does(
     session_factory, monkeypatch
 ):
