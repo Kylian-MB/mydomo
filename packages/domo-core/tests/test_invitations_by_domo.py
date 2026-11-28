@@ -1599,6 +1599,64 @@ async def test_a_link_shown_in_a_chain_waits_behind_the_card_for_its_holder(sess
     assert shown.card_once is None and shown.card["invitation"]
 
 
+async def test_the_owner_s_chain_step_takes_a_link_that_waits_for_someone_else(session_factory):
+    """Alex, in a chain: "invite Sam, and show me the link that waits for Dana". The step is not
+    refused: Dana's waiting link now waits behind his step's button, and Dana has news of it."""
+    people = await _people(
+        session_factory, ("Alex", "owner"), ("Dana", "adult"), inviters=("Dana",)
+    )
+    alex, dana = people["Alex"], people["Dana"]
+    async with session_factory() as writer:
+        await create_invitation(
+            writer,
+            display_name="Tom",
+            role="guest",
+            guest_days=1,
+            created_by=dana.id,
+            now=LIVE,
+            with_token=False,
+        )
+        await writer.commit()
+    ctx, reply_id, told = await _turn(session_factory, alex, in_a_chain=True)
+    shown = await handle_tool_call(
+        _call("invitation_link_show", display_name="Tom"), ctx=ctx, reply_id=reply_id
+    )
+    assert shown.status == "done", shown.model_result
+    assert shown.model_result["link"] == "waits_for_them"
+    assert shown.model_result["waited_for"] == "Dana"
+    assert shown.card_once is None and shown.card["invitation"]
+    invitation = await _invitation(session_factory, "Tom")
+    assert (invitation.token_hash, invitation.link_for_id) == (None, alex.id)
+    assert told == [dana.id]
+    # Dana's own request for it finds nothing now: it waits for Alex.
+    hers, hers_reply, _ = await _turn(session_factory, dana)
+    none = await handle_tool_call(
+        _call("invitation_link_show", display_name="Tom"), ctx=hers, reply_id=hers_reply
+    )
+    assert none.card_once is None and none.model_result["reason"] == "not_found"
+
+
+async def test_a_guest_who_may_invite_asks_for_the_link_that_waits_for_him(
+    session_factory, monkeypatch
+):
+    """Sam, a guest Alex let invite: Alex said yes to his invitation of Tom, whose link waits for
+    Sam; "show me Tom's link" gives it to him once, in words."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Sam", "guest"), inviters=("Sam",))
+    alex, sam = people["Alex"], people["Sam"]
+    _judge(monkeypatch)
+    ctx, reply_id, _ = await _turn(session_factory, sam)
+    asked = await handle_tool_call(invite_tom(owner_first=True), ctx=ctx, reply_id=reply_id)
+    assert asked.status == "waiting", asked.model_result
+    [request] = await _requests(session_factory)
+    await _yes(ctx, request, alex)
+    ctx, reply_id, _ = await _turn(session_factory, sam)
+    shown = await handle_tool_call(
+        _call("invitation_link_show", display_name="Tom"), ctx=ctx, reply_id=reply_id
+    )
+    assert shown.status == "done", shown.model_result
+    assert shown.card_once is not None and _token_of(shown) in shown.card_once["link"]
+
+
 async def test_a_bring_back_at_once_of_his_own_idea_is_told_to_the_owner(
     session_factory, monkeypatch
 ):

@@ -244,7 +244,14 @@ _FIVE_FIELDS: dict[str, Any] = {
         ("people.split", {"kept": "person", "absorbed": "person"}),
         (
             "household.transfer_ownership",
-            {"from": "person", "to": "person", "requester_role": "role", "to_role": "role"},
+            {
+                "from": "person",
+                "to": "person",
+                "requester_role": "role",
+                "to_role": "role",
+                "to_has_account": "boolean",
+                "to_child": "boolean",
+            },
         ),
         ("household.cancel_invitation", {"role": "role", "given_by_domo": "boolean"}),
         # Whether forgetting takes away the access of someone who lives here: the judge weighs
@@ -589,6 +596,8 @@ _CALLS: dict[str, Any] = {
             "to": f"person:{s.alex.id}",
             "requester_role": "owner",
             "to_role": "adult",
+            "to_has_account": True,
+            "to_child": False,
         },
     ),
     "household.cancel_invitation": (

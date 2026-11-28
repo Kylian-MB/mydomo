@@ -220,6 +220,11 @@ OWNER_ROLE_NEVER_GIVEN: Final = "the owner's role is never given"
 _ONLY_THE_OWNER: Final = "only the current owner hands the role over"
 _NOT_TO_ONESELF: Final = "the role is not handed to oneself"
 _TO_AN_ADULT: Final = "the role goes to an adult who is in the household"
+_NEEDS_AN_ACCOUNT: Final = (
+    "the role goes to someone with an account, who can prove who they are: give them one first "
+    "(an invitation for their record)"
+)
+_NEVER_A_CHILD: Final = "the role never goes to someone who carries a child's mark"
 _STAY_NEEDS_DAYS: Final = (
     "the person is already a guest: give guest_days or no_end to change their stay"
 )
@@ -1462,8 +1467,8 @@ class HouseholdRemove:
         if person.state == "has_access" and not is_active(person, now) and not owners_own:
             raise InvalidArguments(
                 "not_found",
-                "their stay is over: they are no longer here; the owner keeps them away by "
-                "withdrawing their access himself",
+                "their stay is over: they are no longer here; whoever owns the household keeps "
+                "them away by withdrawing their access",
             )
         facts: dict[str, FactValue] = {
             "person": f"person:{person.id}",
@@ -2135,53 +2140,64 @@ class InvitationLinkShow:
             invitation = await self._theirs(session, name, ctx)
             described_target(ctx, f"invitation:{invitation.id}")
             shown, kind = invitation.display_name, invitation.kind
+            invitation_id, expires = invitation.id, invitation.expires_at
             holder = link_holder(invitation)
             once = "bring_back" if kind == "return" else "invite"
-            if on_the_card and holder == ctx.person.id:
-                # A step of a chain: the link waits behind the button of its card, for them.
-                return ToolOutcome(
-                    status="done",
-                    model_result={"invitation": shown, "link": "waits_for_them"},
-                    card={
-                        "key": f"action.card.done.household.{once}.on_request",
-                        "params": {"name": shown},
-                        "dates": {"expires": card_date(invitation.expires_at)},
-                        "invitation": str(invitation.id),
-                    },
-                )
-            if on_the_card:
-                # A link that waits for someone else is shown to the owner alone, in words.
-                raise InvalidArguments("not_possible", _NOT_SHOWN_HERE)
             # The owner sees a link that waits for someone else: it no longer waits for them.
             someone_else = None if holder == ctx.person.id else holder
+            token: str | None = None
             try:
-                token = await reveal_link(
-                    session,
-                    invitation.id,
-                    ctx.person.id,
-                    now,
-                    by_owner=someone_else is not None or holder is None,
-                )
+                if not on_the_card:
+                    token = await reveal_link(
+                        session,
+                        invitation.id,
+                        ctx.person.id,
+                        now,
+                        by_owner=someone_else is not None or holder is None,
+                    )
+                elif holder != ctx.person.id:
+                    # A step of the owner's chain on a link that waits for someone else: as long
+                    # as it was not made yet, it now waits for him, behind his step's button.
+                    if invitation.token_hash is not None:
+                        raise InvitationUnavailable
+                    await give_link_again(session, invitation.id, now, waits_for=ctx.person.id)
             except InvitationUnavailable:
                 raise InvalidArguments("not_found", _NO_LINK_WAITS_FOR_THEM) from None
-            details = {"invitation_id": str(invitation.id)}
-            model_result: JsonObject = {"invitation": shown, "link_shown_to_them": True}
-            if someone_else is not None:
-                details["waited_for"] = str(someone_else)
-                # The one it waited for has news of it (``conversation.visits.what_is_new``).
-                await news_for(session, someone_else, now=now)
-                other = await session.get(Person, someone_else)
-                model_result["waited_for"] = None if other is None else other.display_name
-            # Last, just before the commit. The invitation, never the link.
-            await append_audit(
-                session,
-                actor=f"person:{ctx.person.id}",
-                action=LINK_SHOWN,
-                details=details,
-            )
-            await session.commit()
+            model_result: JsonObject = {"invitation": shown}
+            if token is None:
+                model_result["link"] = "waits_for_them"
+            else:
+                model_result["link_shown_to_them"] = True
+            if token is not None or holder != ctx.person.id:
+                details = {"invitation_id": str(invitation.id)}
+                if someone_else is not None:
+                    details["waited_for"] = str(someone_else)
+                    # The one it waited for has news of it (``conversation.visits.what_is_new``).
+                    await news_for(session, someone_else, now=now)
+                    other = await session.get(Person, someone_else)
+                    model_result["waited_for"] = None if other is None else other.display_name
+                # Last, just before the commit. The invitation, never the link.
+                await append_audit(
+                    session,
+                    actor=f"person:{ctx.person.id}",
+                    action=LINK_SHOWN,
+                    details=details,
+                )
+                await session.commit()
         if someone_else is not None and ctx.notify is not None:
             ctx.notify(someone_else)
+        if token is None:
+            # A step of a chain: the link waits behind the button of its card, for them.
+            return ToolOutcome(
+                status="done",
+                model_result=model_result,
+                card={
+                    "key": f"action.card.done.household.{once}.on_request",
+                    "params": {"name": shown},
+                    "dates": {"expires": card_date(expires)},
+                    "invitation": str(invitation_id),
+                },
+            )
         return ToolOutcome(
             status="done",
             model_result=model_result,
@@ -2235,7 +2251,8 @@ class HouseholdTransferOwnership:
         """What no right moves (``RefusesWhateverTheRights``): only the owner of now hands the
         role over (``requester_role`` is the role the database holds for the one who asks, never
         the role the caller believes), never to oneself, and only to an adult who is in the
-        household (not a child, a guest, the owner, nor someone who left)."""
+        household (not a child, a guest, the owner, nor someone who left), who has an account and
+        carries no child's mark."""
         if facts.get("requester_role") != "owner":
             return _ONLY_THE_OWNER
         receiver = facts.get("to")
@@ -2243,22 +2260,34 @@ class HouseholdTransferOwnership:
             return _NOT_TO_ONESELF
         if not isinstance(receiver, str) or present.get(receiver) != "adult":
             return _TO_AN_ADULT
+        # Whoever owns the house proves who they are: an account, and never a child's mark
+        # (``household.service.transfer_ownership``), said before any yes is asked.
+        if facts.get("to_child") is True:
+            return _NEVER_A_CHILD
+        if facts.get("to_has_account") is False:
+            return _NEEDS_AN_ACCOUNT
         return None
 
     @staticmethod
-    def _facts(requester: Person, receiver: Person) -> dict[str, FactValue]:
-        """The facts of handing the role from ``requester`` to ``receiver``: the people, and the
-        roles the database holds for them now."""
+    def _facts(requester: Person, receiver: Person, has_account: bool) -> dict[str, FactValue]:
+        """The facts of handing the role from ``requester`` to ``receiver``: the people, the
+        roles the database holds for them now, and whether the receiver has an account and a
+        child's mark."""
         return {
             "from": f"person:{requester.id}",
             "to": f"person:{receiver.id}",
             "requester_role": requester.role,
             "to_role": receiver.role,
+            "to_has_account": has_account,
+            "to_child": receiver.is_child,
         }
 
-    def _checked(self, requester: Person, receiver: Person, actor: Actor) -> None:
+    def _checked(
+        self, requester: Person, receiver: Person, has_account: bool, actor: Actor
+    ) -> None:
         """``InvalidArguments`` unless ``fixed_refusal`` lets the hand-over through."""
-        refused = self.fixed_refusal(actor, self._facts(requester, receiver), present_as(receiver))
+        facts = self._facts(requester, receiver, has_account)
+        refused = self.fixed_refusal(actor, facts, present_as(receiver))
         if refused is not None:
             raise InvalidArguments("invalid", refused)
 
@@ -2296,16 +2325,17 @@ class HouseholdTransferOwnership:
             # The role of now, read again: ``actor`` may carry the role of an earlier moment.
             found = await session.execute(select(Person).where(Person.id == actor.person_id))
             requester = found.scalar_one()
+            has_account = await has_an_account(session, receiver)
         if actor.role == "owner":
             # Whoever else asks is refused by the barrier (``not_allowed``): the owner's alone.
-            self._checked(requester, receiver, actor)
+            self._checked(requester, receiver, has_account, actor)
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
             target=f"person:{receiver.id}",
             effect="permissions",
             destination="household",
-            facts=self._facts(requester, receiver),
+            facts=self._facts(requester, receiver, has_account),
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
@@ -2320,7 +2350,7 @@ class HouseholdTransferOwnership:
                 .execution_options(populate_existing=True)
             )
             requester = locked.scalar_one()
-            self._checked(requester, receiver, ctx.actor)
+            self._checked(requester, receiver, await has_an_account(session, receiver), ctx.actor)
             shown = receiver.display_name
             try:
                 done = await transfer_ownership(

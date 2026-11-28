@@ -642,6 +642,8 @@ def test_the_registry_cannot_be_changed():
                 *RECEIVED_NOTE_TOOLS,
                 "act_on_my_own",
                 "asking_agreed",
+                # The link that waits for them (one they made with the right to invite).
+                "invitation_link_show",
                 "record_look",
                 "forget_me",
                 *GUEST_KEY_TOOLS,
@@ -760,6 +762,7 @@ def test_a_right_of_a_role_shows_or_hides_a_tool_to_the_whole_role():
         *RECEIVED_NOTE_TOOLS,
         "act_on_my_own",
         "asking_agreed",
+        "invitation_link_show",
         "record_look",
         "forget_me",
         *GUEST_KEY_TOOLS,

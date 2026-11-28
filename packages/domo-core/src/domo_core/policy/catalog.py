@@ -643,13 +643,15 @@ _ALLOWED_ACTIONS: dict[Role, frozenset[str]] = {
     # A guest may only rename themselves, leave early, have Domo take a stronger model for the
     # rest of a request, bring a key of their own (add it, give it again, remove it, limit it), ask
     # what they cost, change their own texts, writing note and language, hear the notes left for
-    # them, and see their own accounts.
+    # them, and see their own accounts. And the link of an invitation that waits for them (one
+    # they made with the right to invite), shown once in words: the tool shows only theirs.
     "guest": _EVERYONES_ACTIONS
     | _GUEST_OUTWARD_ACTIONS
     | frozenset(
         {
             "profile.rename",
             "household.leave",
+            "household.show_link",
             "models.step_up",
             "key.add",
             "model.rekey",
@@ -731,12 +733,15 @@ _FACTS: dict[str, dict[str, FactType]] = {
         **_ON_A_RECORD,
     },
     # ``from`` is the person who hands the role over, ``to`` the one who gets it; the roles are
-    # the ones the database holds when the call is described.
+    # the ones the database holds when the call is described; whether the one who gets it has an
+    # account and a child's mark (the role goes to neither someone without one nor a child).
     "household.transfer_ownership": {
         "from": "person",
         "to": "person",
         "requester_role": "role",
         "to_role": "role",
+        "to_has_account": "boolean",
+        "to_child": "boolean",
     },
     # ``given_by_domo``: the invitation is the assistant's, which whoever holds the right changes.
     "household.cancel_invitation": {"role": "role", GIVEN_BY_DOMO_FACT: "boolean"},

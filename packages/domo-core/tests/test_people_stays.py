@@ -724,6 +724,22 @@ async def test_an_adult_is_invited_for_three_days(session_factory):
     assert (sam.role, sam.expires_at) == ("adult", joined + timedelta(days=3))
 
 
+async def test_removing_someone_whose_stay_is_over_never_says_the_owner_to_the_owner(
+    session_factory,
+):
+    """Alex's turn, the assistant's own idea: "remove Tom", whose stay is over. Alex reads the
+    reason through the assistant: it never calls him "the owner"."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    over = LIVE - timedelta(days=2)
+    await _records(session_factory, "Tom", state="has_access", expires_at=over)
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    done = await _run(
+        ctx, reply_id, mark(REASON), _call("household_remove", person="Tom", reason=REASON)
+    )
+    assert done.model_result["reason"] == "not_found", done.model_result
+    assert "the owner" not in done.model_result["detail"]
+
+
 def test_an_end_of_access_and_living_here_each_have_their_words():
     """What a yes is asked for says what runs: an adult's access that ends, or someone passing
     by who now lives here, never "change the role to adult" (final re-review R3)."""

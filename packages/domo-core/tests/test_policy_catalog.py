@@ -256,6 +256,8 @@ def test_handing_the_owners_role_over_is_the_owners_alone_and_judged():
         "to": "person",
         "requester_role": "role",
         "to_role": "role",
+        "to_has_account": "boolean",
+        "to_child": "boolean",
     }
     for role in ("adult", "child", "guest"):
         assert action not in ALLOWED_ACTIONS[role]
@@ -336,10 +338,11 @@ def test_who_may_use_what_matches_the_plan_table():
         # A guest may rename themselves, leave early (spec 5.9), have Domo take a stronger
         # model for the rest of a request, add, give again, remove or limit a key of their own,
         # ask what they cost, change their own texts, writing note and language, and hear the
-        # notes left for them.
+        # notes left for them, and see the link of an invitation that waits for them.
         "guest": {
             "profile.rename",
             "household.leave",
+            "household.show_link",
             "models.step_up",
             "key.add",
             "model.rekey",

@@ -422,7 +422,8 @@ async def test_a_free_chain_leaves_its_links_behind_buttons_too(
 async def test_a_chain_cannot_hand_the_role_over_twice(
     owner_chat, adult_member, add_member, steps_rows, person_row
 ):  # spec 10.1, variant
-    bea = await add_member("Bea", "adult")
+    # With an account: whoever gets the owner's role has one (else refused before any yes).
+    bea = await add_member("Bea", "adult", username="bea")
     reply = await owner_chat.say_with_tool(
         TOOL,
         chain(

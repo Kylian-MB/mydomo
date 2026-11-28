@@ -460,6 +460,28 @@ async def test_the_role_goes_only_to_an_adult_of_the_household(
     assert await count_owners() == 1
 
 
+async def test_an_adult_without_an_account_or_with_a_child_s_mark_is_refused_before_any_yes(
+    owner_chat, session_factory, count_owners
+):
+    """Alex: "hand my role to Sam". Sam is an adult the house knows by voice, with no account:
+    the hand-over is refused at once, with the reason, never after Alex's yes. The same for Paul,
+    an adult who still carries a child's mark."""
+    async with session_factory() as writer:
+        writer.add_all(
+            [
+                Person(display_name="Sam", role="adult"),
+                Person(display_name="Paul", role="adult", is_child=True),
+            ]
+        )
+        await writer.commit()
+    for name, why in (("Sam", "an account"), ("Paul", "child")):
+        reply = await owner_chat.say_with_tool(TOOL, {"person": name})
+        assert reply.actions == [{"tool": TOOL, "status": "invalid", "reason": "invalid"}], name
+        assert reply.pending_confirmation_id is None
+        assert why in reply.model_results[-1]["detail"]
+    assert await count_owners() == 1
+
+
 async def test_someone_who_left_cannot_receive_the_role(
     owner_chat, adult_member, session_factory, live_clock, role_of
 ):
@@ -594,6 +616,8 @@ async def test_the_tool_describes_the_hand_over_for_the_barrier(
             "to": f"person:{adult_member.person.id}",
             "requester_role": "owner",
             "to_role": "adult",
+            "to_has_account": True,
+            "to_child": False,
         },
     )
 

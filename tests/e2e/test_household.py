@@ -1995,6 +1995,8 @@ def test_the_owner_tells_domo_never_to_ask_her(household: Household):
         "to": f"person:{alex_id}",
         "requester_role": "owner",
         "to_role": "adult",
+        "to_has_account": True,
+        "to_child": False,
     }
     never = {
         "changes": [
