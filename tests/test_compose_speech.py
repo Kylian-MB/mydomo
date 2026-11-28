@@ -192,3 +192,21 @@ def test_every_speech_setting_is_in_the_example_settings():
     example = (ROOT / ".env.example").read_text(encoding="utf-8")
     for name in SPEECH_SETTINGS:
         assert f"# {name}=" in example, name
+
+
+def test_what_is_kept_aside_can_be_tuned_from_the_settings_file():
+    """The two bounds of what is kept aside of a tool's result reach the core from ``.env``,
+    with the core's own defaults, and the example settings say so."""
+    from domo_core.config import CoreSettings
+
+    environment = load("compose.yaml")["services"]["core"]["environment"]
+    fields = CoreSettings.model_fields
+    assert environment["DOMO_RESULT_TOKENS"] == (
+        f"${{DOMO_RESULT_TOKENS:-{fields['result_tokens'].default}}}"
+    )
+    assert environment["DOMO_SHELF_MINUTES"] == (
+        f"${{DOMO_SHELF_MINUTES:-{int(fields['shelf_minutes'].default)}}}"
+    )
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    for name in ("DOMO_RESULT_TOKENS", "DOMO_SHELF_MINUTES"):
+        assert f"# {name}=" in example, name
