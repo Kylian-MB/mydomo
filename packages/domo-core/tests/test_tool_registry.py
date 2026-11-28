@@ -179,6 +179,8 @@ MADE_TOOLS = [
     # What a tool of his or a program gave back that was kept aside: looked in by whoever's turn
     # kept it.
     "shelf_look",
+    # The families of tools a turn is not declared from its start, opened by need.
+    "tools_open",
     # The agreements that last (2026-11-18): everyone's, a guest's too, for themselves.
     "agreement_keep",
     "agreement_drop",
@@ -313,6 +315,7 @@ def test_every_tool_is_an_action_of_the_catalog():
         "tool.check",
         "program.run",
         "shelf.look",
+        "tools.open",
         "agreement.keep",
         "agreement.drop",
         "net.open",

@@ -666,6 +666,7 @@
   "rights.example.models.step_up": "{who} fait prendre à l'assistant un modèle plus fort pour la suite d'une demande.",
   "rights.example.models.think_more": "{who} fait réfléchir davantage l'assistant pour la suite d'une demande.",
   "rights.example.shelf.look": "{who} fait regarder de nouveau l'assistant dans un gros résultat qu'il a mis de côté.",
+  "rights.example.tools.open": "{who} fait sortir à l'assistant d'autres de ses outils pour répondre.",
   "rights.example.models.set_level": "{who} dit de quel niveau est un modèle.",
   "rights.example.models.refresh": "{who} fait relire à l'assistant le catalogue des modèles et le taux de l'euro.",
   "rights.example.texts.find": "{who} cherche certains de ses propres textes.",

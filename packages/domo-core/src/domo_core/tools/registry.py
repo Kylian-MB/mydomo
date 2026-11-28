@@ -27,6 +27,7 @@ from domo_core.tools.confirmation_tools import (
 from domo_core.tools.context import InternalTool, InvalidArguments, tools_for
 from domo_core.tools.delivery_tools import DeliveryLook
 from domo_core.tools.devices import DeviceEntrust, DeviceList, DeviceRemove
+from domo_core.tools.families import ToolsOpen
 from domo_core.tools.house_name import HouseName
 from domo_core.tools.household_admin import (
     HouseholdCancelInvitation,
@@ -202,6 +203,8 @@ _TOOLS: tuple[InternalTool, ...] = (
     ProgramRun(),
     # What a tool of his or a program gave back that was too big to read whole.
     ShelfLook(),
+    # The families of tools a turn is not declared from its start, opened by need.
+    ToolsOpen(),
     AgreementKeep(),
     AgreementDrop(),
     AddressOpen(),

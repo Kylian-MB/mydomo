@@ -13,6 +13,11 @@ a tool that is his to use and was not declared still runs when he calls it by it
 (``conversation.execution.handle_tool_call``), and ``tools_open`` lists every family with the
 names of its tools, so that any name he reads anywhere leads to its family.
 
+``tools_open`` (``ToolsOpen``) opens a family: its tools are declared from the next call of
+the turn, and for about ten minutes in the conversation. A tool called by its name without
+having been declared runs all the same; called with wrong arguments, it answers with its
+parameters and its family opens (``open_family``, ``conversation.turn``).
+
 One table by tool name, in one file: a new tool of the code is placed here (a test fails until
 it is). A tool nobody placed is declared with the core: nothing is ever hidden by an oversight.
 """
@@ -22,8 +27,15 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Final
 
-from domo_core.llm.types import ToolDefinition
+from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools.models import OFFERED_PREFIX
+from domo_core.policy.actions import DescribedAction
+from domo_core.policy.rights import load_rights
+from domo_core.policy.roles import Actor
+from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome, tools_for
+
+# The tool that opens a family (``ToolsOpen``).
+TOOLS_OPEN: Final = "tools_open"
 
 # What every turn declares: what an everyday request uses. His own choices of models are here
 # (``models_choose``): changing his setting himself must not cost an opening.
@@ -45,7 +57,7 @@ CORE: Final[frozenset[str]] = frozenset(
         "models_choose",
         "think_more",
         "shelf_look",
-        "tools_open",
+        TOOLS_OPEN,
     }
 )
 
@@ -267,8 +279,13 @@ def declared(
     order): the core first, in that order and marked stable (the same head in every call, which
     a provider's cache keeps), then, in the families' own order whatever the order they were
     opened in, the allowed tools of each family in ``opened`` or ``needs``, marked not stable.
-    Never a tool that is not in ``allowed``: the rights decided that list."""
+    Never a tool that is not in ``allowed``: the rights decided that list.
+
+    A turn that is not offered ``tools_open`` (a rule took it away, or its registry does not
+    hold it) could never open a family: it is declared every family, as before this table."""
     wanted = {*opened, *needs}
+    if not any(tool.name == TOOLS_OPEN for tool in allowed):
+        wanted = set(FAMILIES)
     core = [replace(tool, stable=True) for tool in allowed if in_the_core(tool.name)]
     by_need = [
         replace(tool, stable=False)
@@ -278,3 +295,101 @@ def declared(
         if tool.name in family.tools
     ]
     return [*core, *by_need]
+
+
+TOOLS_OPEN_ACTION_TYPE: Final = "tools.open"
+
+# A silent act of his: no card of its own (``catalog.SILENT_ACTIONS``).
+_SILENT_CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
+
+
+def open_family(ctx: ToolContext, family: str) -> None:
+    """The family ``family`` is open from now: in this turn (``ToolContext.opened_here``) and,
+    where something of the conversation is kept, for about ten minutes
+    (``conversation.shelf.Recent``)."""
+    ctx.opened_here.add(family)
+    if ctx.recent is not None:
+        ctx.recent.open_family(family, ctx.clock())
+
+
+def _family_of_a_call(arguments: JsonObject) -> Family:
+    if set(arguments) != {"family"}:
+        raise InvalidArguments("invalid", "tools_open takes a family, and nothing else")
+    name: object = arguments["family"]
+    family = FAMILIES.get(name) if isinstance(name, str) else None
+    if family is None:
+        raise InvalidArguments("invalid", f"family must be one of: {', '.join(FAMILIES)}")
+    return family
+
+
+class ToolsOpen:
+    """Open a family of tools (see the module docstring)."""
+
+    definition = ToolDefinition(
+        name=TOOLS_OPEN,
+        description=(
+            "You are shown a few tools; the others come by family: open one when you need it, "
+            "it stays open about ten minutes. Opening takes one step of the request and costs "
+            "one re-read of it outside the cache. You may also call a tool you know by its "
+            "name: if the call is wrong you are given its parameters. What a tool does is still "
+            "decided when you call it, as always. The families and their tools:\n" + families_told()
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "family": {
+                    "type": "string",
+                    "enum": list(FAMILIES),
+                    "description": "The family to open.",
+                }
+            },
+            "required": ["family"],
+            "additionalProperties": False,
+        },
+    )
+    action_type = TOOLS_OPEN_ACTION_TYPE
+
+    async def describe(
+        self, arguments: JsonObject, actor: Actor, ctx: ToolContext
+    ) -> DescribedAction:
+        _family_of_a_call(arguments)
+        return DescribedAction(
+            connector="core",
+            action_type=TOOLS_OPEN_ACTION_TYPE,
+            target=None,
+            effect="read",
+            destination="household",
+        )
+
+    async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
+        family = _family_of_a_call(arguments)
+        async with ctx.session_factory() as session:
+            rights = await load_rights(session)
+        # What the person may use, as a turn is offered it: the rights decide, never this table.
+        theirs = [
+            tool.name
+            for tool in tools_for(
+                ctx.actor.role,
+                ctx.registry,
+                ctx.policy,
+                person_id=ctx.person.id,
+                rights=rights,
+                on_his_own=ctx.on_his_own,
+            )
+            if tool.name in family.tools
+        ]
+        if not theirs:
+            return ToolOutcome(
+                status="failed",
+                model_result={
+                    "reason": "nothing_yours",
+                    "detail": "nothing of this family is yours to use here",
+                },
+                card=_SILENT_CARD,
+            )
+        open_family(ctx, family.name)
+        return ToolOutcome(
+            status="done",
+            model_result={"family": family.name, "tools": theirs},
+            card=_SILENT_CARD,
+        )

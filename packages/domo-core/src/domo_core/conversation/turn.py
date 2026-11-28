@@ -230,7 +230,7 @@ from domo_core.prompts import (
 from domo_core.text import PlainStream
 from domo_core.texts.view import REFERENCE, Texts
 from domo_core.tools.context import OutsideSource, ToolContext, tools_for, tools_kept_from
-from domo_core.tools.families import REQUESTS, declared
+from domo_core.tools.families import REQUESTS, declared, family_of, open_family
 from domo_core.tools.notes import mark_told
 from domo_core.trust.service import Trust
 
@@ -239,6 +239,12 @@ if TYPE_CHECKING:
     from domo_core.conversation.prepare import TurnDeps, TurnRequest
 
 logger = logging.getLogger(__name__)
+
+# What a call with wrong arguments to a tool that was not declared is told, with the tool's
+# parameters (``Turn._shown_if_not_open``): not one of the model's mistakes of form
+# (``chat.agent``).
+NOT_OPEN: Final = "not_open"
+NOT_OPEN_DETAIL: Final = "this tool was not shown to you: here are its parameters, call it again"
 
 # How a reply is stored once its turn is over.
 ReplyStatus = Literal["complete", "error", "partial"]
@@ -818,8 +824,10 @@ class Turn:
         self._memories_written = False
         # How many results of the turn were set aside on the shelf (``_set_aside``).
         self._kept_aside = 0
-        # The families of tools the turn declares besides the core (``_declared``).
+        # The families of tools the turn declares besides the core (``_declared``), and the
+        # names its last call declared.
         self._needs: frozenset[str] = prepared.needs
+        self._declared_now: frozenset[str] = frozenset()
         # The models of the turn, on its key, each call counted, the main calls of the kind
         # ``main_task``. The size of the request of the main calls is told to it once the text
         # they are sent is built (``_write``).
@@ -1173,6 +1181,8 @@ class Turn:
             # A core of tools and the families the turn needs or he opened lately; every tool
             # the person may use stays callable (``_handle`` asks the whole registry).
             tools=self._declared(),
+            # Read again before each call: a family he opens holds from his next step.
+            tools_now=self._declared,
             handle_tool_call=self._handle if self._p.tools else None,
             system_prompt_without_tools=self._p.prompt.build(
                 pending, to_approve=others, can_act=False, decided=read.decided
@@ -1227,8 +1237,13 @@ class Turn:
         (``tools.families.declared``): the core, the families the turn's context needs and those
         opened lately in the conversation."""
         recent = self._ctx.recent
-        opened = () if recent is None else recent.opened(self._ctx.clock())
-        return declared(self._p.tools, opened=opened, needs=self._needs)
+        opened = {
+            *(() if recent is None else recent.opened(self._ctx.clock())),
+            *self._ctx.opened_here,
+        }
+        now = declared(self._p.tools, opened=opened, needs=self._needs)
+        self._declared_now = frozenset(tool.name for tool in now)
+        return now
 
     async def _as_they_are_now(self) -> None:
         """Read the person again once their words decided a request (``read_the_person_again``:
@@ -1909,9 +1924,36 @@ class Turn:
             record = await handle_tool_call(
                 call, ctx=self._ctx, reply_id=self._p.reply_id, over_limit=over_limit
             )
-            return self._set_aside(record)
+            return self._set_aside(self._shown_if_not_open(call, record))
         # A shield without a deadline that nobody cancels never stops what it holds.
         raise AssertionError("unreachable")
+
+    def _shown_if_not_open(self, call: ToolCall, record: ActionRecord) -> ActionRecord:
+        """``record``, or, when the model called with wrong arguments a tool of the turn that
+        was not declared to it: the same refusal with the tool's parameters, under a reason that
+        is no mistake of the model (``not_open``: it was never shown them), and the tool's family
+        opened, so that the next call declares it. A right call to such a tool simply ran."""
+        tool = self._ctx.registry.get(call.name)
+        if (
+            tool is None
+            or call.name in self._declared_now
+            or record.status != "invalid"
+            or record.model_result.get("reason") != "invalid"
+        ):
+            return record
+        family = family_of(call.name)
+        if family is not None:
+            open_family(self._ctx, family)
+        result: JsonObject = {
+            **record.model_result,
+            "reason": NOT_OPEN,
+            "parameters": tool.definition.parameters,
+            "detail": NOT_OPEN_DETAIL,
+        }
+        if "detail" in record.model_result:
+            # What the tool itself said of the arguments.
+            result["why"] = record.model_result["detail"]
+        return replace(record, model_result=result)
 
     def _set_aside(self, record: ActionRecord) -> ActionRecord:
         """``record`` as the model is given it: what a tool he made or a program run by hand

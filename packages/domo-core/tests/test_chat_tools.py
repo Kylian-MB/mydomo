@@ -168,6 +168,8 @@ async def test_the_model_only_sees_tools_allowed_for_the_role(guest_chat):
         "program_run",
         # And what was kept aside of a result too big to read whole.
         "shelf_look",
+        # And the families of tools opened by need.
+        "tools_open",
         # And the agreements that last, for themselves (2026-11-18).
         "agreement_keep",
         "agreement_drop",
@@ -402,10 +404,16 @@ async def test_unknown_tools_and_bad_arguments_are_explained_to_the_model(owner_
     results = [json.loads(line) for line in reply.model_result_text.splitlines()]
     assert [(r["status"], r["reason"]) for r in results] == [
         ("invalid", "unknown_tool"),
-        ("invalid", "invalid"),
+        # A tool that is theirs but was not declared to the model in this turn: it was never
+        # shown its parameters, and is given them (no mistake of the model's form).
+        ("invalid", "not_open"),
+        # Its family opened with that answer: declared from then on, a wrong call to it is
+        # the model's own mistake, like one to a tool of the core.
         ("invalid", "invalid"),
         ("invalid", "invalid"),
     ]
+    assert results[1]["parameters"] == TOOLS["profile_rename"].definition.parameters
+    assert not any("parameters" in results[at] for at in (0, 2, 3))
     assert reply.status == "complete" and reply.text == "ok"
 
 

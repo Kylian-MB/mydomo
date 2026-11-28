@@ -490,3 +490,82 @@ def test_what_is_shown_once_is_not_in_the_repr_of_an_action():
     )
     assert "ABCD-EFGH-JKLM" not in repr(record)
     assert record.card_once is not None
+
+
+# --- the tools of each call (``tools_now``) -----------------------------------------------------
+
+
+async def test_the_tools_of_each_call_are_read_before_it():
+    """What a call declares is asked before it: a family opened during the turn is declared
+    from the next call on. What may be called is the handler's to say, not the list's."""
+    more = ToolDefinition(name="note_leave", description="Leave a note.", parameters={})
+    lists = [TOOLS, TOOLS, (*TOOLS, more)]
+    asked: list[int] = []
+
+    def tools_now() -> Sequence[ToolDefinition]:
+        asked.append(len(asked))
+        return lists[min(len(asked), len(lists)) - 1]
+
+    first, second = TOOLS[0].name, more.name
+    model = RoundsModel([ToolCall("c1", first, "{}")], [ToolCall("c2", second, "{}")], ["Done."])
+    handler = Handler()
+    events = await collect(model, handle_tool_call=handler, tools_now=tools_now)
+
+    assert isinstance(events[-1], TurnDone)
+    assert [len(tools) for _, tools, _ in model.calls] == [len(TOOLS), len(TOOLS), len(TOOLS) + 1]
+    assert model.calls[2][1][-1] == more
+    assert asked == [0, 1, 2]
+    # The second call named a tool its request did not declare: handled like any other.
+    assert [call.name for call in handler.calls] == [first, second]
+
+
+async def test_a_turn_that_fell_back_to_no_tools_is_not_declared_any_again():
+    asked: list[int] = []
+
+    def tools_now() -> Sequence[ToolDefinition]:
+        asked.append(1)
+        return TOOLS
+
+    model = FakeChatModel(["Hello"], refuse_tools=True)
+    events = await collect(model, tools_now=tools_now)
+
+    done = events[-1]
+    assert isinstance(done, TurnDone) and done.without_tools
+    assert [bool(call.tools) for call in model.calls] == [True, False]
+    assert asked == [1]
+
+
+async def test_a_call_to_a_tool_that_was_not_shown_is_no_mistake_of_the_model():
+    """A round whose only call got ``not_open`` (wrong arguments to a tool that was not declared:
+    it is given the parameters) does not make the next round a new try one level up."""
+
+    class Counting(FixedModels):
+        retried = 0
+
+        def retry_up(self) -> bool:
+            self.retried += 1
+            return False
+
+    def not_open(call: ToolCall, *, over_limit: bool = False):
+        async def handled() -> ActionRecord:
+            result = {"status": "invalid", "reason": "not_open", "parameters": {}}
+            return ActionRecord(call.name, "notes.leave", "invalid", None, result, {})
+
+        return handled()
+
+    model = RoundsModel([ToolCall("c1", "note_leave", "{}")], ["Done."])
+    models = Counting(model)
+    await collect(model, models=models, handle_tool_call=not_open)
+    assert models.retried == 0
+
+    def invalid(call: ToolCall, *, over_limit: bool = False):
+        async def handled() -> ActionRecord:
+            result = {"status": "invalid", "reason": "invalid"}
+            return ActionRecord(call.name, "notes.leave", "invalid", None, result, {})
+
+        return handled()
+
+    again = RoundsModel([ToolCall("c1", "note_leave", "{}")], ["Done."])
+    models = Counting(again)
+    await collect(again, models=models, handle_tool_call=invalid)
+    assert models.retried == 1

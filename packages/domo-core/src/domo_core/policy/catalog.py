@@ -214,6 +214,9 @@ _KNOWN: Final[tuple[str, ...]] = (
     # Looking in a result that was kept aside (``conversation.shelf``): a read of what a turn of
     # the same person already got, whoever they are.
     "shelf.look",
+    # Opening a family of tools (``tools.families``) changes what a turn declares to the model,
+    # never what anyone may do.
+    "tools.open",
     "confirmation.remind",
     "confirmation.expire",
     "confirmation.require_explicit",
@@ -505,7 +508,7 @@ _EVERYONES_ACTIONS: Final = (
     | {MANNER_NOTE}
     | {"confirmation.own_idea", ASKING_AGREED}
     | {"models.think_more"}
-    | {"shelf.look"}
+    | {"shelf.look", "tools.open"}
 )
 
 # The actions of every member of the household, whatever their role: reading who is in the
@@ -800,6 +803,7 @@ CHANGES_NOTHING: frozenset[str] = frozenset(
         "models.step_up",
         "models.think_more",
         "shelf.look",
+        "tools.open",
         "models.refresh",
         "spending.show",
         "texts.find",
@@ -836,7 +840,7 @@ SILENT_ACTIONS: Final[frozenset[str]] = (
     | {PROGRAM_OUT, ASKING_AGREED, "house.name_domo"}
     | {"voice.stop_listening", MANNER_NOTE}
     | {"models.think_more"}
-    | {"shelf.look"}
+    | {"shelf.look", "tools.open"}
 )
 
 

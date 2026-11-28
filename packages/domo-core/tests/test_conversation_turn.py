@@ -651,3 +651,116 @@ async def test_the_context_still_names_what_he_may_use(owner_chat: ChatPilot, a_
     assert "Once you told one of these notes, call note_told with its id." in call.system
     assert families_in(call) == ["notes"]
     assert "note_told" in declared_in(call)
+
+
+# --- he opens a family himself, and any tool of his stays callable ----------------------------
+
+
+def open_call(number: int, family: str) -> ToolCall:
+    return ToolCall(f"o{number}", "tools_open", json.dumps({"family": family}))
+
+
+async def test_opening_a_family_declares_it_at_the_next_call_of_the_turn(owner_chat: ChatPilot):
+    model = owner_chat.use_model(
+        FakeChatModel(tool_script=[open_call(1, "notes"), "The notes are out."])
+    )
+
+    reply = await owner_chat.say("Leave a note for Dana.")
+
+    assert reply.actions == [{"tool": "tools_open", "status": "done"}]
+    first, second = model.calls
+    assert declared_in(first) == CORE_NAMES
+    assert declared_in(second) == [*CORE_NAMES, *of_family("notes")]
+    assert "note_leave" in declared_in(second)
+    # After the core, which stays the stable head.
+    assert [tool.stable for tool in second.tools] == [tool.name in CORE for tool in second.tools]
+    assert second.tools[: len(CORE_NAMES)] == first.tools
+    [result] = tool_results(model.calls)
+    assert result == {"status": "done", "family": "notes", "tools": of_family("notes")}
+    # A silent act of his: nothing is shown of it.
+    assert reply.cards_html == ""
+
+
+async def test_a_family_opened_is_still_open_at_the_next_turn_and_closed_after_ten_minutes(
+    owner_chat: ChatPilot, chat_server: ChatServer
+):
+    owner_chat.use_model(FakeChatModel(tool_script=[open_call(1, "plans"), "ok"]))
+    await owner_chat.say("What did I plan?")
+
+    chat_server.clock.advance(timedelta(minutes=9))
+    following = owner_chat.use_model(FakeChatModel(["ok"]))
+    await owner_chat.say("And tomorrow?")
+    assert families_in(following.calls[0]) == ["plans"]
+
+    chat_server.clock.advance(timedelta(minutes=2))
+    late = owner_chat.use_model(FakeChatModel(["ok"]))
+    await owner_chat.say("Thanks.")
+    assert declared_in(late.calls[0]) == CORE_NAMES
+
+
+async def test_an_undeclared_tool_called_right_runs(
+    owner_chat: ChatPilot, stored_notes, add_member
+):
+    """What is declared is never what he may do: a tool that is theirs to use and was not
+    declared runs when he calls it by its name, judged and recorded as ever."""
+    await add_member("Dana", "adult")
+    model = owner_chat.use_model(
+        FakeChatModel(
+            tool_script=[
+                ToolCall(
+                    "c1", "note_leave", json.dumps({"recipient": "Dana", "text": "Back at six."})
+                ),
+                "Noted for Dana.",
+            ]
+        )
+    )
+
+    reply = await owner_chat.say("Tell Dana I am back at six.")
+
+    assert "note_leave" not in declared_in(model.calls[0])
+    assert [action["tool"] for action in reply.actions] == ["note_leave"]
+    assert reply.actions[0]["status"] in ("done", "waiting")
+    [result] = tool_results(model.calls)
+    assert result.get("reason") != "not_open" and "parameters" not in result
+    # Nothing opened by a call that went through: the next call declares what the first did.
+    assert declared_in(model.calls[1]) == declared_in(model.calls[0])
+
+
+async def test_an_undeclared_tool_called_wrong_gets_its_parameters_and_is_no_mistake_of_the_model(
+    owner_chat: ChatPilot, session_factory
+):
+    model = owner_chat.use_model(
+        FakeChatModel(
+            tool_script=[ToolCall("c1", "note_leave", json.dumps({"for": "Dana"})), "Sorry."]
+        )
+    )
+
+    reply = await owner_chat.say("Tell Dana I am back at six.")
+
+    assert reply.actions == [{"tool": "note_leave", "status": "invalid", "reason": "invalid"}]
+    [result] = tool_results(model.calls)
+    assert result["status"] == "invalid"
+    assert result["reason"] == "not_open"
+    assert result["parameters"] == TOOLS["note_leave"].definition.parameters
+    assert result["detail"] == (
+        "this tool was not shown to you: here are its parameters, call it again"
+    )
+    # Its family is declared from the next call on.
+    assert declared_in(model.calls[1]) == [*CORE_NAMES, *of_family("notes")]
+    # No mistake of the model: the next round is no new try one level up, and no lesson.
+    async with session_factory() as reader:
+        assert (await reader.execute(select(ModelLesson))).scalars().all() == []
+
+    # The same wrong call to a tool that was declared is the model's own mistake, as before.
+    again = owner_chat.use_model(
+        FakeChatModel(
+            tool_script=[ToolCall("c2", "note_leave", json.dumps({"for": "Dana"})), "Sorry."]
+        )
+    )
+    await owner_chat.say("Again.")
+    assert "note_leave" in declared_in(again.calls[0])
+    [result] = tool_results(again.calls)
+    assert result["reason"] == "invalid" and "parameters" not in result
+    async with session_factory() as reader:
+        [lesson] = (await reader.execute(select(ModelLesson))).scalars().all()
+    assert lesson.last_reason

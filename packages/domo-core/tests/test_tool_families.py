@@ -3,11 +3,18 @@ he opened. The table decides what is declared, never what he may do."""
 
 import json
 import re
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from datetime import timedelta
 from pathlib import Path
 
 import domo_core.prompts as prompts
+import pytest
+from domo_core.conversation.shelf import Shelves
+from domo_core.llm.adapters.anthropic import _request_tools  # pyright: ignore[reportPrivateUsage]
 from domo_core.llm.types import ToolDefinition
+from domo_core.policy.actions import DescribedAction
+from domo_core.policy.roles import Actor, as_role
+from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.families import (
     CORE,
     FAMILIES,
@@ -59,8 +66,7 @@ def test_no_family_names_a_tool_that_does_not_exist():
     for family in FAMILIES.values():
         assert family.tools <= set(TOOLS), (family.name, family.tools - set(TOOLS))
         assert family.tools, family.name
-    # The tool that opens a family comes with the next commit.
-    assert CORE - set(TOOLS) == {"tools_open"}
+    assert set(TOOLS) >= CORE, CORE - set(TOOLS)
     # No name of the code starts like a tool he made: those are always core.
     assert not [name for name in TOOLS if name.startswith("t_")]
 
@@ -95,7 +101,7 @@ def test_a_plain_turn_declares_the_core_and_his_tools_only():
     plain = declared([*ALLOWED, HOUSE], opened=(), needs=())
 
     assert names(plain) == [*(name for name in TOOLS if name in CORE), "t_house"]
-    assert len(plain) == len(CORE) == 17
+    assert len(plain) == len(CORE) + 1 == 18
     assert all(tool.stable for tool in plain)
     # Against about 133 000 characters for the whole registry.
     assert weight(plain) < 36_000
@@ -176,3 +182,105 @@ def test_every_tool_the_fixed_text_or_a_core_description_names_is_core_or_listed
         assert name in CORE or (
             family is not None and re.search(rf"(?<![a-z_]){name}(?![a-z_])", told)
         ), f"{name} is named in a text he reads and is neither core nor told with its family"
+
+
+# --- he opens a family himself (``tools_open``) ------------------------------------------------
+
+
+async def test_what_tools_open_describes_and_tells(tool_context: ToolContext):
+    tool = TOOLS["tools_open"]
+    assert tool.action_type == "tools.open"
+    parameters = tool.definition.parameters
+    assert parameters["required"] == ["family"]
+    assert parameters["properties"]["family"]["enum"] == list(FAMILIES)
+    told = tool.definition.description
+    # Every family with the names of its tools, and what an opening costs.
+    assert told.endswith(families_told())
+    for words in ("about ten minutes", "one step of the request", "outside the cache"):
+        assert words in told, words
+    assert "call a tool you know by its name" in told
+    assert await tool.describe({"family": "notes"}, tool_context.actor, tool_context) == (
+        DescribedAction("core", "tools.open", None, "read", "household")
+    )
+    for wrong in ({}, {"family": "cellar"}, {"family": 3}, {"family": "notes", "other": 1}):
+        with pytest.raises(InvalidArguments):
+            await tool.describe(wrong, tool_context.actor, tool_context)
+
+
+async def test_opening_a_family_gives_its_tools_and_keeps_it_open(
+    tool_context: ToolContext, chat_server
+):
+    shelves = Shelves(minutes=10)
+    recent = shelves.recent(tool_context.conversation_id)
+    ctx = replace(tool_context, recent=recent)
+
+    outcome = await TOOLS["tools_open"].execute({"family": "notes"}, ctx)
+
+    assert outcome.status == "done"
+    assert outcome.model_result == {
+        "family": "notes",
+        "tools": [name for name in TOOLS if name in FAMILIES["notes"].tools],
+    }
+    assert ctx.opened_here == {"notes"}
+    assert recent.opened(chat_server.clock()) == ("notes",)
+    # Open for ten minutes after its last opening, then closed.
+    assert recent.opened(chat_server.clock() + timedelta(minutes=10)) == ("notes",)
+    assert recent.opened(chat_server.clock() + timedelta(minutes=11)) == ()
+    # Where nothing of the conversation is kept (someone heard at another person's page), it
+    # is open for the turn all the same, on every copy of its context.
+    heard = replace(tool_context, recent=None, opened_here=set())
+    copy = replace(heard, said="x")
+    assert (await TOOLS["tools_open"].execute({"family": "voice"}, copy)).status == "done"
+    assert heard.opened_here == {"voice"}
+
+
+async def test_a_family_with_nothing_for_this_person_says_so(
+    tool_context: ToolContext, add_member, grant, chat_server
+):
+    """The rights decide what the person may use, never the table: a family none of whose
+    tools is theirs gives nothing, and is not opened."""
+    sam = await add_member("Sam", "guest")
+    recent = Shelves(minutes=10).recent(tool_context.conversation_id)
+    ctx = replace(tool_context, person=sam, actor=Actor(sam.id, as_role(sam.role)), recent=recent)
+    # A guest has some of the notes, by the catalog: only those are told.
+    some = await TOOLS["tools_open"].execute({"family": "notes"}, ctx)
+    assert some.model_result["tools"] and set(some.model_result["tools"]) < FAMILIES["notes"].tools
+
+    for name in FAMILIES["plans"].tools:
+        await grant(TOOLS[name].action_type, person=sam, access="deny")
+    outcome = await TOOLS["tools_open"].execute({"family": "plans"}, ctx)
+
+    assert outcome.status == "failed"
+    assert outcome.model_result == {
+        "reason": "nothing_yours",
+        "detail": "nothing of this family is yours to use here",
+    }
+    assert ctx.opened_here == {"notes"}
+    assert recent.opened(chat_server.clock()) == ("notes",)
+
+
+def test_the_marks_of_the_cache_follow():
+    """After an opening the request to the provider that caches keeps two marks on its tools:
+    one on the last tool of the core (the stable head stays readable from the cache), one on
+    the last tool declared."""
+    plain = _request_tools(declared([*ALLOWED, HOUSE], opened=(), needs=()))
+    assert [tool["name"] for tool in plain if "cache_control" in tool] == ["t_house"]
+
+    opened = _request_tools(declared([*ALLOWED, HOUSE], opened={"notes"}, needs={"voice"}))
+    marked = [tool["name"] for tool in opened if "cache_control" in tool]
+    assert marked == ["t_house", [name for name in TOOLS if name in FAMILIES["voice"].tools][-1]]
+    # The head is the same, definition for definition, mark for mark.
+    assert opened[: len(plain)] == plain
+
+
+def test_a_turn_that_cannot_open_a_family_is_declared_them_all():
+    """Where the tool that opens families is not the turn's (a rule took it away, a registry
+    without it), nothing could ever be opened: every family is declared, as before the table."""
+    without = [tool for tool in ALLOWED if tool.name != "tools_open"]
+
+    shown = declared(without, opened=(), needs=())
+
+    assert sorted(names(shown)) == sorted(names(without))
+    core = [name for name in names(without) if name in CORE]
+    assert names(shown)[: len(core)] == core
+    assert [tool.stable for tool in shown] == [tool.name in CORE for tool in shown]

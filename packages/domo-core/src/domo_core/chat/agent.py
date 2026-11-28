@@ -106,7 +106,9 @@ MAX_MORE_THINKING_ROOM = 1
 MORE_ANSWER_FACTOR = 2
 MORE_THINKING_FACTOR = 4
 # Why a call could not be acted on when the model made a mistake of form: a name that is no
-# tool's, or arguments that cannot be read (``conversation.execution.invalid_record``).
+# tool's, or arguments that cannot be read (``conversation.execution.invalid_record``). A call
+# with wrong arguments to a tool that was not declared to it (``not_open``, ``conversation.turn``)
+# is no mistake of the model: it was never shown the tool's parameters.
 _MISFIRES: Final = frozenset({"unknown_tool", "invalid"})
 
 # The line of the code that comes first in the person's turn added between two rounds, before what
@@ -228,6 +230,7 @@ async def run_turn(
     between_rounds: Callable[[], Awaitable[Sequence[str]]] | None = None,
     thinking: Callable[[], Thinking | None] | None = None,
     on_all_thinking: Callable[[], None] | None = None,
+    tools_now: Callable[[], Sequence[ToolDefinition]] | None = None,
 ) -> AsyncGenerator[TurnEvent]:
     """Ask the model of ``models`` to continue ``history`` and stream what it says and does as
     events (the model is asked for again before each round).
@@ -252,6 +255,11 @@ async def run_turn(
     model); when it was given no level, or counted no thinking (a long answer or a call was
     being written: no lesson), ``MAX_MORE_ROOM`` times with ``MORE_ROOM_FACTOR`` times the room,
     the thinking's room as it was. The room it got stays for the rest of the turn.
+
+    ``tools_now`` is asked before each call of the model for the tools that call declares (a
+    family of tools opened during the turn is declared from the next call on); without it, and
+    once the turn fell back to no tools at all, ``tools`` are declared in every call. What is
+    declared is never what may be called: ``handle_tool_call`` decides that.
     """
     if tools and handle_tool_call is None:
         raise ValueError("Tools need a handle_tool_call")
@@ -271,6 +279,8 @@ async def run_turn(
     received: list[str] = []
     usage: ChatUsage | None = None
     while True:
+        if tools_now is not None and not retried_without_tools:
+            offered = tuple(tools_now())
         may_call = bool(offered) and rounds < max_tool_rounds
         tool_choice: ToolChoice = "none" if offered and not may_call else "auto"
         prompt = system_prompt

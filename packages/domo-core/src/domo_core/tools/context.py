@@ -413,6 +413,10 @@ class ToolContext:
     # in a representation of the context: a result may hold anything a program gave back.
     shelf: "Shelf | None" = field(default=None, repr=False)
     recent: "Recent | None" = field(default=None, repr=False)
+    # The families of tools opened during this turn (``tools.families``), shared by every copy
+    # of the context: they are declared from the turn's next call, also where nothing of the
+    # conversation is kept (``recent`` is ``None``).
+    opened_here: set[str] = field(default_factory=lambda: set[str](), repr=False)
     # Never in a representation of the context (a log, an error): someone's own words.
     said: str | None = field(default=None, repr=False)
     said_later: tuple[str, ...] = field(default=(), repr=False)
