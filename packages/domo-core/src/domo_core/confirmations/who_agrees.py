@@ -30,8 +30,10 @@ def agrees_for_children(actor: Actor, *, rights: RightsTable, policy: PolicyTabl
     catalog ``policy``: what a list of the requests that wait for an adult's yes reads before any
     child is known (``store.awaiting_approval``). In order:
 
-    1. never the assistant, an actor whose identity is not trusted, nor a child-marked person,
-       whatever their role or their rights;
+    1. never the assistant, nor a child-marked person, whatever their role or their rights (nor
+       an actor the code is not sure of, ``Actor.trusted``, a guard only: every caller passes the
+       record of who says yes, ``accounts.actors.actor_of``, sure; a doubt on who speaks is
+       weighed before it, by the barrier and the judge, rule 6 of ``policy.barrier``);
     2. always the owner;
     3. the owner's own right for that person on ``CHILD_AGREE``, when there is one;
     4. else the access the role the assistant made for them gives or denies on it;
@@ -63,7 +65,8 @@ def may_agree_for_a_child(
 
 def agrees_for_the_house(actor: Actor, *, rights: RightsTable, policy: PolicyTables) -> bool:
     """Whether ``actor`` gives an adult's yes to a request about the whole house: never the
-    assistant, an actor whose identity is not trusted, nor a child-marked person; always the
+    assistant nor a child-marked person (nor an actor the code is not sure of, a guard only, as
+    in ``agrees_for_children``: who speaks is weighed by the barrier and the judge); always the
     owner; else a person whose role's base is an adult, whether they live here or only pass by,
     and whatever was said of agreeing for a child (``CHILD_AGREE`` is about the children, not the
     house), unless the owner wrote a deny for them on setting things for the house
