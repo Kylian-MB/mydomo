@@ -517,6 +517,29 @@ async def test_a_send_with_no_link_that_waits_is_known_before_any_judgement(
     assert _sandbox(deps).runs == [] and gatekeeper.asked == []
 
 
+async def test_someone_without_the_right_learns_nothing_of_a_link(session_factory, monkeypatch):
+    """Dana may not send links: "send Sam his link" is refused on her right, whether a link waits
+    for Sam or not, so she learns nothing of it."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
+    _judge(monkeypatch)
+    async with session_factory() as writer:
+        writer.add(
+            Person(
+                display_name="Sam",
+                role="adult",
+                state="known",
+                standing="lives_here",
+                origin="domo",
+                origin_reason="Alex said Sam moves in",
+            )
+        )
+        await writer.commit()
+    ctx, reply_id, _ = await _turn(session_factory, people["Dana"], origin=ORIGIN)
+    hers = await handle_tool_call(send_call(), ctx=ctx, reply_id=reply_id)
+    assert hers.status == "refused", hers.model_result
+    assert hers.model_result.get("reason") != "not_found"
+
+
 def test_a_seal_opens_its_markers_and_scrubs_the_usual_spellings():
     sealed = SealedLinks(MAILER, "send")
     link = f"{ORIGIN}/invite/Tok_en-123"

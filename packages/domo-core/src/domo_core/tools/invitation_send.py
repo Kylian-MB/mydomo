@@ -49,6 +49,7 @@ from domo_core.people.acts import note_act
 from domo_core.people.directives import under_directive
 from domo_core.people.sealed import SealedLinks
 from domo_core.policy.actions import DescribedAction
+from domo_core.policy.rights import load_rights
 from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.household_admin import has_an_account, person_named, record_locked
@@ -197,11 +198,17 @@ class InvitationSend:
         name, _, _, _ = _read(arguments)
         async with ctx.session_factory() as session:
             record = await record_named(session, name, ctx)
-            # No link that waits: said at once, before any judgement of a send that cannot run.
-            # Under the owner's withdrawal or refusal (which ends its invitations), the barrier
-            # refuses first, saying why.
+            # No link that waits: said at once, before any judgement of a send that cannot run,
+            # to the assistant on his own idea or to whoever may send links. Anyone else is
+            # refused on their right first, learning nothing of a link; and under the owner's
+            # withdrawal or refusal (which ends its invitations) the barrier refuses first,
+            # saying why.
             now = ctx.clock()
-            if await under_directive(session, record.id, now) is None:
+            may_send = (
+                actor.subject == "domo"
+                or (await load_rights(session)).resolve(actor, self.action_type, ctx.policy).allowed
+            )
+            if may_send and await under_directive(session, record.id, now) is None:
                 await _waiting(session, record, now)
         return DescribedAction(
             connector="core",
