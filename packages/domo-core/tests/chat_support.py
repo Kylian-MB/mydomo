@@ -336,6 +336,7 @@ class _SlotModel:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[Any]:
         self._server.calls.append(
             FakeCall(system, list(messages), tuple(tools), max_output_tokens, tool_choice)
@@ -514,6 +515,7 @@ class ToolCallingModel:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         if is_text_call(system):
             async for item in self._texts.stream(
@@ -565,6 +567,7 @@ class ActsBeforeItsCall:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         if is_text_call(system):
             async for item in self._texts.stream(

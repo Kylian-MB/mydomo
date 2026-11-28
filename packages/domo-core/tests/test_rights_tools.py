@@ -134,6 +134,7 @@ class DomoAndWriter:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         received = FakeCall(system, list(messages), tuple(tools), max_output_tokens, tool_choice)
         if system.startswith(WRITER_FIRST_LINE):
@@ -382,6 +383,7 @@ class DraftsThenApplies(DomoAndWriter):
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         results = [json.loads(item.content) for item in messages if isinstance(item, ToolResult)]
         domo = tools and not system.startswith(WRITER_FIRST_LINE)

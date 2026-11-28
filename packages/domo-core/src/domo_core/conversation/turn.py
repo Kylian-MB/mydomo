@@ -1155,6 +1155,10 @@ class Turn:
             ),
             # What the person writes meanwhile, read between two rounds (spec 11.3).
             between_rounds=self._read_what_was_kept,
+            # How much each call thinks is his own setting, the first call like the others; an
+            # answer that was all thinking is a lesson about the model.
+            thinking=self._models.thinking_now,
+            on_all_thinking=self._models.note_all_thinking,
         )
         # What waits behind a failed attempt the next round may make good (spec 6.7).
         held = HeldBack()

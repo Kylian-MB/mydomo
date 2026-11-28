@@ -939,7 +939,15 @@ class ActsFirstModel:
         self.calls: list[FakeCall] = []
 
     async def stream(
-        self, *, system, messages, max_output_tokens, tools=(), tool_choice="auto", think=True
+        self,
+        *,
+        system,
+        messages,
+        max_output_tokens,
+        tools=(),
+        tool_choice="auto",
+        think=True,
+        thinking=None,
     ):
         self.calls.append(
             FakeCall(system, list(messages), tuple(tools), max_output_tokens, tool_choice)

@@ -149,6 +149,7 @@ class FakeAttention:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         [message] = messages
         moment = json.loads(cast(Any, message).content)
@@ -178,6 +179,7 @@ class FakeWhose:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         [message] = messages
         self.asked.append(json.loads(cast(Any, message).content))
@@ -212,6 +214,7 @@ class HouseModel:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         if system.startswith(attention_prompt()):
             model = self.attention

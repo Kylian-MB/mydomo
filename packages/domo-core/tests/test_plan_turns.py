@@ -712,6 +712,7 @@ class ActsThenFails:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[Any]:
         if is_judge_call(system):
             return self._judge.stream(

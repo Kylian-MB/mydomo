@@ -13,7 +13,8 @@ from domo_core.conversation.events import Acted, Ended, Failed, Words
 from domo_core.conversation.prepare import NoKey, prepare_turn
 from domo_core.conversation.service import Conversation
 from domo_core.gatekeeper_client import GatekeeperClient
-from domo_core.llm.types import ChatUsage, ToolCall
+from domo_core.llm.models import ModelChoices, ModelLesson
+from domo_core.llm.types import ChatUsage, Thinking, ToolCall
 from domo_core.memory.models import Memory
 from domo_core.prompts import JustDecided
 from domo_core.trust.models import TrustFact
@@ -169,8 +170,49 @@ async def test_an_answer_cut_short_with_nothing_said_gives_the_sentence_of_the_c
     assert listener.events == [Words(sentence), Ended("complete")]
     kept = await stored(chat_server.session_factory, reply.id)
     assert (kept.content, kept.status) == (sentence, "complete")
+    # A turn gives each call a level: an answer that was all thinking is asked again once.
     limits = [call.max_output_tokens for call in model.calls]
-    assert len(limits) == 3 and limits[0] < limits[1] < limits[2]
+    assert len(limits) == 2 and limits[1] == 2 * limits[0]
+    assert [call.thinking for call in model.calls] == [
+        Thinking("none", 1024),
+        Thinking("none", 4096),
+    ]
+    async with chat_server.session_factory() as reader:
+        [lesson] = (await reader.execute(select(ModelLesson))).scalars().all()
+    assert lesson.last_reason == "thought until its room was full and said nothing"
+
+
+async def test_a_turn_s_first_call_asks_no_thinking_by_default(
+    chat_server: ChatServer,
+    owner_member: Member,
+    settings: CoreSettings,
+    gk_client: GatekeeperClient,
+):
+    """« Sans réflexion »: until he sets otherwise, every call of a turn is asked not to
+    think, in a bounded room; what he set is asked from the first call on."""
+    owner = owner_member.person
+
+    async def calls_of_a_turn(text: str) -> list[Thinking | None]:
+        model = FakeChatModel(tool_script=[ToolCall("c1", "household_list", "{}"), "Voilà."])
+        deps = turn_deps(
+            session_factory=chat_server.session_factory,
+            model=model,
+            settings=settings,
+            gatekeeper=gk_client,
+            clock=chat_server.clock,
+        )
+        reply = await said(chat_server.session_factory, owner, text)
+        turn = await prepare_turn(
+            deps, person=owner, reply=reply, request=request_of(owner, chat_server.clock())
+        )
+        assert await turn.run(Collecting()) == "spoke"
+        return [call.thinking for call in model.calls]
+
+    assert await calls_of_a_turn("Who is here?") == [Thinking("none", 1024)] * 2
+    async with chat_server.session_factory() as writer:
+        writer.add(ModelChoices(scope="household", choices={"thinking": "high"}))
+        await writer.commit()
+    assert await calls_of_a_turn("And now?") == [Thinking("high", 16384)] * 2
 
 
 async def test_an_answer_cut_short_in_a_turn_that_may_stay_silent_says_nothing(

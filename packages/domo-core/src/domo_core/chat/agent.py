@@ -77,6 +77,7 @@ from domo_core.llm.types import (
     HistoryItem,
     JsonObject,
     ModelCallError,
+    Thinking,
     ToolCall,
     ToolChoice,
     ToolDefinition,
@@ -97,6 +98,13 @@ MAX_CALLS_PER_ANSWER = 8
 # call keeps the model's own limit and the spending limits).
 MAX_MORE_ROOM = 2
 MORE_ROOM_FACTOR = 4
+# When the caller gave the call a level of thinking (``run_turn``'s ``thinking``), such an answer
+# was all thinking: it is asked again once only, at the same level, with this many times the
+# answer's room and this many times the thinking's (the owner's trial of 2026-11-27 lost 22 s then
+# 98 s to two such retries).
+MAX_MORE_THINKING_ROOM = 1
+MORE_ANSWER_FACTOR = 2
+MORE_THINKING_FACTOR = 4
 # Why a call could not be acted on when the model made a mistake of form: a name that is no
 # tool's, or arguments that cannot be read (``conversation.execution.invalid_record``).
 _MISFIRES: Final = frozenset({"unknown_tool", "invalid"})
@@ -218,6 +226,8 @@ async def run_turn(
     system_prompt_without_tools: str | None = None,
     max_calls_per_answer: int = MAX_CALLS_PER_ANSWER,
     between_rounds: Callable[[], Awaitable[Sequence[str]]] | None = None,
+    thinking: Callable[[], Thinking | None] | None = None,
+    on_all_thinking: Callable[[], None] | None = None,
 ) -> AsyncGenerator[TurnEvent]:
     """Ask the model of ``models`` to continue ``history`` and stream what it says and does as
     events (the model is asked for again before each round).
@@ -231,6 +241,15 @@ async def run_turn(
     ``between_rounds`` is asked, after each round of calls and before the model is asked again,
     for what the person wrote meanwhile: their texts, oldest first, are added to the conversation
     as one message of theirs, after ``KEPT_MARKER`` (nothing when there are none).
+
+    ``thinking`` is asked, once the model of a call is known, how much that call thinks and in
+    how much room (``llm.picker.ModelPicker.thinking_now``): the call is given it, and is told
+    nothing about thinking when there is no ``thinking`` or it gives ``None`` (the model's own
+    default then). An answer cut at the limit with nothing said and no call is asked again: when
+    its call was given a level, once, at the same level, with ``MORE_ANSWER_FACTOR`` times the
+    answer's room and ``MORE_THINKING_FACTOR`` times the thinking's, after ``on_all_thinking()``
+    (a lesson about the model); when it was given none, ``MAX_MORE_ROOM`` times with
+    ``MORE_ROOM_FACTOR`` times the room. The room it got stays for the rest of the turn.
     """
     if tools and handle_tool_call is None:
         raise ValueError("Tools need a handle_tool_call")
@@ -243,6 +262,9 @@ async def run_turn(
     retried_without_tools = False
     rounds = 0
     more_room = 0
+    # How many times the thinking's room of a call is multiplied (an answer that was all
+    # thinking).
+    thinking_factor = 1
     received: list[str] = []
     usage: ChatUsage | None = None
     while True:
@@ -256,13 +278,31 @@ async def run_turn(
         except ModelCallError as error:
             yield TurnFailed(error.kind, "".join(received))
             return
-        stream = model.stream(
-            system=prompt,
-            messages=list(messages),
-            max_output_tokens=max_output_tokens,
-            tools=offered,
-            tool_choice=tool_choice,
+        level = None if thinking is None else thinking()
+        if level is not None and thinking_factor != 1:
+            level = Thinking(level.effort, level.room * thinking_factor)
+        # A level is passed on only when the call has one: a model that knows no such argument
+        # is called as before.
+        stream = (
+            model.stream(
+                system=prompt,
+                messages=list(messages),
+                max_output_tokens=max_output_tokens,
+                tools=offered,
+                tool_choice=tool_choice,
+            )
+            if level is None
+            else model.stream(
+                system=prompt,
+                messages=list(messages),
+                max_output_tokens=max_output_tokens,
+                tools=offered,
+                tool_choice=tool_choice,
+                thinking=level,
+            )
         )
+        # What the provider counted for this call alone (the turn's sum keeps no thinking).
+        thought = 0
         spoke_before = bool(received)
         text: list[str] = []
         calls: list[ToolCall] = []
@@ -282,6 +322,7 @@ async def run_turn(
                     calls.append(item)
                 else:
                     cut_short = cut_short or item.cut_short
+                    thought += item.thinking_tokens
                     usage = _added(usage, item)
         except ModelCallError as error:
             failure = error.kind
@@ -307,7 +348,25 @@ async def run_turn(
         if cut_short and not calls:
             # The answer stopped at the token limit: a call it was writing is lost. Nothing said
             # yet: the same round again, with more room. Otherwise the turn ends, and says so.
-            if not text and more_room < MAX_MORE_ROOM:
+            if not text and level is not None and more_room < MAX_MORE_THINKING_ROOM:
+                # The call had a level and a room for its thinking: the answer was all thinking.
+                # Once more, at the same level, with more of both rooms.
+                more_room += 1
+                max_output_tokens *= MORE_ANSWER_FACTOR
+                thinking_factor *= MORE_THINKING_FACTOR
+                if on_all_thinking is not None:
+                    on_all_thinking()
+                logger.warning(
+                    "The answer stopped at the token limit before it said anything (level %s, "
+                    "%d tokens of thinking counted): asked again once with more room (%d tokens "
+                    "for the answer, %d for the thinking)",
+                    level.effort,
+                    thought,
+                    max_output_tokens,
+                    level.room * MORE_THINKING_FACTOR,
+                )
+                continue
+            if not text and level is None and more_room < MAX_MORE_ROOM:
                 more_room += 1
                 max_output_tokens *= MORE_ROOM_FACTOR
                 logger.info(

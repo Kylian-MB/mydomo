@@ -416,6 +416,7 @@ class HeldArrival:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         last = messages[-1]
         if isinstance(last, ChatMessage) and last.content == ARRIVAL_MARKER:
@@ -471,6 +472,7 @@ class ActsThenHolds:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         last = messages[-1]
         if isinstance(last, ChatMessage) and last.content == ARRIVAL_MARKER:
@@ -719,6 +721,7 @@ class SpeaksThenHolds:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         last = messages[-1]
         if isinstance(last, ChatMessage) and last.content.endswith(ARRIVAL_MARKER):
@@ -1200,6 +1203,7 @@ class HeldReply:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         last = messages[-1]
         if isinstance(last, ChatMessage) and last.content.endswith(ARRIVAL_MARKER):

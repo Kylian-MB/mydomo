@@ -102,6 +102,7 @@ class RoundsModel:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         self.calls.append((list(messages), tuple(tools), tool_choice))
         items = self._rounds[min(len(self.calls), len(self._rounds)) - 1]
