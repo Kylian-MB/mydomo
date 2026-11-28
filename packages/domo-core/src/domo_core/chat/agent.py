@@ -104,9 +104,12 @@ _ROUND_SEPARATOR = "\n\n"
 # How many calls of one answer are run, by default (the others are recorded as refused).
 MAX_CALLS_PER_ANSWER = 8
 # How many calls of one answer run at the same time, among those that may run together
-# (``run_turn``'s ``together``). One constant: each launch holds database sessions of its own
-# (the pool has 5 connections and 10 of overflow), and the sandbox queues what is over its places.
-TOGETHER_AT_ONCE: Final = 4
+# (``run_turn``'s ``together``): as many as an answer may make, so that every launch of one
+# answer goes in one wave. Each launch holds one database session at a time (the pool has 5
+# connections and 10 of overflow: eight launches fit), and the sandbox queues what is over its
+# own places (the assistant's setting ``places``, four as it starts: its container is sized for
+# four runs): a launch that waits there for a place has done its part here meanwhile.
+TOGETHER_AT_ONCE: Final = MAX_CALLS_PER_ANSWER
 
 # An answer that stopped at the token limit before it said anything is asked again with more
 # room: this many times at most, each time with this many times the tokens (the account of the

@@ -14,6 +14,7 @@ import anyio
 import domo_core
 import pytest
 from domo_core.chat.agent import (
+    MAX_CALLS_PER_ANSWER,
     TOGETHER_AT_ONCE,
     ActionRecord,
     ActionTaken,
@@ -683,14 +684,18 @@ async def test_a_call_that_is_not_together_waits_for_the_ones_before_it():
     assert [call_id for call_id, _ in results_of(model)] == ["c0", "c1", "c2", "c3"]
 
 
-async def test_four_at_most_run_at_a_time():
-    assert TOGETHER_AT_ONCE == 4
+async def test_every_launch_of_one_answer_runs_in_one_wave():
+    """As many run at the same time as an answer may make calls: the eight launches of one
+    answer all start before any ends, none waits for another's place here (the sandbox queues
+    what is over its own places)."""
+    assert TOGETHER_AT_ONCE == MAX_CALLS_PER_ANSWER == 8
     calls = [ToolCall(f"c{i}", f"t_n{i}", "{}") for i in range(8)]
     model = RoundsModel(calls, ["Done."])
-    handler = Timed(opens_at=4)
+    handler = Timed(opens_at=8)
     await collect(model, handle_tool_call=handler, together=his_own)
 
-    assert handler.most == 4
+    assert handler.most == 8
+    assert sorted(handler.started_before_any_ended()) == [f"c{i}" for i in range(8)]
     assert [call_id for call_id, _ in results_of(model)] == [f"c{i}" for i in range(8)]
 
 

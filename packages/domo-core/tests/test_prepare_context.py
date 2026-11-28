@@ -524,7 +524,7 @@ def test_he_is_told_that_his_launches_run_together():
     in one answer run together and everything else in order; no such line without a tool of his,
     nor in a turn that cannot act."""
     line = (
-        "Several calls in one answer: launches of your own tools run together (four at a time, "
+        "Several calls in one answer: launches of your own tools run together (up to "
         "eight calls per answer), in no set order: never two launches on the same thing in one "
         "answer. Everything else runs in the order you wrote it. Use it to act on several "
         "things at once. If one fails the others have gone: each has its own result."
@@ -540,4 +540,4 @@ def test_he_is_told_that_his_launches_run_together():
     assert line not in context(can_act=True, offered={"note_leave", "tools_open"})
     assert line not in context(can_act=False, offered={"note_leave", "t_house"})
     # The figures of the line are the code's.
-    assert (TOGETHER_AT_ONCE, MAX_CALLS_PER_ANSWER) == (4, 8)
+    assert (TOGETHER_AT_ONCE, MAX_CALLS_PER_ANSWER) == (8, 8)

@@ -193,6 +193,36 @@ async def test_at_most_the_slots_run_at_once():
     assert peak == 2
 
 
+async def test_eight_runs_asked_at_once_queue_for_the_four_places_and_none_fails():
+    """The core hands the launcher every launch of one answer at once, eight at most. With the
+    four places of a launcher as it starts, four run and four wait for a place: each is opened
+    and goes to its end, none is refused."""
+    running = peak = 0
+
+    def ended() -> None:
+        nonlocal running
+        running -= 1
+
+    async def fake_start(request: RunRequest) -> FakeLive:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        return FakeLive(0.05, ended)
+
+    async def one(client: httpx.AsyncClient) -> tuple[int, str]:
+        opened = await client.post(
+            "/runs", json={"code": "c", "entry": {}}, headers={"x-domo-waits": "turn"}
+        )
+        end = await client.post(f"/runs/{opened.json()['run']}/next", json={})
+        return opened.status_code, end.json()["result"]["status"]
+
+    async with client_for(create_app(start=cast(Starter, fake_start))) as client:
+        assert (await client.get("/machine")).json()["places"] == 4
+        came = await asyncio.gather(*(one(client) for _ in range(8)))
+    assert came == [(200, "done")] * 8
+    assert peak == 4
+
+
 # --- the bounds are the core's: the launcher refuses only what its machine cannot give ------------
 
 
