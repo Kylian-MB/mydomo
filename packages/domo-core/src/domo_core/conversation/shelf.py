@@ -27,9 +27,17 @@ what a program gave back, a tool he made or a program he ran by hand
 and stay as they are. The model is given the result's shape (``shape_of``), its id and how it
 starts, and looks in it with ``shelf_look`` (``tools.shelf_tools``). It is a way round a bound,
 never a refusal: anything kept can be read whole, piece by piece.
+
+With the shape, and only under the result's source mark (``from``), the model is told the small
+sets of values of the result's list (``values_of``): the fields that hold few distinct values,
+each value with how many items have it, and how the texts of a field begin when those starts
+are few. It is what lets one look ask for "the things of this kind in this state" instead of a
+first look to learn what the fields hold. Bounded and cut like the rest.
 """
 
 import json
+import re
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Final, cast
@@ -61,8 +69,23 @@ START_CHARS: Final = 400
 # What the model is told with a result set aside. The minutes are the setting's.
 _HOW: Final = (
     "too big to read whole: look in it with shelf_look (where, contains, fields, offset, "
-    "limit); kept about {minutes} minutes"
+    "limit); where takes several fields in one look, each with its value or "
+    '{{"starts": "how its text begins"}}; kept about {minutes} minutes'
 )
+# How deep a list is looked for in a result when nothing names one.
+LIST_DEPTH: Final = 2
+# The small sets of values of a list: how many of its items are read for them, how many fields
+# are told, how many distinct values (or starts) a field may hold to be told, how long a value
+# told may be, and how long the whole may be as JSON (the last fields are left out until it
+# fits).
+_VALUES_ITEMS: Final = 5000
+_VALUES_FIELDS: Final = 8
+_VALUES_KINDS: Final = 24
+_VALUE_CHARS: Final = 40
+_VALUES_CHARS: Final = 500
+# How a text begins: its letters and digits up to the first sign that is neither, that sign
+# included (``switch.`` of ``switch.kitchen``).
+_START_OF_A_TEXT: Final = re.compile(r"[A-Za-z0-9]+[^A-Za-z0-9]")
 
 
 def key_told(name: object) -> str:
@@ -111,6 +134,100 @@ def shape_of(value: JsonValue, depth: int = SHAPE_DEPTH) -> JsonValue:
     return _DEEPER
 
 
+def largest_list(value: JsonValue, depth: int = LIST_DEPTH) -> tuple[str, list[JsonValue]] | None:
+    """The largest list of ``value`` at most ``depth`` objects down, with the keys that name it
+    as they are told (the first one met among the largest): each key cut as the keys of a shape
+    are (``key_told``), since a key is the program's own text."""
+    best: tuple[str, list[JsonValue]] | None = None
+    if not isinstance(value, dict):
+        return None
+    for name, inner in cast(dict[str, JsonValue], value).items():
+        found: tuple[str, list[JsonValue]] | None = None
+        if isinstance(inner, list):
+            found = (key_told(name), cast(list[JsonValue], inner))
+        elif depth > 1:
+            below = largest_list(inner, depth - 1)
+            if below is not None:
+                found = (f"{key_told(name)}.{below[0]}", below[1])
+        if found is not None and (best is None or len(found[1]) > len(best[1])):
+            best = found
+    return best
+
+
+# A field's values counted: each with its JSON type beside it, so that ``True`` is never ``1``.
+_Counted = Counter[tuple[str, JsonValue]]
+# What is told of a field: each value (or start) with how many items have it, the most usual
+# first.
+Told = dict[str, list[list[JsonValue]]]
+
+
+def _most_usual(counted: "Counter[Any]") -> list[tuple[Any, int]]:
+    """The values of ``counted`` with their counts, the most usual first, then as first met."""
+    return sorted(counted.items(), key=lambda pair: -pair[1])
+
+
+def values_of(items: list[JsonValue]) -> tuple[Told, Told]:
+    """The small sets of values of the objects of ``items`` (its first ``_VALUES_ITEMS``), and
+    how the texts of their other fields begin.
+
+    The first: per field whose values are all short and plain (a text of ``_VALUE_CHARS``
+    characters at most, a number, a boolean, nothing) and number ``_VALUES_KINDS`` distinct at
+    most, each value with how many items have it. The second: per field of texts that is no
+    such set, the starts of its texts (``_START_OF_A_TEXT``) with how many items begin so, when
+    every text has one and they number ``_VALUES_KINDS`` at most. A key longer than a shape
+    tells is left out; ``_VALUES_FIELDS`` fields at most each, and the whole ``_VALUES_CHARS``
+    characters at most as JSON: the last fields go first. This is content of the result: the
+    caller tells it only under the result's source mark."""
+    values: dict[str, _Counted] = {}
+    starts: dict[str, Counter[str]] = {}
+    not_a_set: set[str] = set()
+    no_start: set[str] = set()
+    for item in items[:_VALUES_ITEMS]:
+        if not isinstance(item, dict):
+            continue
+        for name, inner in cast(dict[object, JsonValue], item).items():
+            if not isinstance(name, str) or len(name) > _SHAPE_KEY_CHARS:
+                continue
+            if name not in values and len(values) >= _SHAPE_KEYS:
+                continue
+            counted = values.setdefault(name, Counter())
+            begun = starts.setdefault(name, Counter())
+            plain = inner is None or isinstance(inner, bool | int | float | str)
+            if not plain or (isinstance(inner, str) and len(inner) > _VALUE_CHARS):
+                not_a_set.add(name)
+            elif name not in not_a_set:
+                counted[(type(inner).__name__, inner)] += 1
+                if len(counted) > _VALUES_KINDS:
+                    not_a_set.add(name)
+                    counted.clear()
+            start = _START_OF_A_TEXT.match(inner) if isinstance(inner, str) else None
+            if start is None or len(start.group()) > _VALUE_CHARS:
+                no_start.add(name)
+            elif name not in no_start:
+                begun[start.group()] += 1
+                if len(begun) > _VALUES_KINDS:
+                    no_start.add(name)
+                    begun.clear()
+    told_values: Told = {
+        name: [[value, count] for (_, value), count in _most_usual(counted)]
+        for name, counted in values.items()
+        if name not in not_a_set and counted
+    }
+    told_starts: Told = {
+        name: [[start, count] for start, count in _most_usual(begun)]
+        for name, begun in starts.items()
+        if name in not_a_set and name not in no_start and begun
+    }
+    told_values = dict(list(told_values.items())[:_VALUES_FIELDS])
+    told_starts = dict(list(told_starts.items())[:_VALUES_FIELDS])
+    while told_values or told_starts:
+        whole = json.dumps({"values": told_values, "starts": told_starts}, ensure_ascii=False)
+        if len(whole) <= _VALUES_CHARS:
+            break
+        (told_starts or told_values).popitem()
+    return told_values, told_starts
+
+
 def _shape_that_fits(value: JsonValue) -> JsonValue:
     """The deepest shape of ``value`` that stays short as JSON."""
     for depth in range(SHAPE_DEPTH, 0, -1):
@@ -136,7 +253,9 @@ def set_aside(
     project's estimate. Otherwise the whole result is kept on ``shelf`` (with the record's tool
     and type, the person of the turn, and what the launch told of its text: ``kind``,
     ``source``) and the model reads its status, what speaks in it (``from``, as it was), and
-    under ``kept_aside`` its id, its weight, its shape, how it starts and how to look in it."""
+    under ``kept_aside`` its id, its weight, its shape, how it starts and how to look in it;
+    and, only when the result carries its source mark (``from``), the small sets of values of
+    its largest list (``values_of``: ``values``, ``starts``)."""
     if shelf is None or not brings_outside_text(record.action_type or ""):
         return record
     whole = record.model_result
@@ -168,6 +287,13 @@ def set_aside(
     }
     if "from" in whole:
         told["from"] = whole["from"]
+        # What its fields hold is the program's text: told under that mark, never without it.
+        found = largest_list(whole)
+        values, starts = ({}, {}) if found is None else values_of(found[1])
+        if values:
+            told["kept_aside"]["values"] = values
+        if starts:
+            told["kept_aside"]["starts"] = starts
     return replace(record, model_result=told)
 
 

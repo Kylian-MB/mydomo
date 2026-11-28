@@ -3,7 +3,8 @@
 A result of one of his own tools, or of a program he ran by hand, that is too big to read whole
 is kept on the shelf of the conversation (``conversation.shelf.set_aside``): the model is given
 its shape and an id. This tool looks in it: the items of a list, filtered by the value of a field
-(``where``), by words (``contains``), cut down to some fields (``fields``), by pages (``offset``,
+(``where``: several fields at once, each with the value it must have or, for a text, how it must
+begin), by words (``contains``), cut down to some fields (``fields``), by pages (``offset``,
 ``limit``); or anything as text, piece by piece (``as_text``): any result can be read whole. What
 it gives back stays under the bound of what a model reads at once (``Shelves.result_tokens``).
 
@@ -23,7 +24,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Final, cast
 
-from domo_core.conversation.shelf import Kept, key_told, shape_of
+from domo_core.conversation.shelf import Kept, largest_list, shape_of
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.open_catalog import load_policy
@@ -44,8 +45,9 @@ MAX_CONTAINS_LENGTH: Final = 200
 MAX_WHERE: Final = 10
 MAX_FIELDS: Final = 30
 MAX_FIELD_LENGTH: Final = 100
-# How deep a list is looked for when the call names no key.
-_LIST_DEPTH: Final = 2
+# The longest start of a text a condition may ask for, and the one key of such a condition.
+MAX_STARTS_LENGTH: Final = 200
+_STARTS: Final = "starts"
 # What the answer holds beside its items or its text, in characters (ids, counts, the source).
 _ANSWER_OVERHEAD: Final = 800
 _SEPARATOR: Final = "."
@@ -56,6 +58,13 @@ _GONE: Final[JsonObject] = {"reason": "gone", "detail": "no longer kept: read it
 _ARGUMENTS: Final = frozenset(
     {"id", "in", "where", "contains", "fields", "as_text", "offset", "limit"}
 )
+
+
+@dataclass(frozen=True)
+class _Starts:
+    """A condition on how a text field begins (``{"starts": "..."}``), as written."""
+
+    text: str
 
 
 @dataclass(frozen=True)
@@ -112,10 +121,10 @@ def _look_of(arguments: JsonObject) -> _Look:
                 "invalid", f"where must be an object of field and value, {MAX_WHERE} at most"
             )
         for name, wanted in cast(dict[str, object], where).items():
-            if isinstance(wanted, dict | list):
-                raise InvalidArguments(
-                    "invalid", "where compares a field with a text, a number, a boolean or null"
-                )
+            if isinstance(wanted, dict):
+                wanted = _starts_of(cast(dict[object, object], wanted))
+            elif isinstance(wanted, list):
+                raise InvalidArguments("invalid", _WHERE_TAKES)
             conditions.append((name, wanted))
     fields: object = arguments.get("fields")
     kept_fields: list[str] = []
@@ -148,6 +157,22 @@ def _look_of(arguments: JsonObject) -> _Look:
     )
 
 
+_WHERE_TAKES: Final = (
+    "where compares a field with a text, a number, a boolean or null, or asks how its text "
+    'begins with {"starts": "..."}'
+)
+
+
+def _starts_of(wanted: dict[object, object]) -> _Starts:
+    """The condition ``{"starts": <text>}``; ``InvalidArguments`` for any other object."""
+    text = wanted.get(_STARTS)
+    if set(wanted) != {_STARTS} or not isinstance(text, str) or not text:
+        raise InvalidArguments("invalid", _WHERE_TAKES)
+    if len(text) > MAX_STARTS_LENGTH:
+        raise InvalidArguments("too_long", f"a start holds at most {MAX_STARTS_LENGTH} characters")
+    return _Starts(text)
+
+
 def _reach(value: Any, path: str) -> Any:
     """What ``path`` names in ``value``: keys of objects, and places in lists (from 0), joined
     by dots; a key that holds a dot itself is found whole first. ``InvalidArguments`` when
@@ -176,26 +201,6 @@ def _down(value: Any, step: str) -> list[Any]:
         items = cast(list[Any], value)
         return [items[int(step)]] if int(step) < len(items) else []
     return []
-
-
-def _largest_list(value: Any, depth: int = _LIST_DEPTH) -> tuple[str, list[Any]] | None:
-    """The largest list of ``value`` at most ``depth`` objects down, with the keys that name it
-    as they are told (the first one met among the largest): each key cut as the keys of a shape
-    are (``conversation.shelf.key_told``), since a key is the program's own text."""
-    best: tuple[str, list[Any]] | None = None
-    if not isinstance(value, dict):
-        return None
-    for name, inner in cast(dict[str, Any], value).items():
-        found: tuple[str, list[Any]] | None = None
-        if isinstance(inner, list):
-            found = (key_told(name), cast(list[Any], inner))
-        elif depth > 1:
-            below = _largest_list(inner, depth - 1)
-            if below is not None:
-                found = (f"{key_told(name)}{_SEPARATOR}{below[0]}", below[1])
-        if found is not None and (best is None or len(found[1]) > len(best[1])):
-            best = found
-    return best
 
 
 def _as_json(value: Any) -> str:
@@ -254,7 +259,10 @@ def _fits(item: Any, where: tuple[tuple[str, object], ...]) -> bool:
 
 
 def _same(found: object, wanted: object) -> bool:
-    """Whether a field's value is the one asked for: a boolean is never a number's equal."""
+    """Whether a field's value is the one asked for: a boolean is never a number's equal; a
+    start is asked of a text only, as written."""
+    if isinstance(wanted, _Starts):
+        return isinstance(found, str) and found.startswith(wanted.text)
     if isinstance(found, bool) != isinstance(wanted, bool):
         return False
     return found == wanted
@@ -300,7 +308,8 @@ class ShelfLook:
         description=(
             "Look in a result that was kept aside because it was too big to read whole (you "
             "were given its id, its shape and its age). By default it gives the items of the "
-            "result's list: filter them with where (a field and the value it must have) and "
+            "result's list: filter them with where (fields and the value each must have, "
+            'several in one look; {"starts": "..."} for how a text begins) and '
             "contains (words, in any case), keep only some fields, and go on with offset and "
             f"limit ({DEFAULT_LIMIT} items by default). in names where to look (a key of the "
             "shape; keys and places in a list joined by dots). as_text reads anything as text, "
@@ -328,8 +337,9 @@ class ShelfLook:
                 "where": {
                     "type": "object",
                     "description": (
-                        "Fields and the value each must have in an item, for example "
-                        '{"state": "on"}.'
+                        "Fields and what each must be in an item, all at once: its value, or "
+                        '{"starts": "..."} for a text that begins so. For example '
+                        '{"state": "on", "id": {"starts": "switch."}}.'
                     ),
                 },
                 "contains": {
@@ -386,7 +396,7 @@ class ShelfLook:
         if named is not None:
             value = _reach(value, named)
         elif not look.as_text and not isinstance(value, list):
-            found = _largest_list(value)
+            found = largest_list(value)
             if found is not None:
                 named, value = found
         if look.as_text or not isinstance(value, list):

@@ -8,7 +8,14 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from domo_core.chat.agent import ActionRecord
-from domo_core.conversation.shelf import Kept, Shelf, Shelves, set_aside, shape_of
+from domo_core.conversation.shelf import (
+    Kept,
+    Shelf,
+    Shelves,
+    set_aside,
+    shape_of,
+    values_of,
+)
 from domo_core.madetools.offered import READ_AS
 from domo_core.tools.context import OutsideSource
 
@@ -280,8 +287,12 @@ def test_a_big_result_becomes_its_shape_and_an_id():
         "start": whole[:400],
         "how": (
             "too big to read whole: look in it with shelf_look (where, contains, fields, "
-            "offset, limit); kept about 10 minutes"
+            "offset, limit); where takes several fields in one look, each with its value or "
+            '{"starts": "how its text begins"}; kept about 10 minutes'
         ),
+        # The small sets of values of its list, counted: what one look can ask for.
+        "values": {"state": [["on", 3500]]},
+        "starts": {"id": [["sensor.", 3500]]},
     }
     # Everything else of the record is as it was, and the shelf holds the whole.
     assert (given.tool_name, given.action_type, given.status, given.card) == (
@@ -346,3 +357,89 @@ def test_what_is_kept_keeps_its_kind_its_source_its_type_and_its_person():
         "tool",
         HOUSE,
     )
+
+
+# --- the small sets of values of a kept list -----------------------------------------------------
+
+
+def whole_house() -> list[dict[str, object]]:
+    """1 800 things of three kinds: 64 switches (6 of them on), 1 700 sensors (170 on) and 36
+    lights (off), each with an id, a state, a number of its own and where it is."""
+    things: list[dict[str, object]] = []
+    for n in range(64):
+        things.append({"id": f"switch.r{n:04d}", "state": "on" if n < 6 else "off"})
+    for n in range(1700):
+        things.append({"id": f"sensor.r{n:04d}", "state": "on" if n % 10 == 0 else "off"})
+    for n in range(36):
+        things.append({"id": f"light.r{n:04d}", "state": "off"})
+    for n, thing in enumerate(things):
+        thing["serial"] = f"SN-{n:06d}"
+        thing["place"] = {"floor": n % 3}
+    return things
+
+
+def test_a_big_result_tells_the_small_sets_of_values_of_its_list():
+    """With the shape, under the same source mark: for the fields of the list's items that
+    hold few distinct values, those values and how many items have each; for a text field of
+    many values, how its texts begin (up to the first sign that is no letter nor digit) when
+    those starts are few. Enough to ask in one look for "the things of this kind in this
+    state". A field of many values with no such start (a serial number, an object) is not
+    told."""
+    shelf = Shelves(minutes=10).of(uuid.uuid4())
+    given = aside(record_of(whole_house()), shelf)
+    kept_aside = given.model_result["kept_aside"]
+    assert given.model_result["from"] == FROM
+    # The most usual first.
+    assert kept_aside["values"] == {"state": [["off", 1624], ["on", 176]]}
+    assert kept_aside["starts"] == {
+        "id": [["sensor.", 1700], ["switch.", 64], ["light.", 36]],
+        "serial": [["SN-", 1800]],
+    }
+    assert "where takes several fields in one look" in kept_aside["how"]
+    # Still short.
+    assert len(json.dumps(given.model_result, ensure_ascii=False)) < 2500
+
+
+def test_the_values_told_are_bounded_and_cut():
+    # A field is a small set up to 24 distinct values; one more and it is not told.
+    few = [{"kind": f"k{n % 24}", "many": f"m{n % 25}"} for n in range(600)]
+    values, starts = values_of(few)
+    assert len(values["kind"]) == 24 and "many" not in values
+    # Neither is its start: "m0", "m1"... have no sign to stop at.
+    assert starts == {}
+    # A value of more than 40 characters is never told, nor a start that long; an object, a
+    # list are no values.
+    long = [{"note": "n" * 41, "path": "p" * 41 + "/x", "tags": ["a"], "at": {"x": 1}}] * 30
+    assert values_of(long) == ({}, {})
+    # A key is told as the shape tells it: one longer than 60 characters is left out.
+    assert values_of([{"k" * 61: "on", "state": "on"}] * 3) == ({"state": [["on", 3]]}, {})
+    # Booleans, numbers and nothing stay what they are, a boolean never a number's equal.
+    typed = [{"ok": True, "n": 1}, {"ok": False, "n": True}, {"ok": None, "n": 1}]
+    values, _ = values_of(typed)
+    assert values["ok"] == [[True, 1], [False, 1], [None, 1]]
+    assert values["n"] == [[1, 2], [True, 1]]
+    # Eight fields at most, and the whole stays under 500 characters: the last fields go.
+    wide = [{f"field_{n:02d}": f"value-{n:02d}-{m % 3}" for n in range(20)} for m in range(90)]
+    values, starts = values_of(wide)
+    assert 0 < len(values) <= 8 and list(values) == [f"field_{n:02d}" for n in range(len(values))]
+    assert len(json.dumps({"values": values, "starts": starts}, ensure_ascii=False)) <= 500
+    # Only the first 5 000 items are read.
+    late = [{"state": "on"}] * 5000 + [{"state": "off"}]
+    assert values_of(late) == ({"state": [["on", 5000]]}, {})
+    # What is no list of objects has none.
+    assert values_of([1, 2, "three"]) == ({}, {})
+    assert values_of([]) == ({}, {})
+
+
+def test_no_value_is_told_without_the_source_mark():
+    """What a field holds is the program's own text: told only where the result carries its
+    mark (``from``), as its keys in a look are."""
+    shelf = Shelves(minutes=10).of(uuid.uuid4())
+    record = record_of(whole_house())
+    del record.model_result["from"]
+    told = aside(record, shelf).model_result
+    assert "from" not in told
+    assert "values" not in told["kept_aside"] and "starts" not in told["kept_aside"]
+    # A result that is no list has none either.
+    text = aside(record_of("word " * 5000), shelf).model_result["kept_aside"]
+    assert "values" not in text and "starts" not in text

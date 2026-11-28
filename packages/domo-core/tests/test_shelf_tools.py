@@ -422,3 +422,60 @@ async def test_a_turn_with_no_shelf_is_told_gone(tool_context: ToolContext):
     outcome = await look(tool_context, id="r1")
     assert (outcome.status, outcome.model_result) == ("failed", GONE)
     assert uuid.UUID(int=0) != tool_context.person.id
+
+
+# --- one look for "the things of this kind in this state" ---------------------------------------
+
+
+async def test_one_look_gives_the_things_of_a_kind_in_a_state(ctx: ToolContext):
+    """``where`` takes several conditions at once, and a text field can be asked by how it
+    begins: the switches that are on, in one look, without a word search over every field."""
+    house = a_house()
+    id = keep(ctx, launched(house))
+
+    outcome = await look(
+        ctx, id=id, where={"state": "on", "id": {"starts": "switch."}}, fields=["id"]
+    )
+
+    on = [thing for thing in house if thing["id"].startswith("switch.") and thing["state"] == "on"]
+    assert outcome.status == "done"
+    assert outcome.model_result["matched"] == 32
+    assert outcome.model_result["items"] == [{"id": thing["id"]} for thing in on]
+    assert outcome.model_result["more"] is False
+    # A start is compared as written, on a text only; a field an item lacks never matches.
+    assert (await look(ctx, id=id, where={"id": {"starts": "SWITCH."}})).model_result[
+        "matched"
+    ] == 0
+    assert (await look(ctx, id=id, where={"room": {"starts": "k"}})).model_result["matched"] == 0
+    numbers = keep(ctx, [{"n": 12}, {"n": "12a"}])
+    assert (await look(ctx, id=numbers, where={"n": {"starts": "1"}})).model_result["items"] == [
+        {"n": "12a"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "wanted",
+    [
+        {"starts": 5},
+        {"starts": ""},
+        {"starts": "x" * 201},
+        {"begins": "switch."},
+        {"starts": "switch.", "more": 1},
+        {},
+        ["switch."],
+    ],
+)
+async def test_a_condition_that_is_neither_a_value_nor_a_start_is_refused(
+    ctx: ToolContext, wanted: object
+):
+    id = keep(ctx, launched(a_house()))
+    with pytest.raises(InvalidArguments) as refused:
+        await look(ctx, id=id, where={"id": wanted})
+    assert refused.value.code in {"invalid", "too_long"}
+
+
+def test_the_description_says_one_look_can_ask_for_several_fields_and_a_start():
+    definition = TOOLS["shelf_look"].definition
+    assert "several" in definition.description and '{"starts": ' in definition.description
+    where = definition.parameters["properties"]["where"]["description"]
+    assert '"starts"' in where and "at once" in where
