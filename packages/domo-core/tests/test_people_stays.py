@@ -686,6 +686,44 @@ async def test_the_owner_ends_an_adult_s_access_on_a_day_without_making_her_a_gu
     assert (dana.role, dana.expires_at) == ("adult", LIVE + timedelta(days=3))
 
 
+async def test_an_adult_s_end_of_access_is_lifted_before_it_comes(session_factory):
+    """Alex: "Dana's access ends in three days"; the next day: "finally Dana stays". The judged
+    gesture lifts the end (no_end), her role unchanged; with no end to lift, nothing changes."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    ends = _call("household_change_role", person="Dana", role="adult", guest_days=3)
+    assert (await _run(ctx, reply_id, ends)).status == "done"
+    stays = _call("household_change_role", person="Dana", role="adult", no_end=True)
+    done = await _run(ctx, reply_id, stays)
+    assert done.status == "done", done.model_result
+    assert done.card["key"] == "action.card.done.household.change_role.access_ends.lifted"
+    assert done.model_result["no_end"] is True
+    dana = await _person(session_factory, people["Dana"].id)
+    assert (dana.role, dana.expires_at) == ("adult", None)
+    again = await _run(ctx, reply_id, _call(stays.name, **json.loads(stays.arguments)))
+    assert again.status != "done"
+
+
+async def test_an_adult_is_invited_for_three_days(session_factory):
+    """Alex: "invite Sam as an adult for three days": the invitation keeps the days, and Sam's
+    access ends three days after joining, his role adult."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    done = await _run(
+        ctx, reply_id, _call("household_invite", display_name="Sam", role="adult", guest_days=3)
+    )
+    assert done.status == "done", done.model_result
+    invitation = await _invitation(session_factory, "Sam")
+    assert (invitation.role, invitation.guest_days) == ("adult", 3)
+    joined = LIVE + timedelta(hours=1)
+    async with session_factory() as writer:
+        sam = await accept_invitation(
+            writer, Joining(invitation.id, "sam", "Sam"), "hash", now=joined
+        )
+        await writer.commit()
+    assert (sam.role, sam.expires_at) == ("adult", joined + timedelta(days=3))
+
+
 def test_an_end_of_access_and_living_here_each_have_their_words():
     """What a yes is asked for says what runs: an adult's access that ends, or someone passing
     by who now lives here, never "change the role to adult" (final re-review R3)."""
@@ -704,10 +742,30 @@ def test_an_end_of_access_and_living_here_each_have_their_words():
             texts,
             adult,
         )
-        for said, key in ((ends, "access_ends"), (lives, "lives_here")):
-            start = texts.template(f"action.describe.household.change_role.{key}").split("{")[0]
+        lifted = describe_household_change(
+            "household.change_role",
+            {"person": "Dana", "role": "adult", "no_end": True},
+            texts,
+            {**adult, "days": None, "no_end": True},
+        )
+        invited = describe_household_change(
+            "household.invite",
+            {"display_name": "Dana", "role": "adult", "guest_days": 3},
+            texts,
+            {"role": "adult", "days": 3},
+        )
+        for said, key in (
+            (ends, "change_role.access_ends"),
+            (lives, "change_role.lives_here"),
+            (lifted, "change_role.access_ends.lifted"),
+            (invited, "invite.access_ends"),
+        ):
+            start = texts.template(f"action.describe.household.{key}").split("{")[0]
             assert said.startswith(start), (language, said)
             assert "Dana" in said
+        assert ("3" in invited) and invited != describe_household_change(
+            "household.invite", {"display_name": "Dana", "role": "adult"}, texts, {"role": "adult"}
+        )
 
 
 SIXTY_DAYS = 'action.facts.days != null && action.facts.days > 60 ? "refuse" : "allow"'

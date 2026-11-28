@@ -36,6 +36,7 @@ from domo_core.household.service import (
     InvitationUnavailable,
     WeakPassword,
     accept_return,
+    cancel_invitation,
     check_joining,
     check_return,
     create_return_invitation,
@@ -251,7 +252,7 @@ async def test_someone_still_in_the_household_cannot_be_brought_back(owner_chat,
         ({"person": "Robin", "role": ""}, "invalid"),
         ({"role": "adult"}, "invalid"),
         ({"person": "Robin", "role": "owner"}, "invalid"),
-        ({"person": "Robin", "role": "adult", "guest_days": 3}, "invalid"),
+        ({"person": "Robin", "role": "adult", "guest_days": 0}, "invalid"),
         ({"person": "Robin", "role": "guest", "guest_days": 0}, "invalid"),
         ({"person": "Robin", "role": "guest", "guest_days": 5, "no_end": True}, "invalid"),
         ({"person": "Robin", "role": "guest", "left_on": "yesterday"}, "invalid"),
@@ -1260,11 +1261,14 @@ async def test_a_return_link_is_made_only_for_someone_who_left(
     for not_away in (here, owner):
         with pytest.raises(ValueError):
             await a_return_link(session, not_away, owner_id, clock)
-    # As for any invitation: a role of the household, and days for a guest only, from 1 with no
-    # ceiling (audit POL-5), 30 when nothing is said.
-    for role, days in (("owner", None), ("adult", 2), ("guest", 0)):
+    # As for any invitation: a role of the household, and days from 1 with no ceiling (audit
+    # POL-5), 30 for a guest when nothing is said; for anyone else, when their access ends.
+    for role, days in (("owner", None), ("adult", 0), ("guest", 0)):
         with pytest.raises(ValueError):
             await a_return_link(session, gone, owner_id, clock, role=role, days=days)
+    ends, _ = await a_return_link(session, gone, owner_id, clock, role="adult", days=2)
+    assert (ends.role, ends.guest_days) == ("adult", 2)
+    await cancel_invitation(session, ends, clock())
     invitation, token = await a_return_link(session, gone, owner_id, clock, role="guest")
     assert invitation.person_id == gone.id and invitation.guest_days == GUEST_DAYS_DEFAULT == 30
     assert invitation.expires_at == clock() + INVITATION_TTL

@@ -109,19 +109,11 @@ def an_invitation(owner: Person, **overrides: object) -> Invitation:
     return Invitation(**values)
 
 
-async def test_guest_days_only_for_guests(session, owner):
-    session.add(
-        Invitation(
-            token_hash="h" * 64,
-            display_name="Alex",
-            role="adult",
-            guest_days=3,
-            created_by=owner.id,
-            expires_at=utc_in(days=7),
-        )
-    )
-    with pytest.raises(IntegrityError):
-        await session.flush()
+async def test_an_adult_s_invitation_may_say_when_the_access_ends(session, owner):
+    invitation = an_invitation(owner, guest_days=3)
+    session.add(invitation)
+    await session.flush()
+    assert (invitation.role, invitation.guest_days) == ("adult", 3)
 
 
 @pytest.mark.parametrize("role", ["adult", "child"])

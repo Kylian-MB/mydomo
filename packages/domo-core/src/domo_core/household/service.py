@@ -22,7 +22,9 @@ Invitations (decision D3)
 The assistant, the owner, or someone the owner gave the right (inviting is in no role:
 ``policy.catalog.PEOPLE_GESTURES``) invites someone with a name and a role (adult, child or guest;
 never owner) and, for a guest, the number of days they may stay once they have joined
-(``GUEST_DAYS_DEFAULT`` when nothing was said), or no end at all. No length is refused by the code
+(``GUEST_DAYS_DEFAULT`` when nothing was said), or no end at all; anyone else stays for good,
+unless an end of their access is asked (days too, their role unchanged). No length is refused by
+the code
 (from 1 day, with no upper bound): a stay is the owner's order or the assistant's judgement, under
 the limits the owner writes himself. The days are resolved when the invitation is made: its
 ``guest_days`` empty, for a guest, means a stay with no end. The invitation is a link, single-use
@@ -611,18 +613,16 @@ async def rename_person(session: AsyncSession, person: Person, name: str, *, now
 
 def _guest_days(role: MemberRole, guest_days: int | None, *, no_end: bool = False) -> int | None:
     """The days of an invitation's stay, as it keeps them: ``None`` for no end (``no_end``, and
-    anyone who is not a guest), ``GUEST_DAYS_DEFAULT`` for a guest when nothing was said, the days
-    given otherwise. Its only ``ValueError``s: days below 1, and days for a role that does not
-    end (the caller never gives days and ``no_end`` together)."""
-    if role != "guest":
-        if guest_days is not None:
-            raise ValueError("only a guest's stay has a number of days")
-        return None
+    anyone who is not a guest given no days), ``GUEST_DAYS_DEFAULT`` for a guest when nothing was
+    said, the days given otherwise (for anyone else than a guest, when their access ends). Its
+    only ``ValueError``: days below 1 (the caller never gives days and ``no_end`` together)."""
     if guest_days is not None and guest_days < 1:
-        raise ValueError("a guest stays 1 day at least")
+        raise ValueError("a stay is 1 day at least")
     if no_end:
         return None
-    return GUEST_DAYS_DEFAULT if guest_days is None else guest_days
+    if guest_days is not None:
+        return guest_days
+    return GUEST_DAYS_DEFAULT if role == "guest" else None
 
 
 async def _make_invitation(
@@ -683,16 +683,16 @@ def terms_for_record(
 ) -> tuple[MemberRole, int | None, bool]:
     """The role, the days and whether the stay has no end that an invitation for ``record``
     carries, as its page states them and as the record will have them once it joins: a record that
-    has access now keeps its own role and what is left of its stay, or its stay with no end
+    has access now keeps its own role and what is left of its stay (an adult's end of access too),
+    or its stay with no end
     (joining gives it only an account); any other is given ``role``, ``guest_days`` and
     ``no_end``."""
     if not is_active(record, now) or record.role not in MEMBER_ROLES:
         return role, guest_days, no_end
     kept: MemberRole = record.role
-    if kept != "guest":
-        return kept, None, False
     if record.expires_at is None:
-        return kept, None, True
+        # Anyone but a guest stays for good: no stay to say.
+        return kept, None, kept == "guest"
     left = math.ceil((record.expires_at - now) / timedelta(days=1))
     return kept, max(left, 1), False
 
@@ -1022,8 +1022,7 @@ async def accept_invitation(
     was checked, and mark the invitation accepted. Returns the person.
 
     A link of kind ``new`` creates the person (the invitation's name and role, who invited them,
-    and for a guest the end of their stay, ``guest_days`` from ``now``, or none) and their account;
-    the
+    and the end of their stay, ``guest_days`` from ``now``, or none) and their account; the
     assistant's own invitation makes a person nobody invited (``invited_by`` empty), opened by him
     with his reason (``origin`` ``domo``). A link of kind ``record`` creates **only the account**,
     on the record it is for: the record keeps its memories, its links and its accesses, and one
@@ -1054,7 +1053,8 @@ async def accept_invitation(
     else:
         # The days were resolved when the invitation was made: none is a stay with no end.
         stay = None
-        if invitation.role == "guest" and invitation.guest_days is not None:
+        if invitation.guest_days is not None:
+            # A guest's stay, or the end of anyone else's access.
             stay = now + timedelta(days=invitation.guest_days)
         person = Person(
             display_name=joining.display_name,
@@ -1594,7 +1594,7 @@ async def accept_return(
     The link's row and the person's are locked and checked again: ``InvitationUnavailable`` when
     the link was used (or ended) since, or the person is in the household again (a link brings
     back someone who is away). Then the person is back at ``now``: ``disabled_at`` is emptied; the
-    role, the end of the stay (``guest_days`` from ``now`` for a guest, else none) and the
+    role, the end of the stay (``guest_days`` from ``now`` when it has days, else none) and the
     display name are the link's; the password is replaced; their passkeys are deleted (they may
     add new ones); every session of theirs ends, and the requests of theirs that waited for a yes
     are refused: of the old access, nothing is left. The rights the owner had given to them
@@ -1647,10 +1647,9 @@ async def accept_return(
     # A return link never lifts the mark of a child: only the owner's own act does.
     person.is_child = person.is_child or invitation.role == "child"
     # The days were resolved when the link was made: none is a stay with no end.
+    # A guest's stay, or the end of anyone else's access.
     person.expires_at = (
-        now + timedelta(days=invitation.guest_days)
-        if invitation.role == "guest" and invitation.guest_days is not None
-        else None
+        None if invitation.guest_days is None else now + timedelta(days=invitation.guest_days)
     )
     if person.expires_at is not None:
         # A stay ends by itself: the last review it is owed once it is over (``memory.review``).

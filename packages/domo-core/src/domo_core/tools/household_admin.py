@@ -330,7 +330,7 @@ def _at_most(arguments: JsonObject, expected: frozenset[str]) -> None:
 class _Invite:
     """What a ``household_invite`` call asks: a new person by the name the household will call
     them (``name``), or a record that exists (``person``, as a name or ``person:<id>``); the role,
-    the days of a guest's stay (``None`` when not given), whether it has no end, and the username
+    the days of the stay (``None`` when not given), whether it has no end, and the username
     proposed (``None``)."""
 
     name: str | None
@@ -343,8 +343,8 @@ class _Invite:
 
 def _invitation_from(arguments: JsonObject) -> _Invite:
     """What a ``household_invite`` call asks (``_Invite``). ``InvalidArguments`` for anything
-    else: exactly one of ``display_name`` and ``person``, days only for a guest, a username that
-    could be one."""
+    else: exactly one of ``display_name`` and ``person``, days that could be a stay, a username
+    that could be one."""
     keys = frozenset(arguments)
     if (
         "role" not in keys
@@ -354,8 +354,7 @@ def _invitation_from(arguments: JsonObject) -> _Invite:
         raise InvalidArguments(
             "invalid",
             "the arguments are display_name (someone new) or person (someone you know), role, "
-            "uses_my_key, owner_first, username, reason and, for a guest only, guest_days or "
-            "no_end",
+            "uses_my_key, owner_first, username, reason, and guest_days or no_end",
         )
     role = role_from(arguments["role"])
     told: object = arguments.get("username")
@@ -370,7 +369,7 @@ def _invitation_from(arguments: JsonObject) -> _Invite:
                 "invalid",
                 f"a username is one plain line of {MAX_USERNAME_LENGTH} characters at most",
             ) from None
-    days = guest_days_from(arguments, role)
+    days = guest_days_from(arguments)
     no_end = no_end_from(arguments)
     if "person" in keys:
         return _Invite(None, name_from(arguments["person"], "person"), role, days, no_end, username)
@@ -405,7 +404,8 @@ _DAYS_OR_NO_END: Final = "give guest_days or no_end, not both"
 
 def no_end_from(arguments: JsonObject) -> bool:
     """Whether the call says the stay has no end (``no_end``; ``False`` when it does not say).
-    For anyone but a guest it changes nothing: they stay for good."""
+    For someone who is not a guest it lifts the end of their access, when one is still to come
+    (``household_change_role``); otherwise they stay for good anyway."""
     told: object = arguments.get("no_end")
     if told is None:
         return False
@@ -425,16 +425,15 @@ def _comes_to_live(arguments: JsonObject) -> bool:
     return told
 
 
-def guest_days_from(arguments: JsonObject, role: MemberRole) -> int | None:
+def guest_days_from(arguments: JsonObject) -> int | None:
     """The ``guest_days`` of a call, ``None`` when not given: a whole number of days from 1, with
-    no upper bound (no length is refused by the code, audit POL-5), only for a guest, and never
-    with ``no_end`` (``InvalidArguments`` otherwise). A limit the owner writes himself on ``days``
-    is the barrier's."""
+    no upper bound (no length is refused by the code, audit POL-5), never with ``no_end``
+    (``InvalidArguments`` otherwise). For a guest it is their stay; for anyone else, when their
+    access ends, their role unchanged. A limit the owner writes himself on ``days`` is the
+    barrier's."""
     days: object = arguments.get("guest_days")
     if days is None:
         return None
-    if role != "guest":
-        raise InvalidArguments("invalid", "guest_days is only for a guest")
     if isinstance(days, bool) or not isinstance(days, int) or days < 1:
         raise InvalidArguments("invalid", "guest_days is a whole number of days, from 1")
     if no_end_from(arguments):
@@ -444,11 +443,14 @@ def guest_days_from(arguments: JsonObject, role: MemberRole) -> int | None:
 
 def stay_days(role: MemberRole, days: int | None, *, no_end: bool = False) -> int | None:
     """The days a person invited with ``role`` stays, for the facts of an action: those the call
-    gave, ``GUEST_DAYS_DEFAULT`` for a guest it gave none to (they get an account, or have one),
-    ``None`` for a stay with no end and for anyone else (they stay for good)."""
-    if role != "guest" or no_end:
+    gave (for anyone else than a guest, when their access ends), ``GUEST_DAYS_DEFAULT`` for a
+    guest it gave none to (they get an account, or have one), ``None`` for a stay with no end and
+    for anyone else given no days (they stay for good)."""
+    if no_end:
         return None
-    return GUEST_DAYS_DEFAULT if days is None else days
+    if days is not None:
+        return days
+    return GUEST_DAYS_DEFAULT if role == "guest" else None
 
 
 def days_left(person: Person, now: datetime) -> int | None:
@@ -700,8 +702,9 @@ class HouseholdInvite:
             "with wants or your own idea: someone new by the name the household will call them "
             "(display_name), or someone you know already by their record (person: their name or "
             "person:<id>), who keeps everything you know of them; their role (adult, child or "
-            "guest) and, for a guest only, how many days they may stay once they have joined "
-            f"({GUEST_DAYS_DEFAULT} if the person does not say), or no_end true for a stay with "
+            "guest) and how many days they may stay once they have joined (a guest: "
+            f"{GUEST_DAYS_DEFAULT} if the person does not say; anyone else stays for good unless "
+            "an end of their access is asked), or no_end true for a stay with "
             "no end: any length may be given, when the person asks for it or it is your "
             "judgement. With "
             "username, the username they are offered to sign in with (they may change it; "
@@ -742,7 +745,8 @@ class HouseholdInvite:
                 "role": {**ROLE_SCHEMA, "description": "Their role in the household."},
                 "guest_days": {
                     "type": "integer",
-                    "description": "For a guest only: how many days they may stay.",
+                    "description": "How many days they may stay (for someone who is not a "
+                    "guest: when their access ends).",
                     "minimum": 1,
                 },
                 "no_end": {
@@ -1005,7 +1009,8 @@ class HouseholdChangeRole:
             "stops being a guest stays for good. Someone who is already a guest may be given a new "
             "stay (guest_days from now, longer or shorter, or no_end): say so as a change of stay. "
             "Someone who is not a guest may be given an end of their access the same way "
-            "(guest_days from now, their role unchanged), when that is what is asked. Someone "
+            "(guest_days from now, their role unchanged), or have it lifted (no_end true), when "
+            "that is what is asked. Someone "
             "noted as passing by who now lives here is said so here (lives_here true), never "
             "silently: it changes whose keys they use and whether they may agree for a child. "
             + whose.TELL_OWNER_IS_YOURS
@@ -1035,8 +1040,8 @@ class HouseholdChangeRole:
                 },
                 "no_end": {
                     "type": "boolean",
-                    "description": "For a guest only: true for a stay with no end (not with "
-                    "guest_days).",
+                    "description": "True for a stay with no end (not with guest_days); for "
+                    "someone who is not a guest, the end of their access lifted.",
                 },
                 "reason": whose.REASON_PROPERTY,
                 "exception_of": whose.EXCEPTION_PROPERTY,
@@ -1066,8 +1071,7 @@ class HouseholdChangeRole:
         if not {"person", "role"} <= keys or not keys <= _CHANGE_ROLE_ARGUMENTS:
             raise InvalidArguments(
                 "invalid",
-                "the arguments are person, role and, if needed, guest_days or no_end (a guest "
-                "only) and reason",
+                "the arguments are person, role and, if needed, guest_days or no_end and reason",
             )
         role = arguments["role"]
         if not isinstance(role, str) or not role.strip():
@@ -1081,16 +1085,16 @@ class HouseholdChangeRole:
         _comes_to_live(arguments)
         role, made = await role_named(session, arguments["role"])
         # Days for anyone here: for someone who is not a guest, when their access ends.
-        return role, made, guest_days_from(arguments, "guest"), no_end_from(arguments)
+        return role, made, guest_days_from(arguments), no_end_from(arguments)
 
     @staticmethod
     def fixed_refusal(actor: Actor, facts: Mapping[str, FactValue], present: Present) -> str | None:
         """What no right moves (``RefusesWhateverTheRights``): the owner's role never changes,
         nobody changes their own role (it would be giving oneself more power), the owner's role is
         never given, and someone who has access is not given the role they have, unless they are
-        a guest given a new stay (spec 5.5: a change of stay, the days of its facts counted from
-        now). Giving a role to someone only known gives them access: it is never the role they
-        have."""
+        given a new stay (spec 5.5: a change of stay, the days of its facts counted from now, or
+        an end of their access lifted) or now live here. Giving a role to someone only known gives
+        them access: it is never the role they have."""
         if facts.get("current_role") == "owner":
             return "the owner's role never changes"
         if facts.get("person") == f"person:{actor.person_id}":
@@ -1100,7 +1104,7 @@ class HouseholdChangeRole:
             return given
         new_stay = (
             facts.get("days") is not None
-            or (facts.get("role") == "guest" and facts.get("no_end") is True)
+            or facts.get("no_end") is True
             or facts.get("comes_to_live") is True
         )
         has_access = facts.get("state", "has_access") == "has_access"
@@ -1139,7 +1143,10 @@ class HouseholdChangeRole:
             "current_role": person.role,
             "role": role,
             "days": lasts,
-            "no_end": role == "guest" and lasts is None,
+            # A guest's stay with no end, or the end of anyone else's access lifted (the call
+            # says no_end while an end is still to come).
+            "no_end": lasts is None
+            and (role == "guest" or (no_end and days_left(person, now) is not None)),
             "returns": records.returns_now(person, now),
             "made_role": None if made is None else made.name,
             "has_account": has_account,
@@ -1173,7 +1180,7 @@ class HouseholdChangeRole:
         if state == "has_access" and not stay_over and same and not moves_in:
             if role == "guest" and days is None and not no_end:
                 raise InvalidArguments("invalid", _STAY_NEEDS_DAYS)
-            if role != "guest" and days is None:
+            if role != "guest" and days is None and facts["no_end"] is not True:
                 raise InvalidArguments("invalid", "the person already has this role")
         return facts, made, given, no_end
 
@@ -1285,7 +1292,7 @@ class HouseholdChangeRole:
             if end is not None and isinstance(stay, int):
                 model_result["guest_days"] = stay
                 dates["until"] = card_date(end)
-            elif role == "guest":
+            elif role == "guest" or facts["no_end"] is True:
                 model_result["no_end"] = True
             if facts["returns"] is True:
                 model_result["returns"] = True
@@ -1301,7 +1308,7 @@ class HouseholdChangeRole:
                 changed: dict[str, str | int | bool] = {"person_id": str(person.id), "name": shown}
                 if isinstance(stay, int):
                     changed["guest_days"] = stay
-                elif role == "guest":
+                elif role == "guest" or facts["no_end"] is True:
                     changed["no_end"] = True
                 if facts.get("comes_to_live") is True:
                     model_result["lives_here"] = True
@@ -1312,11 +1319,13 @@ class HouseholdChangeRole:
                 await session.commit()
                 if told is not None and ctx.notify is not None:
                     ctx.notify(told)
-                # Someone who is not a guest: an end of their access, or that they live here
-                # now, each with its own words.
+                # Someone who is not a guest: an end of their access, that end lifted, or that
+                # they live here now, each with its own words.
                 card_key = f"action.card.done.household.change_role.stay{no_end_card}"
                 if role != "guest" and isinstance(stay, int):
                     card_key = "action.card.done.household.change_role.access_ends"
+                elif role != "guest" and facts["no_end"] is True:
+                    card_key = "action.card.done.household.change_role.access_ends.lifted"
                 elif role != "guest" and facts.get("comes_to_live") is True:
                     card_key = "action.card.done.household.change_role.lives_here"
                 return ToolOutcome(

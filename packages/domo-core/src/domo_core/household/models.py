@@ -26,7 +26,8 @@ class Invitation(Base):
     invitation is open until it is accepted (``accepted_at``, with the person it created in
     ``accepted_person_id``), cancelled
     (``cancelled_at``) or past ``expires_at``. ``guest_days`` is how long a guest may stay once
-    they have joined (empty for a guest: no end); only a guest has one.
+    they have joined (empty for a guest: no end), or, for anyone else, when their access ends
+    (empty: they stay for good).
 
     What the link does is its ``kind``. ``new`` makes a new person. ``return`` is a return link
     (``person_id``): it does not make a new person, it brings that person, who left the household,
@@ -46,7 +47,6 @@ class Invitation(Base):
         CheckConstraint("role IN ('adult', 'child', 'guest')", name="role_values"),
         # A stay is a day at least, with no ceiling (audit POL-5); empty, for a guest, no end.
         CheckConstraint("guest_days >= 1", name="guest_days_range"),
-        CheckConstraint("guest_days IS NULL OR role = 'guest'", name="guest_days_only_for_guests"),
         CheckConstraint("(created_by IS NULL) = by_domo", name="by_domo_has_no_maker"),
         CheckConstraint("(reason IS NOT NULL) = by_domo", name="reason_of_domo"),
         CheckConstraint("char_length(reason) BETWEEN 1 AND 300", name="reason_length"),

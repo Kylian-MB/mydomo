@@ -720,13 +720,15 @@ def describe_household_change(
         duration = _stay(arguments, texts, facts) if role == "guest" and not unknown else None
         same_role = facts is None or facts.get("current_role") in (None, role)
         if action_type == "household.change_role" and role != "guest" and same_role:
-            # The owner's answers of 2026-11-27: an end of access with the role unchanged, and
-            # someone passing by who now lives here, each said in its own words.
+            # The owner's answers of 2026-11-27: an end of access with the role unchanged (or
+            # lifted), and someone passing by who now lives here, each said in its own words.
             days: object = arguments.get("guest_days")
             if days is not None:
                 if isinstance(days, bool) or not isinstance(days, int):
                     raise ValueError("guest_days is a whole number")
                 return texts(f"{key}.access_ends", name=name, duration=_duration(days * 24, texts))
+            if arguments.get("no_end") is True and (facts is None or facts.get("no_end") is True):
+                return texts(f"{key}.access_ends.lifted", name=name)
             if arguments.get("lives_here") is True:
                 return texts(f"{key}.lives_here", name=name)
         if stays and facts is not None and facts.get("current_role") == "guest":
@@ -741,7 +743,21 @@ def describe_household_change(
                 else texts(f"{key}.guest", name=name, duration=duration)
             )
         else:
-            sentence = texts(key, name=name, role=texts(f"household.role.{role}"))
+            role_said = texts(f"household.role.{role}")
+            sentence = texts(key, name=name, role=role_said)
+            # Someone who is not a guest invited or brought back with an end of their access.
+            ends: object = arguments.get("guest_days")
+            if facts is not None and "days" in facts:
+                ends = facts["days"]
+            if action_type != "household.change_role" and ends is not None:
+                if isinstance(ends, bool) or not isinstance(ends, int):
+                    raise ValueError("guest_days is a whole number")
+                sentence = texts(
+                    f"{key}.access_ends",
+                    name=name,
+                    role=role_said,
+                    duration=_duration(ends * 24, texts),
+                )
         told: object = arguments.get("uses_my_key")
         if action_type == "household.invite" and isinstance(told, bool):
             # Whose AI keys they use: whoever says yes reads it.

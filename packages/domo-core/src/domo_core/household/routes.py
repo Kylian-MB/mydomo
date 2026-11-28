@@ -267,11 +267,8 @@ def _form_of(
     username the assistant chose for them (``proposed_username``) until they typed one."""
     invitation = link.invitation
     texts = request_texts(request)
-    stay = (
-        _days(invitation.guest_days, texts)
-        if invitation.role == "guest" and invitation.guest_days is not None
-        else None
-    )
+    # A guest's stay, or when anyone else's access ends.
+    stay = None if invitation.guest_days is None else _days(invitation.guest_days, texts)
     # The password is never put back in the form.
     return render(
         request,

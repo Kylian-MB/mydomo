@@ -153,8 +153,8 @@ def _call_from(arguments: JsonObject) -> _Call:
     if "person" not in keys or not keys <= _ARGUMENTS:
         raise InvalidArguments(
             "invalid",
-            "the arguments are person and, if needed, role, guest_days or no_end (a guest "
-            "only), display_name, left_on and reason",
+            "the arguments are person and, if needed, role, guest_days or no_end, display_name, "
+            "left_on and reason",
         )
     role = arguments.get("role")
     if role is not None and not isinstance(role, str):
@@ -174,14 +174,15 @@ async def _role_of(
 ) -> tuple[MemberRole, MadeRole | None, int | None]:
     """The role ``person`` comes back with: the call's (a built-in role, or a role made for the
     household, by its name), else the one they had (their made role with it, while it is in
-    use); and the days of a guest's stay the call gives."""
+    use); and the days of the stay the call gives (for anyone else than a guest, when their
+    access ends)."""
     if call.role is not None:
         role, made = await role_named(session, call.role)
     else:
         role = role_from(person.role)
         made_name = await made_role_name(session, person)
         made = None if made_name is None else await made_roles.named(session, made_name)
-    return role, made, guest_days_from(arguments, role)
+    return role, made, guest_days_from(arguments)
 
 
 async def _the_name_they_come_back_with(
@@ -214,7 +215,8 @@ class HouseholdBringBack:
             "everything they wrote; they choose a new password, and nothing of their old access "
             "works until they do. Give the role they come back with (adult, child, guest, or a "
             "role made for the household, by its name; left out, "
-            "the one they had) and, for a guest only, how many days they may stay once back, "
+            "the one they had) and how many days they may stay once back (for someone who is not "
+            "a guest: when their access ends, when that is asked), "
             "or no_end true for a stay with no end: any length may be given, when the person "
             f"asks for it or it is your judgement. If nothing is said, {GUEST_DAYS_DEFAULT} days "
             "for someone with an account, no end for someone without one (you judge when they "
@@ -246,7 +248,8 @@ class HouseholdBringBack:
                 },
                 "guest_days": {
                     "type": "integer",
-                    "description": "For a guest only: how many days they may stay once back.",
+                    "description": "How many days they may stay once back (for someone who is "
+                    "not a guest: when their access ends).",
                     "minimum": 1,
                 },
                 "no_end": {
@@ -418,7 +421,7 @@ class HouseholdBringBack:
                 session,
                 person=person,
                 role=role,
-                guest_days=guest_days_from(arguments, role),
+                guest_days=guest_days_from(arguments),
                 no_end=no_end_from(arguments),
                 display_name=name,
                 created_by=None if his else ctx.person.id,
@@ -595,7 +598,7 @@ class HouseholdBringBack:
         name = await _the_name_they_come_back_with(session, person, call, ctx)
         person.display_name = name
         no_end = no_end_from(arguments)
-        days = guest_days_from(arguments, role)
+        days = guest_days_from(arguments)
         given, lasts = stay_given(role, days, no_end, person=person, has_account=False, now=now)
         proposes = await records.may_propose_telling(session, person, by=by)
         try:
