@@ -874,3 +874,43 @@ async def test_no_new_people_said_between_the_check_and_the_joining_stops_it(ses
     with pytest.raises(InvitationUnavailable):
         await accept_invitation(session, joining, "hash", now=NOW + timedelta(minutes=2))
     del invitation
+
+
+async def test_a_link_given_again_to_someone_who_had_an_access_is_not_someone_new(
+    session, add_person
+):
+    """Dana has an access, heard by her voice, and no account: the link that gives her one may be
+    given again while Alex wants nobody new; Tom's link to join is still for someone new."""
+    alex = await add_person("Alex", "owner")
+    dana = await add_person("Dana", "adult", first_access_at=NOW - timedelta(days=30))
+    hers, _ = await create_invitation(
+        session,
+        display_name="Dana",
+        role="adult",
+        guest_days=None,
+        created_by=alex.id,
+        now=NOW - timedelta(days=1),
+        record=dana,
+    )
+    toms, _ = await create_invitation(
+        session,
+        display_name="Tom",
+        role="guest",
+        guest_days=3,
+        created_by=alex.id,
+        now=NOW - timedelta(days=1),
+    )
+    await set_directive(
+        session,
+        kind="no_new_people",
+        person=None,
+        description=None,
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    again = act("household.invite_again", f"invitation:{hers.id}")
+    assert not _directive_refusal(await _decide(session, domo_actor(), again))
+    new = act("household.invite_again", f"invitation:{toms.id}")
+    assert _directive_refusal(await _decide(session, domo_actor(), new))

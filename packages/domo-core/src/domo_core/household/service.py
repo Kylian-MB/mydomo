@@ -157,7 +157,7 @@ from domo_core.household import nicknames
 from domo_core.household.models import Invitation, InvitationKind, Successor
 from domo_core.llm.models import Provider, ProviderUser
 from domo_core.llm.types import JsonObject
-from domo_core.people.directives import directives_now, under_directive
+from domo_core.people.directives import directives_now, for_someone_new, under_directive
 from domo_core.people.models import PersonLink
 from domo_core.people.reach import known_records
 from domo_core.policy.rights import pause_personal_rights, pause_rights_and_audit
@@ -1098,14 +1098,8 @@ async def nobody_new_since(session: AsyncSession, invitation: Invitation, now: d
     # Not at the top: ``people.models`` is read by the policy, which reads this module.
     from domo_core.people.models import PersonAct
 
-    if invitation.kind == "return":
+    if not await for_someone_new(session, invitation):
         return False
-    if invitation.kind == "record":
-        first = await session.scalar(
-            select(Person.first_access_at).where(Person.id == invitation.person_id)
-        )
-        if first is not None:
-            return False
     made_at = invitation.expires_at - INVITATION_TTL
     given_again = await session.scalar(
         select(func.max(PersonAct.at)).where(

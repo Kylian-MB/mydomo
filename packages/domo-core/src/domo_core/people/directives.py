@@ -42,6 +42,7 @@ __all__ = [
     "directives_now",
     "end_expired",
     "for_others",
+    "for_someone_new",
     "in_force",
     "lets_through",
     "lift",
@@ -57,6 +58,7 @@ Kind = Literal["no_new_people", "no_keeping", "withdraw", "refuse"]
 _ABOUT_A_PERSON: Final = ("withdraw", "refuse")
 _ABOUT_NEW_PEOPLE: Final = ("no_new_people", "no_keeping")
 _PERSON: Final = "person:"
+_INVITATION: Final = "invitation:"
 
 
 def in_force(now: datetime) -> ColumnElement[bool]:
@@ -352,9 +354,31 @@ def _records_of(action: DescribedAction) -> list[UUID]:
     return [record for record in named if record is not None]
 
 
+async def for_someone_new(session: AsyncSession, invitation: Invitation) -> bool:
+    """Whether an invitation's link lets in someone who never had an access: a link to join
+    (kind ``new``), or one that gives an account to a record whose first access is still to come.
+    A return link never does. Reads only."""
+    if invitation.kind == "return":
+        return False
+    if invitation.kind == "record":
+        first = await session.scalar(
+            select(Person.first_access_at).where(Person.id == invitation.person_id)
+        )
+        return first is None
+    return True
+
+
 async def _is_someone_new(session: AsyncSession, action: DescribedAction) -> bool:
-    """Whether what the action gives an access to is someone who never had one: no record, or a
-    record whose first access is still to come."""
+    """Whether what the action gives an access to is someone who never had one: no record, a
+    record whose first access is still to come, or an invitation's link for such a person
+    (``for_someone_new``)."""
+    target = action.target or ""
+    if target.startswith(_INVITATION):
+        try:
+            invitation = await session.get(Invitation, UUID(target.removeprefix(_INVITATION)))
+        except ValueError:
+            invitation = None
+        return invitation is None or await for_someone_new(session, invitation)
     records = _records_of(action)
     if not records:
         return True
