@@ -351,11 +351,12 @@ async def _mark_lift_facts(
     session: AsyncSession, person: Person, arguments: JsonObject, now: datetime
 ) -> dict[str, str | int | bool | None]:
     """The facts of the assistant's lifting of ``person``'s child mark: the date of birth it rests
-    on (the call's, else the record's), the age it gives, and whether that date is one the child
-    gave in their own words (a memory ``born_on`` they said of themselves)."""
+    on (the call's, else the record's), the age it gives, and where that date comes from
+    (``catalog.DATE_FROM``): the child's own word (a memory ``born_on`` they said of themselves)
+    whatever path brought it, else this call, else the record, else none."""
     given = arguments.get("born_on")
     known = _day(given, "born_on") if given is not None else person.born_on
-    their_word = False
+    source = "none" if known is None else "this_call" if given is not None else "the_record"
     if known is not None:
         found = await session.scalar(
             select(Memory.id)
@@ -366,12 +367,13 @@ async def _mark_lift_facts(
             )
             .limit(1)
         )
-        their_word = found is not None
+        if found is not None:
+            source = "their_word"
     return {
         "person": f"person:{person.id}",
         "born_on": None if known is None else known.isoformat(),
         "age": None if known is None else records.age_on(known, now),
-        "date_their_word": their_word,
+        "date_from": source,
     }
 
 

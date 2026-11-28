@@ -914,6 +914,9 @@ def _fact_words(
     if name == "state":
         # Where a record stands, in words (``KeyError`` for a word the catalog lacks).
         return texts(f"rights.example.state.{value}")
+    if name == "date_from":
+        # Where a date of birth comes from, in words (``catalog.DATE_FROM``).
+        return texts(f"rights.example.date_from.{value}")
     return _shown(str(value))
 
 

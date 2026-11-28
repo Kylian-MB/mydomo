@@ -504,10 +504,72 @@ async def test_lifting_a_child_s_mark_on_his_own_idea_is_judged(session_factory,
     facts = case.action["facts"]
     assert isinstance(facts, dict)
     assert (facts["person"], facts["born_on"], facts["age"]) == (f"person:{tom.id}", adult, 19)
-    assert facts["date_their_word"] is True
+    assert facts["date_from"] == "their_word"
     async with session_factory() as reader:
         found = await reader.get(Person, tom.id)
         assert found is not None and not found.is_child
+
+
+async def _marked_tom(session_factory: Any, alex: Person) -> Person:
+    async with session_factory() as writer:
+        tom = await _tom(writer, alex)
+        await writer.commit()
+    return tom
+
+
+async def _lift_facts(session_factory: Any, monkeypatch: Any, speaker: Person, **more: Any):
+    """The facts the judge reads when the assistant lifts Tom's mark in ``speaker``'s turn."""
+    judged = _judge(monkeypatch)
+    ctx, reply_id, _ = await _turn(session_factory, speaker)
+    await handle_tool_call(mark("Tom is nineteen"), ctx=ctx, reply_id=reply_id)
+    arguments = {"person": "Tom", "is_child": False, "reason": "Tom is nineteen", **more}
+    await handle_tool_call(call("record_complete", arguments), ctx=ctx, reply_id=reply_id)
+    [case] = judged.cases
+    facts = case.action["facts"]
+    assert isinstance(facts, dict)
+    return facts
+
+
+async def test_a_date_given_in_the_call_is_told_as_given_now(session_factory, monkeypatch):
+    """Dana relays "Tom is nineteen" (or it was kept in free text): the date given in the call
+    is told as given now, never as a sure one."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    await _marked_tom(session_factory, people["Alex"])
+    adult = NOW.date().replace(year=NOW.year - 19).isoformat()
+    facts = await _lift_facts(session_factory, monkeypatch, people["Dana"], born_on=adult)
+    assert (facts["born_on"], facts["date_from"]) == (adult, "this_call")
+
+
+async def test_a_date_already_on_the_record_is_told_as_such(session_factory, monkeypatch):
+    """Sam, passing by, said Tom's date in Dana's turn: it is on the record; a later lift with
+    no date in the call says the date comes from the record."""
+    people = await _people(
+        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "guest"), grants=False
+    )
+    tom = await _marked_tom(session_factory, people["Alex"])
+    adult = NOW.date().replace(year=NOW.year - 19)
+    async with session_factory() as writer:
+        record = await writer.get(Person, tom.id)
+        assert record is not None
+        await records.complete(
+            writer,
+            record,
+            born_on=adult,
+            by="domo",
+            reason="Sam says Tom is nineteen",
+            turn_of=people["Dana"].id,
+            now=NOW,
+        )
+        await writer.commit()
+    facts = await _lift_facts(session_factory, monkeypatch, people["Alex"])
+    assert (facts["born_on"], facts["date_from"]) == (adult.isoformat(), "the_record")
+
+
+async def test_a_lift_with_no_date_known_says_so(session_factory, monkeypatch):
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    await _marked_tom(session_factory, people["Alex"])
+    facts = await _lift_facts(session_factory, monkeypatch, people["Alex"])
+    assert (facts["born_on"], facts["age"], facts["date_from"]) == (None, None, "none")
 
 
 async def test_a_mark_lift_his_judge_is_silent_on_is_left_undone(session_factory, monkeypatch):

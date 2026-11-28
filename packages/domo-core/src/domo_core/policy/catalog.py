@@ -514,6 +514,10 @@ GIVES_ACCESS: Final[frozenset[str]] = frozenset(
     }
 )
 MAKES_SOMEONE_NEW: Final[frozenset[str]] = frozenset({"people.open", "household.invite"})
+# Where the date of birth a child's mark is lifted on comes from (the fact ``date_from`` of
+# ``people.child_mark_lift``): the child's own word kept as such, the call that lifts it (the turn's
+# words say who gave it), the record (set earlier, its source not kept), or no date at all.
+DATE_FROM: Final[tuple[str, ...]] = ("their_word", "this_call", "the_record", "none")
 # The fact that names the directive a call is an exception to: the assistant's, never what an
 # owner's right is about (the rights writer leaves it out of the facts of an example).
 EXCEPTION_FACT: Final = "exception_of"
@@ -764,12 +768,12 @@ _FACTS: dict[str, dict[str, FactType]] = {
     # The two records a merge makes one (the record kept, the one absorbed), and splits again.
     "people.merge": {"kept": "person", "absorbed": "person"},
     # The assistant lifting a child's mark: whose, the date of birth it rests on and the age it
-    # gives (``None`` when no date is known), and whether that date is the child's own word.
+    # gives (``None`` when no date is known), and where that date comes from (``DATE_FROM``).
     "people.child_mark_lift": {
         "person": "person",
         "born_on": "date",
         "age": "number",
-        "date_their_word": "boolean",
+        "date_from": "text",
     },
     # A split also says whether it gives the absorbed record its access back
     # (``people.merge.what_a_split_gives``): with its role, its made role and the days left of

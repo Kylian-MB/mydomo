@@ -241,7 +241,7 @@ _FIVE_FIELDS: dict[str, Any] = {
         # The assistant lifting a child's mark: the date it rests on, and whose word it is.
         (
             "people.child_mark_lift",
-            {"person": "person", "born_on": "date", "age": "number", "date_their_word": "boolean"},
+            {"person": "person", "born_on": "date", "age": "number", "date_from": "text"},
         ),
         # Whose record is looked at: a right to look may name it.
         ("people.look", {"person": "person", "own_record": "boolean"}),
@@ -356,6 +356,8 @@ def test_a_fact_never_holds_a_free_text_of_any_length():
         ("key.admin", "key_kind"),
         # The name of the made role a split gives back with an access.
         ("people.split", "made_role"),
+        # Where the date a child's mark is lifted on comes from: one of four fixed words.
+        ("people.child_mark_lift", "date_from"),
         # The names of a tool of Domo's and of one of its declared operations (never what a
         # program wrote: an operation it does not declare is refused before it is described), and
         # the period of an agreement (day, week or month).
