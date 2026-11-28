@@ -195,6 +195,17 @@ from domo_core.tools.context import (
     WakeStarter,
     tools_kept_from,
 )
+from domo_core.tools.families import (
+    FAMILIES,
+    GOING_OUT,
+    HOUSEHOLD,
+    MODELS,
+    MY_TOOLS,
+    NOTES,
+    PLANS,
+    REQUESTS,
+    VOICE,
+)
 from domo_core.tools.notes import from_unknown_among, notes_to_tell
 from domo_core.tools.registry import InternalTool, tools_for
 from domo_core.tools.rights_tools import writer_timeouts
@@ -1419,6 +1430,29 @@ async def prepare_turn(
         or bool(requests.noted_by)
         or any(c.approver_note is not None for c in (*pending, *paused, *for_others))
     )
+    # The families of tools this turn's context calls for, declared with the core: what he is
+    # told of here must not cost him an opening (``tools.families``).
+    needs: set[str] = set()
+    if pending or paused or to_approve or for_others or decided is not None or expiring:
+        needs.add(REQUESTS)
+    if notes:
+        needs.add(NOTES)
+    if request.abilities.spoken:
+        needs.add(VOICE)
+    if due_plans:
+        needs.add(PLANS)
+    if tool_wakes or building or aside:
+        # A build asks for an address to be opened and for an account.
+        needs.update((MY_TOOLS, GOING_OUT))
+    if (
+        money.newcomers
+        or (money.keys is not None and money.keys.at_limit)
+        or any(note.threshold_reached is not None for note in money.spending)
+    ):
+        needs.add(MODELS)
+    if same_name is not None:
+        # He may offer to change a name, his or the house's.
+        needs.add(HOUSEHOLD)
     shelf, recent = aside_of(deps.shelves, request, reply.conversation_id)
     # A raise of his thinking that waited for his next request is taken by a turn that answers
     # a message of the person, once: a turn he starts himself does not use it up.
@@ -1549,6 +1583,7 @@ async def prepare_turn(
         unmarked=money.unmarked,
         news_seen=news_seen,
         thinking_carried=thinking_carried,
+        needs=frozenset(needs),
     )
     return Turn(deps, prepared)
 
@@ -1658,5 +1693,7 @@ async def _upkeep_turn(
         texts=texts,
         silent_ok=silent_ok,
         arrival=arrival is not None,
+        # Its one tool is declared, whatever family it is in.
+        needs=frozenset(FAMILIES),
     )
     return Turn(deps, prepared)

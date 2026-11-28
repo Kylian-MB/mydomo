@@ -760,7 +760,19 @@ async def test_domo_cannot_remind_someone_elses_request_or_an_unknown_one(
     assert await confirmation_status(rid) == "pending"
 
 
-async def test_members_get_the_request_tools_and_guests_do_not(adult_chat, guest_chat):
+async def test_members_get_the_request_tools_and_guests_do_not(adult_chat, guest_chat, chat_server):
+    async def opened_for(chat, *families: str) -> None:
+        """The families ``families`` are open in the conversation of ``chat`` (which exists
+        once they spoke)."""
+        await chat.say("bonjour")
+        async with chat_server.session_factory() as session:
+            conversation = await ConversationStore(session).active_conversation(chat.person.id)
+        recent = chat_server.app.state.shelves.recent(conversation.id)
+        for family in families:
+            recent.open_family(family, chat_server.clock())
+
+    # A turn declares the families it needs or he opened: of them, what is the person's.
+    await opened_for(adult_chat, "requests", "household")
     model = adult_chat.use_model(FakeChatModel(["ok"]))
     await adult_chat.say("salut")
     names = {tool.name for tool in model.calls[0].tools}
@@ -771,6 +783,7 @@ async def test_members_get_the_request_tools_and_guests_do_not(adult_chat, guest
         "confirmation_amend",
         "household_leave",
     } <= names
+    await opened_for(guest_chat, "requests", "household")
     model = guest_chat.use_model(FakeChatModel(["ok"]))
     await guest_chat.say("salut")
     names = {tool.name for tool in model.calls[0].tools}

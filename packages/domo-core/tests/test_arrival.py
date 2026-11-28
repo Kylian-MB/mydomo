@@ -76,6 +76,7 @@ from domo_core.prompts import (
 )
 from domo_core.texts.store import Reader, save_written
 from domo_core.tools.context import tools_for
+from domo_core.tools.families import declared
 from domo_core.tools.registry import TOOLS
 from fakes import FakeCall, FakeChatModel, is_judge_call
 from gatekeeper_support import form_texts
@@ -366,12 +367,11 @@ async def test_an_arrival_may_act_and_is_judged(owner_chat, adult_chat):
     await open_page(owner_chat)
     [call] = arrival_calls(owner_chat)
     offered = {tool.name for tool in call.tools}
-    # Every tool the person may use, as in any turn of theirs.
-    assert offered == {
-        tool.name
-        for tool in tools_for("owner", TOOLS, DEFAULT_POLICY, person_id=owner_chat.person.id)
-    }
-    assert "note_leave" in offered
+    # What any turn of theirs declares of the tools the person may use: the core, and the
+    # families it needs; a tool of theirs that is not declared is still his to call.
+    theirs = tools_for("owner", TOOLS, DEFAULT_POLICY, person_id=owner_chat.person.id)
+    assert offered == {tool.name for tool in declared(theirs, opened=(), needs=())}
+    assert "note_leave" in {tool.name for tool in theirs} and "note_leave" not in offered
     # Its call reached the judge, told that nobody spoke and why he acts.
     [judged] = model.judge_calls()
     case = json.loads(str(judged.messages[0].content))

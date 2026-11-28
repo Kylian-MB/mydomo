@@ -612,7 +612,9 @@ async def test_a_plan_on_return_may_act_in_the_arrival_turn(
     await server.wait_for_wakes()
     [arrival] = arrival_calls(owner_chat)
     assert "and may act if worth it, judged like any act." in arrival.system
-    assert "note_leave" in {tool.name for tool in arrival.tools}
+    # The tools of his plans come with a plan that is due; the note's tool was not declared
+    # and was his to call all the same.
+    assert {"plan_set", "plan_change", "plan_cancel"} <= {tool.name for tool in arrival.tools}
     assert await count_notes() == 1
     plan = await plan_row(server, plan_id)
     assert (plan.state, plan.last_outcome) == ("done", "spoke")

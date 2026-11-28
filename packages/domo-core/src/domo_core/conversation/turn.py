@@ -230,6 +230,7 @@ from domo_core.prompts import (
 from domo_core.text import PlainStream
 from domo_core.texts.view import REFERENCE, Texts
 from domo_core.tools.context import OutsideSource, ToolContext, tools_for, tools_kept_from
+from domo_core.tools.families import REQUESTS, declared
 from domo_core.tools.notes import mark_told
 from domo_core.trust.service import Trust
 
@@ -635,6 +636,9 @@ class Prepared:
     # A raise of his thinking made lately in the conversation that could not hold at once: this
     # turn starts at least there (``conversation.shelf.Recent.take_thinking``).
     thinking_carried: Effort | None = None
+    # The families of tools the turn's context calls for (``tools.families``): declared with the
+    # core from its first call. ``tools`` stays every tool the person may use.
+    needs: frozenset[str] = frozenset()
 
 
 # What a yes that was not enough lacked: a firm yes, or a proof.
@@ -814,6 +818,8 @@ class Turn:
         self._memories_written = False
         # How many results of the turn were set aside on the shelf (``_set_aside``).
         self._kept_aside = 0
+        # The families of tools the turn declares besides the core (``_declared``).
+        self._needs: frozenset[str] = prepared.needs
         # The models of the turn, on its key, each call counted, the main calls of the kind
         # ``main_task``. The size of the request of the main calls is told to it once the text
         # they are sent is built (``_write``).
@@ -1156,12 +1162,17 @@ class Turn:
         self._models.min_context = estimate_tokens(
             len(system) + sum(len(message.content) for message in self._p.history)
         )
+        if read.decided:
+            # A request was just decided: what he may do about it comes with it.
+            self._needs = self._needs | {REQUESTS}
         turn = run_turn(
             models=self._models,
             system_prompt=system,
             history=self._p.history,
             max_output_tokens=self._p.max_output_tokens,
-            tools=self._p.tools,
+            # A core of tools and the families the turn needs or he opened lately; every tool
+            # the person may use stays callable (``_handle`` asks the whole registry).
+            tools=self._declared(),
             handle_tool_call=self._handle if self._p.tools else None,
             system_prompt_without_tools=self._p.prompt.build(
                 pending, to_approve=others, can_act=False, decided=read.decided
@@ -1210,6 +1221,14 @@ class Turn:
         await self._let_out(listener, held.end())
         # What the turn learned and has not written yet (it never raises).
         await self._models.write_lessons()
+
+    def _declared(self) -> list[ToolDefinition]:
+        """What a call of the turn declares among the tools the person may use
+        (``tools.families.declared``): the core, the families the turn's context needs and those
+        opened lately in the conversation."""
+        recent = self._ctx.recent
+        opened = () if recent is None else recent.opened(self._ctx.clock())
+        return declared(self._p.tools, opened=opened, needs=self._needs)
 
     async def _as_they_are_now(self) -> None:
         """Read the person again once their words decided a request (``read_the_person_again``:

@@ -55,7 +55,8 @@ from domo_core.prompts import (
     today_of,
 )
 from domo_core.tools.context import NothingDoneInTime, ToolOutcome
-from domo_core.tools.registry import TOOLS, InvalidArguments
+from domo_core.tools.families import CORE
+from domo_core.tools.registry import TOOLS, InvalidArguments, tools_for
 from domo_core.trust.service import Trust
 from domo_core.web.deps import get_policy, get_tool_registry
 from fakes import JUDGE_DEFAULT, FakeChatModel
@@ -103,7 +104,10 @@ async def test_the_model_only_sees_tools_allowed_for_the_role(guest_chat):
     # cost, have Domo take a stronger model for the rest of a request, and change their own
     # texts, writing note and language (spec 4.7). They see and take back their own devices
     # (spec 6.5); entrusting one needs the owner's right.
-    assert [t.name for t in model.calls[0].tools] == [
+    theirs = [tool.name for tool in tools_for("guest", TOOLS, DEFAULT_POLICY)]
+    # A plain turn declares the core of it; the rest comes by family, and stays theirs to call.
+    assert [t.name for t in model.calls[0].tools] == [name for name in theirs if name in CORE]
+    assert theirs == [
         "profile_rename",
         "household_leave",
         "note_told",
