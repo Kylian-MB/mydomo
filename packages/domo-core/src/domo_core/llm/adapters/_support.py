@@ -1,5 +1,5 @@
-"""What the adapters have in common: the HTTP client of the SDKs, the meaning of a status and the
-small rules of tool calling."""
+"""What the adapters have in common: the HTTP client of the SDKs, the meaning of a status, what
+a call says about thinking and the small rules of tool calling."""
 
 import itertools
 import json
@@ -15,7 +15,7 @@ from domo_core.gatekeeper_client import (
     READ_TIMEOUT_S,
     WRITE_TIMEOUT_S,
 )
-from domo_core.llm.types import ErrorKind, JsonObject, ToolCall
+from domo_core.llm.types import ErrorKind, JsonObject, Thinking, ToolCall
 
 logger = logging.getLogger("domo_core.llm")
 
@@ -58,6 +58,22 @@ def kind_for_status(status: int) -> ErrorKind:
     if status in (400, 404, 422):
         return "bad_request"
     return "upstream"
+
+
+def asked_thinking(think: bool, thinking: Thinking | None) -> Thinking | None:
+    """What a call says about thinking (``ChatModel.stream``): its level when it gives one; no
+    thinking and no room for a call asked not to think; ``None`` for a call that says nothing,
+    which is sent nothing about thinking."""
+    if thinking is not None:
+        return thinking
+    return None if think else Thinking("none", 0)
+
+
+def refuses_a_setting(status: int) -> bool:
+    """Whether a refusal with this HTTP status can be about a setting the request carried: any
+    4xx that is not about the key or the rate. A server error is not: the request was not read
+    as wrong."""
+    return 400 <= status < 500 and kind_for_status(status) not in ("auth", "rate_limited")
 
 
 def log_failure(kind: ErrorKind, error: Exception) -> None:

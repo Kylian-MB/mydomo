@@ -137,9 +137,13 @@ def openai_sse(
     tool_calls: Sequence[ScriptedToolCall] = (),
     finish_reason: str | None = None,
     cached_tokens: int | None = None,
+    cache_write_tokens: int | None = None,
+    reasoning_tokens: int | None = None,
 ) -> bytes:
     """A chat completion stream: the role, one chunk per text, the tool calls (a chunk with the
     id and the name, then one per piece of arguments), the finish, the usage, [DONE].
+    ``cached_tokens`` and ``cache_write_tokens`` are the details of the prompt tokens, and
+    ``reasoning_tokens`` the detail of the completion tokens, when the server gives them.
 
     ``usage_in_every_chunk`` imitates servers that repeat the counts in each chunk instead of
     sending them once, at the end. ``finish_reason`` replaces the usual one ("tool_calls" after
@@ -194,8 +198,22 @@ def openai_sse(
                         "completion_tokens": usage[1],
                         "total_tokens": usage[0] + usage[1],
                         **(
-                            {"prompt_tokens_details": {"cached_tokens": cached_tokens}}
-                            if cached_tokens is not None
+                            {
+                                "prompt_tokens_details": {
+                                    "cached_tokens": cached_tokens or 0,
+                                    **(
+                                        {"cache_write_tokens": cache_write_tokens}
+                                        if cache_write_tokens is not None
+                                        else {}
+                                    ),
+                                }
+                            }
+                            if cached_tokens is not None or cache_write_tokens is not None
+                            else {}
+                        ),
+                        **(
+                            {"completion_tokens_details": {"reasoning_tokens": reasoning_tokens}}
+                            if reasoning_tokens is not None
                             else {}
                         ),
                     },
@@ -387,10 +405,15 @@ def google_sse(
     thoughts: Sequence[str] = (),
     tool_calls: Sequence[ScriptedToolCall] = (),
     cached_tokens: int | None = None,
+    finish_reason: str = "STOP",
+    thoughts_tokens: int | None = None,
 ) -> bytes:
     """A streamGenerateContent stream: one chunk per text, then one chunk with a functionCall part
     per tool call (Google sends the arguments whole); the counts ride on the last one.
-    ``thoughts`` are thinking summaries, sent first, that are not part of the answer."""
+    ``thoughts`` are thinking summaries, sent first, that are not part of the answer, and
+    ``thoughts_tokens`` the tokens the provider counts for the thinking. ``finish_reason``
+    replaces the usual one, e.g. "MAX_TOKENS" for an answer cut by the token limit; an answer
+    with no text and no call still ends with a chunk that says why it stopped."""
 
     def chunk(parts: list[dict[str, Any]], *, last: bool = False) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -398,7 +421,9 @@ def google_sse(
             "modelVersion": "test-model",
         }
         if last:
-            body["candidates"][0]["finishReason"] = "STOP"
+            body["candidates"][0]["finishReason"] = finish_reason
+            if not parts:
+                del body["candidates"][0]["content"]
             if usage is not None:
                 body["usageMetadata"] = {
                     "promptTokenCount": usage[0],
@@ -407,6 +432,11 @@ def google_sse(
                     **(
                         {"cachedContentTokenCount": cached_tokens}
                         if cached_tokens is not None
+                        else {}
+                    ),
+                    **(
+                        {"thoughtsTokenCount": thoughts_tokens}
+                        if thoughts_tokens is not None
                         else {}
                     ),
                 }
@@ -431,6 +461,8 @@ def google_sse(
                 part["thoughtSignature"] = call.thought_signature
             parts.append(part)
         events.append((None, chunk(parts, last=True)))
+    elif not texts:
+        events.append((None, chunk([], last=True)))
     return _sse(events)
 
 
@@ -725,6 +757,16 @@ class HttpxWire(Wire):
 
     def reply_probe(self, probe: StreamProbe) -> None:
         self._script = lambda: httpx.Response(200, headers=SSE_HEADERS, stream=_HttpxBody(probe))
+
+    def reply_in_turn(self, *answers: tuple[int, bytes]) -> None:
+        """As ``Httpx2Wire.reply_in_turn``: one answer per request, the last one again after."""
+
+        def script() -> httpx.Response:
+            status, body = answers[min(len(self.requests), len(answers)) - 1]
+            headers = SSE_HEADERS if status == 200 else JSON_HEADERS
+            return httpx.Response(status, headers=dict(headers), content=body)
+
+        self._script = script
 
     def reply_each(self, bodies: Sequence[bytes]) -> None:
         def script() -> httpx.Response:

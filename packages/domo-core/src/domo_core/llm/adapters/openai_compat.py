@@ -3,15 +3,30 @@
 The SDK is pointed at the gatekeeper's relay and given the core's token as its API key; the
 gatekeeper replaces it with the real key (or with none, for a local server) on the way out.
 
-``think=False`` (a short answer, asked without thinking first) changes nothing here yet: what
-turns the reasoning down (``reasoning_effort``) takes values that differ from one model to the
-next, and a server that does not know it may refuse the request. A model of these that reasons
-first spends its token limit on it, and a short call to it can come back cut short.
+**How much the model thinks** (``types.Thinking``; ``think=False`` is read as no thinking and no
+room). These servers have one ceiling for the reasoning and the answer together: the token limit
+sent is the answer's room plus the thinking's. The level goes in ``reasoning_effort``, whose
+values differ from one model to the next, and which a server may not know at all. So:
+
+- no thinking asks ``"none"``, then ``"minimal"``, then ``"low"``, then says nothing;
+- a level (``low``, ``medium``, ``high``) goes by its name, then nothing is said.
+
+A step is taken each time the server refuses the request with a 4xx that is not about the key or
+the rate (``_support.refuses_a_setting``: the words of a refusal differ too much to be read; a
+home server answers 400, 404 or 422 to a setting it does not know); a server error is the call's
+error at once. What worked is remembered for the server and the model, apart for the calls that
+do not think and for those that do, for the life of the process, and only once a request went
+through: when the request that says nothing is refused too, the refusal was about something else
+(a model that knows no tools, say), that error is the call's, and nothing is remembered. A call
+that says nothing about thinking sends nothing about it.
+
+Reasoning is never streamed as text here. How many of the output tokens it took, and how many
+input tokens were written to the provider's cache, are reported when the server says.
 """
 
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import replace
-from typing import Literal
+from typing import Final, Literal
 
 import httpx2
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI, omit
@@ -23,10 +38,13 @@ from openai.types.chat import (
 
 from domo_core.llm.adapters._support import (
     PendingCall,
+    asked_thinking,
     kind_for_status,
     log_failure,
+    logger,
     new_sdk_http_client,
     object_arguments_text,
+    refuses_a_setting,
     sdk_timeout,
 )
 from domo_core.llm.types import (
@@ -46,6 +64,33 @@ from domo_core.llm.types import (
 # OpenAI's own models want ``max_completion_tokens`` (the reasoning ones refuse ``max_tokens``);
 # the servers that imitate the API know ``max_tokens``.
 TokenLimitParameter = Literal["max_tokens", "max_completion_tokens"]
+
+# A value of ``reasoning_effort`` this adapter sends.
+_Level = Literal["none", "minimal", "low", "medium", "high"]
+# What a call that asks for no thinking is sent, one after the other, while the server refuses.
+_NO_THINKING: Final[tuple[_Level, ...]] = ("none", "minimal", "low")
+# The two kinds of calls that say something about thinking: those that ask for none, and those
+# that ask for some.
+_Kind = Literal["off", "on"]
+# Where each model starts among the things to try (``_levels``), by the relay's address of its
+# server, its id and the kind of call: the place of what went through after a refusal. Kept for
+# the life of the process, and learnt again after it.
+_what_models_want: dict[tuple[str, str, _Kind], int] = {}
+
+
+def forget_what_models_want() -> None:
+    """Forget what the models were found to want about thinking (for the tests)."""
+    _what_models_want.clear()
+
+
+def _levels(asked: Thinking | None) -> tuple[_Level | None, ...]:
+    """What to send as ``reasoning_effort`` for a call, in the order to try; ``None`` is no such
+    setting, and is always last."""
+    if asked is None:
+        return (None,)
+    if asked.effort == "none":
+        return (*_NO_THINKING, None)
+    return (asked.effort, None)
 
 
 class _EmptyStream(Exception):
@@ -143,10 +188,14 @@ class OpenAICompatChat:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
-        # Taken so that the adapter is a ``ChatModel``; no caller gives a level yet.
         thinking: Thinking | None = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         request = _request_messages(system, messages)
+        asked = asked_thinking(think, thinking)
+        # One ceiling for the reasoning and the answer.
+        ceiling = max_output_tokens + (0 if asked is None else asked.room)
+        levels = _levels(asked)
+        learnt = (self._base_url, self._model, "off" if levels[0] == "none" else "on")
 
         failure: ErrorKind | None = None
         usage: ChatUsage | None = None
@@ -164,32 +213,64 @@ class OpenAICompatChat:
                 timeout=sdk_timeout(),
                 http_client=new_sdk_http_client(self._transport),
             ) as client:
-                completion = await client.chat.completions.create(
-                    model=self._model,
-                    messages=request,
-                    stream=True,
-                    # Asks for the token counts; a server that ignores the option sends none.
-                    stream_options={"include_usage": True},
-                    max_tokens=max_output_tokens if self._token_limit == "max_tokens" else omit,
-                    max_completion_tokens=(
-                        max_output_tokens if self._token_limit == "max_completion_tokens" else omit
-                    ),
-                    tools=_request_tools(tools) if tools else omit,
-                    tool_choice="none" if tools and tool_choice == "none" else omit,
-                )
+                # Where this model starts among the levels to try, and whether a step was taken.
+                at = min(_what_models_want.get(learnt, 0), len(levels) - 1)
+                stepped = False
+                while True:
+                    level = levels[at]
+                    try:
+                        completion = await client.chat.completions.create(
+                            model=self._model,
+                            messages=request,
+                            stream=True,
+                            # Asks for the token counts; a server that ignores it sends none.
+                            stream_options={"include_usage": True},
+                            max_tokens=ceiling if self._token_limit == "max_tokens" else omit,
+                            max_completion_tokens=(
+                                ceiling if self._token_limit == "max_completion_tokens" else omit
+                            ),
+                            tools=_request_tools(tools) if tools else omit,
+                            tool_choice="none" if tools and tool_choice == "none" else omit,
+                            reasoning_effort=omit if level is None else level,
+                        )
+                        break
+                    except APIStatusError as refused:
+                        # A server that refuses the request while a level is being sent is
+                        # asked again with the next thing to try. With none sent, or for the
+                        # key, the rate or a server error, the refusal is the call's error.
+                        if level is None or not refuses_a_setting(refused.status_code):
+                            raise
+                        at += 1
+                        stepped = True
+                if stepped:
+                    # The request went through after a refusal: that is what this model wants.
+                    _what_models_want[learnt] = at
+                    logger.info(
+                        "The model %s is asked %s with %s",
+                        self._model,
+                        "not to think" if learnt[2] == "off" else "to think",
+                        "no setting" if levels[at] is None else f"the level {levels[at]}",
+                    )
                 async with completion:
                     seen_an_event = False
                     async for chunk in completion:
                         seen_an_event = True
                         # Some servers repeat the counts in every chunk: the last ones count.
                         if chunk.usage is not None:
+                            sent = chunk.usage.prompt_tokens_details
+                            answered = chunk.usage.completion_tokens_details
                             usage = ChatUsage(
                                 _count(chunk.usage.prompt_tokens),
                                 _count(chunk.usage.completion_tokens),
                                 cache_read_tokens=_count(
-                                    chunk.usage.prompt_tokens_details.cached_tokens
-                                    if chunk.usage.prompt_tokens_details is not None
-                                    else 0
+                                    sent.cached_tokens if sent is not None else 0
+                                ),
+                                cache_write_tokens=_count(
+                                    sent.cache_write_tokens if sent is not None else 0
+                                ),
+                                # Reasoning is a part of the completion tokens.
+                                thinking_tokens=_count(
+                                    answered.reasoning_tokens if answered is not None else 0
                                 ),
                             )
                         if chunk.choices:

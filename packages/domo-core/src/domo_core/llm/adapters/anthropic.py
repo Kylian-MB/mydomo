@@ -75,6 +75,7 @@ from anthropic.types import (
 from domo_core.llm.adapters._support import (
     PendingCall,
     arguments_as_object,
+    asked_thinking,
     kind_for_status,
     log_failure,
     logger,
@@ -361,7 +362,7 @@ class AnthropicChat:
         request = _request_messages(messages, mark=bool(tools))
         # What the call says about thinking: its level, else no thinking and no room for a call
         # asked not to think, else nothing.
-        asked = thinking or (None if think else Thinking("none", 0))
+        asked = asked_thinking(think, thinking)
         # One ceiling for the thinking and the answer.
         max_tokens = max_output_tokens + (0 if asked is None else asked.room)
         kind: _Kind = "off" if asked is None or asked.effort == "none" else "on"

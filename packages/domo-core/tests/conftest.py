@@ -123,6 +123,8 @@ from domo_core.gatekeeper_client import GatekeeperClient, new_http_client
 from domo_core.household.models import Invitation
 from domo_core.household.service import Joining, accept_invitation, create_invitation
 from domo_core.llm.adapters import anthropic as anthropic_adapter
+from domo_core.llm.adapters import google as google_adapter
+from domo_core.llm.adapters import openai_compat as openai_adapter
 from domo_core.llm.provider_kinds import ProviderKind
 from domo_core.llm.types import ChatModel
 from domo_core.migrate import upgrade_to_head
@@ -873,10 +875,12 @@ def wire_for(
     gk_client: GatekeeperClient, respx_mock: respx.MockRouter
 ) -> Callable[[ProviderKind], Wire]:
     """``wire_for(kind)``: the model of a provider of that kind, built the way the application
-    builds it, and the fake relay it talks to (see ``llm_support.Wire``). What the Anthropic
-    adapter learnt about its models, which it keeps for the life of the process, is forgotten
+    builds it, and the fake relay it talks to (see ``llm_support.Wire``). What the adapters
+    learnt about their models, which they keep for the life of the process, is forgotten
     first."""
     anthropic_adapter.forget_what_models_want()
+    google_adapter.forget_what_models_want()
+    openai_adapter.forget_what_models_want()
 
     def _wire_for(kind: ProviderKind) -> Wire:
         if kind == "google":

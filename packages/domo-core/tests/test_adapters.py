@@ -30,6 +30,8 @@ from llm_support import (
     TOKEN_FRAGMENT,
     TOKEN_HEADERS,
     anthropic_sse,
+    google_sse,
+    openai_sse,
     provider,
     run,
     text_of,
@@ -968,12 +970,255 @@ async def test_a_call_that_says_nothing_about_thinking_sends_nothing(wire_for):
     assert body["max_tokens"] == 8
 
 
+# --- Google, OpenAI and the home servers: the sum, and a level as small as it can be ----------
+
+OPENAI_KINDS = ["openai", "openai_compatible"]
+# A refusal as these providers send it (the words are never read: the status is enough).
+REFUSED = (400, b'{"error": {"message": "Unknown setting."}}')
+NONE = Thinking("none", 1024)
+
+
 @pytest.mark.parametrize("kind", ["openai", "openai_compatible", "google"])
-async def test_the_other_providers_are_sent_the_same_request_either_way(wire_for, kind):
-    # No parameter of theirs is known to be safe on every model: the flag changes nothing there.
+async def test_the_other_providers_say_nothing_about_thinking_unless_asked(wire_for, kind):
     wire = wire_for(kind)
     wire.reply_text(["ok"])
-    assert text_of(await run(wire.model, think=False)) == "ok"
-    asked_not_to_think = wire.last.json()
-    await run(wire.model)
-    assert wire.last.json() == asked_not_to_think
+    assert text_of(await run(wire.model, max_output_tokens=8)) == "ok"
+    sent = json.dumps(wire.last.json())
+    assert "reasoning_effort" not in sent and "thinkingConfig" not in sent
+    assert len(wire.requests) == 1
+
+
+def _google_thinking(wire) -> list[object]:
+    """The thinking config of each request sent to Google (``None``: none). The SDK sends its
+    fields under their own names (``thinking_budget``), which the API reads like the others."""
+    return [
+        request.json().get("generationConfig", {}).get("thinkingConfig")
+        for request in wire.requests
+    ]
+
+
+def _google_model(wire, gk_client, model_id: str):
+    """Another model of the same (fake) Google key: its requests are seen by ``wire`` too."""
+    assert wire.kind == "google"
+    return build_chat_model(provider("google"), model_id, gk_client)
+
+
+async def test_none_is_a_budget_of_zero_on_2_5_and_minimal_elsewhere(wire_for, gk_client):
+    wire = wire_for("google")
+    wire.reply_text(["ok"])
+    older = _google_model(wire, gk_client, "gemini-2.5-flash")
+    # A 2.5 model takes a budget in tokens: none is 0, a level is its room (24 576 at most).
+    await run(older, thinking=NONE)
+    await run(older, think=False)
+    await run(older, thinking=Thinking("medium", 8192))
+    await run(older, thinking=Thinking("high", 40_000))
+    # The others take a level: none is the lowest there is, the rest go by their name.
+    await run(wire.model, thinking=NONE)
+    await run(wire.model, think=False)
+    for effort in ("low", "medium", "high"):
+        await run(wire.model, thinking=Thinking(effort, 2048))
+    assert _google_thinking(wire) == [
+        {"thinking_budget": 0},
+        {"thinking_budget": 0},
+        {"thinking_budget": 8192},
+        {"thinking_budget": 24_576},
+        {"thinking_level": "MINIMAL"},
+        {"thinking_level": "MINIMAL"},
+        {"thinking_level": "LOW"},
+        {"thinking_level": "MEDIUM"},
+        {"thinking_level": "HIGH"},
+    ]
+
+
+async def test_a_refused_setting_is_tried_lower_then_dropped(wire_for, gk_client):
+    wire = wire_for("google")
+    ok = (200, google_sse(["yes"]))
+    older = _google_model(wire, gk_client, "gemini-2.5-pro")
+    # A 2.5 model that cannot switch off: the least budget, and it is remembered.
+    wire.reply_in_turn(REFUSED, ok)
+    assert text_of(await run(older, thinking=NONE)) == "yes"
+    await run(older, thinking=NONE)
+    assert _google_thinking(wire) == [
+        {"thinking_budget": 0},
+        {"thinking_budget": 128},
+        {"thinking_budget": 128},
+    ]
+    # Another model starts over. Refused twice: no thinking config at all, remembered too.
+    wire.requests.clear()
+    wire.reply_in_turn(REFUSED, REFUSED, ok)
+    assert text_of(await run(wire.model, thinking=NONE)) == "yes"
+    await run(wire.model, think=False)
+    assert _google_thinking(wire) == [
+        {"thinking_level": "MINIMAL"},
+        {"thinking_level": "LOW"},
+        None,
+        None,
+    ]
+    # A level that is refused is dropped: what was learnt for no thinking is not used for it.
+    wire.requests.clear()
+    wire.reply_in_turn(REFUSED, ok)
+    assert text_of(await run(wire.model, thinking=Thinking("high", 16384))) == "yes"
+    await run(wire.model, thinking=Thinking("low", 2048))
+    assert _google_thinking(wire) == [{"thinking_level": "HIGH"}, None, None]
+
+
+async def test_google_fails_when_the_request_with_no_setting_is_refused_too(wire_for):
+    wire = wire_for("google")
+    wire.reply_in_turn(REFUSED)
+    with pytest.raises(ModelCallError) as excinfo:
+        await run(wire.model, thinking=NONE)
+    assert excinfo.value.kind == "bad_request"
+    assert _google_thinking(wire) == [
+        {"thinking_level": "MINIMAL"},
+        {"thinking_level": "LOW"},
+        None,
+    ]
+    # Nothing was learnt from a call that never went through.
+    wire.reply_text(["yes"])
+    await run(wire.model, thinking=NONE)
+    assert _google_thinking(wire)[3:] == [{"thinking_level": "MINIMAL"}]
+
+
+@pytest.mark.parametrize("status", [401, 403, 409, 429, 500, 503])
+async def test_google_never_steps_down_for_the_key_the_rate_or_a_server_error(wire_for, status):
+    wire = wire_for("google")
+    wire.reply_in_turn((status, REFUSED[1]))
+    with pytest.raises(ModelCallError):
+        await run(wire.model, thinking=NONE)
+    assert len(wire.requests) == 1
+
+
+async def test_the_ceiling_is_the_sum(wire_for):
+    wire = wire_for("google")
+    wire.reply_text(["ok"])
+    await run(wire.model, max_output_tokens=2048, thinking=Thinking("low", 2048))
+    assert wire.last.json()["generationConfig"]["maxOutputTokens"] == 4096
+    # A call asked not to think adds no room; one that says nothing neither.
+    await run(wire.model, max_output_tokens=2048, think=False)
+    assert wire.last.json()["generationConfig"]["maxOutputTokens"] == 2048
+    await run(wire.model, max_output_tokens=2048)
+    assert wire.last.json()["generationConfig"]["maxOutputTokens"] == 2048
+
+
+async def test_google_reports_its_thinking_tokens(wire_for):
+    wire = wire_for("google")
+    wire.reply_text(["ok"], usage=(100, 4), thoughts_tokens=30)
+    # Thinking is billed as output: counted in it, and told apart.
+    assert (await run(wire.model))[-1] == ChatUsage(100, 34, thinking_tokens=30)
+
+
+def _efforts(wire) -> list[object]:
+    """The ``reasoning_effort`` of each request (``None``: none)."""
+    return [request.json().get("reasoning_effort") for request in wire.requests]
+
+
+@pytest.mark.parametrize("kind", OPENAI_KINDS)
+async def test_none_goes_down_the_levels_a_server_refuses_and_remembers(wire_for, kind):
+    wire = wire_for(kind)
+    ok = (200, openai_sse(["yes"]))
+    wire.reply_in_turn(REFUSED, REFUSED, ok)
+    assert text_of(await run(wire.model, thinking=NONE)) == "yes"
+    assert _efforts(wire) == ["none", "minimal", "low"]
+    # What went through is where the next call starts, a short call asked not to think too.
+    await run(wire.model, thinking=NONE)
+    await run(wire.model, think=False)
+    assert _efforts(wire)[3:] == ["low", "low"]
+    # A server that knows no such setting at all is sent none in the end, and from then on.
+    wire.requests.clear()
+    wire.reply_in_turn(REFUSED, ok)
+    assert text_of(await run(wire.model, thinking=NONE)) == "yes"
+    await run(wire.model, thinking=NONE)
+    assert _efforts(wire) == ["low", None, None]
+
+
+@pytest.mark.parametrize("kind", OPENAI_KINDS)
+async def test_a_level_goes_by_its_name_and_is_dropped_when_refused(wire_for, kind):
+    wire = wire_for(kind)
+    wire.reply_text(["ok"])
+    for effort in ("low", "medium", "high"):
+        await run(wire.model, thinking=Thinking(effort, 2048))
+    assert _efforts(wire) == ["low", "medium", "high"]
+    wire.requests.clear()
+    wire.reply_in_turn(REFUSED, (200, openai_sse(["yes"])))
+    assert text_of(await run(wire.model, thinking=Thinking("medium", 8192))) == "yes"
+    await run(wire.model, thinking=Thinking("high", 16384))
+    assert _efforts(wire) == ["medium", None, None]
+    # What was learnt for the calls that think is not used for those that do not.
+    await run(wire.model, thinking=NONE)
+    assert _efforts(wire)[3:] == ["none"]
+
+
+@pytest.mark.parametrize("status", [404, 422])
+async def test_a_422_about_an_unknown_setting_steps_down_too(wire_for, status):
+    # A home server says in its own way that it does not know a setting.
+    wire = wire_for("openai_compatible")
+    wire.reply_in_turn((status, REFUSED[1]), (200, openai_sse(["yes"])))
+    assert text_of(await run(wire.model, thinking=NONE)) == "yes"
+    assert _efforts(wire) == ["none", "minimal"]
+
+
+@pytest.mark.parametrize("kind", OPENAI_KINDS)
+async def test_a_refusal_with_no_setting_left_is_the_call_s_error_and_nothing_is_remembered(
+    wire_for, kind
+):
+    wire = wire_for(kind)
+    wire.reply_in_turn(REFUSED)
+    with pytest.raises(ModelCallError) as excinfo:
+        await run(wire.model, thinking=NONE)
+    # The request itself is what the server refuses (a model that knows no tools, say).
+    assert excinfo.value.kind == "bad_request"
+    assert _efforts(wire) == ["none", "minimal", "low", None]
+    wire.reply_text(["yes"])
+    await run(wire.model, thinking=NONE)
+    assert _efforts(wire)[4:] == ["none"]
+
+
+@pytest.mark.parametrize("status", [401, 403, 409, 429, 500, 503])
+async def test_a_401_or_a_429_never_steps_down(wire_for, status):
+    wire = wire_for("openai_compatible")
+    wire.reply_in_turn((status, REFUSED[1]))
+    with pytest.raises(ModelCallError):
+        await run(wire.model, thinking=NONE)
+    assert len(wire.requests) == 1
+
+
+async def test_what_one_server_wants_is_not_sent_to_another(wire_for, gk_client):
+    wire = wire_for("openai_compatible")
+    wire.reply_in_turn(REFUSED, (200, openai_sse(["yes"])))
+    await run(wire.model, thinking=NONE)
+    # The same model name on another key (another server) starts over.
+    other = build_chat_model(
+        provider("openai_compatible", "p2"), "test-model", gk_client, transport=wire.transport
+    )
+    wire.reply_text(["yes"])
+    await run(other, thinking=NONE)
+    assert _efforts(wire)[2:] == ["none"]
+
+
+async def test_the_ceiling_is_the_sum_in_the_right_parameter(wire_for):
+    for kind, parameter, other in (
+        ("openai", "max_completion_tokens", "max_tokens"),
+        ("openai_compatible", "max_tokens", "max_completion_tokens"),
+    ):
+        wire = wire_for(kind)
+        wire.reply_text(["ok"])
+        await run(wire.model, max_output_tokens=2048, thinking=Thinking("low", 2048))
+        body = wire.last.json()
+        assert body[parameter] == 4096 and other not in body
+        await run(wire.model, max_output_tokens=2048, think=False)
+        assert wire.last.json()[parameter] == 2048
+        await run(wire.model, max_output_tokens=2048)
+        assert wire.last.json()[parameter] == 2048
+
+
+async def test_reasoning_and_cache_write_tokens_are_reported(wire_for):
+    wire = wire_for("openai")
+    wire.reply_text(
+        ["ok"], usage=(100, 40), cached_tokens=64, cache_write_tokens=20, reasoning_tokens=30
+    )
+    assert (await run(wire.model))[-1] == ChatUsage(
+        100, 40, cache_read_tokens=64, cache_write_tokens=20, thinking_tokens=30
+    )
+    # A server that gives no detail reports none.
+    wire.reply_text(["ok"], usage=(100, 40))
+    assert (await run(wire.model))[-1] == ChatUsage(100, 40)

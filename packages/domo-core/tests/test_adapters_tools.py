@@ -355,11 +355,33 @@ async def test_an_answer_cut_by_the_token_limit_streams_no_call_even_the_complet
     assert tool_calls_of(await run(wire.model, tools=[LIST_HOUSEHOLD, FIND_NOTE])) == []
 
 
-@pytest.mark.parametrize("kind", ["openai", "openai_compatible", "anthropic"])
+async def test_an_answer_stopped_at_the_limit_says_so_and_streams_no_call(wire_for):
+    """Google sends a call whole, so none is ever half a call; an answer that ran out of tokens
+    is still not trusted to have said what it meant, and says that it was cut."""
+    wire = wire_for("google")
+    wire.reply_tool_calls(
+        ScriptedToolCall("household_list"), texts=["Let me "], finish_reason="MAX_TOKENS"
+    )
+    events = await run(wire.model, tools=TOOLS)
+    assert tool_calls_of(events) == []
+    assert text_of(events) == "Let me "
+    assert events[-1] == ChatUsage(3, 2, cut_short=True)
+    # An answer that was all thinking has no content at all, and may count nothing.
+    wire.reply_text([], usage=None, finish_reason="MAX_TOKENS")
+    assert await run(wire.model, tools=TOOLS) == [ChatUsage(0, 0, cut_short=True)]
+    wire.reply_text([], usage=(3, 0), thoughts_tokens=32, finish_reason="MAX_TOKENS")
+    assert await run(wire.model, tools=TOOLS) == [
+        ChatUsage(3, 32, cut_short=True, thinking_tokens=32)
+    ]
+
+
+@pytest.mark.parametrize("kind", ALL_KINDS)
 async def test_an_answer_that_ended_normally_streams_its_calls(wire_for, kind):
     wire = wire_for(kind)
     wire.reply_tool_calls(ScriptedToolCall("household_list", ["{}"], id="c1"))
-    assert len(tool_calls_of(await run(wire.model, tools=TOOLS))) == 1
+    events = await run(wire.model, tools=TOOLS)
+    assert len(tool_calls_of(events)) == 1
+    assert events[-1] == ChatUsage(3, 2)
 
 
 # --- what the servers that imitate OpenAI do -------------------------------------------------
