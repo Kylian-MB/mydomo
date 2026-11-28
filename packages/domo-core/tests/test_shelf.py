@@ -443,3 +443,43 @@ def test_no_value_is_told_without_the_source_mark():
     # A result that is no list has none either.
     text = aside(record_of("word " * 5000), shelf).model_result["kept_aside"]
     assert "values" not in text and "starts" not in text
+
+
+def test_the_values_are_read_within_bounds_of_work_too():
+    """Only what can be told is read: the first forty keys of an item, and of a text its first
+    forty-one characters (enough to know it is too long, and how it begins)."""
+
+    class Counted(dict):  # type: ignore[type-arg]
+        walked = 0
+
+        def items(self):  # type: ignore[override]
+            for pair in super().items():
+                type(self).walked += 1
+                yield pair
+
+    wide = Counted({f"k{n:03d}": "on" for n in range(400)})
+    values, _ = values_of([wide] * 5)
+    assert Counted.walked == 5 * 40
+    assert list(values) == [f"k{n:03d}" for n in range(8)]
+    # A field that comes after the fortieth key of its item is not read, wherever it is.
+    assert (
+        values_of([{**{f"k{n:03d}": n for n in range(40)}, "state": "on"}] * 3)[0].get("state")
+        is None
+    )
+
+    # A long text that begins with a short start still tells its start.
+    long = [{"id": "switch." + "x" * 10_000 + str(n)} for n in range(30)]
+    assert values_of(long) == ({}, {"id": [["switch.", 30]]})
+    # One whose start is longer than forty characters tells none, however long it goes on.
+    assert values_of([{"id": "y" * 10_000 + "." + str(n)} for n in range(30)]) == ({}, {})
+
+
+def test_a_number_too_long_to_tell_does_not_take_the_other_fields_with_it():
+    """A whole number of thousands of digits is no value to tell (as a text of more than forty
+    characters is none): its field is left out, the others are told."""
+    things = [{"n": 10**4000, "state": "on"}, {"n": 7, "state": "off"}, {"n": 7, "state": "on"}]
+    assert values_of(things) == ({"state": [["on", 2], ["off", 1]]}, {})
+    # A number of forty digits at most is told as any value.
+    assert values_of([{"n": 10**39}] * 2) == ({"n": [[10**39, 2]]}, {})
+    assert values_of([{"n": -(10**40)}] * 2) == ({}, {})
+    assert values_of([{"x": 1.5}] * 2) == ({"x": [[1.5, 2]]}, {})

@@ -35,6 +35,7 @@ are few. It is what lets one look ask for "the things of this kind in this state
 first look to learn what the fields hold. Bounded and cut like the rest.
 """
 
+import itertools
 import json
 import re
 from collections import Counter
@@ -83,6 +84,8 @@ _VALUES_FIELDS: Final = 8
 _VALUES_KINDS: Final = 24
 _VALUE_CHARS: Final = 40
 _VALUES_CHARS: Final = 500
+# The first whole number too long to tell: one digit more than a value's characters.
+_LONGEST_NUMBER: Final = 10**_VALUE_CHARS
 # How a text begins: its letters and digits up to the first sign that is neither, that sign
 # included (``switch.`` of ``switch.kitchen``).
 _START_OF_A_TEXT: Final = re.compile(r"[A-Za-z0-9]+[^A-Za-z0-9]")
@@ -166,6 +169,17 @@ def _most_usual(counted: "Counter[Any]") -> list[tuple[Any, int]]:
     return sorted(counted.items(), key=lambda pair: -pair[1])
 
 
+def _told_as_it_is(value: JsonValue) -> bool:
+    """Whether ``value`` is plain and short enough to be told whole: nothing, a boolean, a
+    number (a whole one of ``_VALUE_CHARS`` digits at most) or a text of ``_VALUE_CHARS``
+    characters at most."""
+    if value is None or isinstance(value, bool | float):
+        return True
+    if isinstance(value, int):
+        return abs(value) < _LONGEST_NUMBER
+    return isinstance(value, str) and len(value) <= _VALUE_CHARS
+
+
 def values_of(items: list[JsonValue]) -> tuple[Told, Told]:
     """The small sets of values of the objects of ``items`` (its first ``_VALUES_ITEMS``), and
     how the texts of their other fields begin.
@@ -177,7 +191,12 @@ def values_of(items: list[JsonValue]) -> tuple[Told, Told]:
     every text has one and they number ``_VALUES_KINDS`` at most. A key longer than a shape
     tells is left out; ``_VALUES_FIELDS`` fields at most each, and the whole ``_VALUES_CHARS``
     characters at most as JSON: the last fields go first. This is content of the result: the
-    caller tells it only under the result's source mark."""
+    caller tells it only under the result's source mark.
+
+    The work is bounded as what is told is: of an item its first ``_SHAPE_KEYS`` keys are read,
+    of a text its first ``_VALUE_CHARS`` characters and one more, and a whole number of more
+    than ``_VALUE_CHARS`` digits is no value to tell, as a longer text is none (its field is
+    left out, never the others with it)."""
     values: dict[str, _Counted] = {}
     starts: dict[str, Counter[str]] = {}
     not_a_set: set[str] = set()
@@ -185,25 +204,34 @@ def values_of(items: list[JsonValue]) -> tuple[Told, Told]:
     for item in items[:_VALUES_ITEMS]:
         if not isinstance(item, dict):
             continue
-        for name, inner in cast(dict[object, JsonValue], item).items():
+        fields = cast(dict[object, JsonValue], item).items()
+        for name, inner in itertools.islice(fields, _SHAPE_KEYS):
             if not isinstance(name, str) or len(name) > _SHAPE_KEY_CHARS:
                 continue
             if name not in values and len(values) >= _SHAPE_KEYS:
                 continue
             counted = values.setdefault(name, Counter())
             begun = starts.setdefault(name, Counter())
-            plain = inner is None or isinstance(inner, bool | int | float | str)
-            if not plain or (isinstance(inner, str) and len(inner) > _VALUE_CHARS):
+            if not _told_as_it_is(inner):
                 not_a_set.add(name)
             elif name not in not_a_set:
                 counted[(type(inner).__name__, inner)] += 1
                 if len(counted) > _VALUES_KINDS:
                     not_a_set.add(name)
                     counted.clear()
-            start = _START_OF_A_TEXT.match(inner) if isinstance(inner, str) else None
+            if name in no_start:
+                continue
+            # Its first characters are enough to know how it begins, or that its start is too
+            # long to tell.
+            start = (
+                _START_OF_A_TEXT.match(inner[: _VALUE_CHARS + 1])
+                if isinstance(inner, str)
+                else None
+            )
             if start is None or len(start.group()) > _VALUE_CHARS:
                 no_start.add(name)
-            elif name not in no_start:
+                begun.clear()
+            else:
                 begun[start.group()] += 1
                 if len(begun) > _VALUES_KINDS:
                     no_start.add(name)
