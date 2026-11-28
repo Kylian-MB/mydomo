@@ -2305,6 +2305,63 @@ async def test_0069_lets_a_memory_come_from_an_unsure_voice_and_takes_it_back(
     assert await schema_of(scratch_database_url) == before
 
 
+async def test_0077_puts_the_made_role_on_the_return_link_and_back_on_the_record(
+    scratch_database_url,
+):
+    """``invitations.made_role_id`` comes empty; going back down, the made role an open return
+    link names goes back on the record it is for (where it was kept before), the used link's does
+    not, and the schema of 0076 comes back."""
+    config = alembic_config(scratch_database_url)
+    await asyncio.to_thread(command.upgrade, config, "0076")
+    before = await schema_of(scratch_database_url)
+    await asyncio.to_thread(command.upgrade, config, "0077")
+    after = await schema_of(scratch_database_url)
+    columns = {(table, column) for table, column, *_ in after["columns"]}
+    assert ("invitations", "made_role_id") in columns
+    owner, sam, tom = (f"00000000-0000-0000-0000-00000000000{n}" for n in (1, 2, 3))
+    nanny = "00000000-0000-0000-0000-0000000000aa"
+    engine = create_async_engine(scratch_database_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "INSERT INTO persons (id, display_name, role, state, disabled_at) VALUES "
+                    f"('{owner}', 'Alex', 'owner', 'has_access', NULL), "
+                    f"('{sam}', 'Sam', 'adult', 'gone', now()), "
+                    f"('{tom}', 'Tom', 'adult', 'gone', now())"
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO roles (id, name, name_key, base, created_by, reason) VALUES "
+                    f"('{nanny}', 'Nanny', 'nanny', 'adult', 'domo', 'x')"
+                )
+            )
+            for who, used in ((sam, "NULL"), (tom, "now()")):
+                await connection.execute(
+                    text(
+                        "INSERT INTO invitations (token_hash, display_name, role, created_by, "
+                        "expires_at, kind, person_id, made_role_id, accepted_at) VALUES "
+                        f"('{who}', 'x', 'adult', '{owner}', now() + interval '1 day', 'return', "
+                        f"'{who}', '{nanny}', {used})"
+                    )
+                )
+        await asyncio.to_thread(command.downgrade, config, "0076")
+        async with engine.begin() as connection:
+            rows = await connection.execute(
+                text("SELECT display_name, made_role_id FROM persons ORDER BY display_name")
+            )
+            carried = {name: None if role is None else str(role) for name, role in rows}
+            assert carried == {"Alex": None, "Sam": nanny, "Tom": None}
+            await connection.execute(text("DELETE FROM invitations"))
+            await connection.execute(text("UPDATE persons SET made_role_id = NULL"))
+            await connection.execute(text("DELETE FROM roles"))
+            await connection.execute(text("DELETE FROM persons"))
+    finally:
+        await engine.dispose()
+    assert await schema_of(scratch_database_url) == before
+
+
 def test_the_line_logged_for_each_migration_quotes_no_word_the_voice_trial_says():
     """Alembic logs every step at start ("Running upgrade 0074 -> 0075, <first paragraph of the
     docstring>"). The voice trial checks that none of the words it says out loud reaches the

@@ -343,7 +343,7 @@ async def leave_role(session: AsyncSession, person: Person, *, now: datetime) ->
     role = await made_roles.by_id(session, old_id)
     if role is None or role.deleted_at is not None:
         return
-    if not await made_roles.is_wanted(session, role, besides=person.id):
+    if not await made_roles.is_wanted(session, role, now=now, besides=person.id):
         await made_roles.delete(
             session, role, by=DOMO_LABEL, reason=made_roles.UNUSED, turn_of=None, now=now
         )

@@ -310,7 +310,7 @@ class HouseholdBringBack:
         if has_account and made is None:
             # The link carries a built-in role; the made role they carry comes back with it while
             # it exists and has that base (``made_roles.kept_at_return``). A made role the call
-            # names is carried by the record from now, and applies once they use the link.
+            # names travels on the link, and is theirs once they use it (``accept_return``).
             made = await made_roles.kept_at_return(session, person, role)
         # A return link resolves its days as an invitation does; an access given again at once
         # gives the stay ``stay_given`` says (no end when nothing is said).
@@ -397,12 +397,6 @@ class HouseholdBringBack:
                 session, person, call, arguments, ctx.acting, now, ctx.person.id
             )
             role = role_from(facts["role"])
-            if named is not None and person.made_role_id != named.id:
-                # A made role the call names: the record carries it from now (its access sleeps
-                # until the link is used), and it applies once they are back.
-                await records.leave_role(session, person, now=now)
-                person.made_role_id = named.id
-                await session.flush()
             name = await _the_name_they_come_back_with(session, person, call, ctx)
             # The inviter of an act of his is the assistant, never the person of the turn (S-K):
             # his link is for the person only when they could invite themselves, else the owner.
@@ -429,6 +423,10 @@ class HouseholdBringBack:
                 with_token=shows,
                 link_for=holder if his else None,
                 reason=whose.reason_of(arguments),
+                # A made role the call names travels on the link, never on the record: theirs
+                # once they use it, while it exists and its base is the link's role. Until then
+                # the record keeps what it carries (a link never used changes nothing).
+                made_role_id=None if named is None else named.id,
             )
             # The trace of the act, with its reason when it is the assistant's own; a bring-back
             # of his own idea is told to the owner once, as an invitation of his is.
@@ -465,10 +463,10 @@ class HouseholdBringBack:
             }
             model_result: JsonObject = {"brought_back": name, "role": role}
             carried = await made_role_name(session, person)
-            kept = await made_roles.kept_at_return(session, person, role)
+            kept = named or await made_roles.kept_at_return(session, person, role)
             if kept is not None:
-                # The assistant's removal kept it for a return: it applies again once they use
-                # the link.
+                # The made role the call named, or the one the assistant's removal kept for a
+                # return: it applies once they use the link.
                 model_result["made_role"] = kept.name
             elif carried is not None:
                 # It no longer exists, or its base is not the link's role: they leave it.

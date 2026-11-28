@@ -17,11 +17,16 @@ from domo_core.confirmations.models import Confirmation
 from domo_core.conversation import execution as execution_module
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.household.models import Invitation
-from domo_core.household.service import accept_return, check_return, create_return_invitation
+from domo_core.household.service import (
+    Returning,
+    accept_return,
+    check_return,
+    create_return_invitation,
+)
 from domo_core.llm.types import JsonObject, ToolCall
-from domo_core.people import made_roles
+from domo_core.people import made_roles, records
 from domo_core.people.directives import under_directive
-from domo_core.people.models import OwnerDirective, PersonAct
+from domo_core.people.models import MadeRole, OwnerDirective, PersonAct
 from domo_core.policy.models import PolicyRight
 from domo_core.tools.household_admin import OWNER_ROLE_NEVER_GIVEN
 from sqlalchemy import func, select
@@ -599,7 +604,8 @@ async def test_someone_with_an_account_is_brought_back_with_a_made_role_named(
     session_factory, judged
 ):
     """Alex: "bring Paul back as a nanny" (Paul has an account, "nanny" a made role): done; the
-    link carries the role's base, and the made role is his once he is back (final review B M8)."""
+    link carries the role's base and the made role, which is his once he is back (final review
+    B M8), never before: until he uses the link, his record carries nothing new."""
     people = await _people(session_factory, ("Alex", "owner"), grants=False)
     async with session_factory() as writer:
         nanny = await made_roles.create(
@@ -619,4 +625,93 @@ async def test_someone_with_an_account_is_brought_back_with_a_made_role_named(
     assert record.model_result["made_role"] == "Nanny"
     async with session_factory() as reader:
         found = await reader.get(Person, paul.id)
-    assert found is not None and found.made_role_id == nanny.id
+        link = await reader.scalar(select(Invitation).where(Invitation.person_id == paul.id))
+    assert found is not None and found.made_role_id is None
+    assert link is not None and link.made_role_id == nanny.id
+    back = await _uses_the_link(session_factory, link, paul)
+    assert (back.role, back.made_role_id) == ("adult", nanny.id)
+
+
+async def _uses_the_link(session_factory: Any, link: Invitation, person: Person) -> Person:
+    """``person`` comes back with the return link ``link`` (as the page does once the password
+    is typed), and their record as it is then."""
+    async with session_factory() as writer:
+        returning = Returning(
+            invitation_id=link.id,
+            person_id=person.id,
+            username=person.display_name.lower(),
+            display_name=person.display_name,
+        )
+        await accept_return(writer, returning, hash_password("a new password"), now=LIVE)
+        await writer.commit()
+    async with session_factory() as reader:
+        back = await reader.get(Person, person.id)
+    assert back is not None
+    return back
+
+
+async def test_a_made_role_named_on_a_return_link_waits_on_the_link(session_factory, judged):
+    """Sam left carrying "Cook" (kept for a return). Alex: "bring Sam back as a nanny". Sam never
+    uses the link: his record still carries "Cook", never "Nanny". Once he uses it, "Nanny" is
+    his. Dana, who carried "Nanny" too, leaving it does not delete it while Sam's link waits. A
+    "Nanny" deleted before he uses the link gives him his plain role, "Cook" left."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    async with session_factory() as writer:
+        cook = await made_roles.create(
+            writer, name="Cook", base="adult", allow=(), deny=(), by="domo", reason="x", now=LIVE
+        )
+        nanny = await made_roles.create(
+            writer, name="Nanny", base="adult", allow=(), deny=(), by="domo", reason="x", now=LIVE
+        )
+        sam = Person(
+            display_name="Sam",
+            role="adult",
+            state="gone",
+            disabled_at=LIVE - timedelta(days=3),
+            made_role_id=cook.id,
+        )
+        tom = Person(
+            display_name="Tom",
+            role="adult",
+            state="gone",
+            disabled_at=LIVE - timedelta(days=3),
+            made_role_id=cook.id,
+        )
+        writer.add_all((sam, tom))
+        await writer.flush()
+        writer.add_all(
+            Account(person_id=who.id, username=who.display_name.lower(), password_hash="hash")
+            for who in (sam, tom)
+        )
+        dana = await writer.get(Person, people["Dana"].id)
+        assert dana is not None
+        dana.made_role_id = nanny.id
+        await writer.commit()
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    for who in ("Sam", "Tom"):
+        done = await _run(ctx, reply_id, _call("household_bring_back", person=who, role="Nanny"))
+        assert done.status == "done", done.model_result
+        assert done.model_result["made_role"] == "Nanny"
+    async with session_factory() as writer:
+        waiting = await writer.get(Person, sam.id)
+        assert waiting is not None and waiting.made_role_id == cook.id
+        her = await writer.get(Person, people["Dana"].id)
+        assert her is not None
+        await records.leave_role(writer, her, now=LIVE)
+        await writer.commit()
+        assert await made_roles.unused(writer, before=LIVE + timedelta(days=1), now=LIVE) == []
+    async with session_factory() as reader:
+        kept = await reader.get(MadeRole, nanny.id)
+        sams = await reader.scalar(select(Invitation).where(Invitation.person_id == sam.id))
+        toms = await reader.scalar(select(Invitation).where(Invitation.person_id == tom.id))
+    assert kept is not None and kept.deleted_at is None
+    assert sams is not None and toms is not None
+    back = await _uses_the_link(session_factory, sams, sam)
+    assert (back.role, back.made_role_id) == ("adult", nanny.id)
+    async with session_factory() as writer:
+        gone = await writer.get(MadeRole, nanny.id)
+        assert gone is not None
+        gone.deleted_at = LIVE
+        await writer.commit()
+    back = await _uses_the_link(session_factory, toms, tom)
+    assert (back.role, back.made_role_id) == ("adult", None)

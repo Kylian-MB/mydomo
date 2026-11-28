@@ -538,11 +538,11 @@ async def test_a_merged_or_forgotten_record_does_not_keep_a_role_alive(session):
     tom = await carrying(session, "Tom", role)
     sam.merged_into_id = tom.id
     await session.flush()
-    assert await made_roles.unused(session, before=NOW + timedelta(days=1)) == []
+    assert await made_roles.unused(session, before=NOW + timedelta(days=1), now=NOW) == []
     # The one that is left carries it: it stays whoever else is gone.
     tom.forgotten_at = NOW
     await session.flush()
-    assert await made_roles.unused(session, before=NOW + timedelta(days=1)) == [role]
+    assert await made_roles.unused(session, before=NOW + timedelta(days=1), now=NOW) == [role]
 
 
 async def test_giving_the_plain_base_role_to_someone_who_carries_a_made_role(

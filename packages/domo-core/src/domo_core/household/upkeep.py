@@ -88,14 +88,14 @@ UNUSED_ROLE_GRACE: Final = timedelta(days=7)
 
 def unused_roles_pass(session_factory: async_sessionmaker[AsyncSession]) -> UpkeepPass:
     """The pass of the upkeep that deletes the roles made for the household that nobody carries
-    and no waiting promise names, once they are ``UNUSED_ROLE_GRACE`` old
+    and no waiting promise nor open return link names, once they are ``UNUSED_ROLE_GRACE`` old
     (``people.made_roles.unused``), by the assistant, with the reason ``unused``, in a session of
     its own, committed. A role nobody carries any more is deleted at once, where its last bearer
     leaves it (``people.records.leave_role``): this one is for a role never given."""
 
     async def clean_up(now: datetime) -> None:
         async with session_factory() as session:
-            for role in await unused(session, before=now - UNUSED_ROLE_GRACE):
+            for role in await unused(session, before=now - UNUSED_ROLE_GRACE, now=now):
                 await delete(session, role, by=DOMO_LABEL, reason=UNUSED, turn_of=None, now=now)
             await session.commit()
 

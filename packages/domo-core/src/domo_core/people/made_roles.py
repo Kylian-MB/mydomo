@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
 from domo_core.accounts.models import Person
+from domo_core.household.models import Invitation
 from domo_core.people.acts import note_act
 from domo_core.people.models import Access, AccessPromise, Act, MadeRole, RoleAccess
 from domo_core.people.news import news_for
@@ -165,15 +166,37 @@ def _waiting(role_id: UUID | InstrumentedAttribute[UUID]) -> ColumnElement[bool]
     )
 
 
-async def is_wanted(session: AsyncSession, role: MadeRole, *, besides: UUID | None = None) -> bool:
-    """Whether a record other than ``besides`` carries the role, a promise that waits names it,
-    or the owner said a line for it (his rule stays, for whoever gets the role later)."""
+def _on_a_return_link(
+    role_id: UUID | InstrumentedAttribute[UUID], now: datetime
+) -> ColumnElement[bool]:
+    """A return link open at ``now`` names the role: the one who comes back gets it once they use
+    it (``household.service.accept_return``)."""
+    return (
+        select(Invitation.id)
+        .where(
+            Invitation.made_role_id == role_id,
+            Invitation.accepted_at.is_(None),
+            Invitation.cancelled_at.is_(None),
+            Invitation.expires_at > now,
+        )
+        .exists()
+    )
+
+
+async def is_wanted(
+    session: AsyncSession, role: MadeRole, *, now: datetime, besides: UUID | None = None
+) -> bool:
+    """Whether a record other than ``besides`` carries the role, a promise that waits or a
+    return link open at ``now`` names it, or the owner said a line for it (his rule stays, for
+    whoever gets the role later)."""
     if await session.scalar(select(_owners_line(role.id)).limit(1)):
         return True
     carrier = select(Person.id).where(carries(role.id)).limit(1)
     if besides is not None:
         carrier = carrier.where(Person.id != besides)
     if await session.scalar(carrier) is not None:
+        return True
+    if await session.scalar(select(_on_a_return_link(role.id, now))):
         return True
     promise = select(AccessPromise.id).where(_waiting(role.id)).limit(1)
     return await session.scalar(promise) is not None
@@ -336,9 +359,10 @@ async def delete(
     return [holder.id for holder in holders]
 
 
-async def unused(session: AsyncSession, *, before: datetime) -> list[MadeRole]:
+async def unused(session: AsyncSession, *, before: datetime, now: datetime) -> list[MadeRole]:
     """The roles in use that nobody carries (merged and forgotten records do not count), that no
-    waiting promise names, and that were made before ``before``: oldest first."""
+    waiting promise nor return link open at ``now`` names, and that were made before ``before``:
+    oldest first."""
     carried = select(Person.id).where(carries(MadeRole.id))
     promised = select(AccessPromise.id).where(_waiting(MadeRole.id))
     found = await session.scalars(
@@ -348,6 +372,7 @@ async def unused(session: AsyncSession, *, before: datetime) -> list[MadeRole]:
             MadeRole.created_at < before,
             ~carried.exists(),
             ~promised.exists(),
+            ~_on_a_return_link(MadeRole.id, now),
             ~_owners_line(MadeRole.id),
         )
         .order_by(MadeRole.created_at, MadeRole.id)

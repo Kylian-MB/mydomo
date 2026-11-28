@@ -641,9 +641,11 @@ async def _make_invitation(
     link_for: UUID | None = None,
     reason: str | None = None,
     no_end: bool = False,
+    made_role_id: UUID | None = None,
 ) -> tuple[Invitation, str | None]:
     """The invitation of ``create_invitation`` and ``create_return_invitation``, of ``kind``, tied
-    to the record it is for (``person_id``) or to nobody, with the stay ``_guest_days`` resolves.
+    to the record it is for (``person_id``) or to nobody, with the stay ``_guest_days`` resolves
+    (and, for a return link, the made role it names: ``made_role_id``).
     ``created_by`` ``None`` is the assistant's own: it has his ``reason``, and its link is for
     ``link_for``. Without a token (``with_token`` false) it waits for its link (``reveal_link``).
     Flushed, not committed."""
@@ -672,6 +674,7 @@ async def _make_invitation(
         person_id=person_id,
         uses_inviter_key=uses_inviter_key,
         link_for_id=link_for,
+        made_role_id=made_role_id,
     )
     session.add(invitation)
     await session.flush()
@@ -1458,6 +1461,7 @@ async def create_return_invitation(
     link_for: UUID | None = None,
     reason: str | None = None,
     no_end: bool = False,
+    made_role_id: UUID | None = None,
 ) -> tuple[Invitation, str]: ...
 
 
@@ -1475,6 +1479,7 @@ async def create_return_invitation(
     link_for: UUID | None = None,
     reason: str | None = None,
     no_end: bool = False,
+    made_role_id: UUID | None = None,
 ) -> tuple[Invitation, str | None]: ...
 
 
@@ -1491,12 +1496,14 @@ async def create_return_invitation(
     link_for: UUID | None = None,
     reason: str | None = None,
     no_end: bool = False,
+    made_role_id: UUID | None = None,
 ) -> tuple[Invitation, str | None]:
     """Make the return link of a person who left the household: an invitation like
     ``create_invitation`` (the same delay, the same raw token returned once and stored nowhere, or
     none when someone else said yes: ``with_token``), tied to ``person``, with the role, the days
     (``GUEST_DAYS_DEFAULT`` for a guest when nothing was said, none with ``no_end``) and the
-    display name they come back with.
+    display name they come back with, and the made role it names (``made_role_id``, on ``role``:
+    the record carries it only once the link is used, ``accept_return``).
 
     ``ValueError`` for someone who has not left (or the owner), as for the cases of
     ``create_invitation``. The caller checks that the name is free (``name_in_use``). Flushed, not
@@ -1516,6 +1523,7 @@ async def create_return_invitation(
         link_for=link_for,
         reason=reason,
         no_end=no_end,
+        made_role_id=made_role_id,
     )
 
 
@@ -1602,9 +1610,10 @@ async def accept_return(
     The link's row and the person's are locked and checked again: ``InvitationUnavailable`` when
     the link was used (or ended) since, or the person is in the household again (a link brings
     back someone who is away). Then the person is back at ``now``: ``disabled_at`` is emptied; the
-    role, the end of the stay (``guest_days`` from ``now`` when it has days, else none) and the
-    display name are the link's; the password is replaced; their passkeys are deleted (they may
-    add new ones); every session of theirs ends, and the requests of theirs that waited for a yes
+    role, the made role it names (while it exists, on that role), the end of the stay
+    (``guest_days`` from ``now`` when it has days, else none) and the display name are the
+    link's; the password is replaced; their passkeys are deleted (they may add new ones); every
+    session of theirs ends, and the requests of theirs that waited for a yes
     are refused: of the old access, nothing is left. The rights the owner had given to them
     (not to their role) that are still in force are paused
     (``policy.rights.pause_rights_and_audit``; most were paused when they left): they no longer
@@ -1645,12 +1654,20 @@ async def accept_return(
     person.disabled_at = None
     person.state = "has_access"
     person.role = invitation.role
-    # The role made for the household they carry comes back with them while it exists and its base
-    # is the link's role; otherwise they leave it. (Not at the top: ``people.records`` reads this
-    # module.)
+    # The made role the link names is theirs from now, while it exists and its base is the link's
+    # role (else they come back with the plain role: it was named in place of the one they
+    # carried). A link that names none: the made role they carry comes back with them on the same
+    # terms; otherwise they leave it. (Not at the top: ``people.records`` reads this module.)
     from domo_core.people import made_roles, records
 
-    if await made_roles.kept_at_return(session, person, invitation.role) is None:
+    if invitation.made_role_id is not None:
+        named = await made_roles.by_id(session, invitation.made_role_id)
+        fits = named is not None and named.deleted_at is None and named.base == invitation.role
+        if not fits or person.made_role_id != invitation.made_role_id:
+            await records.leave_role(session, person, now=now)
+        if fits:
+            person.made_role_id = invitation.made_role_id
+    elif await made_roles.kept_at_return(session, person, invitation.role) is None:
         await records.leave_role(session, person, now=now)
     # A return link never lifts the mark of a child: only the owner's own act does.
     person.is_child = person.is_child or invitation.role == "child"
