@@ -98,6 +98,7 @@ from domo_core.confirmations.expiring import expiring_pass
 from domo_core.conversation.kept import KeptMessages
 from domo_core.conversation.listeners import Listeners
 from domo_core.conversation.prepare import TurnDeps
+from domo_core.conversation.shelf import Shelves
 from domo_core.conversation.starts import Wakes
 from domo_core.conversation.tool_wakes import tool_wakes_pass
 from domo_core.conversation.visits import ArrivalTurns
@@ -421,6 +422,8 @@ def create_app(settings: CoreSettings) -> FastAPI:
     app.state.streaming_replies = set()
     # What people wrote while a turn of theirs ran, for that turn or the one after it.
     app.state.kept = KeptMessages()
+    # What each conversation kept aside and did lately, in memory only (``conversation.shelf``).
+    app.state.shelves = Shelves(minutes=settings.shelf_minutes)
     app.state.wakes = Wakes()
     # The arrival turns that run, by their reply: a message the person says stops theirs.
     app.state.arrival_turns = ArrivalTurns()

@@ -1,5 +1,6 @@
 """What a turn's context holds that the code reads at every turn: the hour, the household, how
-much he thinks before a step and, when the code is not sure of it, who probably speaks."""
+much he thinks before a step and, when the code is not sure of it, who probably speaks; and who
+is given the shelf of a conversation."""
 
 import json
 import uuid
@@ -9,7 +10,15 @@ from zoneinfo import ZoneInfo
 from chat_support import GUEST_STAY
 from domo_core.channels.page import routes as page_routes
 from domo_core.chat.models import Message
-from domo_core.conversation.prepare import RECALL_QUERY_CHARS, recall_query, speaking_shown
+from domo_core.conversation.channel import NOBODY_LISTENS
+from domo_core.conversation.prepare import (
+    RECALL_QUERY_CHARS,
+    TurnRequest,
+    aside_of,
+    recall_query,
+    speaking_shown,
+)
+from domo_core.conversation.shelf import Shelves
 from domo_core.conversation.speaker import Clue, Speaker
 from domo_core.llm.models import ModelChoices
 from domo_core.prompts import AboutToExpire, build_system_prompt, speaking_line, today_of
@@ -232,3 +241,33 @@ async def test_an_unsure_speaker_reaches_the_turns_context(adult_chat, monkeypat
     await adult_chat.say("salut")
     [line] = [row for row in context_of(model) if "who speaks" in row]
     assert line.startswith('It is probably "Alex" who speaks, you are not sure (')
+
+
+# --- the shelf of a conversation ---------------------------------------------------------------
+
+
+def test_someone_heard_at_another_s_page_has_no_shelf():
+    """Nothing kept aside in a conversation, no family opened there and no raise carried is
+    given to a turn of someone heard at a page signed in as another person, whatever was heard
+    there before: the test is the page, never ``heard_here`` (which may be ``None`` then)."""
+    shelves = Shelves(minutes=10)
+    conversation, alex, dana = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    voice = Clue("voice", "for", "weak", "code", NOW, degree=0.8)
+    at_dana_s_page = Speaker(alex, "voice", clues=(voice,), page_person_id=dana)
+
+    for heard_here in (None, frozenset[uuid.UUID](), frozenset({uuid.uuid4()})):
+        request = TurnRequest(
+            speaker=at_dana_s_page, abilities=NOBODY_LISTENS, heard_here=heard_here
+        )
+        assert aside_of(shelves, request, conversation) == (None, None)
+
+    # At their own page, or by writing, the turn has the conversation's shelf and doings.
+    for speaker in (
+        Speaker(alex, "voice", clues=(voice,)),
+        Speaker(alex, "page", clues=(SESSION,)),
+    ):
+        request = TurnRequest(speaker=speaker, abilities=NOBODY_LISTENS)
+        assert aside_of(shelves, request, conversation) == (
+            shelves.of(conversation),
+            shelves.recent(conversation),
+        )

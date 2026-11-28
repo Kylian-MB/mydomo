@@ -263,3 +263,17 @@ def test_an_empty_entry_is_refused(monkeypatch, value):
 def test_trusted_proxies_given_directly_are_checked_too():
     with pytest.raises(ValidationError, match="every address"):
         CoreSettings(trusted_proxies="*")
+
+
+def test_what_is_kept_aside_has_its_bound_and_its_time(monkeypatch):
+    settings = CoreSettings()
+    assert (settings.result_tokens, settings.shelf_minutes) == (4000, 10.0)
+    monkeypatch.setenv("DOMO_RESULT_TOKENS", "500")
+    monkeypatch.setenv("DOMO_SHELF_MINUTES", "2.5")
+    settings = CoreSettings()
+    assert (settings.result_tokens, settings.shelf_minutes) == (500, 2.5)
+    for name in ("DOMO_RESULT_TOKENS", "DOMO_SHELF_MINUTES"):
+        monkeypatch.setenv(name, "0")
+        with pytest.raises(ValidationError):
+            CoreSettings()
+        monkeypatch.delenv(name)

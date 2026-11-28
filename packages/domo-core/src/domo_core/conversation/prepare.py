@@ -115,6 +115,7 @@ from domo_core.confirmations.store import paused_chains_of, pending_for_others
 from domo_core.conversation.changes import changes_for
 from domo_core.conversation.channel import Abilities, Listener
 from domo_core.conversation.kept import KeptMessages
+from domo_core.conversation.shelf import Recent, Shelf, Shelves
 from domo_core.conversation.speaker import Speaker, actor_of, heeded_proofs, standing
 from domo_core.conversation.turn import Answer, CardHeads, News, Prepared, Prompt, Turn
 from domo_core.conversation.visits import ArrivalTurns, unanswered_in, untold_decision
@@ -267,7 +268,8 @@ class TurnDeps:
     runs the code of Domo's tools (``sandbox``: ``NO_SANDBOX``, every call fails as a sandbox that
     is down), and the tools' own database their programs read and write (``tools_base``: ``None``,
     there is none, and each such request is refused). So are the messages people wrote while a
-    turn of theirs ran (``kept``, ``conversation.kept``)."""
+    turn of theirs ran (``kept``, ``conversation.kept``), and what each conversation kept aside
+    and did lately (``shelves``, ``conversation.shelf``)."""
 
     session_factory: SessionFactory
     model_factory: ModelFactory
@@ -287,6 +289,7 @@ class TurnDeps:
     sandbox: Sandbox = NO_SANDBOX
     tools_base: ToolsBase | None = None
     kept: KeptMessages = field(default_factory=KeptMessages)
+    shelves: Shelves = field(default_factory=lambda: Shelves(minutes=10.0))
 
 
 @dataclass(frozen=True)
@@ -807,6 +810,19 @@ def _told_of_the_history(
     before = list(takewhile(lambda m: m.id != reply_id, messages))
     answered = next((m.id for m in reversed(before) if m.role == "user"), None)
     return [m for m in messages if m.id in (reply_id, answered) or m.id in here]
+
+
+def aside_of(
+    shelves: Shelves, request: TurnRequest, conversation_id: uuid.UUID
+) -> tuple[Shelf | None, Recent | None]:
+    """What the turn of ``request`` is given of what its conversation kept aside and did lately
+    (``conversation.shelf``): its shelf and its recent doings, and neither for someone heard at a
+    page signed in as another person (``Speaker.page_person_id``, whatever ``heard_here`` holds:
+    it may be ``None`` then, so it is not the test). Nothing kept there is listed, looked in or
+    opened where someone else hears."""
+    if request.speaker.page_person_id is not None:
+        return None, None
+    return shelves.of(conversation_id), shelves.recent(conversation_id)
 
 
 def _speaking_line(speaker: Speaker, person: Person, now: datetime) -> str | None:
@@ -1382,6 +1398,7 @@ async def prepare_turn(
         or bool(requests.noted_by)
         or any(c.approver_note is not None for c in (*pending, *paused, *for_others))
     )
+    shelf, recent = aside_of(deps.shelves, request, reply.conversation_id)
     tool_context = ToolContext(
         session_factory=deps.session_factory,
         actor=actor_of(speaker, role),
@@ -1419,6 +1436,9 @@ async def prepare_turn(
         asked_before=bool(due_plans) and all(plan.their_words for plan in due_plans),
         on_his_own=on_his_own,
         turn_reason=turn_reason,
+        # What the conversation kept aside and did lately.
+        shelf=shelf,
+        recent=recent,
     )
     prepared = Prepared(
         person_id=person.id,
