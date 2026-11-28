@@ -57,6 +57,11 @@ MAX_OUTCOME: Final = 300
 ENDED: Final = ("ready", "abandoned")
 
 
+class NobodyToAnswer(ValueError):
+    """A plan for someone who cannot answer now (``people.reach.can_answer``): nothing would
+    reach them when it comes due. Its own reason, apart from a plan out of bounds."""
+
+
 def _check_why(why: str) -> None:
     if not why.strip() or len(why) > MAX_WHY:
         raise ValueError(f"Why a plan is set is 1 to {MAX_WHY} characters.")
@@ -105,12 +110,12 @@ async def make(
     (a rule ``plans.schedule.valid_repeat`` accepts), ``on_return`` or ``after_build_id`` (the
     build of a tool it waits for: the caller checked that the person may wait for it); with
     ``repeat`` and no ``due_at`` it is first due at the rule's first time after ``now``. Raises
-    ``SecretRefused`` for a ``why`` or exact words with the shape of a secret and ``ValueError``
-    for anything else out of bounds, and for a person who cannot answer (no access now, or no
-    account: a plan is kept for someone the assistant can speak to); nothing is written then.
-    Flushed."""
+    ``SecretRefused`` for a ``why`` or exact words with the shape of a secret, ``NobodyToAnswer``
+    (a ``ValueError``) for a person who cannot answer (no access now, or no account: a plan is
+    kept for someone the assistant can speak to), and ``ValueError`` for anything else out of
+    bounds; nothing is written then. Flushed."""
     if not await reach.can_answer(session, person_id, now):
-        raise ValueError("A plan is kept for someone who can answer.")
+        raise NobodyToAnswer("A plan is kept for someone who can answer.")
     _check_why(why)
     _check_their_words(their_words)
     if due_at is None and repeat is None and not on_return and after_build_id is None:

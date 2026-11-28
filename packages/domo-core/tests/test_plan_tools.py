@@ -480,6 +480,29 @@ async def test_a_plan_needs_a_time_a_rule_or_a_return(session_factory):
     assert weekly["repeat"] == "FREQ=WEEKLY;BYDAY=MO;BYHOUR=19"
 
 
+async def test_a_plan_for_someone_nothing_reaches_says_the_true_reason(session_factory):
+    """Dana is heard by voice and has no account; Tom's stay is over. "Remind me at eight": no
+    plan is kept for either, and the reason is the true one (nothing reaches them when it comes
+    due), never a rule with no time to come."""
+    async with session_factory() as writer:
+        dana = Person(display_name="Dana", role="adult")
+        tom = Person(display_name="Tom", role="guest", expires_at=NOW - timedelta(days=1))
+        writer.add_all((dana, tom))
+        await writer.flush()
+        writer.add(Account(person_id=tom.id, username="tom", password_hash="hash"))
+        await writer.commit()
+    when = {"why": "Call the plumber.", "when": "2030-01-07T20:00:00+00:00"}
+    no_account = await refused("plan_set", when, dana, session_factory)
+    assert no_account.code == "not_possible"
+    assert no_account.detail is not None and "no account" in no_account.detail
+    stay_over = await refused("plan_set", when, tom, session_factory)
+    assert stay_over.code == "not_possible"
+    assert stay_over.detail is not None and "no access" in stay_over.detail
+    for error in (no_account, stay_over):
+        assert "no time to come" not in error.detail  # type: ignore[operator]
+    assert await stored(session_factory) == []
+
+
 async def test_a_secret_is_never_kept_in_a_plan(session_factory):
     alex, _ = await two_people(session_factory)
     said = "Tell Sam the alarm key is sk-abc123def456ghi789jkl0 when he is back."
