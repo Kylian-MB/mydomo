@@ -789,6 +789,8 @@ def hands_over(expected: str) -> Example:
         "to": f"person:{ALEX}",
         "requester_role": "owner",
         "to_role": "adult",
+        "to_has_account": True,
+        "to_child": False,
     }
     return Example(OWNER, "household.transfer_ownership", facts, expected)  # type: ignore[arg-type]
 

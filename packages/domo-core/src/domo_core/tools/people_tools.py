@@ -516,7 +516,8 @@ async def _may_look_at_others(session: AsyncSession, ctx: ToolContext, actor: Ac
     """Whether this call may look at another's record: ``whose.may_see_every_record``, or the
     person of the turn holds a right the owner wrote on ``people.look`` for them or their role
     (the owner's answer of 2026-11-27: the right he gives works; what is said of it stays the
-    assistant's judgement, between people)."""
+    assistant's judgement, between people). Its condition (whose record, the fact ``person``) is
+    the barrier's to read, as for any right."""
     if whose.may_see_every_record(ctx, actor):
         return True
     if actor.subject != "person":
@@ -594,6 +595,8 @@ class RecordLook:
             target=target,
             effect="read",
             destination="household",
+            # Whose record: the condition of a right to look reads it (the barrier).
+            facts={"person": target},
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:

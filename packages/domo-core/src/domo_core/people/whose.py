@@ -166,15 +166,16 @@ def by(arguments: JsonObject, ctx: ToolContext) -> str:
 
 def is_an_order(arguments: JsonObject, ctx: ToolContext) -> bool:
     """Whether the act is the owner's own order: not the assistant's idea, in the owner's turn, in
-    answer to their words."""
+    answer to their words (now, or kept by a plan of theirs that is due)."""
     return not is_his_own(arguments, ctx) and ctx.person.role == "owner" and _answers_the_owner(ctx)
 
 
 def _answers_the_owner(ctx: ToolContext) -> bool:
-    """Whether the turn answers the owner's own message (``reply_message_id``): words from
-    outside in the same turn (a note told, someone's request waiting for his yes) do not make his
-    request someone else's; the assistant judges what is his."""
-    return ctx.person.role == "owner" and ctx.reply_message_id is not None
+    """Whether the turn answers the owner's own message (``reply_message_id``), or a plan of his
+    that is due keeps the words he asked it with (``asked_before``): words from outside in the
+    same turn (a note told, someone's request waiting for his yes) do not make his request
+    someone else's; the assistant judges what is his."""
+    return ctx.person.role == "owner" and (ctx.reply_message_id is not None or ctx.asked_before)
 
 
 def by_the_owner(arguments: JsonObject, ctx: ToolContext) -> bool:

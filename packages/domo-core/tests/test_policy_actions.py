@@ -237,6 +237,8 @@ _FIVE_FIELDS: dict[str, Any] = {
             },
         ),
         ("people.open", {"exception_of": "text"}),
+        # Whose record is looked at: a right to look may name it.
+        ("people.look", {"person": "person"}),
         ("people.link", {"from": "person", "to": "person"}),
         ("people.unlink", {"from": "person", "to": "person"}),
         # The two records a merge makes one, and splits again.
@@ -644,6 +646,11 @@ _CALLS: dict[str, Any] = {
         "note_keep",
         lambda s: {"note": str(s.guest_note.id), "until": s.in_ten_days},
         lambda s: {"recipient": f"person:{s.tom.id}", "days": 10},
+    ),
+    "people.look": (
+        "record_look",
+        {},
+        lambda s: {"person": f"person:{s.owner.id}"},
     ),
     "people.link": (
         "link_note",

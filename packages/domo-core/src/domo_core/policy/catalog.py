@@ -749,6 +749,8 @@ _FACTS: dict[str, dict[str, FactType]] = {
     # (``people.forget.loses_access``): the judge weighs it, and a limit of the owner's may read it.
     "people.forget": {"loses_access": "boolean"},
     "people.forget_me": {"loses_access": "boolean"},
+    # Whose record is looked at (one's own too): a right the owner gives to look may name it.
+    "people.look": {"person": "person"},
     # The two records a link is between: ``from`` is ``relation`` ``to``.
     "people.link": {"from": "person", "to": "person"},
     "people.unlink": {"from": "person", "to": "person"},

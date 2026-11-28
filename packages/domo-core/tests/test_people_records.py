@@ -903,6 +903,79 @@ async def test_a_right_to_look_at_records_the_owner_gave_works(session_factory, 
     assert looked.status == "done", looked.model_result
 
 
+async def test_the_owner_s_planned_turn_looks_at_a_record(session_factory, monkeypatch):
+    """Alex: "tomorrow at eight, tell me what you know of Tom". At eight the plan keeps his words
+    (``asked_before``), no message of his is answered: the look at Tom is his request still."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    async with session_factory() as writer:
+        writer.add(
+            Person(
+                display_name="Tom",
+                role="guest",
+                state="known",
+                origin="domo",
+                origin_reason="Alex spoke of him",
+                standing="visiting",
+            )
+        )
+        await writer.commit()
+    ctx, reply_id, _ = await _turn(
+        session_factory, people["Alex"], reply_message_id=None, asked_before=True
+    )
+    looked = await handle_tool_call(
+        call("record_look", {"person": "Tom"}), ctx=ctx, reply_id=reply_id
+    )
+    assert looked.status == "done", looked.model_result
+    assert looked.model_result["name"] == "Tom"
+    # His planned promise is his order too.
+    assert whose.is_an_order({}, ctx)
+
+
+async def test_a_right_to_look_at_one_record_is_read_with_its_condition(
+    session_factory, monkeypatch
+):
+    """Alex wrote "Dana may look at Paul's record": Dana sees Paul's, not Tom's."""
+    people = await _people(
+        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "child"), grants=False
+    )
+    paul = people["Paul"]
+    async with session_factory() as writer:
+        writer.add(
+            Person(
+                display_name="Tom",
+                role="guest",
+                state="known",
+                origin="domo",
+                origin_reason="Dana spoke of him",
+                standing="visiting",
+            )
+        )
+        writer.add(
+            PolicyRight(
+                person_id=people["Dana"].id,
+                action_type="people.look",
+                access="allow",
+                limit_expression=(
+                    f'action.facts.person == "person:{paul.id}" ? "allow" : "refuse"'
+                ),
+                summary="Dana may look at Paul's record.",
+                owner_words="she may see Paul's record",
+                created_by=people["Alex"].id,
+            )
+        )
+        await writer.commit()
+    ctx, reply_id, _ = await _turn(session_factory, people["Dana"])
+    looked = await handle_tool_call(
+        call("record_look", {"person": "Paul"}), ctx=ctx, reply_id=reply_id
+    )
+    assert looked.status == "done", looked.model_result
+    refused = await handle_tool_call(
+        call("record_look", {"person": "Tom"}), ctx=ctx, reply_id=reply_id
+    )
+    assert refused.status != "done", refused.model_result
+    assert "Dana spoke of him" not in json.dumps(refused.model_result)
+
+
 async def test_whether_the_owner_is_told_of_his_own_removal_is_his_judgement(
     session_factory, monkeypatch
 ):
