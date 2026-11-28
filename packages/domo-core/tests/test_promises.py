@@ -8,6 +8,8 @@ as for any access. Nothing is asked again of the owner."""
 
 import json
 import uuid
+from dataclasses import replace
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -18,6 +20,8 @@ from domo_core.conversation.execution import handle_tool_call
 from domo_core.llm.types import ToolCall
 from domo_core.people import directives, made_roles, promises, records
 from domo_core.people.models import AccessPromise, MadeRole, PersonAct
+from domo_core.policy.actions import DescribedAction
+from domo_core.tools.registry import TOOLS
 from sqlalchemy import func, select
 from test_concerned_person import _judge, _people, _turn
 from test_own_idea import LIVE, mark
@@ -692,6 +696,39 @@ async def test_a_promise_says_a_guest_may_stay_as_long_as_they_like(
     )
     assert refused.status == "refused", refused.model_result
     assert (await person_now(session_factory, tom)).state == "known"
+
+
+async def test_a_promise_kept_after_a_yes_gives_the_stay_that_was_judged_or_stops(
+    session_factory, monkeypatch
+):
+    """Dana's request to keep the promise for Sam was judged when Sam's stay ended tomorrow (one
+    day, an end). The yes comes after that end: keeping it now would give no end. It stops with
+    the true facts, for a new request, and gives nothing."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    _judge(monkeypatch)
+    [sam] = (await known(session_factory, "Sam", expires_at=LIVE - timedelta(hours=1))).values()
+    promised = await promise_row(session_factory, role="guest")
+    ctx, _, _ = await _turn(session_factory, people["Dana"])
+    judged_then = DescribedAction(
+        "core",
+        "access.promise_keep",
+        f"person:{sam.id}",
+        "permissions",
+        "household",
+        {"role": "guest", "days": 1, "no_end": False},
+    )
+    tool = TOOLS["promise_keep"]
+    arguments = {"promise": str(promised.id), "person": "Sam", "last": True}
+    done = await tool.execute(arguments, replace(ctx, described_action=judged_then))  # type: ignore[attr-defined]
+    assert done.status == "failed", done.model_result
+    assert done.model_result["stay_changed"] == {"days": None, "no_end": True}
+    assert (await person_now(session_factory, sam)).state == "known"
+    assert (await promise_now(session_factory, promised)).kept_at is None
+    # Judged as it is now, it runs.
+    judged_now = replace(judged_then, facts={"role": "guest", "days": None, "no_end": True})
+    kept = await tool.execute(arguments, replace(ctx, described_action=judged_now))  # type: ignore[attr-defined]
+    assert kept.status == "done", kept.model_result
+    assert (await person_now(session_factory, sam)).expires_at is None
 
 
 async def test_no_new_people_does_not_stop_a_role_change_by_a_promise_but_a_withdrawal_does(

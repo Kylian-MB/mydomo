@@ -15,11 +15,13 @@ assistant's own, and only the owner's own request is an order. What the tools gi
 the assistant: he writes every text himself.
 """
 
+from datetime import datetime
 from typing import Final
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.accounts.models import Person
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import directives, made_roles, promises, records, whose
 from domo_core.people.models import AccessPromise
@@ -31,6 +33,7 @@ from domo_core.tools.people_tools import record_named
 
 # What a call leaves under the reply.
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
+_FAILED: Final[JsonObject] = {"key": "action.card.failed", "params": {}}
 _STANDINGS: Final = ("lives_here", "visiting", "elsewhere")
 _PROMISE_PROPERTY: Final[JsonObject] = {
     "type": "string",
@@ -187,6 +190,20 @@ class AccessPromiseTool:
         return ToolOutcome(status="done", model_result=noted, card=_CARD)
 
 
+async def _stay_facts(
+    session: AsyncSession, promised: AccessPromise, person: Person, now: datetime
+) -> tuple[int | None, bool]:
+    """The stay keeping ``promised`` gives ``person`` at ``now``, as its facts: the days it lasts
+    (``promises.stay_of``; ``None``: none) and whether it has no end: a guest's stay with none, or
+    the end of anyone else's access lifted (keeping the promise gives them a role for good). The
+    same reading when the call is described and when it runs. Reads only."""
+    _, lasts = await promises.stay_of(session, promised, person, now)
+    no_end = lasts is None and (
+        promised.role == "guest" or (person.expires_at is not None and person.expires_at > now)
+    )
+    return lasts, no_end
+
+
 class PromiseKeep:
     """Keep a promise for someone now recognised."""
 
@@ -255,12 +272,7 @@ class PromiseKeep:
         async with ctx.session_factory() as session:
             promised = await _promise_named(session, promise_id)
             person = await record_named(session, name, ctx)
-            _, lasts = await promises.stay_of(session, promised, person, now)
-        # No end: a guest's stay with none, or the end of anyone else's access lifted (keeping
-        # the promise gives them a role for good).
-        no_end = lasts is None and (
-            promised.role == "guest" or (person.expires_at is not None and person.expires_at > now)
-        )
+            lasts, no_end = await _stay_facts(session, promised, person, now)
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
@@ -287,6 +299,20 @@ class PromiseKeep:
         async with ctx.session_factory() as session:
             promised = await _promise_named(session, promised_id)
             person = await record_locked(session, name, ctx)
+            lasts, no_end = await _stay_facts(session, promised, person, now)
+            judged = ctx.described_action
+            if judged is not None and (judged.facts.get("days"), judged.facts.get("no_end")) != (
+                lasts,
+                no_end,
+            ):
+                # After a yes, the stay keeping it gives now is not the one that was judged (an
+                # end passed since, say): nothing is given, and the true facts come back for a
+                # new request, judged as it is.
+                return ToolOutcome(
+                    status="failed",
+                    model_result={"stay_changed": {"days": lasts, "no_end": no_end}},
+                    card=_FAILED,
+                )
             proposes = await records.may_propose_telling(session, person, by=by)
             try:
                 await promises.keep(
