@@ -78,15 +78,18 @@ async def promise(
     reason: str | None,
     turn_of: UUID | None,
     now: datetime,
+    no_end: bool = False,
 ) -> AccessPromise:
     """Note that access is promised to someone not known yet: ``description`` says who ("my
     partner and her children"), ``role`` (and ``made_role``, whose base it is) what they will have,
     ``standing`` where they stand, ``guest_days`` how long a guest stays (a guest only; when none,
-    as for a role given: ``stay_of``). ``asked_by`` is who asked (``domo`` or ``person:<id>``),
+    as for a role given: ``stay_of``), ``no_end`` a stay with no end said so (never with days).
+    ``asked_by`` is who asked (``domo`` or ``person:<id>``),
     ``is_order`` whether it is the owner's own order (the owner's request, in their turn: never the
     assistant's idea), ``reason`` the assistant's own (a person's has none). ``ValueError`` for a
     description that is empty or too long, a role that disagrees with its made role, a made role
-    no longer in use, days for someone who is not a guest, an unknown standing. Flushed."""
+    no longer in use, days for someone who is not a guest, days with no end, an unknown standing.
+    Flushed."""
     _needs_a_reason(asked_by, reason)
     text = " ".join(description.split())
     if not text or len(text) > MAX_DESCRIPTION_LENGTH:
@@ -97,12 +100,15 @@ async def promise(
         raise ValueError("a made role is promised with its base role, and while it is in use")
     if guest_days is not None and (role != "guest" or guest_days < 1):
         raise ValueError("days are for a guest, one day or more")
+    if no_end and guest_days is not None:
+        raise ValueError("a stay has days or no end, not both")
     row = AccessPromise(
         description=text,
         role=role,
         made_role_id=None if made_role is None else made_role.id,
         standing=standing,
         guest_days=guest_days,
+        no_end=no_end,
         asked_by=asked_by,
         is_order=is_order,
         reason=reason or made_roles.ASKED,
@@ -140,8 +146,8 @@ async def stay_of(
     days it lasts from now (``None``: no end). The days the promise names; else, for a guest, the
     end they have when it is still to come, else ``GUEST_DAYS_DEFAULT`` days for one with an
     account, else no end (a record without an account: the assistant judges when they left);
-    anyone else stays for good. Reads only."""
-    if promised.role != "guest":
+    anyone else stays for good. A promise that says no end gives none. Reads only."""
+    if promised.role != "guest" or promised.no_end:
         return None, None
     if promised.guest_days is not None:
         return promised.guest_days, promised.guest_days
@@ -199,6 +205,7 @@ async def keep(
         turn_of=turn_of,
         now=now,
         seen=seen,
+        no_end=promised.no_end,
     )
     promised.kept_person_id = person.id
     await session.flush()
@@ -285,6 +292,7 @@ async def shown(session: AsyncSession) -> list[JsonObject]:
                 "role": row.role if made is None else made.name,
                 "standing": row.standing,
                 "days": row.guest_days,
+                "no_end": row.no_end,
                 "asked_by": await _name_of(session, row.asked_by),
                 "is_order": row.is_order,
                 "since": row.created_at.isoformat(),

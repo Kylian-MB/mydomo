@@ -113,6 +113,11 @@ class AccessPromiseTool:
                     "description": "For a guest only: how many days they stay once let in.",
                     "minimum": 1,
                 },
+                "no_end": {
+                    "type": "boolean",
+                    "description": "For a guest: true when they stay as long as they like. Never "
+                    "with days.",
+                },
                 "reason": whose.REASON_PROPERTY,
             },
             "required": ["description", "role", "standing"],
@@ -122,10 +127,10 @@ class AccessPromiseTool:
     action_type = "access.promise"
 
     @staticmethod
-    def _read(arguments: JsonObject) -> tuple[str, str, int | None]:
+    def _read(arguments: JsonObject) -> tuple[str, str, int | None, bool]:
         _only(
             arguments,
-            frozenset({"description", "role", "standing", "days", "reason"}),
+            frozenset({"description", "role", "standing", "days", "no_end", "reason"}),
             frozenset({"description", "role", "standing"}),
         )
         standing = arguments["standing"]
@@ -135,7 +140,12 @@ class AccessPromiseTool:
         # From 1, with no upper bound: no length of stay is refused by the code (audit POL-5).
         if days is not None and (isinstance(days, bool) or not isinstance(days, int) or days < 1):
             raise InvalidArguments("invalid", "days is a whole number from 1")
-        return _text(arguments, "description"), str(standing), days
+        no_end = arguments.get("no_end", False)
+        if not isinstance(no_end, bool):
+            raise InvalidArguments("invalid", "no_end is true or false")
+        if no_end and days is not None:
+            raise InvalidArguments("invalid", "a stay has days or no end, not both")
+        return _text(arguments, "description"), str(standing), days, no_end
 
     async def describe(
         self, arguments: JsonObject, actor: Actor, ctx: ToolContext
@@ -151,7 +161,7 @@ class AccessPromiseTool:
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
-        description, standing, days = self._read(arguments)
+        description, standing, days, no_end = self._read(arguments)
         by = whose.by(arguments, ctx)
         async with ctx.session_factory() as session:
             role, made = await role_named(session, arguments["role"])
@@ -163,6 +173,7 @@ class AccessPromiseTool:
                     made_role=made,
                     standing=standing,  # type: ignore[arg-type]
                     guest_days=days,
+                    no_end=no_end,
                     asked_by=by,
                     is_order=whose.is_an_order(arguments, ctx),
                     reason=whose.reason_of(arguments),

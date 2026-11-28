@@ -169,6 +169,7 @@ class AccessPromise(Base):
             "standing IN ('lives_here', 'visiting', 'elsewhere')", name="standing_values"
         ),
         CheckConstraint("guest_days IS NULL OR guest_days > 0", name="guest_days_positive"),
+        CheckConstraint("NOT (no_end AND guest_days IS NOT NULL)", name="days_or_no_end"),
         CheckConstraint(author_rule("asked_by"), name="asked_by_format"),
         CheckConstraint("char_length(reason) BETWEEN 1 AND 300", name="reason_length"),
         CheckConstraint(
@@ -183,6 +184,9 @@ class AccessPromise(Base):
     made_role_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("roles.id"))
     standing: Mapped[str]
     guest_days: Mapped[int | None]
+    # A stay with no end, said so (never with ``guest_days``): kept, they stay as long as they
+    # like. ``False``: the days, or with none the stay of a role given (``promises.stay_of``).
+    no_end: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
     asked_by: Mapped[str]
     is_order: Mapped[bool]
     reason: Mapped[str]

@@ -2374,6 +2374,48 @@ async def test_0077_puts_the_made_role_on_the_return_link_and_back_on_the_record
     assert await schema_of(scratch_database_url) == before
 
 
+async def test_0078_lets_a_promise_say_no_end_and_takes_it_back(scratch_database_url):
+    """``access_promises.no_end`` comes false on the rows that exist, never with days; going back
+    down brings the schema of 0077 back, the promise kept."""
+    config = alembic_config(scratch_database_url)
+    await asyncio.to_thread(command.upgrade, config, "0077")
+    before = await schema_of(scratch_database_url)
+    engine = create_async_engine(scratch_database_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "INSERT INTO access_promises (description, role, standing, guest_days, "
+                    "asked_by, is_order, reason) VALUES ('Sam', 'guest', 'visiting', 3, 'domo', "
+                    "false, 'x')"
+                )
+            )
+        await asyncio.to_thread(command.upgrade, config, "0078")
+        after = await schema_of(scratch_database_url)
+        columns = {(table, column) for table, column, *_ in after["columns"]}
+        assert ("access_promises", "no_end") in columns
+        async with engine.begin() as connection:
+            assert (await connection.execute(text("SELECT no_end FROM access_promises"))).all() == [
+                (False,)
+            ]
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as connection:
+                await connection.execute(text("UPDATE access_promises SET no_end = true"))
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE access_promises SET guest_days = NULL, no_end = true")
+            )
+        await asyncio.to_thread(command.downgrade, config, "0077")
+        async with engine.begin() as connection:
+            assert (
+                await connection.execute(text("SELECT description FROM access_promises"))
+            ).all() == [("Sam",)]
+            await connection.execute(text("DELETE FROM access_promises"))
+    finally:
+        await engine.dispose()
+    assert await schema_of(scratch_database_url) == before
+
+
 def test_the_line_logged_for_each_migration_quotes_no_word_the_voice_trial_says():
     """Alembic logs every step at start ("Running upgrade 0074 -> 0075, <first paragraph of the
     docstring>"). The voice trial checks that none of the words it says out loud reaches the

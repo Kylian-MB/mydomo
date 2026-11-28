@@ -11,7 +11,7 @@ import uuid
 from typing import Any
 
 import pytest
-from domo_core.accounts.models import Person
+from domo_core.accounts.models import Account, Person
 from domo_core.confirmations.judge import Judgement
 from domo_core.confirmations.models import Confirmation
 from domo_core.conversation.execution import handle_tool_call
@@ -621,6 +621,74 @@ async def test_a_promised_guest_with_no_days_said_stays_with_no_end_as_elsewhere
         reply_id,
         mark(LATER),
         call("promise_keep", promise=str(for_tom.id), person="Tom", last=True, reason=LATER),
+    )
+    assert refused.status == "refused", refused.model_result
+    assert (await person_now(session_factory, tom)).state == "known"
+
+
+async def test_a_promise_says_a_guest_may_stay_as_long_as_they_like(
+    session_factory, monkeypatch, grant
+):
+    """Alex: "when Sam comes back he may stay as long as he likes"; Sam is a guest with an
+    account. The promise says no end (never with days): kept, Sam is let in with no end, not the
+    default stay; the judge reads no_end, and a limit the owner wrote on it still stops Tom's."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    judged = _judge(monkeypatch)
+    sam, tom = (await known(session_factory, "Sam", "Tom")).values()
+    async with session_factory() as writer:
+        writer.add(Account(person_id=sam.id, username="sam", password_hash="hash"))
+        writer.add(Account(person_id=tom.id, username="tom", password_hash="hash"))
+        await writer.commit()
+    ctx, reply_id, _ = await _turn(
+        session_factory, people["Alex"], said="When Sam comes back he may stay."
+    )
+    both = await run(
+        ctx,
+        reply_id,
+        call(
+            "access_promise",
+            description="Sam",
+            role="guest",
+            standing="visiting",
+            days=3,
+            no_end=True,
+        ),
+    )
+    assert both.status != "done"
+    ids = []
+    for who in ("Sam", "Tom"):
+        made = await run(
+            ctx,
+            reply_id,
+            call("access_promise", description=who, role="guest", standing="visiting", no_end=True),
+        )
+        assert made.status == "done", made.model_result
+        ids.append(made.model_result["id"])
+    seen = await run(ctx, reply_id, call("promises_look"))
+    assert {p["id"]: p["no_end"] for p in seen.model_result["promises"]} == dict.fromkeys(ids, True)
+    dana, dana_reply, _ = await _turn(session_factory, people["Dana"])
+    kept = await run(
+        dana,
+        dana_reply,
+        mark(LATER),
+        call("promise_keep", promise=ids[0], person="Sam", last=True, reason=LATER),
+    )
+    assert kept.status == "done", kept.model_result
+    [case] = [c for c in judged.cases if c.action["type"] == "access.promise_keep"]  # type: ignore[index]
+    assert (case.action["facts"]["days"], case.action["facts"]["no_end"]) == (None, True)  # type: ignore[index]
+    back = await person_now(session_factory, sam)
+    assert (back.state, back.expires_at) == ("has_access", None)
+    await grant(
+        "access.promise_keep",
+        for_domo=True,
+        access="allow",
+        limit='action.facts.no_end == true ? "refuse" : "allow"',
+    )
+    refused = await run(
+        dana,
+        dana_reply,
+        mark(LATER),
+        call("promise_keep", promise=ids[1], person="Tom", last=True, reason=LATER),
     )
     assert refused.status == "refused", refused.model_result
     assert (await person_now(session_factory, tom)).state == "known"
