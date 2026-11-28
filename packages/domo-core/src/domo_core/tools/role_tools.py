@@ -14,6 +14,7 @@ follows ``people.whose``: a call carries ``reason`` exactly when it is the assis
 tools give back is data for the assistant: he writes every text himself.
 """
 
+from datetime import datetime
 from typing import Final, cast
 
 from sqlalchemy import func, select
@@ -466,6 +467,14 @@ class RoleDelete:
                     select(Person.display_name).where(made_roles.carries(role.id))
                 )
             )
+            # Whoever would come back with it: their return link names it, still open.
+            coming = list(
+                await session.scalars(
+                    select(Person.display_name).where(
+                        made_roles.comes_back_with(role.id, ctx.clock())
+                    )
+                )
+            )
             accesses = dict(await made_roles.accesses_of(session, role.id))
         # What it changes for whoever carries it, for the judge: each goes back to the base, and
         # loses what the role gave and gets back what it took away.
@@ -479,6 +488,7 @@ class RoleDelete:
                 "base": role.base,
                 "carried_by": len(carriers),
                 "carriers": ", ".join(sorted(carriers)) or None,
+                "comes_back_with_it": ", ".join(sorted(coming)) or None,
                 "they_lose": ", ".join(sorted(t for t, a in accesses.items() if a == "allow"))
                 or None,
                 "they_get_back": ", ".join(sorted(t for t, a in accesses.items() if a == "deny"))
@@ -576,10 +586,13 @@ class RolesLook:
         )
 
     @staticmethod
-    async def _made(session: AsyncSession, role: MadeRole) -> JsonObject:
+    async def _made(session: AsyncSession, role: MadeRole, now: datetime) -> JsonObject:
         accesses = await made_roles.accesses_of(session, role.id)
         carried = await session.scalar(
             select(func.count()).select_from(Person).where(made_roles.carries(role.id))
+        )
+        coming = await session.scalar(
+            select(func.count()).select_from(Person).where(made_roles.comes_back_with(role.id, now))
         )
         return {
             "role": role.name,
@@ -588,6 +601,8 @@ class RolesLook:
             "allow": sorted(kind for kind, access in accesses.items() if access == "allow"),
             "deny": sorted(kind for kind, access in accesses.items() if access == "deny"),
             "carried_by": carried or 0,
+            # Not carried yet: their return link names it (theirs once they use it).
+            "coming_back_with_it": coming or 0,
         }
 
     @staticmethod
@@ -613,17 +628,19 @@ class RolesLook:
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
         named = self._read(arguments)
+        now = ctx.clock()
         async with ctx.session_factory() as session:
             shown: list[JsonObject] = []
             if named is None:
                 shown = [await self._built_in(session, name) for name in ROLES]
                 shown += [
-                    await self._made(session, role) for role in await made_roles.all_roles(session)
+                    await self._made(session, role, now)
+                    for role in await made_roles.all_roles(session)
                 ]
             elif (built_in := _built_in_role(named)) is not None:
                 shown = [await self._built_in(session, built_in)]
             else:
-                shown = [await self._made(session, await _role_named(session, named))]
+                shown = [await self._made(session, await _role_named(session, named), now)]
         return ToolOutcome(status="done", model_result={"roles": shown}, card=_CARD)
 
 

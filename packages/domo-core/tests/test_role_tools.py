@@ -10,10 +10,11 @@ from typing import Any
 
 import pytest
 from domo_core.accounts.actors import actor_of
-from domo_core.accounts.models import Person
+from domo_core.accounts.models import Account, Person
 from domo_core.audit.models import AuditEntry
 from domo_core.conversation import execution as execution_module
 from domo_core.conversation.execution import handle_tool_call
+from domo_core.household.service import create_return_invitation
 from domo_core.household.upkeep import unused_roles_pass
 from domo_core.llm.types import ToolCall
 from domo_core.people import made_roles, records
@@ -748,6 +749,49 @@ async def test_deleting_a_carried_role_on_his_own_idea_is_judged_and_told(sessio
     facts = case.action["facts"]  # type: ignore[index]
     assert (facts["carried_by"], facts["carriers"], facts["they_lose"]) == (1, "Tom", "note.leave")
     assert set(notified) == {tom.id, people["Alex"].id}
+
+
+async def test_deleting_a_role_a_return_link_names_tells_who_would_come_back_with_it(
+    session_factory, judged
+):
+    """Alex: "bring Sam back as a nanny"; Sam has not used his link yet. The assistant then
+    deletes "nanny": the judge and the look read that Sam comes back with it, the result names
+    Sam among those who go back to the base, and Sam is told, as a carrier is."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    role = await made(session_factory, "nanny", base="adult", allow=["note.leave"])
+    async with session_factory() as writer:
+        sam = Person(
+            display_name="Sam", role="adult", state="gone", disabled_at=LIVE - timedelta(days=3)
+        )
+        writer.add(sam)
+        await writer.flush()
+        writer.add(Account(person_id=sam.id, username="sam", password_hash="hash"))
+        await create_return_invitation(
+            writer,
+            person=sam,
+            role="adult",
+            guest_days=None,
+            display_name="Sam",
+            created_by=people["Alex"].id,
+            now=LIVE,
+            made_role_id=role.id,
+        )
+        await writer.commit()
+    owner, owners_reply, _ = await _turn(session_factory, people["Alex"])
+    look = await run(owner, owners_reply, call("roles_look", role="nanny"))
+    ctx, reply_id, notified = await _turn(session_factory, people["Dana"])
+    [shown] = look.model_result["roles"]
+    assert (shown["carried_by"], shown["coming_back_with_it"]) == (0, 1)
+    deleted = await run(ctx, reply_id, mark(WHY), call("role_delete", role="nanny", reason=WHY))
+    assert deleted.status == "done", deleted.model_result
+    [case] = [c for c in judged.cases if c.action["type"] == "role.delete"]  # type: ignore[index]
+    facts = case.action["facts"]  # type: ignore[index]
+    assert (facts["carried_by"], facts["comes_back_with_it"]) == (0, "Sam")
+    assert deleted.model_result["back_to_base"] == ["Sam"]
+    assert sam.id in set(notified)
+    async with session_factory() as reader:
+        told = await reader.get(Person, sam.id)
+    assert told is not None and told.news_at is not None
 
 
 class Ticking:
