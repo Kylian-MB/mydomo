@@ -7,7 +7,7 @@ A link is ``from`` ``relation`` ``to`` ("Dana", "mother of", "Alex"). It always 
   two people it is about **while they have access**. Someone else's word is only theirs; and a
   newcomer who says they are the owner's brother, while they have no access yet, confirms nothing
   (they could be anyone). The owner, or the one of the two who has access, confirms it later
-  (``confirm``);
+  by saying it in turn (``note_link`` makes the same link kept stand);
 * the same link (the same two records, the same words) is kept once;
 * every act leaves its trace with its reason (``people.acts.note_act``).
 
@@ -30,7 +30,6 @@ from domo_core.text import name_key
 
 __all__ = [
     "MAX_RELATION_LENGTH",
-    "confirm",
     "drop",
     "find",
     "links_of",
@@ -91,9 +90,10 @@ async def note_link(
     """``from_person`` is ``relation`` ``to_person``, said by ``said_by`` (``None``: the assistant
     deduced it). It stands at once only when the call is a person's own request and ``said_by`` is
     the owner, or is one of the two and has access now; an act of the assistant's never makes it
-    stand, whatever ``said_by`` says. Otherwise it waits for ``confirm``. The same link already
-    kept is returned (and made to stand if this word makes it stand). ``NotPossible``:
-    ``not_a_record`` (an end, or ``said_by``), ``same_record``, ``bad_relation``. Flushed."""
+    stand, whatever ``said_by`` says. Otherwise it waits for the word of one who can know, given
+    the same way: the same link already kept is returned (and made to stand if this word makes it
+    stand). ``NotPossible``: ``not_a_record`` (an end, or ``said_by``), ``same_record``,
+    ``bad_relation``. Flushed."""
     _a_record(from_person)
     _a_record(to_person)
     if said_by is not None:
@@ -146,23 +146,6 @@ async def _trace(
         other_id=link.to_id,
         now=now,
     )
-
-
-async def confirm(
-    session: AsyncSession, link: PersonLink, *, by_person: Person, now: datetime
-) -> bool:
-    """The link stands, by the word of ``by_person``: the owner, or the one of the two who has
-    access now. ``False`` (nothing changes) for anyone else; ``True`` when it stands, as it
-    already did or as of now. Flushed."""
-    if not _knows(by_person, (link.from_id, link.to_id), now):
-        return False
-    if link.confirmed_at is None:
-        link.confirmed_at = now
-        await session.flush()
-        await _trace(
-            session, link, by=f"person:{by_person.id}", reason=None, turn_of=by_person.id, now=now
-        )
-    return True
 
 
 async def drop(

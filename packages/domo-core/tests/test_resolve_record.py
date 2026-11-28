@@ -119,7 +119,8 @@ async def test_an_unconfirmed_link_never_resolves_a_name(session, add_person):
     await _known(session, "Sam")
     error = await _refused(session, "Sam", among="records", detailed=True)
     assert error.code == "ambiguous" and "brother" not in error.detail
-    await links.confirm(session, link, by_person=alex, now=NOW)
+    await _link(session, sam, "brother of", alex, said_by=alex)
+    assert link.confirmed_at == NOW
     found = await resolve_person(session, "my brother", now=NOW, speaker=alex.id, among="records")
     assert found.id == sam.id
 
