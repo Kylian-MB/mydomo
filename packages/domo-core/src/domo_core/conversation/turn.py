@@ -676,6 +676,13 @@ class Prepared:
     # The families of tools the turn's context calls for (``tools.families``): declared with the
     # core from its first call. ``tools`` stays every tool the person may use.
     needs: frozenset[str] = frozenset()
+    # The names of his own tools whose launches of one answer may run together (``_together``):
+    # those no limit applies to for this person, as the rights read when the turn was prepared
+    # (``prepare.launched_together``). A limit by count reads the launches already recorded, so
+    # a tool under a limit is launched one call after the other, each counted before the next
+    # is decided. A right changed during the turn is read one turn late for this alone: each
+    # launch is still decided on the rights of its own moment.
+    together: frozenset[str] = frozenset()
     # When the turn began to be prepared (``time.perf_counter``, at the start of
     # ``prepare_turn``): the log tells how long the turn took and how long before its first call
     # of the model.
@@ -1331,12 +1338,14 @@ class Turn:
 
     def _together(self, call: ToolCall) -> bool:
         """Whether ``call`` may run at the same time as its neighbours of the same answer
-        (``chat.agent.run_turn``): a launch of one of his own tools (ruling R3), when the code
-        is sure of who speaks and the call carries no yes (``yes_for``: it is the ask of a stop,
-        and waits). Every other call, and every launch under a voice the code is not sure of,
-        is handled alone, in the order written. Each launch is still read, decided and recorded
-        on its own (``conversation.execution.handle_tool_call``)."""
-        if not call.name.startswith(OFFERED_PREFIX) or not self._ctx.actor.trusted:
+        (``chat.agent.run_turn``): a launch of one of his own tools (ruling R3) that no limit
+        applies to (``Prepared.together``: a limit counts the launches recorded before it), when
+        the code is sure of who speaks and the call carries no yes (``yes_for``: it is the ask
+        of a stop, and waits). Every other call, every launch of a tool under a limit and every
+        launch under a voice the code is not sure of, is handled alone, in the order written.
+        Each launch is still read, decided and recorded on its own
+        (``conversation.execution.handle_tool_call``)."""
+        if call.name not in self._p.together or not self._ctx.actor.trusted:
             return False
         try:
             arguments = json.loads(call.arguments)

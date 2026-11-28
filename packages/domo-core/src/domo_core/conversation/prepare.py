@@ -148,6 +148,7 @@ from domo_core.llm.router import KeyChoice, Route, choose_key, key_label, text_k
 from domo_core.llm.spending import LimitNote, at_limit, limit_notes
 from domo_core.llm.types import THINKING_ROOM, ChatMessage, ErrorKind, JsonObject, effort_rank
 from domo_core.madetools.launch import LaunchDeps
+from domo_core.madetools.models import OFFERED_PREFIX
 from domo_core.madetools.offered import being_built_for, offer_named, offers, set_aside_for
 from domo_core.madetools.risks import operations_of, reaches_told
 from domo_core.madetools.service import ready_tools
@@ -167,8 +168,8 @@ from domo_core.plans.schedule import as_local
 from domo_core.plans.service import builds_waited_on, waiting_of
 from domo_core.policy.catalog import PolicyTables, on_his_own_tables, shown
 from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Role, as_role
+from domo_core.policy.rights import RightsTable, load_rights
+from domo_core.policy.roles import Actor, Role, as_role, domo_actor
 from domo_core.policy.settings import PolicySettings, load_policy_settings
 from domo_core.prompts import (
     MAX_OWED_SHOWN,
@@ -1034,6 +1035,26 @@ async def _money_of(
     )
 
 
+def launched_together(
+    registry: ToolRegistry, actor: Actor, policy: PolicyTables, rights: RightsTable
+) -> frozenset[str]:
+    """The names of the assistant's own tools in ``registry`` whose launches of one answer may
+    run at the same time (``Turn._together``): those no limit applies to, for ``actor`` nor for
+    the assistant himself (a launch for the house is judged as his). A limit, whatever it
+    answers (refuse, ask the owner, the judge), may count the launches already recorded
+    (``policy.facts``: ``history``): launches that run together are decided before any of them
+    is recorded, so a tool under a limit is launched one call after the other, as before. A
+    tool found past the ones offered is not here: it runs alone too."""
+    domo = domo_actor()
+    return frozenset(
+        name
+        for name, tool in registry.items()
+        if name.startswith(OFFERED_PREFIX)
+        and rights.resolve(actor, tool.action_type, policy).limit is None
+        and rights.resolve(domo, tool.action_type, policy).limit is None
+    )
+
+
 async def prepare_turn(
     deps: TurnDeps,
     *,
@@ -1658,6 +1679,7 @@ async def prepare_turn(
         news_seen=news_seen,
         thinking_carried=thinking_carried,
         needs=frozenset(needs),
+        together=launched_together(registry, acting, policy, rights),
         began=began,
     )
     return Turn(deps, prepared)

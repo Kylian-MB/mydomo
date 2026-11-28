@@ -1387,3 +1387,40 @@ async def test_launches_side_by_side_run_together_and_a_tool_of_the_code_between
     assert [r.get("result") for r in reply.model_results[:2]] == ["one", "two"]
     assert reply.actions[-1] == {"tool": "household_list", "status": "done"}
     assert sorted(action["tool"] for action in reply.actions[:2]) == ["t_split", "t_tally"]
+
+
+async def test_launches_under_the_owners_limit_by_count_are_counted_one_by_one(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, grant
+):
+    """A limit by count the owner wrote on one of his tools reads the launches already recorded:
+    launches of that tool never run together, so each is counted before the next is decided
+    (two a day, three in one answer: done, done, refused). A tool with no limit beside it still
+    runs together."""
+    seen = RunsSeen()
+    chat_server.sandbox = FakeSandbox(program=seen)
+    await add_tool(session_factory, "split")
+    await add_tool(session_factory, "tally")
+    await grant(
+        "made.split",
+        person=adult_chat.person,
+        limit='history.day < 2 ? "allow" : "refuse"',
+        summary="Two uses a day.",
+    )
+    adult_chat.use_model(
+        SeveralCalls(*(ToolCall(f"c{n}", "t_split", bill(f"n{n}")) for n in range(3)))
+    )
+    reply = await adult_chat.say("split three")
+
+    assert [r["status"] for r in reply.model_results] == ["done", "done", "refused"]
+    assert reply.model_results[2]["reason"] == "limit"
+    assert [action["status"] for action in reply.actions] == ["done", "done", "refused"]
+    assert seen.most == 1
+
+    together = RunsSeen(wait_for=2)
+    chat_server.sandbox = FakeSandbox(program=together)
+    adult_chat.use_model(
+        SeveralCalls(ToolCall("d1", "t_tally", bill("one")), ToolCall("d2", "t_tally", bill("two")))
+    )
+    free = await adult_chat.say("tally both")
+    assert [r["status"] for r in free.model_results] == ["done", "done"]
+    assert together.most == 2
