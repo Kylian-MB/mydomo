@@ -824,7 +824,7 @@ class RecordErase:
             # What a channel held for them goes with the record: it is told so once committed.
             refs = await hooks.refs_held(session, person.id)
             try:
-                freed = await records.erase(
+                done = await records.erase(
                     session,
                     person,
                     by=by,
@@ -844,7 +844,21 @@ class RecordErase:
                     now=ctx.clock(),
                     reason=None,
                 )
-            erased = {"erased": True, "memories_now_free_text": [str(memory) for memory in freed]}
+            erased: JsonObject = {
+                "erased": True,
+                "memories_now_free_text": [str(memory) for memory in done.freed],
+            }
+            if done.links:
+                # The links that waited for them died with the record: whose they were, for him to
+                # judge whether to tell them (they have news of it already).
+                erased["links_cancelled"] = [
+                    {
+                        "invitation": f"invitation:{link.invitation_id}",
+                        "made_by": "domo" if link.made_by is None else f"person:{link.made_by}",
+                        "for": None if link.waited_for is None else f"person:{link.waited_for}",
+                    }
+                    for link in done.links
+                ]
             told = hooks.RecordEvent(
                 kind="erased",
                 person_id=person.id,

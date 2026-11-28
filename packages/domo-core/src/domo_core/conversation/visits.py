@@ -84,11 +84,13 @@ from domo_core.chat.models import Message
 from domo_core.chat.store import ConversationStore
 from domo_core.confirmations.models import Confirmation
 from domo_core.db import SessionFactory
+from domo_core.household.models import Invitation
 from domo_core.household.service import LINK_TAKEN, links_shown_to_the_owner
 from domo_core.llm.choices import load_choices
 from domo_core.llm.newcomers import untold_newcomers
 from domo_core.people.acts import owed as acts_owed
 from domo_core.people.acts import told as mark_acts_told
+from domo_core.people.models import PersonAct
 from domo_core.people.news import news_for as news_for
 from domo_core.prompts import MAX_UNANSWERED, UnansweredMoment
 from domo_core.tools.notes import notes_to_tell
@@ -309,7 +311,8 @@ async def what_is_new(
     (``llm.newcomers.untold_newcomers``), and the moments he could not answer them since his last
     complete reply (``unanswered_in``); only when there are some, the links that waited for them
     and that the owner was shown since (``links_shown_to_the_owner``) or took for himself
-    (``links_taken_by_the_owner``), and for the owner how many
+    (``links_taken_by_the_owner``), the links that waited for them and that someone else
+    cancelled (``links_cancelled``), and for the owner how many
     acts he is owed the telling of (``owed``, ``people.acts.owed``). Reads only."""
     notes = len(await notes_to_tell(session, person.id))
     decided = 0
@@ -342,10 +345,35 @@ async def what_is_new(
     # Those the owner took for himself in a step of his chain: they wait for him now.
     if taken := await links_shown_to_the_owner(session, person.id, since, action=LINK_TAKEN):
         news["links_taken_by_the_owner"] = taken
+    # The links that waited for them and that someone else cancelled since (a record erased with
+    # them, say): only when there are some, a count, never a link.
+    if cancelled := await links_cancelled_for(session, person.id, since):
+        news["links_cancelled"] = cancelled
     if person.role == "owner" and (owed := len(await acts_owed(session))):
         # What the owner is owed the telling of (the context lists each: ``people.acts``).
         news["owed"] = owed
     return news
+
+
+async def links_cancelled_for(
+    session: AsyncSession, person_id: uuid.UUID, since: datetime | None
+) -> int:
+    """How many links that waited for ``person_id`` (``household.service.link_holder``: the one
+    they were left for, else who made them) someone else cancelled after ``since`` (all of them
+    for ``None``), by the acts ``invitation_cancelled``. Reads only."""
+    statement = (
+        select(func.count())
+        .select_from(PersonAct)
+        .join(Invitation, Invitation.id == PersonAct.invitation_id)
+        .where(
+            PersonAct.act == "invitation_cancelled",
+            func.coalesce(Invitation.link_for_id, Invitation.created_by) == person_id,
+            PersonAct.by != f"person:{person_id}",
+        )
+    )
+    if since is not None:
+        statement = statement.where(PersonAct.at > since)
+    return await session.scalar(statement) or 0
 
 
 def unanswered_in(messages: Sequence[Message]) -> tuple[UnansweredMoment, ...]:

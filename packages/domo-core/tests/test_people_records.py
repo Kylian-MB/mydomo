@@ -16,6 +16,7 @@ from domo_core.chat.models import MessageAction
 from domo_core.confirmations.judge import Judgement, fallback
 from domo_core.confirmations.models import Confirmation
 from domo_core.conversation.execution import handle_tool_call
+from domo_core.conversation.visits import what_is_new
 from domo_core.household.nicknames import PersonNickname
 from domo_core.household.service import create_invitation
 from domo_core.llm.types import ToolCall
@@ -899,8 +900,8 @@ async def test_erasing_gives_the_memories_back_to_free_text(session, add_person)
         ]
     )
     await session.flush()
-    freed = await records.erase(session, tom, by="domo", reason="a mistake", turn_of=None, now=NOW)
-    assert freed == [memory.id]
+    done = await records.erase(session, tom, by="domo", reason="a mistake", turn_of=None, now=NOW)
+    assert (done.freed, done.links) == ([memory.id], ())
     await session.refresh(memory)
     assert memory.about_id is None and memory.content == "Tom likes tea"
     assert await session.scalar(select(func.count()).select_from(PersonLink)) == 0
@@ -989,6 +990,55 @@ async def test_the_erase_tool_is_the_assistant_s_own_gesture(session_factory, mo
         row = await reader.get(Person, tom.id)
     assert row is not None and (row.display_name, row.forgotten_at is not None) == ("", True)
     assert sorted(a.act for a in await _acts(session_factory)) == ["erased", "opened"]
+
+
+async def test_erasing_a_record_says_whose_links_it_cancelled_and_they_hear_of_it(
+    session_factory, monkeypatch
+):
+    """Dana had a link made for Tom, a record the assistant knows. The assistant, on his own idea,
+    erases Tom (a mistake: two Toms): the link dies, the result says it and for whom, an act is
+    kept, and Dana has news of it (a count, never the link)."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
+    _judge(monkeypatch)
+    async with session_factory() as writer:
+        tom = await _tom(writer, people["Alex"], is_child=False)
+        invitation, _ = await create_invitation(
+            writer,
+            display_name="Tom",
+            role="guest",
+            guest_days=3,
+            created_by=people["Dana"].id,
+            now=LIVE,
+            record=tom,
+        )
+        await writer.commit()
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    await handle_tool_call(mark("Tom was a mistake"), ctx=ctx, reply_id=reply_id)
+    erase = call("record_erase", {"person": f"person:{tom.id}", "reason": "Tom was a mistake"})
+    done = await handle_tool_call(erase, ctx=ctx, reply_id=reply_id)
+    assert done.status == "done", done.model_result
+    assert done.model_result["links_cancelled"] == [
+        {
+            "invitation": f"invitation:{invitation.id}",
+            "made_by": f"person:{people['Dana'].id}",
+            "for": f"person:{people['Dana'].id}",
+        }
+    ]
+    async with session_factory() as reader:
+        [act] = (
+            await reader.scalars(
+                select(PersonAct).where(
+                    PersonAct.act == "invitation_cancelled",
+                    PersonAct.invitation_id == invitation.id,
+                )
+            )
+        ).all()
+        assert (act.by, act.reason) == ("domo", None)
+        dana = await reader.get(Person, people["Dana"].id)
+        assert dana is not None
+        news = await what_is_new(reader, dana, since=LIVE - timedelta(hours=1))
+    assert news["links_cancelled"] == 1
+    assert "link" not in json.dumps(done.model_result).replace("links_cancelled", "")
 
 
 # --- never a program -----------------------------------------------------------------------------

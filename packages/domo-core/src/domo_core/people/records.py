@@ -21,6 +21,7 @@ functions here flush and do not commit: the caller does.
 """
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Final
 from uuid import UUID
@@ -599,6 +600,25 @@ async def remove(
     return removed
 
 
+@dataclass(frozen=True)
+class CancelledLink:
+    """A link that waited for an erased record, cancelled with it: the invitation, who made it
+    (``None``: the assistant) and whom its link waited for (``household.service.link_holder``)."""
+
+    invitation_id: UUID
+    made_by: UUID | None
+    waited_for: UUID | None
+
+
+@dataclass(frozen=True)
+class Erased:
+    """What ``erase`` did: the memories about the record that became free text, and the links
+    that waited for it, cancelled."""
+
+    freed: list[UUID]
+    links: tuple[CancelledLink, ...]
+
+
 async def erase(
     session: AsyncSession,
     person: Person,
@@ -607,15 +627,16 @@ async def erase(
     reason: str | None,
     turn_of: UUID | None,
     now: datetime,
-) -> list[UUID]:
+) -> Erased:
     """A record opened by mistake, or that nothing comes of, goes: the memories about them become
-    free text again (kept, ``about_id`` empty: their ids are returned), their links, nicknames,
-    trust facts, channel references and the reasons of the acts done on them are deleted (the act
-    of erasing keeps none either), the links that wait for them are cancelled, and the row is
-    emptied (``forget.empty_row``). Only a record
-    that never had access and has no account: ``NotPossible("has_been_here")`` otherwise (that is
-    forgetting, ``people.forget``), and ``NotPossible("under_directive")`` while the owner's
-    withdrawal or refusal is in force for it (erasing would hide it). Flushed."""
+    free text again (kept, ``about_id`` empty: their ids are returned, ``Erased.freed``), their
+    links, nicknames, trust facts, channel references and the reasons of the acts done on them are
+    deleted (the act of erasing keeps none either), the links that wait for them are cancelled (each
+    with its act, and news for the one it waited for), and the row is emptied
+    (``forget.empty_row``). Only a record that never had access and has no account:
+    ``NotPossible("has_been_here")`` otherwise (that is forgetting, ``people.forget``), and
+    ``NotPossible("under_directive")`` while the owner's withdrawal or refusal is in force for it
+    (erasing would hide it). Flushed."""
     _a_record(person)
     _needs_a_reason(by, reason)
     if await directives.under_directive(session, person.id, now) is not None:
@@ -651,17 +672,36 @@ async def erase(
         .execution_options(synchronize_session=False)
     )
     # A link that waits for the record opens nothing once it is erased: cancelled, as for a
-    # withdrawal (``directives``).
-    await session.execute(
-        update(Invitation)
-        .where(
-            Invitation.person_id == person.id,
-            Invitation.accepted_at.is_(None),
-            Invitation.cancelled_at.is_(None),
+    # withdrawal (``directives``). Each leaves its act (no reason: it would name them), and the
+    # one it waited for, when not the one erasing, has news of it (``conversation.visits``).
+    cancelled = (
+        await session.execute(
+            update(Invitation)
+            .where(
+                Invitation.person_id == person.id,
+                Invitation.accepted_at.is_(None),
+                Invitation.cancelled_at.is_(None),
+            )
+            .values(cancelled_at=now)
+            .returning(Invitation.id, Invitation.created_by, Invitation.link_for_id)
+            .execution_options(synchronize_session=False)
         )
-        .values(cancelled_at=now)
-        .execution_options(synchronize_session=False)
-    )
+    ).all()
+    links: list[CancelledLink] = []
+    for invitation_id, made_by, link_for in cancelled:
+        holder = link_for or made_by
+        links.append(CancelledLink(invitation_id, made_by, holder))
+        await note_act(
+            session,
+            act="invitation_cancelled",
+            by=by,
+            reason=None,
+            turn_of=turn_of,
+            invitation_id=invitation_id,
+            now=now,
+        )
+        if holder is not None and by != f"person:{holder}":
+            await news_for(session, holder, now=now)
     await leave_role(session, person, now=now)
     # Not at the top: ``people.forget`` builds on this module.
     from domo_core.people.forget import empty_row
@@ -671,4 +711,4 @@ async def erase(
     await note_act(
         session, act="erased", by=by, reason=None, turn_of=turn_of, person_id=person.id, now=now
     )
-    return freed
+    return Erased(freed, tuple(links))
