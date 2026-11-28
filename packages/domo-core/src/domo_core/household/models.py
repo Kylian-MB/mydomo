@@ -81,9 +81,10 @@ class Invitation(Base):
     link_for_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("persons.id", ondelete="SET NULL")
     )
-    # The role made for the household a return link names (``household_bring_back``): put on
-    # the record only once the link is used, while it exists and its base is ``role``
-    # (``household.service.accept_return``). ``None``: the record's own made role, as it is.
+    # The role made for the household a return link gives (``household_bring_back``: the one it
+    # named, else the one the record carries and keeps for a return): put on the record only once
+    # the link is used, while it exists and its base is ``role``
+    # (``household.service.accept_return``). ``None``: no made role comes back with the link.
     made_role_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("roles.id", ondelete="SET NULL")
     )

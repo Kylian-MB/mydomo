@@ -423,7 +423,8 @@ class HouseholdBringBack:
                 with_token=shows,
                 link_for=holder if his else None,
                 reason=whose.reason_of(arguments),
-                # A made role the call names travels on the link, never on the record: theirs
+                # The made role they come back with (the one the call names, else the one they
+                # carry and keep for a return) travels on the link, never on the record: theirs
                 # once they use it, while it exists and its base is the link's role. Until then
                 # the record keeps what it carries (a link never used changes nothing).
                 made_role_id=None if named is None else named.id,

@@ -1654,14 +1654,22 @@ async def accept_return(
     person.disabled_at = None
     person.state = "has_access"
     person.role = invitation.role
-    # The made role the link names is theirs from now, while it exists and its base is the link's
-    # role (else they come back with the plain role: it was named in place of the one they
-    # carried). A link that names none: the made role they carry comes back with them on the same
-    # terms; otherwise they leave it. (Not at the top: ``people.records`` reads this module.)
+    # The made role the link gives is theirs from now, while it exists and its base is the link's
+    # role (else they come back with the plain role, and leave the one they carried). A link that
+    # gives none: the made role they carry comes back with them on the same terms; otherwise they
+    # leave it. (Not at the top: ``people.records`` reads this module.)
     from domo_core.people import made_roles, records
+    from domo_core.people.models import MadeRole
 
     if invitation.made_role_id is not None:
-        named = await made_roles.by_id(session, invitation.made_role_id)
+        # Locked until the commit, as ``made_roles.delete`` locks it: a deletion at the same
+        # moment either sees them carry it (and takes it back, with news), or comes first.
+        named = await session.scalar(
+            select(MadeRole)
+            .where(MadeRole.id == invitation.made_role_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         fits = named is not None and named.deleted_at is None and named.base == invitation.role
         if not fits or person.made_role_id != invitation.made_role_id:
             await records.leave_role(session, person, now=now)

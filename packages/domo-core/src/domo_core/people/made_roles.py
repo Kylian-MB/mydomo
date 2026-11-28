@@ -361,6 +361,11 @@ async def delete(
             raise OwnersRule(sorted(his))
     if await session.scalar(select(AccessPromise.id).where(_waiting(role.id)).limit(1)):
         raise RoleInUse(role.name)
+    # Locked before its carriers are read: a return link being used at the same moment
+    # (``household.service.accept_return`` locks it too) is settled first, or after.
+    await session.execute(
+        select(MadeRole.id).where(MadeRole.id == role.id).with_for_update(key_share=True)
+    )
     holders = list(await session.scalars(select(Person).where(carries(role.id))))
     coming = [
         person_id

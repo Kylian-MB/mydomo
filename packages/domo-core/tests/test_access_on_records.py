@@ -30,6 +30,7 @@ from domo_core.people.models import MadeRole, OwnerDirective, PersonAct
 from domo_core.policy.models import PolicyRight
 from domo_core.tools.household_admin import OWNER_ROLE_NEVER_GIVEN
 from sqlalchemy import func, select
+from sqlalchemy.exc import DBAPIError
 from test_concerned_person import _people, _requests, _turn, _yes
 from test_own_idea import LIVE, Judged, mark
 
@@ -715,3 +716,85 @@ async def test_a_made_role_named_on_a_return_link_waits_on_the_link(session_fact
         await writer.commit()
     back = await _uses_the_link(session_factory, toms, tom)
     assert (back.role, back.made_role_id) == ("adult", None)
+
+
+async def _gone_with_a_link_naming(session_factory: Any, alex: Person, role: MadeRole) -> Person:
+    """Sam, gone with his account, and a return link (Alex's) that names ``role``."""
+    async with session_factory() as writer:
+        sam = Person(
+            display_name="Sam", role="adult", state="gone", disabled_at=LIVE - timedelta(days=3)
+        )
+        writer.add(sam)
+        await writer.flush()
+        writer.add(Account(person_id=sam.id, username="sam", password_hash="hash"))
+        await create_return_invitation(
+            writer,
+            person=sam,
+            role="adult",
+            guest_days=None,
+            display_name="Sam",
+            created_by=alex.id,
+            now=LIVE,
+            made_role_id=role.id,
+        )
+        await writer.commit()
+    return sam
+
+
+@pytest.mark.parametrize("ended", ["cancelled", "expired"])
+async def test_a_return_link_that_ended_no_longer_keeps_a_made_role(session_factory, ended):
+    """Sam's return link named "Nanny", then was cancelled (or its week passed). Dana, the last
+    to carry "Nanny", leaves it: nothing keeps it any more, it is deleted as unused."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    async with session_factory() as writer:
+        nanny = await made_roles.create(
+            writer, name="Nanny", base="adult", allow=(), deny=(), by="domo", reason="x", now=LIVE
+        )
+        dana = await writer.get(Person, people["Dana"].id)
+        assert dana is not None
+        dana.made_role_id = nanny.id
+        await writer.commit()
+    sam = await _gone_with_a_link_naming(session_factory, people["Alex"], nanny)
+    async with session_factory() as writer:
+        link = await writer.scalar(select(Invitation).where(Invitation.person_id == sam.id))
+        assert link is not None
+        if ended == "cancelled":
+            link.cancelled_at = LIVE
+        else:
+            link.expires_at = LIVE - timedelta(seconds=1)
+        her = await writer.get(Person, people["Dana"].id)
+        assert her is not None
+        await records.leave_role(writer, her, now=LIVE)
+        await writer.commit()
+    async with session_factory() as reader:
+        gone = await reader.get(MadeRole, nanny.id)
+    assert gone is not None and gone.deleted_at is not None
+
+
+async def test_using_a_return_link_holds_its_made_role_until_it_is_settled(session_factory):
+    """While Sam's link is being used, the "Nanny" it names is held: a deletion of it at that
+    moment waits, and cannot leave Sam carrying a deleted role."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    async with session_factory() as writer:
+        nanny = await made_roles.create(
+            writer, name="Nanny", base="adult", allow=(), deny=(), by="domo", reason="x", now=LIVE
+        )
+        await writer.commit()
+    sam = await _gone_with_a_link_naming(session_factory, people["Alex"], nanny)
+    async with session_factory() as reader:
+        link = await reader.scalar(select(Invitation).where(Invitation.person_id == sam.id))
+    assert link is not None
+    returning = Returning(
+        invitation_id=link.id, person_id=sam.id, username="sam", display_name="Sam"
+    )
+    async with session_factory() as using, session_factory() as deleting:
+        await accept_return(using, returning, hash_password("a new password"), now=LIVE)
+        with pytest.raises(DBAPIError):
+            await deleting.execute(
+                select(MadeRole)
+                .where(MadeRole.id == nanny.id)
+                # What a deletion takes to mark the role deleted (an update of a column that
+                # is not its key).
+                .with_for_update(nowait=True, key_share=True)
+            )
+        await using.commit()

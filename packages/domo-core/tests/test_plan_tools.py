@@ -18,10 +18,11 @@ from chat_support import ChatPilot
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person
 from domo_core.audit.models import AuditEntry
+from domo_core.plans import service as plans_service
 from domo_core.plans.models import Plan
 from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.tools.context import InvalidArguments, ToolContext
-from domo_core.tools.plan_tools import PAST, SECRET_REFUSED
+from domo_core.tools.plan_tools import PAST, SECRET_REFUSED, plain_reason
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel
 from sqlalchemy import select
@@ -501,6 +502,28 @@ async def test_a_plan_for_someone_nothing_reaches_says_the_true_reason(session_f
     for error in (no_account, stay_over):
         assert "no time to come" not in error.detail  # type: ignore[operator]
     assert await stored(session_factory) == []
+
+
+@pytest.mark.parametrize(
+    ("error", "code", "words"),
+    [
+        (plans_service.TooLong("why"), "too_long", "why"),
+        (plans_service.TooLong("their_words"), "too_long", "their_words"),
+        (plans_service.Blank("why"), "invalid", "why"),
+        (plans_service.Blank("their_words"), "invalid", "their_words"),
+        (plans_service.NotLater(), "invalid", PAST),
+        (plans_service.NoMoment(), "invalid", "a time (when)"),
+        (plans_service.NotARule(), "invalid", "RRULE"),
+        (plans_service.NoTimeToCome(), "invalid", "no time to come"),
+        (plans_service.NotWaiting(), "not_found", "no plan"),
+    ],
+)
+def test_each_way_a_plan_is_out_of_bounds_has_its_own_words(error, code, words):
+    """What the plans refuse, each in its own true words for the assistant (never one reason
+    for all)."""
+    given = plain_reason(error)
+    assert given.code == code
+    assert given.detail is not None and words in given.detail
 
 
 async def test_a_secret_is_never_kept_in_a_plan(session_factory):
