@@ -336,13 +336,6 @@ def _stay_until(value: object, now: datetime) -> datetime:
     return datetime.combine(_day(value, "stay_until"), time(23, 59, 59), tzinfo=UTC)
 
 
-# What the assistant is told when stay_until names someone whose stay is not a visit's.
-_NOT_A_STAY: Final = (
-    "the end of a stay is only for a guest or a visitor without an account; their stay was left "
-    "as it is (to end a member's access, that is household_remove)"
-)
-
-
 # The assistant lifting a child's mark on his own: ``record_complete`` describes it so.
 _LIFT_MARK: Final = "people.child_mark_lift"
 
@@ -562,7 +555,9 @@ class RecordComplete:
                 completed["standing_not_changed"] = True
                 completed["lives_here_by"] = "household_change_role"
             if not stays:
-                completed["stay_not_ended"] = _NOT_A_STAY
+                # Their stay is not a visit's: left as it is (the description says what ends a
+                # member's access).
+                completed["stay_not_ended"] = True
             elif gives_access:
                 # Left as it is: the gesture that gives an access, judged with the owner's limits.
                 completed["stay_not_changed"] = True

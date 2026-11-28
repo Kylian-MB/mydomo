@@ -618,7 +618,8 @@ async def test_a_record_ends_the_stay_of_a_guest_or_a_visitor_never_the_owner_s_
             _call("record_complete", person=name, stay_until=until, reason="they left"),
         )
         assert kept.status == "done", kept.model_result
-        assert "household_remove" in kept.model_result["stay_not_ended"]
+        # A fact, not a sentence: the tool's description says what ends a member's access.
+        assert kept.model_result["stay_not_ended"] is True
         record = await _person(session_factory, people[name].id)
         assert record.expires_at is None, name
     async with session_factory() as reader:
