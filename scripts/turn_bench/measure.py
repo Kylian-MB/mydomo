@@ -255,6 +255,10 @@ def _from_the_log(log: str) -> dict[str, object]:
     return found
 
 
+# How a tool of his is named where it is offered to the model, which is how the audit's line of
+# an operation names it; the trace of a launch names it as he named it
+# (``domo_core.madetools.offered.OFFERED_PREFIX``: the script imports nothing of the product).
+OFFERED_PREFIX: Final = "t_"
 # What only the log tells of a call.
 _LOGGED: Final = ("first", "effort", "thinking", "tool_choice")
 # How far the clock of an audit line may be from the clock of a launch's trace.
@@ -293,7 +297,8 @@ def _each_launch(
 ) -> list[dict[str, object]]:
     """Each launch, in the order they began: its tool, when it began since the message (its end
     less its time), how long it ran, how it ended, and the name of the operation its program
-    began: the first begin of that tool, not yet given to a launch, made while it ran."""
+    began: the first begin of that tool (named as it is, or as it is offered), not yet given to
+    a launch, made while it ran."""
     left = sorted(begins, key=lambda begin: _number(begin, "at"))
     found: list[dict[str, object]] = []
     for launch in sorted(launches, key=lambda one: _number(one, "at") - _number(one, "seconds")):
@@ -304,7 +309,7 @@ def _each_launch(
             (
                 begin
                 for begin in left
-                if (tool is None or begin.get("tool") == tool)
+                if (tool is None or begin.get("tool") in (tool, f"{OFFERED_PREFIX}{tool}"))
                 and began - _CLOCKS_APART_SECONDS
                 <= _number(begin, "at")
                 <= ended + _CLOCKS_APART_SECONDS

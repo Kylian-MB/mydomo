@@ -11,6 +11,7 @@ import pytest
 from domo_common.gatekeeper_api import PURPOSE_MAX_LENGTH
 from domo_core.llm.levels import LEVELS
 from domo_core.madetools.models import NAME_PATTERN, ActionKind, MadeTool
+from domo_core.madetools.offered import OFFERED_PREFIX
 from domo_core.madetools.risks import read_operations
 from domo_core.madetools.schema import unsupported
 from domo_core.madetools.settings import PER_TOOL
@@ -873,3 +874,25 @@ def test_the_bench_asks_the_three_services_for_their_timing_lines():
     for service in ("core", "sandbox", "gatekeeper"):
         assert bench["services"][service] == {"environment": {"DOMO_LOG_TIMINGS": "1"}}
     assert "DOMO_LOG_TIMINGS" not in (run.REPO_ROOT / "compose.yaml").read_text(encoding="utf-8")
+
+
+def test_a_launch_finds_its_operation_though_the_audit_names_the_tool_as_it_is_offered():
+    """The trace of a launch names its tool as he named it (``house``), the audit's line of
+    the operation as it is offered to the model (``t_house``): they are the same tool. (The
+    second round of measures printed "operation absent" for every launch for want of this.)"""
+    found = kept(
+        launches=[
+            {"tool": "house", "at": 1002.7, "seconds": 0.5, "status": "done"},
+            {"tool": "other", "at": 1004.0, "seconds": 0.5, "status": "done"},
+        ],
+        begins=[
+            {"tool": "t_house", "operation": "list_kind", "at": 1002.3},
+            {"tool": "t_another", "operation": "act", "at": 1003.7},
+        ],
+    )
+    assert [(one["tool"], one["operation"]) for one in found["each_launch"]] == [
+        ("house", "list_kind"),
+        ("other", None),
+    ]
+    assert "launch 1 (list_kind)" in report([found])
+    assert measure.OFFERED_PREFIX == OFFERED_PREFIX
