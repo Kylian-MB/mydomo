@@ -1235,6 +1235,48 @@ async def test_a_split_does_not_give_back_an_access_whose_made_role_is_gone(sess
     assert (back.state, back.made_role_id) == ("gone", None)
 
 
+async def test_a_split_gives_back_an_adult_s_access_with_the_same_end(session, add_person):
+    """Alex invited Tom as an adult for three days; the assistant wrongly merged Tom into Sam,
+    then splits: Tom comes back with the same end, as the judge is told."""
+    await add_person("Alex", "owner")
+    sam = a_record("Sam")
+    end = NOW + timedelta(days=3)
+    tom = a_record("Tom", role="adult", state="has_access", first_access_at=NOW, expires_at=end)
+    session.add_all([sam, tom])
+    await session.flush()
+    trace = await merged(session, sam, tom)
+    later = NOW + timedelta(days=1)
+    gives = await merge.what_a_split_gives(session, trace, later)
+    assert (gives["gives_access_back"], gives["days_left"], gives["stay_over"]) == (True, 2, False)
+    await merge.split(session, trace, by="domo", reason=SPLIT, turn_of=None, now=later)
+    back = await fresh(session, tom)
+    assert (back.state, back.role, back.expires_at) == ("has_access", "adult", end)
+
+
+async def test_a_split_after_the_end_of_an_access_gives_it_not_back(session, add_person):
+    await add_person("Alex", "owner")
+    sam = a_record("Sam")
+    tom = a_record(
+        "Tom",
+        role="adult",
+        state="has_access",
+        first_access_at=NOW,
+        expires_at=NOW + timedelta(days=3),
+    )
+    session.add_all([sam, tom])
+    await session.flush()
+    trace = await merged(session, sam, tom)
+    later = NOW + timedelta(days=5)
+    gives = await merge.what_a_split_gives(session, trace, later)
+    assert (gives["gives_access_back"], gives["days_left"], gives["stay_over"]) == (
+        False,
+        None,
+        True,
+    )
+    await merge.split(session, trace, by="domo", reason=SPLIT, turn_of=None, now=later)
+    assert not is_active(await fresh(session, tom), later)
+
+
 async def test_what_cannot_go_back_on_a_split_is_said(session, add_person):
     alex = await add_person("Alex", "owner")
     dana = await add_person("Dana", "adult")

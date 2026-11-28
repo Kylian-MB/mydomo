@@ -364,12 +364,15 @@ async def give_access(
     now: datetime,
     seen: bool = True,
     no_end: bool = False,
+    until: datetime | None = None,
 ) -> Person:
     """The record has access from now: the single place ``state`` becomes ``has_access``. It
     carries ``role`` (and ``made_role``, whose base is that role), and the mark of a child stays
     whatever the role (it is lifted by ``complete`` alone). A guest stays ``guest_days`` from now,
     with no end (``no_end``), or keeps the end of stay the record already has when it is still to
-    come (none otherwise); any other role stays for good. No length is refused here. A record whose
+    come (none otherwise); any other role stays for good. ``until`` keeps, for any role, the end
+    an access already had (a split gives it back as it was), when it is still to come. No length is
+    refused here. A record whose
     access sleeps (its stay is over; not one removed) and wakes at the next visit
     (``access_returns``) is given a new stay: the act says it (``returns``).
 
@@ -397,6 +400,9 @@ async def give_access(
         person.expires_at = now + timedelta(days=guest_days)
         # A stay ends by itself: the last review it is owed once it is over (``memory.review``).
         person.last_review_due = True
+    elif until is not None and until > now and not no_end:
+        # The end the access had, kept as it was, whatever the role.
+        person.expires_at = until
     elif role != "guest" or no_end or person.expires_at is None or person.expires_at <= now:
         person.expires_at = None
     if person.made_role_id is not None and (

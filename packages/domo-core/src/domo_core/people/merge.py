@@ -820,7 +820,8 @@ async def _access_back(
     now: datetime,
 ) -> str | None:
     """The access the absorbed record had when it was merged, given back through
-    ``records.give_access`` with its role, its made role and its stay as they were: ``None`` when
+    ``records.give_access`` with its role, its made role and its stay as they were (its end
+    too, for any role: ``until``): ``None`` when
     given, ``not_given`` when the door said no (a directive of the owner's, say): the record stays
     ``gone``. Flushed."""
     if absorbed.state != "gone":
@@ -844,6 +845,7 @@ async def _access_back(
             reason=reason,
             turn_of=turn_of,
             now=now,
+            until=absorbed.expires_at,
         )
     except (records.UnderDirective, records.NotPossible):
         return "not_given"
@@ -857,7 +859,9 @@ async def what_a_split_gives(
     whether the absorbed record would get its access back (``gives_access_back``: it had one that
     ran when merged, and its made role was not deleted; the owner's directives still decide at
     the door, ``records.give_access``), its ``role``, the name of its made role (``made_role``),
-    the days left of its stay (``days_left``, ``None`` for none or no end), and whether the kept
+    the days left of its stay (``days_left``, ``None`` for none or no end; the same end is kept),
+    whether its stay ended since the merge (``stay_over``: then it is not given back), and whether
+    the kept
     record had an access removed since the merge (``removed_since_merge``). ``TraceGone`` when
     the absorbed record is gone. Reads only."""
     absorbed = await session.get(Person, merged.absorbed_id)
@@ -869,10 +873,11 @@ async def what_a_split_gives(
     if role_id is not None:
         role = await made_roles.by_id(session, uuid.UUID(role_id))
     role_gone = role_id is not None and (role is None or role.deleted_at is not None)
+    stay_over = absorbed.expires_at is not None and absorbed.expires_at <= now
     gives = (
         moved.get("state") == "has_access"
         and absorbed.disabled_at is None
-        and (absorbed.expires_at is None or absorbed.expires_at > now)
+        and not stay_over
         and not role_gone
     )
     days_left = None
@@ -892,6 +897,7 @@ async def what_a_split_gives(
         "role": absorbed.role,
         "made_role": role.name if gives and role is not None else None,
         "days_left": days_left,
+        "stay_over": moved.get("state") == "has_access" and stay_over,
         "removed_since_merge": removed is not None,
     }
 

@@ -259,6 +259,7 @@ _FIVE_FIELDS: dict[str, Any] = {
                 "role": "role",
                 "made_role": "text",
                 "days_left": "number",
+                "stay_over": "boolean",
                 "removed_since_merge": "boolean",
             },
         ),
