@@ -494,6 +494,29 @@ async def test_sending_to_someone_withdrawn_is_refused_before_any_launch(
     assert (await _invitation(session_factory, invitation_id)).token_hash is None
 
 
+async def test_a_send_with_no_link_that_waits_is_known_before_any_judgement(
+    session_factory, monkeypatch
+):
+    """Sam's link was cancelled: the assistant's own call to send it is told at once that no link
+    waits, and the judge never weighs a send that could not run."""
+    program, _ = posting()
+    gatekeeper = FakeOut()
+    ctx, reply_id, _, _, invitation_id, deps = await _household(
+        session_factory, monkeypatch, program, gatekeeper
+    )
+    judged = _judge(monkeypatch)
+    async with session_factory() as writer:
+        found = await writer.get(Invitation, invitation_id)
+        assert found is not None
+        found.cancelled_at = LIVE
+        await writer.commit()
+    await handle_tool_call(mark(REASON), ctx=ctx, reply_id=reply_id)
+    his = await handle_tool_call(send_call(reason=REASON), ctx=ctx, reply_id=reply_id)
+    assert his.model_result.get("reason") == "not_found", his.model_result
+    assert judged.cases == []
+    assert _sandbox(deps).runs == [] and gatekeeper.asked == []
+
+
 def test_a_seal_opens_its_markers_and_scrubs_the_usual_spellings():
     sealed = SealedLinks(MAILER, "send")
     link = f"{ORIGIN}/invite/Tok_en-123"

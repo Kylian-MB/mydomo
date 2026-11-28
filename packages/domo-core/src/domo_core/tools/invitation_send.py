@@ -105,7 +105,8 @@ async def _waiting(
     """The open invitation that gives ``record`` an account or brings it back; ``not_found`` when
     there is none, or when it gives an account to a record that has one already (a record merged
     or forgotten is never named: ``record_named``). The owner's withdrawal or refusal is not read
-    here: the barrier applies it before any judgement, and ``execute`` before any launch."""
+    here: ``describe`` looks for it only once none is in force (the barrier applies it before any
+    judgement), and ``execute`` before any launch."""
     query = (
         select(Invitation)
         .where(
@@ -195,9 +196,13 @@ class InvitationSend:
         whose.check(arguments, actor)
         name, _, _, _ = _read(arguments)
         async with ctx.session_factory() as session:
-            # Its invitation is looked for when it runs: the owner's withdrawal or refusal of the
-            # record, which ends its invitations, is the barrier's to refuse first.
             record = await record_named(session, name, ctx)
+            # No link that waits: said at once, before any judgement of a send that cannot run.
+            # Under the owner's withdrawal or refusal (which ends its invitations), the barrier
+            # refuses first, saying why.
+            now = ctx.clock()
+            if await under_directive(session, record.id, now) is None:
+                await _waiting(session, record, now)
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
