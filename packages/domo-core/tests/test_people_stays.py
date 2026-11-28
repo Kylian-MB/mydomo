@@ -784,6 +784,34 @@ async def test_an_end_lifted_by_a_change_that_does_not_say_it_is_told_to_the_jud
     assert (await _person(session_factory, people["Dana"].id)).expires_at is None
 
 
+async def test_a_change_of_role_that_lifts_the_end_says_it_on_the_card_and_in_the_audit(
+    session_factory,
+):
+    """Alex made Dana a guest for three days, then says "Dana is an adult of the house now": her
+    end goes with the change, and the card and the audit line say so, not only the model's
+    result."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    guest = _call("household_change_role", person="Dana", role="guest", guest_days=3)
+    assert (await _run(ctx, reply_id, guest)).status == "done"
+    adult = _call("household_change_role", person="Dana", role="adult")
+    done = await _run(ctx, reply_id, adult)
+    assert done.status == "done", done.model_result
+    assert done.model_result["no_end"] is True
+    assert done.card["key"] == "action.card.done.household.change_role.adult.end_lifted"
+    assert (await _person(session_factory, people["Dana"].id)).expires_at is None
+    async with session_factory() as reader:
+        [entry] = (
+            await reader.scalars(
+                select(AuditEntry).where(
+                    AuditEntry.action == "household.role_changed",
+                    AuditEntry.details["new_role"].astext == "adult",
+                )
+            )
+        ).all()
+    assert entry.details["no_end"] is True
+
+
 async def test_an_end_only_kept_does_not_say_who_set_it(session_factory, judged):
     """Alex: "Dana's access ends in three days"; the assistant then makes Dana a guest, with no
     days: her end is only kept, and it stays Alex's. The assistant sets Sam's end; Alex then makes

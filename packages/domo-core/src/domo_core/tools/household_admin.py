@@ -1426,6 +1426,9 @@ class HouseholdChangeRole:
                 }
                 if end is not None and isinstance(stay, int) and sets_the_end:
                     details["guest_days"] = stay
+                elif role != "guest" and facts["no_end"] is True:
+                    # The end their access had goes with the change.
+                    details["no_end"] = True
                 await append_audit(
                     session, actor=by, action="household.role_changed", details=details
                 )
@@ -1436,11 +1439,13 @@ class HouseholdChangeRole:
         if owner is not None and ctx.notify is not None:
             # The owner asked to be told of each access given: a turn for them is due.
             ctx.notify(owner)
+        # Anyone but a guest whose end goes with the change of role: the card says both.
+        end_lifted = ".end_lifted" if role != "guest" and facts["no_end"] is True else ""
         return ToolOutcome(
             status="done",
             model_result=model_result,
             card={
-                "key": f"action.card.done.household.change_role.{role}{no_end_card}",
+                "key": f"action.card.done.household.change_role.{role}{no_end_card}{end_lifted}",
                 "params": params,
                 "dates": dates,
                 **rights,

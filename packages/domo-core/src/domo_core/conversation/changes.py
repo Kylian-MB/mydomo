@@ -80,7 +80,10 @@ def _what(action: str, details: Mapping[str, object], person: str) -> list[str]:
     person_id = person.removeprefix("person:")
     match action:
         case "household.role_changed" if details.get("person_id") == person_id:
-            return [f"role changed from {details.get('old_role')} to {details.get('new_role')}"]
+            changed = f"role changed from {details.get('old_role')} to {details.get('new_role')}"
+            if details.get("no_end") is True:
+                return [changed, "end of their access taken away: it has no end from then"]
+            return [changed]
         case "household.stay_changed" if details.get("person_id") == person_id:
             if details.get("no_end") is True:
                 return ["end of their access taken away: it has no end from then"]
