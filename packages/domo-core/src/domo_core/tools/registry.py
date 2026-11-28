@@ -86,6 +86,7 @@ from domo_core.tools.policy_tools import PolicyShow, PolicyUpdate
 from domo_core.tools.profile import DomoName, ProfileRename
 from domo_core.tools.program_run import ProgramRun
 from domo_core.tools.rights_tools import RightsApply, RightsPropose
+from domo_core.tools.shelf_tools import ShelfLook
 from domo_core.tools.spending_tools import KeyAdmin, SpendingShow
 from domo_core.tools.successors import (
     SuccessorsNoteDeath,
@@ -199,6 +200,8 @@ _TOOLS: tuple[InternalTool, ...] = (
     MadeToolBack(),
     MadeToolCheck(),
     ProgramRun(),
+    # What a tool of his or a program gave back that was too big to read whole.
+    ShelfLook(),
     AgreementKeep(),
     AgreementDrop(),
     AddressOpen(),

@@ -176,6 +176,9 @@ MADE_TOOLS = [
     "tool_check",
     # A program run by hand (2026-11-18, spec 5.4): Domo's own act, in anyone's turn.
     "program_run",
+    # What a tool of his or a program gave back that was kept aside: looked in by whoever's turn
+    # kept it.
+    "shelf_look",
     # The agreements that last (2026-11-18): everyone's, a guest's too, for themselves.
     "agreement_keep",
     "agreement_drop",
@@ -309,6 +312,7 @@ def test_every_tool_is_an_action_of_the_catalog():
         "tool.back",
         "tool.check",
         "program.run",
+        "shelf.look",
         "agreement.keep",
         "agreement.drop",
         "net.open",

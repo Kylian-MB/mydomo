@@ -423,7 +423,9 @@ def create_app(settings: CoreSettings) -> FastAPI:
     # What people wrote while a turn of theirs ran, for that turn or the one after it.
     app.state.kept = KeptMessages()
     # What each conversation kept aside and did lately, in memory only (``conversation.shelf``).
-    app.state.shelves = Shelves(minutes=settings.shelf_minutes)
+    app.state.shelves = Shelves(
+        minutes=settings.shelf_minutes, result_tokens=settings.result_tokens
+    )
     app.state.wakes = Wakes()
     # The arrival turns that run, by their reply: a message the person says stops theirs.
     app.state.arrival_turns = ArrivalTurns()

@@ -665,6 +665,7 @@
   "rights.example.models.choose": "{who} changes the assistant's choices of models (on their own key: {own_key}).",
   "rights.example.models.step_up": "{who} has the assistant take a stronger model for the rest of a request.",
   "rights.example.models.think_more": "{who} has the assistant think more for the rest of a request.",
+  "rights.example.shelf.look": "{who} has the assistant look again in a large result he kept aside.",
   "rights.example.models.set_level": "{who} says what level a model is.",
   "rights.example.models.refresh": "{who} has the assistant read the catalog of models and the euro's rate again.",
   "rights.example.texts.find": "{who} looks for some of their own texts.",

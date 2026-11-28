@@ -162,6 +162,8 @@ async def test_the_model_only_sees_tools_allowed_for_the_role(guest_chat):
         "tool_check",
         # And what he runs by hand at once (2026-11-18, spec 5.4).
         "program_run",
+        # And what was kept aside of a result too big to read whole.
+        "shelf_look",
         # And the agreements that last, for themselves (2026-11-18).
         "agreement_keep",
         "agreement_drop",
