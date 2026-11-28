@@ -8,7 +8,8 @@ here.
 * ``seed_house``: inside the core, through its own services (``IN_THE_CORE``, run in the core's
   container): the address of the fake house opened for the tool, a house account whose token is
   then typed into its one-time form (``give_the_token``), the level chosen for the
-  conversation, and one ready tool ``house`` with the three operations of the tool of the
+  conversation (and no word of his own when a page opens: a pass is one turn), and one ready
+  tool ``house`` with the three operations of the tool of the
   owner's trial: every state (the listing as the house gives it), the states of one kind, an
   act on one thing (which answers ``ok``). The key is made the house's general key, so that the
   person of each pass talks on it.
@@ -214,7 +215,11 @@ async def house(factory, gatekeeper):
             by=str(owner.id),
             now=now(),
         )
-        choices = Choices(tasks={"conversation": TaskChoice(level=GIVEN["level"])})
+        # No word of his own when a page opens: a pass is the turn that answers the phrase,
+        # and nothing else is asked of the model for its person.
+        choices = Choices(
+            tasks={"conversation": TaskChoice(level=GIVEN["level"])}, arrival="never"
+        )
         await save_choices(
             session, "household", choices, by=owner.id, why="the measure", now=now()
         )

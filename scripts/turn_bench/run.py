@@ -317,24 +317,30 @@ def _rows_of(stack: Stack, person_id: str, log_before: int) -> Rows | None:
         "JOIN conversations c ON c.id = m.conversation_id "
         f"WHERE c.person_id = '{person_id}' AND m.role = 'user' ORDER BY m.created_at LIMIT 1"
     )
+    if not asked:
+        return None
+    # Only what came after their message is the pass's: never a turn of his own before it.
+    since = float(str(asked[0]["at"]))
     ended = stack.rows(
         "SELECT extract(epoch FROM ts) AS at FROM audit_log "
-        f"WHERE action = 'chat.turn' AND actor = 'person:{person_id}' ORDER BY id LIMIT 1"
+        f"WHERE action = 'chat.turn' AND actor = 'person:{person_id}' "
+        f"AND extract(epoch FROM ts) >= {since} ORDER BY id LIMIT 1"
     )
-    if not asked or not ended:
+    if not ended:
         return None
-    since = float(str(asked[0]["at"]))
     calls = stack.rows(
         "SELECT task, extract(epoch FROM started_at) AS started, "
         "extract(epoch FROM settled_at) AS settled, input_tokens, output_tokens, "
         "cache_read_tokens, cache_write_tokens, cost_usd::text AS cost_usd FROM model_calls "
-        f"WHERE person_id = '{person_id}' ORDER BY started_at"
+        f"WHERE person_id = '{person_id}' AND extract(epoch FROM started_at) >= {since} "
+        "ORDER BY started_at"
     )
     actions = stack.rows(
         "SELECT a.tool_name AS tool, a.status, extract(epoch FROM a.created_at) AS at "
         "FROM message_actions a JOIN messages m ON m.id = a.message_id "
         "JOIN conversations c ON c.id = m.conversation_id "
-        f"WHERE c.person_id = '{person_id}' ORDER BY a.created_at"
+        f"WHERE c.person_id = '{person_id}' AND extract(epoch FROM a.created_at) >= {since} "
+        "ORDER BY a.created_at"
     )
     launches = stack.rows(
         "SELECT extract(epoch FROM l.at) AS at, l.seconds, l.status FROM made_tool_launches l "
