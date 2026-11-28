@@ -33,17 +33,19 @@ act, the owner's directives): when that door says no, the records are two again 
 stays off.
 
 Where the kept record stands afterwards: when the owner's withdrawal or refusal is in force for
-either, the stricter of the two (``refused`` > ``withdrawn`` > ``gone`` > ``known`` >
-``has_access``), with what the directive does to a record (``directives.apply_in_force``: sessions
-and devices ended, links and requests that wait cancelled, rights paused); the directive moves to
-the kept record. A record forgotten under such a directive is still merged, always as the absorbed
-one: the living record is kept and carries it (``people.forget``). Otherwise the kept record's
-own, or the absorbed record's access when only it had one. A record that was ever given an access
-stays one that was (its first access is the earlier of the two). When only the absorbed record
-has an account, the two are swapped, so that the account's record is the kept one; when each has
-one (the owner's decision of 2026-11-26: hard to undo, so the assistant must be sure, which is his
-judgement), the kept record's account stays and the other is closed: its sessions and devices end,
-and it no longer signs in, since its record is merged; a split within 90 days brings it back.
+either, as that directive says (``refused`` when a refusal is in force, else ``withdrawn``), with
+what the directive does to a record (``directives.apply_in_force``: sessions and devices ended,
+links and requests that wait cancelled, rights paused); the directive moves to the kept record. The
+owner is never under a directive, a merge included: when the kept record is his, a withdrawal or a
+refusal on the other record ends at the merge, and a split puts it back in force on that record
+(``ended_directives``). A record forgotten under such a directive is still merged, always as the
+absorbed one: the living record is kept and carries it (``people.forget``). Otherwise the kept
+record's own, or the absorbed record's access when only it had one. A record that was ever given an
+access stays one that was (its first access is the earlier of the two). When only the absorbed
+record has an account, the two are swapped, so that the account's record is the kept one; when each
+has one (the owner's decision of 2026-11-26: hard to undo, so the assistant must be sure, which is
+his judgement), the kept record's account stays and the other is closed: its sessions and devices
+end, and it no longer signs in, since its record is merged; a split within 90 days brings it back.
 
 The functions flush and do not commit: the caller does.
 """
