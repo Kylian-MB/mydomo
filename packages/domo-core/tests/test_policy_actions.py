@@ -237,6 +237,11 @@ _FIVE_FIELDS: dict[str, Any] = {
             },
         ),
         ("people.open", {"exception_of": "text"}),
+        # The assistant lifting a child's mark: the date it rests on, and whose word it is.
+        (
+            "people.child_mark_lift",
+            {"person": "person", "born_on": "date", "age": "number", "date_their_word": "boolean"},
+        ),
         # Whose record is looked at: a right to look may name it.
         ("people.look", {"person": "person"}),
         ("people.link", {"from": "person", "to": "person"}),
@@ -863,6 +868,9 @@ _DESCRIBED_ELSEWHERE: Final = frozenset(
         "people.split",
         # Described with a speaker and the person's words (``test_voice_tools``).
         "proof.phrase_remove",
+        # The assistant's own lifting of a child's mark, described by record_complete
+        # (``test_people_records.py``): never the owner's call.
+        "people.child_mark_lift",
     }
 )
 

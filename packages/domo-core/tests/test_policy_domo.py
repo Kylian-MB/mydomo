@@ -210,6 +210,8 @@ PERMISSIONS = {
     "people.merge",
     # A split may give an access back.
     "people.split",
+    # Lifting a child's mark changes what they may do.
+    "people.child_mark_lift",
     "role.create",
     "role.change",
     # Deleting a role people carry changes who may do what (ruling 20).
@@ -241,6 +243,7 @@ OTHER_PEOPLE_GESTURES = {
     "people.merge",
     "people.split",
     "people.mistake",
+    "people.child_mark_lift",
     "role.create",
     "role.change",
     "role.delete",
@@ -320,7 +323,8 @@ def _types_described_as_permissions() -> set[str]:
 
 def test_the_types_of_permissions_are_those_the_tools_describe_so():
     # A type whose tool is not built yet (the people plan adds them task by task) is not read.
-    with_a_tool = {tool.action_type for tool in TOOLS.values()}
+    # The assistant's lifting of a child's mark is described by record_complete.
+    with_a_tool = {tool.action_type for tool in TOOLS.values()} | {"people.child_mark_lift"}
     assert _types_described_as_permissions() == PERMISSION_TYPES & with_a_tool
 
 

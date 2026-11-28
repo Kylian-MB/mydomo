@@ -264,6 +264,7 @@ SUBJECT_RULES: Final[Mapping[str, SubjectRule]] = MappingProxyType(
             kind: SubjectRule(_target, "house")
             for kind in (
                 "people.complete",
+                "people.child_mark_lift",
                 "people.erase",
                 "people.forget",
                 "people.look",

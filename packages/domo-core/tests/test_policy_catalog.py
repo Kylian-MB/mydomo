@@ -121,6 +121,8 @@ PEOPLE_GESTURE_ACTIONS = {
     "people.merge",
     "people.split",
     "people.mistake",
+    # The assistant lifting a child's mark (record_complete describes it so).
+    "people.child_mark_lift",
     "role.create",
     "role.change",
     "role.delete",
@@ -244,7 +246,9 @@ NOBODYS_ACTIONS = {"texts.for_someone"}
 
 def test_catalog_matches_the_plan_table():
     assert KNOWN_ACTIONS == MEMBER_ACTIONS | ADULT_ACTIONS | OWNER_ACTIONS | NOBODYS_ACTIONS
-    assert len(KNOWN_ACTIONS) == 132  # the people of the house; voice, judge, manner, house name
+    # The people of the house (a child's mark lifted by the assistant too); voice, judge, manner,
+    # house name.
+    assert len(KNOWN_ACTIONS) == 133
 
 
 def test_handing_the_owners_role_over_is_the_owners_alone_and_judged():

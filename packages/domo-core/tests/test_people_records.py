@@ -5,7 +5,7 @@ free text."""
 
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -465,6 +465,84 @@ async def test_the_mark_is_lifted_by_the_owner_or_by_a_known_age(session, add_pe
         session, paul, is_child=False, by=f"person:{alex.id}", reason=None, turn_of=alex.id, now=NOW
     )
     assert not paul.is_child
+
+
+async def _marked_tom_who_said_his_age(session_factory: Any, alex: Person) -> tuple[Person, str]:
+    """Tom, a guest with the mark of a child, said in his own turn that he was born nineteen
+    years ago: kept as his word."""
+    adult = NOW.date().replace(year=NOW.year - 19).isoformat()
+    async with session_factory() as writer:
+        tom = await _tom(writer, alex)
+        await records.complete(
+            writer,
+            tom,
+            born_on=date.fromisoformat(adult),
+            by="domo",
+            reason="Tom says he is nineteen",
+            turn_of=tom.id,
+            now=NOW,
+        )
+        await writer.commit()
+    return tom, adult
+
+
+async def test_lifting_a_child_s_mark_on_his_own_idea_is_judged(session_factory, monkeypatch):
+    """Tom said "I'm nineteen"; in Alex's turn the assistant lifts the mark from that date: the
+    judge weighs it, told the date is Tom's own word."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    tom, adult = await _marked_tom_who_said_his_age(session_factory, people["Alex"])
+    judged = _judge(monkeypatch)
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    lift = call(
+        "record_complete",
+        {"person": "Tom", "is_child": False, "born_on": adult, "reason": "Tom is nineteen"},
+    )
+    await handle_tool_call(mark("Tom is nineteen"), ctx=ctx, reply_id=reply_id)
+    done = await handle_tool_call(lift, ctx=ctx, reply_id=reply_id)
+    assert done.status == "done", done.model_result
+    [case] = judged.cases
+    facts = case.action["facts"]
+    assert isinstance(facts, dict)
+    assert (facts["person"], facts["born_on"], facts["age"]) == (f"person:{tom.id}", adult, 19)
+    assert facts["date_their_word"] is True
+    async with session_factory() as reader:
+        found = await reader.get(Person, tom.id)
+        assert found is not None and not found.is_child
+
+
+async def test_a_mark_lift_his_judge_is_silent_on_is_left_undone(session_factory, monkeypatch):
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    tom, adult = await _marked_tom_who_said_his_age(session_factory, people["Alex"])
+    _judge(monkeypatch, fallback("no_model", they_asked=False))
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    await handle_tool_call(mark("Tom is nineteen"), ctx=ctx, reply_id=reply_id)
+    done = await handle_tool_call(
+        call(
+            "record_complete",
+            {"person": "Tom", "is_child": False, "born_on": adult, "reason": "Tom is nineteen"},
+        ),
+        ctx=ctx,
+        reply_id=reply_id,
+    )
+    assert done.status != "done", done.model_result
+    async with session_factory() as reader:
+        found = await reader.get(Person, tom.id)
+        assert found is not None and found.is_child
+
+
+async def test_the_owner_s_own_order_to_lift_the_mark_is_not_judged(session_factory, monkeypatch):
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    tom, _ = await _marked_tom_who_said_his_age(session_factory, people["Alex"])
+    judged = _judge(monkeypatch)
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    done = await handle_tool_call(
+        call("record_complete", {"person": "Tom", "is_child": False}), ctx=ctx, reply_id=reply_id
+    )
+    assert done.status == "done", done.model_result
+    assert judged.cases == []
+    async with session_factory() as reader:
+        found = await reader.get(Person, tom.id)
+        assert found is not None and not found.is_child
 
 
 async def test_the_age_of_a_grown_up_is_the_owner_s_to_set(session, add_person):

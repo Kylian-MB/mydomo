@@ -360,6 +360,8 @@ _KNOWN: Final[tuple[str, ...]] = (
     "people.merge",
     "people.split",
     "people.mistake",
+    # The assistant lifting a child's mark on his own (``record_complete``): judged and shown.
+    "people.child_mark_lift",
     "role.create",
     "role.change",
     "role.delete",
@@ -756,6 +758,14 @@ _FACTS: dict[str, dict[str, FactType]] = {
     "people.unlink": {"from": "person", "to": "person"},
     # The two records a merge makes one (the record kept, the one absorbed), and splits again.
     "people.merge": {"kept": "person", "absorbed": "person"},
+    # The assistant lifting a child's mark: whose, the date of birth it rests on and the age it
+    # gives (``None`` when no date is known), and whether that date is the child's own word.
+    "people.child_mark_lift": {
+        "person": "person",
+        "born_on": "date",
+        "age": "number",
+        "date_their_word": "boolean",
+    },
     # A split also says whether it gives the absorbed record its access back
     # (``people.merge.what_a_split_gives``): with its role, its made role and the days left of
     # its stay, and whether the kept record had its access removed since the merge.
@@ -1353,6 +1363,7 @@ PERMISSION_TYPES: Final[frozenset[str]] = frozenset(
         "access.promise_keep",
         "people.merge",
         "people.split",
+        "people.child_mark_lift",
         "role.create",
         "role.change",
         "role.delete",
@@ -1399,6 +1410,7 @@ PEOPLE_GESTURES: Final[frozenset[str]] = DOMO_HOUSEHOLD_ACTIONS | frozenset(
         "people.merge",
         "people.split",
         "people.mistake",
+        "people.child_mark_lift",
         "role.create",
         "role.change",
         "role.delete",

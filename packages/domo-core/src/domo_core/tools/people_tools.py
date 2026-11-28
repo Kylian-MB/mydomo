@@ -343,6 +343,38 @@ _NOT_A_STAY: Final = (
 )
 
 
+# The assistant lifting a child's mark on his own: ``record_complete`` describes it so.
+_LIFT_MARK: Final = "people.child_mark_lift"
+
+
+async def _mark_lift_facts(
+    session: AsyncSession, person: Person, arguments: JsonObject, now: datetime
+) -> dict[str, str | int | bool | None]:
+    """The facts of the assistant's lifting of ``person``'s child mark: the date of birth it rests
+    on (the call's, else the record's), the age it gives, and whether that date is one the child
+    gave in their own words (a memory ``born_on`` they said of themselves)."""
+    given = arguments.get("born_on")
+    known = _day(given, "born_on") if given is not None else person.born_on
+    their_word = False
+    if known is not None:
+        found = await session.scalar(
+            select(Memory.id)
+            .where(
+                Memory.about_id == person.id,
+                Memory.said_by_id == person.id,
+                Memory.content == f"{records.BORN_ON}: {known.isoformat()}",
+            )
+            .limit(1)
+        )
+        their_word = found is not None
+    return {
+        "person": f"person:{person.id}",
+        "born_on": None if known is None else known.isoformat(),
+        "age": None if known is None else records.age_on(known, now),
+        "date_their_word": their_word,
+    }
+
+
 class RecordComplete:
     """Say more of a record."""
 
@@ -438,6 +470,21 @@ class RecordComplete:
         self._read(arguments, ctx.clock())
         async with ctx.session_factory() as session:
             person = await record_named(session, _name(arguments["person"], "person"), ctx)
+            if (
+                actor.subject == "domo"
+                and arguments.get("is_child") is False
+                and person.is_child
+                and person.role != "child"
+            ):
+                # His own lifting of a child's mark is judged, told the date it rests on.
+                return DescribedAction(
+                    connector="core",
+                    action_type=_LIFT_MARK,
+                    target=f"person:{person.id}",
+                    effect="permissions",
+                    destination="household",
+                    facts=await _mark_lift_facts(session, person, arguments, ctx.clock()),
+                )
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
