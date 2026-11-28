@@ -389,15 +389,15 @@ async def resolve_person(
     2. a nickname the person who speaks (``speaker``) keeps for someone (``household.nicknames``:
        "Boss" for whoever they mean by it); never someone else's nickname, and nothing without a
        speaker;
-    3. the first word of the display name ("Tom" for "Tom Junior");
+    3. the first word of the display name ("Tom" for "Tom from work");
     4. the beginning of the display name ("Pa" for "Paul"), which starts where the name starts:
-       a piece from inside a word ("ul") or from a later word ("Junior") means nobody;
+       a piece from inside a word ("ul") or from a later word ("work") means nobody;
 
     and, among the records for a ``speaker``, a fifth: what a link that stands says of the speaker
     ("my mother", "ma mère": the relation of a record whose link ends at the speaker,
     ``people.links``; never a link nobody who can know has confirmed).
 
-    So "Tom" is Tom when there is one, never Tom Junior, whatever nickname anyone keeps: a whole
+    So "Tom" is Tom when there is one, never Tom from work, whatever nickname anyone keeps: a whole
     name always means its owner. ``whole_name_only`` keeps to the first step, for a caller that
     looks somewhere else before a shorter name may count; ``exact_only`` to the first two (and the
     relation words), for a caller that must not take a first name or a beginning for a member (a
@@ -407,7 +407,7 @@ async def resolve_person(
     A name that is the whole name of an invitation that waits never goes past the first step:
     that name is someone who has not joined yet, never a member whose name begins the same way
     nor one a nickname means ("remove Tom", while Tom's invitation waits, removes nobody, not
-    Tom Junior). The refusal then names the members it could have meant, for Domo to ask.
+    Tom from work). The refusal then names the members it could have meant, for Domo to ask.
 
     ``InvalidArguments("not_found")`` when nobody matches, ``InvalidArguments("ambiguous")`` when
     several people do: nobody is picked at random. Among the household the refusal gives their
