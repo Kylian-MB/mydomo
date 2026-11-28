@@ -29,6 +29,7 @@ from domo_core.household.service import (
     tell_the_owner_nobody_new_came,
 )
 from domo_core.llm.types import ToolCall
+from domo_core.people import made_roles
 from domo_core.people.directives import (
     GIVES_ACCESS,
     MAKES_SOMEONE_NEW,
@@ -99,6 +100,63 @@ async def _owner_gives_the_assistant(session, owner: Person, action_types) -> No
         for action_type in action_types
     )
     await session.flush()
+
+
+async def test_a_refusal_lifted_leaves_someone_who_had_an_access_gone(session, add_person):
+    """Sam had an access; Alex refuses him, then lifts it: Sam stands as someone who left (his
+    leaving dated), so that giving him an access again goes through bringing him back, not his
+    old password."""
+    alex = await add_person("Alex", "owner")
+    sam = await add_person("Sam", "adult")
+    sam.first_access_at = NOW - timedelta(days=10)
+    await session.flush()
+    refused = await set_directive(
+        session,
+        kind="refuse",
+        person=sam,
+        description=None,
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    assert (await session.get(Person, sam.id)).disabled_at == NOW
+    await lift(session, refused, owner=alex, now=NOW + timedelta(hours=1))
+    back = await session.get(Person, sam.id)
+    assert (back.state, back.disabled_at) == ("gone", NOW)
+
+
+async def test_a_withdrawal_takes_the_steps_of_a_removal(session, add_person):
+    """Alex: "Tom must never come back". Tom had an access with a role made for the house: he
+    leaves that role, and the assistant owes him one last review, as for a removal."""
+    alex = await add_person("Alex", "owner")
+    await add_person("Dana", "adult")
+    role = await made_roles.create(
+        session,
+        name="neighbour",
+        base="guest",
+        allow=(),
+        deny=(),
+        by="domo",
+        reason="Alex wants a role for neighbours",
+        now=NOW,
+    )
+    tom = await add_person("Tom", "guest")
+    tom.made_role_id = role.id
+    tom.last_review_due = False
+    await session.flush()
+    await set_directive(
+        session,
+        kind="withdraw",
+        person=tom,
+        description=None,
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    gone = await session.get(Person, tom.id)
+    assert (gone.state, gone.made_role_id, gone.last_review_due) == ("withdrawn", None, True)
 
 
 async def test_the_assistant_never_gives_back_an_access_the_owner_withdrew(session, add_person):

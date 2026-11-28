@@ -19,7 +19,7 @@ from datetime import datetime
 from typing import Final, Literal
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, func, select, update
+from sqlalchemy import ColumnElement, case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
@@ -141,8 +141,9 @@ async def set_directive(
     """The owner's directive, in force from ``now``. One in force exists per kind and record: a
     new word on the same one replaces what it said. A withdrawal moves the record to ``withdrawn``
     and a refusal to ``refused``; either cuts the person's sessions and devices as a removal
-    does, and pauses the rights the owner gave them themselves. A promise kept for them stays as it
-    is (a promise ends once): only the access it gave is taken back.
+    does, and pauses the rights the owner gave them themselves; they leave the role made for the
+    household they carried, and someone who had an access is owed one last review. A promise kept
+    for them stays as it is (a promise ends once): only the access it gave is taken back.
     ``ValueError`` unless ``owner`` is the owner, the record is named for a withdrawal or a
     refusal and for no other kind, and it is not the owner's. Flushed, not committed."""
     _only_the_owner(owner)
@@ -182,6 +183,14 @@ async def set_directive(
         directive.set_at = now
     await session.flush()
     if person is not None:
+        # The steps of a removal (``records.remove``): the role made for the household goes, and
+        # someone who had an access is owed one last review (``memory.review``).
+        # Not at the top: ``people.records`` reads the directives.
+        from domo_core.people.records import leave_role
+
+        if person.state == "has_access":
+            person.last_review_due = True
+        await leave_role(session, person, now=now)
         await _take_the_access_away(session, person, kind, owner=owner, now=now)
     return directive
 
@@ -201,7 +210,14 @@ async def _take_the_access_away(
             "disabled_at": func.coalesce(Person.disabled_at, now),
         }
     else:
-        values = {"state": "refused"}
+        # Someone who had an access leaves by it too: their leaving is dated, as for a withdrawal.
+        values = {
+            "state": "refused",
+            "disabled_at": case(
+                (Person.first_access_at.is_not(None), func.coalesce(Person.disabled_at, now)),
+                else_=Person.disabled_at,
+            ),
+        }
     await session.execute(
         update(Person)
         .where(Person.id == person.id)
@@ -253,7 +269,8 @@ async def lift(
     session: AsyncSession, directive: OwnerDirective, *, owner: Person, now: datetime
 ) -> None:
     """The owner lifts a directive at ``now``. Nothing is given back: a withdrawn record becomes
-    ``gone`` (the assistant may bring them back), a refused one ``known``. ``ValueError`` unless
+    ``gone`` (the assistant may bring them back), a refused one ``known`` (``gone`` when it had an
+    access). ``ValueError`` unless
     ``owner`` is the owner. Flushed, not committed."""
     _only_the_owner(owner)
     if directive.lifted_at is not None:
@@ -290,7 +307,8 @@ async def lift_all_on(
 
 async def _settle(session: AsyncSession, directive: OwnerDirective, now: datetime) -> None:
     """Where a record stands once ``directive`` ended: as the other withdrawal or refusal still in
-    force says, else ``gone`` (a withdrawal) or ``known`` (a refusal). Nothing is given back."""
+    force says, else ``gone`` (a withdrawal, or a refusal of someone who had an access) or
+    ``known`` (a refusal of anyone else). Nothing is given back."""
     if directive.person_id is None:
         return
     person = await session.get(Person, directive.person_id)
@@ -311,8 +329,13 @@ async def _settle(session: AsyncSession, directive: OwnerDirective, now: datetim
         person.state = "withdrawn"
     elif "refuse" in kinds:
         person.state = "refused"
+    elif directive.kind == "withdraw" or person.first_access_at is not None:
+        # Someone who had an access is someone who left: given one again, they are brought back
+        # (``household_bring_back``: a return link and a new password for an account), never
+        # let in again on their old password.
+        person.state = "gone"
     else:
-        person.state = "gone" if directive.kind == "withdraw" else "known"
+        person.state = "known"
 
 
 async def end_expired(session: AsyncSession, now: datetime) -> int:
