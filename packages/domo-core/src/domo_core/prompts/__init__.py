@@ -522,6 +522,9 @@ class JustDecided:
     from_outside: bool = False
     decided_by_name: str | None = None
     could_not_be_undone: str | None = None
+    # Who the adult who said yes to a request of his own about the house is, for him to weigh
+    # that yes (``confirmations.store.approver_facts``); ``None`` otherwise.
+    decided_by_facts: JsonObject | None = None
 
 
 _ROLES_IN_PLURAL: Final = {"adult": "adults", "child": "children", "guest": "guests"}

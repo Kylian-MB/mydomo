@@ -11,11 +11,16 @@ in the household and can answer is checked by each caller, as for every approver
 It is a fact about the person, never the name of a role: the assistant makes roles, so no check
 reads one. The right to agree for a child is the type ``catalog.CHILD_AGREE``, read like any right;
 the built-in base of the person's role is read here, and in ``accounts.actors``, only.
+
+A request about the whole house (the assistant's own, ``Confirmation.by_domo``) that waits for an
+adult's yes is no child's: any adult of the house gives it, whatever was said of the children
+(``agrees_for_the_house``), unless the owner wrote that they set nothing for the house (a deny on
+``catalog.HOUSE_SET``); the assistant is told who gave it and weighs it himself.
 """
 
 from uuid import UUID
 
-from domo_core.policy.catalog import CHILD_AGREE, PolicyTables
+from domo_core.policy.catalog import CHILD_AGREE, HOUSE_SET, PolicyTables
 from domo_core.policy.rights import RightsTable
 from domo_core.policy.roles import Actor
 
@@ -54,3 +59,19 @@ def may_agree_for_a_child(
     check of who may answer (``store.approves``) and the mark of the judge's case
     (``case.gather``) both call it."""
     return actor.person_id != child_id and agrees_for_children(actor, rights=rights, policy=policy)
+
+
+def agrees_for_the_house(actor: Actor, *, rights: RightsTable, policy: PolicyTables) -> bool:
+    """Whether ``actor`` gives an adult's yes to a request about the whole house: never the
+    assistant, an actor whose identity is not trusted, nor a child-marked person; always the
+    owner; else a person whose role's base is an adult, whether they live here or only pass by,
+    and whatever was said of agreeing for a child (``CHILD_AGREE`` is about the children, not the
+    house), unless the owner wrote a deny for them on setting things for the house
+    (``HOUSE_SET``, read like any right: his rule comes first)."""
+    if actor.subject == "domo" or not actor.trusted or actor.child:
+        return False
+    if actor.role == "owner":
+        return True
+    if HOUSE_SET in policy.known and rights.denied_on_purpose(actor, HOUSE_SET):
+        return False
+    return actor.role == "adult"

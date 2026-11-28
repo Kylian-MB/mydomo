@@ -116,6 +116,7 @@ import anyio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.audit.log import append_audit
 from domo_core.chat.agent import ActionRecord
@@ -137,6 +138,7 @@ from domo_core.confirmations.steps import (
 )
 from domo_core.confirmations.store import (
     action_type_of,
+    approver_facts,
     asked_of,
     covers,
     requester_of,
@@ -162,6 +164,7 @@ from domo_core.policy.barrier import (
 )
 from domo_core.policy.catalog import is_made, warned_since
 from domo_core.policy.decision import ChainBasis, decide_in_chain, decide_now, judged_actor
+from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import Approver, load_rights
 from domo_core.policy.roles import Actor
 from domo_core.prompts import ChainReport, JustDecided
@@ -1487,6 +1490,16 @@ async def just_decided(
         woken=woken,
         chain=await chain_report(session, c, someone_else=told_to_someone_else),
         approver_note=c.approver_note if by_someone_else else None,
+        decided_by_facts=(
+            approver_facts(
+                actor_of(decider),
+                decider,
+                rights=await load_rights(session),
+                policy=await load_policy(session),
+            )
+            if c.by_domo and decider.role != "owner"
+            else None
+        ),
         from_outside=record is not None and _gives_outside_text(record.action_type),
         # The one it belongs to answered a warning in their words, and it was settled by them now:
         # settle the next times with them (never for a chain: which of its types the warning was
