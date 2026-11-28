@@ -3,6 +3,7 @@ database, no web: the calls are handled by a function of the test); and what the
 the core's tools would make Domo say to the person who reads him."""
 
 import ast
+import asyncio
 import json
 import logging
 import re
@@ -684,19 +685,78 @@ async def test_a_call_that_is_not_together_waits_for_the_ones_before_it():
     assert [call_id for call_id, _ in results_of(model)] == ["c0", "c1", "c2", "c3"]
 
 
-async def test_every_launch_of_one_answer_runs_in_one_wave():
-    """As many run at the same time as an answer may make calls: the eight launches of one
-    answer all start before any ends, none waits for another's place here (the sandbox queues
-    what is over its own places)."""
-    assert TOGETHER_AT_ONCE == MAX_CALLS_PER_ANSWER == 8
+async def test_four_at_most_run_at_a_time_unless_the_caller_says_how_many():
+    """A wave is as wide as the caller says (the sandbox's places, in a turn), four when it
+    says nothing: a call over that number has not begun while it waits."""
+    assert (TOGETHER_AT_ONCE, MAX_CALLS_PER_ANSWER) == (4, 8)
     calls = [ToolCall(f"c{i}", f"t_n{i}", "{}") for i in range(8)]
     model = RoundsModel(calls, ["Done."])
-    handler = Timed(opens_at=8)
+    handler = Timed(opens_at=4)
     await collect(model, handle_tool_call=handler, together=his_own)
 
-    assert handler.most == 8
-    assert sorted(handler.started_before_any_ended()) == [f"c{i}" for i in range(8)]
+    assert handler.most == 4
     assert [call_id for call_id, _ in results_of(model)] == [f"c{i}" for i in range(8)]
+
+    for told, most in ((2, 2), (6, 6), (8, 8)):
+        wide = Timed(opens_at=most)
+        await collect(
+            RoundsModel(calls, ["Done."]),
+            handle_tool_call=wide,
+            together=his_own,
+            together_at_once=told,
+        )
+        assert wide.most == most
+    with pytest.raises(ValueError):
+        await collect(RoundsModel(calls, ["Done."]), together=his_own, together_at_once=0)
+
+
+async def test_a_call_over_the_wave_begins_only_when_one_of_the_wave_ended():
+    """Six launches, four at once: the fifth begins after the first of the four ended, never
+    while it waits (what a handler counts from its start, the wait for a hand-over, does not
+    run meanwhile)."""
+    calls = [ToolCall(f"c{i}", f"t_n{i}", "{}") for i in range(6)]
+    handler = Timed(opens_at=4)
+    await collect(RoundsModel(calls, ["Done."]), handle_tool_call=handler, together=his_own)
+
+    assert sorted(handler.started_before_any_ended()) == ["c0", "c1", "c2", "c3"]
+    first_end = handler.log.index(next(entry for entry in handler.log if entry[0] == "end"))
+    assert handler.log.index(("start", "c4")) > first_end
+    assert handler.log.index(("start", "c5")) > first_end
+
+
+async def test_under_a_stop_the_calls_that_had_not_begun_never_start():
+    """Six launches, four at once, and the caller is cancelled during the first wave: the four
+    in flight go to their end when their handler holds them, the two that waited never
+    start."""
+    started: list[str] = []
+    ended: list[str] = []
+    four_run = anyio.Event()
+    release = anyio.Event()
+
+    async def held(call: ToolCall, *, over_limit: bool = False) -> ActionRecord:
+        started.append(call.id)
+        if len(started) == 4:
+            four_run.set()
+        # As a turn holds a call in flight (``conversation.turn.Turn._handle``).
+        with anyio.CancelScope(shield=True):
+            await release.wait()
+        ended.append(call.id)
+        return record_for(call, id=call.id)
+
+    calls = [ToolCall(f"c{i}", f"t_n{i}", "{}") for i in range(6)]
+    model = RoundsModel(calls, ["Done."])
+    task = asyncio.create_task(collect(model, handle_tool_call=held, together=his_own))
+    with anyio.fail_after(5):
+        await four_run.wait()
+    task.cancel()
+    await asyncio.sleep(0.05)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.05)
+
+    assert sorted(started) == ["c0", "c1", "c2", "c3"]
+    assert sorted(ended) == ["c0", "c1", "c2", "c3"]
 
 
 async def test_the_ninth_call_is_still_refused():

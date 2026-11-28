@@ -1486,3 +1486,117 @@ async def test_launches_that_end_under_a_stop_are_still_the_turns_actions(
         ("t_split", "done"),
         ("t_tally", "done"),
     ]
+
+
+# --- a wave of launches is as wide as the sandbox's places ----------------------------------------
+
+
+async def test_a_wave_of_launches_is_as_wide_as_the_sandbox_s_places(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    """How many launches of one answer run at once is the setting ``places`` (how many
+    programs the sandbox runs at once), read when the turn is prepared: four as it starts, and
+    as many as he set."""
+    await add_tool(session_factory, "tally")
+    calls = [ToolCall(f"c{n}", "t_tally", bill(f"n{n}")) for n in range(6)]
+
+    seen = RunsSeen()
+    chat_server.sandbox = FakeSandbox(program=seen)
+    adult_chat.use_model(SeveralCalls(*calls))
+    reply = await adult_chat.say("tally six")
+    assert [r["status"] for r in reply.model_results] == ["done"] * 6
+    assert seen.most == SETTINGS["places"].start == 4
+
+    async with session_factory() as writer:
+        await set_house(writer, {"places": 2})
+        await writer.commit()
+    fewer = RunsSeen()
+    chat_server.sandbox = FakeSandbox(program=fewer)
+    adult_chat.use_model(SeveralCalls(*calls))
+    reply = await adult_chat.say("tally six again")
+    assert [r["status"] for r in reply.model_results] == ["done"] * 6
+    assert fewer.most == 2
+
+    # Never more than an answer may make calls, whatever the places.
+    async with session_factory() as writer:
+        await set_house(writer, {"places": 50})
+        await writer.commit()
+    more = RunsSeen(wait_for=6)
+    chat_server.sandbox = FakeSandbox(program=more)
+    adult_chat.use_model(SeveralCalls(*calls))
+    await adult_chat.say("tally six once more")
+    assert more.most == 6
+
+
+async def test_the_hand_over_clock_of_the_fifth_launch_starts_when_it_begins(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, monkeypatch
+):
+    """Six launches, four places: the fifth and the sixth begin when a place is free, so the
+    time a turn waits for a launch before it hands it over counts from then. Each of the six
+    takes less than that time: none is handed over, though the last two end later than it
+    after the answer was read."""
+    monkeypatch.setattr(handover, "HAND_OVER_SECONDS", 0.8)
+    places = asyncio.Semaphore(4)
+
+    async def program(request: RunRequest, ask: FakeAsk) -> Any:
+        # A sandbox of four places: a run over them waits for one, as the launcher queues it.
+        async with places:
+            await asyncio.sleep(0.5)
+        return "ok"
+
+    chat_server.sandbox = FakeSandbox(program=program)
+    await add_tool(session_factory, "tally")
+    adult_chat.use_model(
+        SeveralCalls(*(ToolCall(f"c{n}", "t_tally", bill(f"n{n}")) for n in range(6)))
+    )
+    reply = await adult_chat.say("tally six")
+
+    assert [(r["status"], r.get("launch")) for r in reply.model_results] == [("done", "done")] * 6
+
+
+async def test_a_stop_during_the_first_wave_leaves_the_launches_that_waited_unstarted(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    """Six launches of one answer, four places, and the turn is stopped while the first four
+    run: those four go to their end and are stored; the fifth and the sixth never start."""
+    four_run = asyncio.Event()
+    release = asyncio.Event()
+    begun: list[object] = []
+
+    async def program(request: RunRequest, ask: FakeAsk) -> Any:
+        arguments = request.entry["arguments"]
+        assert isinstance(arguments, dict)
+        begun.append(arguments.get("what"))
+        if len(begun) == 4:
+            four_run.set()
+        await asyncio.wait_for(release.wait(), 10)
+        return "ok"
+
+    chat_server.sandbox = FakeSandbox(program=program)
+    await add_tool(session_factory, "tally")
+    adult_chat.use_model(
+        SeveralCalls(*(ToolCall(f"c{n}", "t_tally", bill(f"n{n}")) for n in range(6)))
+    )
+    deps = app_turn_deps(chat_server.app)
+    person = adult_chat.person
+    reply = await said(session_factory, person, "tally six")
+    turn = await prepare_turn(
+        deps, person=person, reply=reply, request=request_of(person, chat_server.clock())
+    )
+    task = asyncio.create_task(turn.run(Collecting()))
+    await asyncio.wait_for(four_run.wait(), 10)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.2)
+
+    assert len(begun) == 4
+    async with session_factory() as reader:
+        stored_actions = (
+            await reader.execute(
+                select(MessageAction.status).where(MessageAction.message_id == reply.id)
+            )
+        ).all()
+    assert [row[0] for row in stored_actions] == ["done"] * 4

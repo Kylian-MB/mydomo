@@ -198,9 +198,10 @@ async def test_at_most_the_slots_run_at_once():
 async def test_eight_runs_asked_at_once_queue_for_the_four_places_and_none_fails(
     caplog: pytest.LogCaptureFixture,
 ):
-    """The core hands the launcher every launch of one answer at once, eight at most. With the
-    four places of a launcher as it starts, four run and four wait for a place: each is opened
-    and goes to its end, none is refused."""
+    """More runs asked at once than the launcher has places (several turns, or a setting of
+    the core's that is ahead of the launcher's): with the four places of a launcher as it
+    starts, four run and four wait for a place: each is opened and goes to its end, none is
+    refused."""
     running = peak = 0
 
     def ended() -> None:

@@ -38,7 +38,7 @@ Calls that run together
 The calls of an answer are handled one after the other, in the order the model wrote them. With
 ``together`` (the caller's: which calls may run at the same time, the launches of the assistant's
 own tools in ``conversation.turn``), consecutive calls it says yes to, among those the answer may
-make, are handled at once, ``TOGETHER_AT_ONCE`` at a time; any other call is handled alone, in its
+make, are handled at once, ``together_at_once`` at a time; any other call is handled alone, in its
 place, once every call before it ended. Whatever ran together, the ``ActionTaken`` events and the
 results the model gets are in the order of the calls, given once the calls that ran together have
 all ended: one that failed leaves the others done, each with its own result.
@@ -104,12 +104,13 @@ _ROUND_SEPARATOR = "\n\n"
 # How many calls of one answer are run, by default (the others are recorded as refused).
 MAX_CALLS_PER_ANSWER = 8
 # How many calls of one answer run at the same time, among those that may run together
-# (``run_turn``'s ``together``): as many as an answer may make, so that every launch of one
-# answer goes in one wave. Each launch holds one database session at a time (the pool has 5
-# connections and 10 of overflow: eight launches fit), and the sandbox queues what is over its
-# own places (the assistant's setting ``places``, four as it starts: its container is sized for
-# four runs): a launch that waits there for a place has done its part here meanwhile.
-TOGETHER_AT_ONCE: Final = MAX_CALLS_PER_ANSWER
+# (``run_turn``'s ``together``), when the caller does not say (``together_at_once``). A turn
+# says: the places of the sandbox, the assistant's setting ``places``
+# (``madetools.settings``), whose start this figure repeats. A wave is never wider than the
+# places: a launch over them has not begun (the time a turn waits for it before handing it
+# over does not run, and under a stop it never starts), instead of queueing in the sandbox
+# with its handler already running.
+TOGETHER_AT_ONCE: Final = 4
 
 # An answer that stopped at the token limit before it said anything is asked again with more
 # room: this many times at most, each time with this many times the tokens (the account of the
@@ -227,9 +228,9 @@ def _misfired(record: ActionRecord) -> bool:
 
 
 async def _handled_together(
-    handle_tool_call: ToolCallHandler, calls: Sequence[ToolCall]
+    handle_tool_call: ToolCallHandler, calls: Sequence[ToolCall], at_once: int
 ) -> list[ActionRecord]:
-    """Handle ``calls`` at the same time, ``TOGETHER_AT_ONCE`` at a time, and give their records
+    """Handle ``calls`` at the same time, ``at_once`` at a time, and give their records
     in the order of the calls, once all ended. A handler reports every outcome as a record; should
     one raise all the same (a bug), the others go to their end and keep their own results, and
     that call alone is given the ordinary record of a failure (``_failed_in_a_run``): what the
@@ -239,7 +240,7 @@ async def _handled_together(
     holds them (``conversation.turn.Turn._handle``), those that wait for a place never start,
     and nothing is given: the caller notes each call as it ends."""
     records: list[ActionRecord | None] = [None] * len(calls)
-    places = anyio.CapacityLimiter(TOGETHER_AT_ONCE)
+    places = anyio.CapacityLimiter(at_once)
 
     async def handle(position: int, call: ToolCall) -> None:
         async with places:
@@ -288,6 +289,7 @@ async def run_turn(
     on_all_thinking: Callable[[], None] | None = None,
     tools_now: Callable[[], Sequence[ToolDefinition]] | None = None,
     together: Callable[[ToolCall], bool] | None = None,
+    together_at_once: int = TOGETHER_AT_ONCE,
 ) -> AsyncGenerator[TurnEvent]:
     """Ask the model of ``models`` to continue ``history`` and stream what it says and does as
     events (the model is asked for again before each round).
@@ -321,10 +323,13 @@ async def run_turn(
 
     ``together`` says of a call whether it may run at the same time as its neighbours: a run of
     consecutive calls it says yes to (among the first ``max_calls_per_answer``) is handled at
-    once, ``TOGETHER_AT_ONCE`` at a time, and its events and results are given in the order of
-    the calls once the run is over; every other call is handled alone, in its place. Without it,
-    every call is handled alone.
+    once, ``together_at_once`` at a time (one at least: ``ValueError`` otherwise; a call over
+    that number begins only when one of those before it ended), and its events and results are
+    given in the order of the calls once the run is over; every other call is handled alone, in
+    its place. Without it, every call is handled alone.
     """
+    if together_at_once < 1:
+        raise ValueError("together_at_once is one at least")
     if tools and handle_tool_call is None:
         raise ValueError("Tools need a handle_tool_call")
     if max_tool_rounds < 0:
@@ -482,7 +487,9 @@ async def run_turn(
             if end - position > 1:
                 # Nothing is given while they run: the events and the results come after, in the
                 # order of the calls.
-                handled = await _handled_together(handle_tool_call, calls[position:end])
+                handled = await _handled_together(
+                    handle_tool_call, calls[position:end], together_at_once
+                )
             elif position < max_calls_per_answer:
                 handled = [await handle_tool_call(calls[position])]
             else:

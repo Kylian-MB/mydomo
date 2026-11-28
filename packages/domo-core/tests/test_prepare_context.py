@@ -21,6 +21,7 @@ from domo_core.conversation.prepare import (
     recall_query,
     shelf_lines,
     speaking_shown,
+    wave_of,
 )
 from domo_core.conversation.shelf import Shelves
 from domo_core.conversation.speaker import Clue, Speaker
@@ -540,4 +541,8 @@ def test_he_is_told_that_his_launches_run_together():
     assert line not in context(can_act=True, offered={"note_leave", "tools_open"})
     assert line not in context(can_act=False, offered={"note_leave", "t_house"})
     # The figures of the line are the code's.
-    assert (TOGETHER_AT_ONCE, MAX_CALLS_PER_ANSWER) == (8, 8)
+    assert (TOGETHER_AT_ONCE, MAX_CALLS_PER_ANSWER) == (4, 8)
+
+
+def test_a_wave_is_as_wide_as_the_places_within_one_and_the_calls_of_an_answer():
+    assert [wave_of(places) for places in (0, 1, 4, 8, 50)] == [1, 1, 4, 8, 8]

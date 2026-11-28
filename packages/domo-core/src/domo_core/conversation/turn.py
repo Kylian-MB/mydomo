@@ -95,6 +95,7 @@ from sqlalchemy.exc import IntegrityError
 from domo_core.accounts.models import Person
 from domo_core.audit.log import append_audit
 from domo_core.chat.agent import (
+    TOGETHER_AT_ONCE,
     ActionRecord,
     ActionStatus,
     ActionTaken,
@@ -683,6 +684,9 @@ class Prepared:
     # is decided. A right changed during the turn is read one turn late for this alone: each
     # launch is still decided on the rights of its own moment.
     together: frozenset[str] = frozenset()
+    # How many of them run at the same time: the sandbox's places as the turn was prepared
+    # (``prepare.wave_of``). A launch over that number has not begun while it waits.
+    together_at_once: int = TOGETHER_AT_ONCE
     # When the turn began to be prepared (``time.perf_counter``, at the start of
     # ``prepare_turn``): the log tells how long the turn took and how long before its first call
     # of the model.
@@ -1290,6 +1294,7 @@ class Turn:
             tools_now=self._declared,
             # Launches of his own tools made in one answer run at the same time.
             together=self._together,
+            together_at_once=self._p.together_at_once,
             handle_tool_call=self._handle if self._p.tools else None,
             system_prompt_without_tools=self._p.prompt.build(
                 pending, to_approve=others, can_act=False, decided=read.decided

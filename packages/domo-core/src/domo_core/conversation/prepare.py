@@ -99,6 +99,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.accounts.models import Person
 from domo_core.accounts.passkeys import PasskeySite
 from domo_core.accounts.sessions import active_at
+from domo_core.chat.agent import MAX_CALLS_PER_ANSWER
 from domo_core.chat.context_window import merge_consecutive_roles, select_history
 from domo_core.chat.models import Message, MessageAction
 from domo_core.chat.store import ConversationStore
@@ -1035,6 +1036,13 @@ async def _money_of(
     )
 
 
+def wave_of(places: int) -> int:
+    """How many launches of one answer run at the same time (``Prepared.together_at_once``),
+    for a sandbox of ``places`` places: as many as the places, one at least, and never more
+    than an answer may make calls."""
+    return max(1, min(places, MAX_CALLS_PER_ANSWER))
+
+
 def launched_together(
     registry: ToolRegistry, actor: Actor, policy: PolicyTables, rights: RightsTable
 ) -> frozenset[str]:
@@ -1462,6 +1470,16 @@ async def prepare_turn(
             ),
             first=(plan.tool for plan in due_plans if plan.tool is not None),
         )
+        # How many of his launches run at once in one answer: the places of the sandbox, his
+        # own setting too.
+        at_once = wave_of(
+            await read_or_nothing(
+                session,
+                "places of the sandbox",
+                lambda: value(session, "places"),
+                SETTINGS["places"].start,
+            )
+        )
         aside = await read_or_nothing(
             session, "tools set aside", lambda: set_aside_for(session, person, deps.clock()), ()
         )
@@ -1680,6 +1698,7 @@ async def prepare_turn(
         thinking_carried=thinking_carried,
         needs=frozenset(needs),
         together=launched_together(registry, acting, policy, rights),
+        together_at_once=at_once,
         began=began,
     )
     return Turn(deps, prepared)
