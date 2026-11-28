@@ -515,6 +515,25 @@ def _program_action(action_type: str, facts: dict[str, FactValue] | None = None)
     )
 
 
+# The name of each kind of request in the line of a launch's times (``ask_<name>``): written
+# here, never drawn from a class's name, so that no request can make a name a line refuses.
+ASK_KINDS: Final[Mapping[type, str]] = {
+    BeginAsk: "begin",
+    ReadAsk: "read",
+    WriteAsk: "write",
+    ActAsk: "act",
+    ToolAsk: "tool",
+    LaterAsk: "later",
+    WakeAsk: "wake",
+    OutAsk: "out",
+}
+
+
+def ask_kind(ask: ProgramAsk) -> str:
+    """The name of the kind of ``ask`` (``ASK_KINDS``); ``other`` for one the table lacks."""
+    return ASK_KINDS.get(type(ask), "other")
+
+
 class Means:
     """What answers the requests of one run (see the module docstring)."""
 
@@ -589,7 +608,7 @@ class Means:
         try:
             return await self._answer_to(ask)
         finally:
-            kind = type(ask).__name__.removesuffix("Ask").lower()
+            kind = ask_kind(ask)
             self.timed[kind] = self.timed.get(kind, 0.0) + time.perf_counter() - began
 
     async def _answer_to(self, ask: ProgramAsk) -> JsonObject | None:

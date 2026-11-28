@@ -53,7 +53,8 @@ def _checked(name: str) -> str:
 class Steps:
     """The steps of one piece of work, timed one after the other: ``done(step)`` gives the step
     the time since the last mark (added to what it already has), ``log`` writes the line. It
-    costs two reads of a clock per step whether or not the line is shown."""
+    costs two reads of a clock and one check of the step's name per step, whether or not the
+    line is shown."""
 
     __slots__ = ("_ident", "_last", "_logger", "_ms", "_what")
 

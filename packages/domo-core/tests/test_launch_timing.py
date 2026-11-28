@@ -6,13 +6,16 @@ milliseconds: never a word of the conversation, an argument, an address or an ac
 import json
 import logging
 import re
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from chat_support import ChatPilot, ChatServer
 from domo_common.sandbox_api import JsonObject
+from domo_common.timing import Steps
 from domo_core.accounts.models import Person
+from domo_core.madetools.asks import ProgramAsk
 from domo_core.madetools.launch import Launched
+from domo_core.madetools.means import ASK_KINDS, ask_kind
 from fakes import FakeSandbox
 from test_madetools_handover import add_tool as add_program_tool
 from test_madetools_in_turn import EACH, LUNCH, add_tool, answers, done
@@ -128,3 +131,19 @@ async def test_the_timing_lines_are_silent_in_a_service_as_it_is_set_up(
     with caplog.at_level(logging.INFO):
         await launched(deps, tool, dana)
     assert text_of(caplog) == ""
+
+
+def test_every_kind_of_request_of_a_program_has_a_name_a_timing_line_takes():
+    """What a launch's line tells of its program's requests is named from a table of the
+    code, one name per kind of request: adding a kind without its name fails here, never in a
+    launch after its program ran."""
+    kinds = get_args(ProgramAsk.__value__)
+    assert set(ASK_KINDS) == set(kinds)
+    steps = Steps(logging.getLogger("domo_test.timing"), "launch")
+    for name in ASK_KINDS.values():
+        steps.add(f"ask_{name}", 0.0)
+    assert sorted(ASK_KINDS.values()) == sorted(
+        ["begin", "read", "write", "act", "tool", "later", "wake", "out"]
+    )
+    # A kind the table does not know is told as ``other``, never an error.
+    assert ask_kind(object()) == "other"  # pyright: ignore[reportArgumentType]
