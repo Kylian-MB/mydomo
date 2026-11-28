@@ -860,6 +860,8 @@ class Turn:
         # Whether anything of the turn is left once it ran: words kept in its reply, or an action
         # record of any kind, a silent one included (``left_anything``).
         self._any_action = False
+        # Whether an action that is shown ended in the turn (``_count``).
+        self._shown_action = False
         self._left_anything = False
         # Whether a call of the turn kept or changed a memory: its vector is computed once the turn
         # is over (``_after_memories``).
@@ -1219,6 +1221,8 @@ class Turn:
                 except Exception as error:
                     logger.error("The fixed sentence could not be sent (%s)", type(error).__name__)
         finally:
+            # An action that ended under a stop was never given as an event (``_count``).
+            so_far.acted = so_far.acted or self._shown_action
             self._acted = so_far.acted
             self._came_to = so_far.status
             text = so_far.text()
@@ -1312,16 +1316,9 @@ class Turn:
                             so_far.received.append(piece)
                             await self._let_out(listener, held.words(Words(piece)))
                     case ActionTaken(record=record, round=round_, closes_round=closes):
-                        self._any_action = True
-                        self._actions += 1
+                        # What the action counts for was noted when its call ended (``_handle``).
                         if action_shown(record.action_type or "", record.status):
-                            # What is never shown does not count: a turn that may stay silent
-                            # and only kept a memory leaves no reply (the audit log keeps it).
                             so_far.acted = True
-                            if record.status in ("done", "waiting"):
-                                self._took_effect = True
-                        if record.status == "done" and record.action_type in _WRITES_MEMORY:
-                            self._memories_written = True
                         if closes:
                             so_far.new_round = True
                         given = held.action(record, round=round_, closes_round=closes)
@@ -2069,9 +2066,26 @@ class Turn:
                 # A request was made, or is the one the call was about: what he may do about
                 # it (remind, let lapse, change) is declared from his next step.
                 self._needs = self._needs | {REQUESTS}
+            self._count(record)
             return self._set_aside(self._shown_if_not_open(call, record))
         # A shield without a deadline that nobody cancels never stops what it holds.
         raise AssertionError("unreachable")
+
+    def _count(self, record: ActionRecord) -> None:
+        """Note what a call that ended counts for in the turn, as soon as it ended and not when
+        its event is given: launches that run together and end while the core stops are never
+        given as events (nothing is given under a stop), and they are the turn's actions all
+        the same."""
+        self._any_action = True
+        self._actions += 1
+        if action_shown(record.action_type or "", record.status):
+            # What is never shown does not count: a turn that may stay silent and only kept a
+            # memory leaves no reply (the audit log keeps it).
+            self._shown_action = True
+            if record.status in ("done", "waiting"):
+                self._took_effect = True
+        if record.status == "done" and record.action_type in _WRITES_MEMORY:
+            self._memories_written = True
 
     def _shown_if_not_open(self, call: ToolCall, record: ActionRecord) -> ActionRecord:
         """``record``, or, when the model called with wrong arguments a tool of the turn that

@@ -12,6 +12,7 @@ with the sessions of the test database."""
 import asyncio
 import contextlib
 import json
+import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -19,15 +20,17 @@ from typing import Any
 
 import pytest
 from chat_support import ChatPilot, ChatServer, ToolCallingModel
+from conversation_support import Collecting, request_of, said
 from domo_common.sandbox_api import RunRequest, RunResult
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
 from domo_core.channels.page import routes as page_routes
 from domo_core.channels.turns import app_turn_deps
+from domo_core.chat.models import MessageAction
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.service import decide_confirmation
 from domo_core.conversation import execution
-from domo_core.conversation.prepare import made_tool_deps
+from domo_core.conversation.prepare import made_tool_deps, prepare_turn
 from domo_core.conversation.speaker import Clue, Speaker
 from domo_core.conversation.starts import Wakes
 from domo_core.household.service import disable
@@ -1424,3 +1427,62 @@ async def test_launches_under_the_owners_limit_by_count_are_counted_one_by_one(
     free = await adult_chat.say("tally both")
     assert [r["status"] for r in free.model_results] == ["done", "done"]
     assert together.most == 2
+
+
+async def test_launches_that_end_under_a_stop_are_still_the_turns_actions(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, caplog
+):
+    """The core stops while two launches of one answer run together: both go to their end,
+    are stored, and the turn counts them as its actions (its log line, and that it did
+    something), though no event can be given for them any more."""
+    both_run = asyncio.Event()
+    release = asyncio.Event()
+    running = 0
+
+    async def program(request: RunRequest, ask: FakeAsk) -> Any:
+        nonlocal running
+        running += 1
+        if running == 2:
+            both_run.set()
+        await asyncio.wait_for(release.wait(), 10)
+        return "ok"
+
+    chat_server.sandbox = FakeSandbox(program=program)
+    await add_tool(session_factory, "split")
+    await add_tool(session_factory, "tally")
+    adult_chat.use_model(
+        SeveralCalls(ToolCall("c1", "t_split", bill("one")), ToolCall("c2", "t_tally", bill("two")))
+    )
+    deps = app_turn_deps(chat_server.app)
+    person = adult_chat.person
+    reply = await said(session_factory, person, "split both")
+    turn = await prepare_turn(
+        deps, person=person, reply=reply, request=request_of(person, chat_server.clock())
+    )
+    with caplog.at_level(logging.INFO, logger="domo_core.conversation.turn"):
+        task = asyncio.create_task(turn.run(Collecting()))
+        await asyncio.wait_for(both_run.wait(), 10)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    [line] = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("turn ended: ")
+    ]
+    assert " actions=2 " in line
+    async with session_factory() as reader:
+        stored_actions = (
+            await reader.execute(
+                select(MessageAction.tool_name, MessageAction.status).where(
+                    MessageAction.message_id == reply.id
+                )
+            )
+        ).all()
+    assert sorted(tuple(row) for row in stored_actions) == [
+        ("t_split", "done"),
+        ("t_tally", "done"),
+    ]

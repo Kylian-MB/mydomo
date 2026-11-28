@@ -228,10 +228,14 @@ async def _handled_together(
 ) -> list[ActionRecord]:
     """Handle ``calls`` at the same time, ``TOGETHER_AT_ONCE`` at a time, and give their records
     in the order of the calls, once all ended. A handler reports every outcome as a record; should
-    one raise all the same, the others go to their end and the first error is raised then, as for
-    a call handled alone."""
+    one raise all the same (a bug), the others go to their end and keep their own results, and
+    that call alone is given the ordinary record of a failure (``_failed_in_a_run``): what the
+    others did is never lost with it. Only the kind of the error is logged.
+
+    Under a stop (the caller is cancelled) the calls in flight go to their end when their handler
+    holds them (``conversation.turn.Turn._handle``), those that wait for a place never start,
+    and nothing is given: the caller notes each call as it ends."""
     records: list[ActionRecord | None] = [None] * len(calls)
-    errors: list[Exception] = []
     places = anyio.CapacityLimiter(TOGETHER_AT_ONCE)
 
     async def handle(position: int, call: ToolCall) -> None:
@@ -239,14 +243,22 @@ async def _handled_together(
             try:
                 records[position] = await handle_tool_call(call)
             except Exception as error:
-                errors.append(error)
+                logger.error(
+                    "A call handled with others failed unexpectedly (%s)", type(error).__name__
+                )
+                records[position] = _failed_in_a_run(call)
 
     async with anyio.create_task_group() as group:
         for position, call in enumerate(calls):
             group.start_soon(handle, position, call)
-    if errors:
-        raise errors[0]
     return [record for record in records if record is not None]
+
+
+def _failed_in_a_run(call: ToolCall) -> ActionRecord:
+    """The record of a call whose handler raised while it ran with others: a failure, as the
+    model and the people are told any failure (the card every failed action has)."""
+    card: JsonObject = {"key": "action.card.failed", "params": {}}
+    return ActionRecord(call.name, None, "failed", None, {"status": "failed"}, card)
 
 
 def _added(total: ChatUsage | None, usage: ChatUsage) -> ChatUsage:
@@ -279,9 +291,10 @@ async def run_turn(
 
     The last event is always a ``TurnDone`` or a ``TurnFailed``. Failures of the model
     (``ModelCallError``) become a ``TurnFailed``; anything else is a bug and propagates, and so
-    does what ``handle_tool_call`` raises (it is expected to report every outcome as a record).
-    ``tools`` need a ``handle_tool_call`` (``ValueError`` otherwise). A caller that may stop early
-    wraps the generator in ``contextlib.aclosing``.
+    does what ``handle_tool_call`` raises for a call handled alone (it is expected to report every
+    outcome as a record); for a call handled with others, that call alone is told failed
+    (``_handled_together``). ``tools`` need a ``handle_tool_call`` (``ValueError`` otherwise). A
+    caller that may stop early wraps the generator in ``contextlib.aclosing``.
 
     ``between_rounds`` is asked, after each round of calls and before the model is asked again,
     for what the person wrote meanwhile: their texts, oldest first, are added to the conversation

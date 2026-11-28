@@ -729,22 +729,45 @@ async def test_one_failure_leaves_the_others_done():
     ]
 
 
-async def test_a_handler_that_raises_lets_the_others_end_and_its_error_goes_up():
-    """A handler reports every outcome as a record; should one raise all the same (a bug), the
-    calls that run with it go to their end and the error is the turn's, as for a call alone."""
-    ended: list[str] = []
+async def test_a_handler_that_raises_fails_its_own_call_and_the_others_keep_their_results():
+    """A handler reports every outcome as a record; should one raise all the same (a bug) while
+    it runs with others, the others go to their end and each keeps its own result, and that call
+    alone is told failed: nothing the others did is lost with it."""
 
     async def handler(call: ToolCall, *, over_limit: bool = False) -> ActionRecord:
-        if call.id == "c0":
+        if call.id == "c1":
             raise RuntimeError("bug")
         await anyio.sleep(0.01)
-        ended.append(call.id)
         return record_for(call, id=call.id)
 
     calls = [ToolCall(f"c{i}", f"t_{name}", "{}") for i, name in enumerate("abc")]
+    model = RoundsModel(calls, ["Done."])
+    events = await collect(model, handle_tool_call=handler, together=his_own)
+
+    taken = [e.record for e in events if isinstance(e, ActionTaken)]
+    assert [(record.tool_name, record.status) for record in taken] == [
+        ("t_a", "done"),
+        ("t_b", "failed"),
+        ("t_c", "done"),
+    ]
+    assert taken[1].model_result == {"status": "failed"}
+    assert taken[1].card == {"key": "action.card.failed", "params": {}}
+    history = model.calls[1][0]
+    said = [json.loads(item.content) for item in history if isinstance(item, ToolResult)]
+    assert [result.get("id") for result in said] == ["c0", None, "c2"]
+    assert isinstance(events[-1], TurnDone)
+
+
+async def test_a_handler_that_raises_alone_still_fails_the_turn():
+    async def handler(call: ToolCall, *, over_limit: bool = False) -> ActionRecord:
+        raise RuntimeError("bug")
+
     with pytest.raises(RuntimeError, match="bug"):
-        await collect(RoundsModel(calls, ["Done."]), handle_tool_call=handler, together=his_own)
-    assert sorted(ended) == ["c1", "c2"]
+        await collect(
+            RoundsModel([ToolCall("c0", "t_a", "{}")], ["Done."]),
+            handle_tool_call=handler,
+            together=his_own,
+        )
 
 
 # --- what the people tools tell the assistant (Task 25) ---------------------------------------
