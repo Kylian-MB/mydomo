@@ -3,10 +3,20 @@ done, read from rows; the summary of a series; the lines of the core's log; and 
 the model is never an argument nor printed. No Docker, no model."""
 
 import json
+import re
 import traceback
 from typing import Any
 
 import pytest
+from domo_common.gatekeeper_api import PURPOSE_MAX_LENGTH
+from domo_core.llm.levels import LEVELS
+from domo_core.madetools.models import NAME_PATTERN, ActionKind, MadeTool
+from domo_core.madetools.risks import read_operations
+from domo_core.madetools.schema import unsupported
+from domo_core.madetools.settings import PER_TOOL
+from domo_core.outward.models import ACCOUNT_NAME_PATTERN
+from domo_core.policy.roles import ROLES
+from sqlalchemy import CheckConstraint
 
 from scripts.turn_bench import measure, run, seed
 from scripts.turn_bench.measure import Rows, expected_of, measured, read_log, report, summary
@@ -468,8 +478,11 @@ def test_the_seed_raises_both_bounds_and_names_no_role_but_the_one_of_a_pass():
     listing (the sandbox weighs the first); no key is made general by the seed; and the roles
     the tool is open to are the code's own list, never written here."""
     code = seed.IN_THE_CORE
-    assert '"output_bytes": GIVEN["result_bytes"]' in code
-    assert '"result_bytes": GIVEN["result_bytes"]' in code
+    assert 'settings=GIVEN["settings"]' in code
+    assert seed.house_given(level="small")["settings"] == {
+        "result_bytes": seed.RESULT_BYTES,
+        "output_bytes": seed.RESULT_BYTES,
+    }
     assert "is_general" not in code
     for name in ('role == "', 'role="', '"child"', '"guest"', '"adult"'):
         assert name not in code
@@ -478,3 +491,53 @@ def test_the_seed_raises_both_bounds_and_names_no_role_but_the_one_of_a_pass():
 
 def test_the_bench_modules_say_what_they_are():
     assert measure.__doc__ and run.__doc__
+
+
+def _bound(table: Any, name: str) -> tuple[int, int]:
+    """The two numbers of the ``BETWEEN`` check ``name`` of ``table``, as the database has it."""
+    [check] = [
+        str(rule.sqltext)
+        for rule in table.constraints
+        if isinstance(rule, CheckConstraint) and rule.name is not None and name in rule.name
+    ]
+    least, most = re.search(r"BETWEEN (\d+) AND (\d+)", check).groups()  # type: ignore[union-attr]
+    return int(least), int(most)
+
+
+def test_every_row_the_seed_writes_fits_what_the_database_checks():
+    """The seed writes its rows itself: each value is held against the checks of its table (the
+    same on the product before this piece: ``madetools/models.py``, ``outward/`` and the
+    gatekeeper's API did not change since 4aeca85), so that a run does not find out after a
+    build of many minutes."""
+    given = seed.house_given(level="medium")
+    # made_tools
+    assert re.fullmatch(NAME_PATTERN, given["tool"])
+    least, most = _bound(MadeTool.__table__, "description_length")
+    assert least <= len(given["description"]) <= most
+    assert unsupported(given["parameters"]) == []
+    operations = read_operations(given["operations"])
+    assert set(operations) == set(given["parameters"]["properties"]["do"]["enum"])
+    # The program names its operation by what it was asked to do.
+    assert "domo.begin(what)" in given["code"]
+    assert set(given["settings"]) <= PER_TOOL and set(given["settings"]) == {
+        "result_bytes",
+        "output_bytes",
+    }
+    # action_kinds
+    least, most = _bound(ActionKind.__table__, "action_type_length")
+    assert least <= len("made." + given["tool"]) <= most
+    least, most = _bound(ActionKind.__table__, "description_length")
+    assert least <= len(given["kind_description"]) <= most
+    # service_accounts, open_addresses and the vault's request
+    assert re.fullmatch(ACCOUNT_NAME_PATTERN, given["account"])
+    assert given["host"] == given["host"].lower() and 1 <= given["port"] <= 65535
+    assert 1 <= len(given["purpose"]) <= PURPOSE_MAX_LENGTH
+    for operation in given["operations"].values():
+        assert operation["accounts"] == [given["account"]]
+        assert operation["addresses"] == [{"host": given["host"], "port": given["port"]}]
+    # model_choices: a level the code knows, and a reason short enough.
+    assert given["level"] in LEVELS and len(given["why"]) <= 200
+    # persons: the role of a pass is one the database takes.
+    assert seed.PASS_ROLE in ROLES
+    # Everything goes to the core as one JSON argument.
+    assert json.loads(json.dumps(given)) == given

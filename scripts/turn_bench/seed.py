@@ -31,7 +31,7 @@ import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final, Protocol
+from typing import Any, Final, Protocol
 
 import httpx
 from playwright.sync_api import Page, expect
@@ -81,11 +81,16 @@ HOUSE_CODE: Final = (
     "        return []\n"
     '    return json.loads(answer["body"])\n'
 )
+# 200 characters at most (``made_tools.description``, on both products).
 HOUSE_DESCRIPTION: Final = (
-    "The house system: lists the things of the house with their state (do: list_all for every "
-    "thing, list_kind with a kind such as switch for one kind), and switches one thing on or off "
-    "(do: act, with its id and the state)."
+    "The house system. do: list_all lists every thing with its state; list_kind lists one kind "
+    "(kind: switch, ...); act switches one thing on or off (id, state)."
 )
+# What the kind of action of the tool says (``action_kinds.description``), what the form of its
+# token is for (the vault's request) and why the level was chosen (``model_choices.why``).
+KIND_DESCRIPTION: Final = f"Launch {TOOL}."
+TOKEN_PURPOSE: Final = "The token of the house system of the measure."
+CHOICES_WHY: Final = "the measure"
 HOUSE_PARAMETERS: Final[dict[str, object]] = {
     "type": "object",
     "properties": {
@@ -188,7 +193,7 @@ async def house(factory, gatekeeper):
         view = await gatekeeper.create_secret_request(
             SecretRequestCreate(
                 ref=asked.account.ref,
-                purpose="The token of the house system of the measure.",
+                purpose=GIVEN["purpose"],
                 bindings=bindings_of(asked.account),
                 fields=location_fields(place),
             )
@@ -199,10 +204,7 @@ async def house(factory, gatekeeper):
             description=GIVEN["description"],
             parameters=GIVEN["parameters"],
             operations=operations,
-            settings={
-                "result_bytes": GIVEN["result_bytes"],
-                "output_bytes": GIVEN["result_bytes"],
-            },
+            settings=GIVEN["settings"],
         )
         session.add(tool)
         await session.flush()
@@ -220,7 +222,7 @@ async def house(factory, gatekeeper):
                 action_type="made." + GIVEN["tool"],
                 physical=True,
                 default_roles=list(ROLES),
-                description="Launch " + GIVEN["tool"] + ".",
+                description=GIVEN["kind_description"],
             )
         )
         await open_address(
@@ -238,9 +240,11 @@ async def house(factory, gatekeeper):
             tasks={"conversation": TaskChoice(level=GIVEN["level"])}, arrival="never"
         )
         await save_choices(
-            session, "household", choices, by=owner.id, why="the measure", now=now()
+            session, "household", choices, by=owner.id, why=GIVEN["why"], now=now()
         )
         await session.commit()
+    if view.form_path is None:
+        raise SystemExit("the vault gave no form for the token of the house system")
     return {"owner": str(owner.id), "form": view.form_path}
 
 
@@ -353,25 +357,34 @@ def in_the_core(stack: Stack, given: Mapping[str, object]) -> dict[str, str]:
     return {str(key): str(value) for key, value in loaded.items()}  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
 
 
+def house_given(*, level: str) -> dict[str, Any]:
+    """Everything ``IN_THE_CORE`` writes for the house, as it is given to it: the same on the
+    product before this piece and on the branch (the same house, the same tool). Each value is
+    held against what the database checks by a test, since a run finds a row that does not fit
+    only after its build."""
+    return {
+        "phase": "house",
+        "tool": TOOL,
+        "account": ACCOUNT,
+        "host": HOUSE_HOST,
+        "port": HOUSE_PORT,
+        "level": level,
+        "code": HOUSE_CODE,
+        "description": HOUSE_DESCRIPTION,
+        "kind_description": KIND_DESCRIPTION,
+        "purpose": TOKEN_PURPOSE,
+        "why": CHOICES_WHY,
+        "parameters": HOUSE_PARAMETERS,
+        "operations": HOUSE_OPERATIONS,
+        # Both bounds: the sandbox weighs what the program writes, the core its result.
+        "settings": {"result_bytes": RESULT_BYTES, "output_bytes": RESULT_BYTES},
+    }
+
+
 def seed_house(stack: Stack, *, level: str) -> dict[str, str]:
     """The house of the measure, written through the core's own services: the address, the
     account (its one-time form is ``form``), the ready tool and the level of the conversation."""
-    return in_the_core(
-        stack,
-        {
-            "phase": "house",
-            "tool": TOOL,
-            "account": ACCOUNT,
-            "host": HOUSE_HOST,
-            "port": HOUSE_PORT,
-            "level": level,
-            "code": HOUSE_CODE,
-            "description": HOUSE_DESCRIPTION,
-            "parameters": HOUSE_PARAMETERS,
-            "operations": HOUSE_OPERATIONS,
-            "result_bytes": RESULT_BYTES,
-        },
-    )
+    return in_the_core(stack, house_given(level=level))
 
 
 def give_the_token(stack: Stack, form_path: str, token: str) -> None:
