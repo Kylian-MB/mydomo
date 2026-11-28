@@ -160,7 +160,7 @@ from domo_core.household.models import Invitation, InvitationKind, Successor
 from domo_core.llm.models import Provider, ProviderUser
 from domo_core.llm.types import JsonObject
 from domo_core.people.directives import directives_now, for_someone_new, under_directive
-from domo_core.people.models import PersonLink
+from domo_core.people.models import OwnerDirective, PersonLink
 from domo_core.people.reach import known_records
 from domo_core.policy.rights import pause_personal_rights, pause_rights_and_audit
 from domo_core.policy.settings import load_policy_settings
@@ -1110,18 +1110,12 @@ async def accept_invitation(
     return person
 
 
-async def nobody_new_since(session: AsyncSession, invitation: Invitation, now: datetime) -> bool:
-    """Whether the owner's word that nobody new is wanted (or kept), given after ``invitation``
-    was made and in force at ``now``, stops it at joining: a link for someone new (kind ``new``,
-    or a record that never had access). His word wins over a link that already waited (open point
-    7); a link made, given again or sent after it went through the barrier, the owner's own and
-    one the assistant gave again on the owner's exception included: a link dates from the last
-    time it was made, given again or sent (its acts ``invited``, ``link_sent``). Reads only."""
+async def link_made_at(session: AsyncSession, invitation: Invitation) -> datetime:
+    """When the link of ``invitation`` was last made, given again or sent (its acts ``invited``,
+    ``link_sent``): a link given again is a new link. Reads only."""
     # Not at the top: ``people.models`` is read by the policy, which reads this module.
     from domo_core.people.models import PersonAct
 
-    if not await for_someone_new(session, invitation):
-        return False
     made_at = invitation.expires_at - INVITATION_TTL
     given_again = await session.scalar(
         select(func.max(PersonAct.at)).where(
@@ -1131,25 +1125,105 @@ async def nobody_new_since(session: AsyncSession, invitation: Invitation, now: d
     )
     if given_again is not None and given_again > made_at:
         made_at = given_again
-    return any(
-        directive.kind in ("no_new_people", "no_keeping") and directive.set_at > made_at
+    return made_at
+
+
+async def stopping_directives(
+    session: AsyncSession, invitation: Invitation, now: datetime
+) -> list[OwnerDirective]:
+    """The owner's words that nobody new is wanted (or kept), given after the link of
+    ``invitation`` was made (``link_made_at``) and in force at ``now``, that stop it at joining:
+    a link for someone new (``for_someone_new``) only, and not a word the assistant judged, when
+    the link was opened, that its exception lets this person through (an act ``exception_used``
+    of this link and that directive, written since the link was made and since the owner last
+    said it: ``household.opening``). Oldest first. Reads only."""
+    # Not at the top: ``people.models`` is read by the policy, which reads this module.
+    from domo_core.people.models import PersonAct
+
+    if not await for_someone_new(session, invitation):
+        return []
+    made_at = await link_made_at(session, invitation)
+    stopping = [
+        directive
         for directive in await directives_now(session, now)
+        if directive.kind in ("no_new_people", "no_keeping") and directive.set_at > made_at
+    ]
+    if not stopping:
+        return []
+    excepted = await session.execute(
+        select(PersonAct.directive_id, func.max(PersonAct.at))
+        .where(
+            PersonAct.act == "exception_used",
+            PersonAct.invitation_id == invitation.id,
+            PersonAct.directive_id.in_([directive.id for directive in stopping]),
+            PersonAct.at >= made_at,
+        )
+        .group_by(PersonAct.directive_id)
     )
+    weighed = {directive_id: at for directive_id, at in excepted.all()}
+    return [
+        directive
+        for directive in stopping
+        if (at := weighed.get(directive.id)) is None or at < directive.set_at
+    ]
+
+
+async def nobody_new_since(session: AsyncSession, invitation: Invitation, now: datetime) -> bool:
+    """Whether the owner's word that nobody new is wanted (or kept), given after ``invitation``
+    was made and in force at ``now``, stops it at joining (``stopping_directives``): a link for
+    someone new (kind ``new``, or a record that never had access). His word wins over a link that
+    already waited (open point 7), unless the assistant judged at its opening that the owner's
+    exception lets this person through (``household.opening``); a link made, given again or sent
+    after it went through the barrier, the owner's own and one the assistant gave again on the
+    owner's exception included: a link dates from the last time it was made, given again or sent
+    (``link_made_at``). Reads only."""
+    return bool(await stopping_directives(session, invitation, now))
+
+
+async def lock_link(session: AsyncSession, invitation_id: UUID) -> Invitation | None:
+    """The invitation ``invitation_id``, its row locked for a change, and read again; ``None``
+    when it is no longer there. The record it is for is locked first, as a link being used takes
+    them (``people.made_roles.LOCK_ORDER``), both ``FOR NO KEY UPDATE``."""
+    seen = await session.scalar(
+        select(Invitation)
+        .where(Invitation.id == invitation_id)
+        .execution_options(populate_existing=True)
+    )
+    if seen is not None and seen.kind == "record" and seen.person_id is not None:
+        await session.execute(
+            select(Person.id).where(Person.id == seen.person_id).with_for_update(key_share=True)
+        )
+    locked = await session.execute(
+        select(Invitation)
+        .where(Invitation.id == invitation_id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    return locked.scalar_one_or_none()
 
 
 async def tell_the_owner_nobody_new_came(
     session: AsyncSession, invitation: Invitation, now: datetime
 ) -> UUID | None:
-    """Someone tried a link ``nobody_new_since`` stops: the owner is told once per link
-    (``people.acts.tell_owner``; an act ``joining_stopped`` owed to him). His id when his news were
-    kept, ``None`` when he was told of this link already or there is no owner. Flushed."""
+    """Someone tried a link ``nobody_new_since`` stops: the owner is told once per link — per
+    making or giving again of it (``link_made_at``) — through ``people.acts.tell_owner`` (an act
+    ``joining_stopped`` owed to him), under the lock of the link (``lock_link``: two pages opened
+    at once tell him once). His id when his news were kept, for the caller to wake him once it
+    committed; ``None`` when he was told of this link already or there is no owner. Flushed."""
     # Not at the top: ``people.acts`` reads the household's models, the policy reads this module.
     from domo_core.people.acts import note_act, tell_owner
     from domo_core.people.models import PersonAct
 
+    locked = await lock_link(session, invitation.id)
+    if locked is None:
+        return None
     told = await session.scalar(
         select(PersonAct.id)
-        .where(PersonAct.act == "joining_stopped", PersonAct.invitation_id == invitation.id)
+        .where(
+            PersonAct.act == "joining_stopped",
+            PersonAct.invitation_id == invitation.id,
+            PersonAct.at >= await link_made_at(session, locked),
+        )
         .limit(1)
     )
     if told is not None:

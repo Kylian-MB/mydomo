@@ -55,6 +55,7 @@ Act = Literal[
     "directive_set",
     "directive_lifted",
     "exception_used",
+    "exception_weighed",
     "invited",
     "link_sent",
     "joining_stopped",
