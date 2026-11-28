@@ -359,10 +359,10 @@ class FakeStack:
 
     def rows(self, query: str) -> list[dict[str, object]]:
         self.queries.append(query)
-        if "FROM messages m" in query and "message_actions" not in query:
+        if "FROM messages m" in query and "OFFSET " in query:
             offset = int(query.split("OFFSET ")[1].split()[0])
             return [{"at": at} for at in self.messages[offset : offset + 1]]
-        if "FROM audit_log" in query:
+        if "action = 'chat.turn'" in query:
             since = float(query.split(">= ")[1].split()[0])
             return [{"at": since + 5.0}]
         return []
@@ -541,3 +541,173 @@ def test_every_row_the_seed_writes_fits_what_the_database_checks():
     assert seed.PASS_ROLE in ROLES
     # Everything goes to the core as one JSON argument.
     assert json.loads(json.dumps(given)) == given
+
+
+# --- what a pass keeps of each call and each launch --------------------------------------------
+
+LOG_WITH_CHOICES = """\
+INFO domo_core.llm.metered model call: task=conversation model=m-1 effort=none seconds=1.100 \
+first=0.640 in=12000 cache_read=9000 cache_write=500 out=80 thinking=0 cut=False choice=auto
+INFO domo_core.llm.metered model call: task=conversation model=m-1 effort=low seconds=1.900 \
+first=1.100 in=12400 cache_read=11900 cache_write=0 out=60 thinking=35 cut=False choice=none
+INFO domo_core.conversation.turn turn ended: reply=6f1c2a34-0000-4000-8000-000000000001 \
+status=complete seconds=6.480 prepared=0.210 model_calls=2 actions=1 kept_aside=0 \
+tools_declared=20
+"""
+
+
+def kept(**given: Any) -> dict[str, Any]:
+    said: dict[str, Any] = {
+        "launches": [{"tool": "t_house", "at": 1002.7, "seconds": 0.5, "status": "done"}],
+        "begins": [{"tool": "t_house", "operation": "act", "at": 1002.3}],
+        "reply": "Done, the living room is off.",
+        "log": LOG_WITH_CHOICES,
+    }
+    return measured(rows(**(said | given)), LIVING_ROOM_OFF, label="after", phrase="p", index=0)
+
+
+def test_a_pass_keeps_each_call_each_launch_the_preparation_and_the_reply():
+    """What the script reads is kept, not only summed: each call of the conversation's model
+    (when it began since the message, how long, its first item, its level, its tokens, whether
+    it could call a tool), each launch (the tool, the operation its program began, when, how
+    long), each action's tool, the turn's preparation and the words of the reply."""
+    found = kept()
+    assert found["prepared_seconds"] == 0.21
+    assert found["reply"] == "Done, the living room is off."
+    first, second = found["each_call"]
+    assert first == {
+        "start": pytest.approx(0.2),
+        "seconds": pytest.approx(2.0),
+        "tokens_in": 12_000,
+        "cache_read": 9_000,
+        "cache_write": 500,
+        "out": 80,
+        "first": 0.64,
+        "stream_seconds": 1.1,
+        "effort": "none",
+        "thinking": 0,
+        "tool_choice": "auto",
+    }
+    assert (second["start"], second["effort"], second["thinking"], second["tool_choice"]) == (
+        pytest.approx(3.0),
+        "low",
+        35,
+        "none",
+    )
+    assert found["each_launch"] == [
+        {
+            "tool": "t_house",
+            "operation": "act",
+            "start": pytest.approx(2.2),
+            "seconds": 0.5,
+            "status": "done",
+        }
+    ]
+    assert found["each_action"] == [{"tool": "t_house", "status": "done", "at": pytest.approx(2.8)}]
+    # The sums of before are still there, under their own names.
+    assert (found["model_calls"], found["launches"]) == (2, 1)
+    # It is one JSON line.
+    assert json.loads(json.dumps(found))["each_call"][1]["tool_choice"] == "none"
+
+
+def test_a_launch_is_given_the_operation_begun_while_it_ran_and_none_other():
+    """Two launches that ran together each get their own begin; a begin outside every launch is
+    nobody's; a launch whose program began nothing has no operation."""
+    found = kept(
+        launches=[
+            {"tool": "t_house", "at": 1003.0, "seconds": 1.0, "status": "done"},
+            {"tool": "t_house", "at": 1003.1, "seconds": 1.0, "status": "done"},
+            {"tool": "t_other", "at": 1005.0, "seconds": 0.5, "status": "failed"},
+        ],
+        begins=[
+            {"tool": "t_house", "operation": "act", "at": 1002.2},
+            {"tool": "t_house", "operation": "list_kind", "at": 1002.3},
+            {"tool": "t_house", "operation": "act", "at": 1009.0},
+        ],
+    )
+    assert [(one["tool"], one["operation"]) for one in found["each_launch"]] == [
+        ("t_house", "act"),
+        ("t_house", "list_kind"),
+        ("t_other", None),
+    ]
+    assert [one["start"] for one in found["each_launch"]] == [
+        pytest.approx(2.0),
+        pytest.approx(2.1),
+        pytest.approx(4.5),
+    ]
+
+
+def test_before_this_piece_what_the_log_would_say_is_marked_absent():
+    """The product as it was writes no ``model call`` line: the rows still give each call's
+    start, time and tokens; what only the log tells is ``None``, never a guess."""
+    found = kept(log="")
+    assert found["prepared_seconds"] is None
+    assert [one["seconds"] for one in found["each_call"]] == [pytest.approx(2.0)] * 2
+    for one in found["each_call"]:
+        assert (one["first"], one["effort"], one["thinking"], one["tool_choice"]) == (None,) * 4
+        assert one["stream_seconds"] is None
+    # A log that tells another number of calls than the rows is not matched by guess either.
+    one_line = LOG_WITH_CHOICES.split("INFO domo_core.llm.metered")[1]
+    odd = kept(log="INFO domo_core.llm.metered" + one_line)
+    assert [one["effort"] for one in odd["each_call"]] == [None, None]
+    # A reply that was not read.
+    assert kept(reply=None)["reply"] is None
+
+
+def test_a_log_line_with_no_choice_is_still_read():
+    calls, _ = read_log(LOG)
+    assert [one["tool_choice"] for one in calls] == [None, None, None]
+    calls, _ = read_log(LOG_WITH_CHOICES)
+    assert [one["tool_choice"] for one in calls] == ["auto", "none"]
+
+
+def test_the_summary_tells_the_median_timeline_of_a_series():
+    """Per series, of the right passes of the most usual shape (so many calls, so many
+    launches): the median preparation, and per call and per launch its median start and time."""
+    quick = kept()
+    slow = kept(
+        calls=[call(1000.4, seconds=3.0), call(1004.0, tokens_in=12_400)],
+        launches=[{"tool": "t_house", "at": 1003.7, "seconds": 0.9, "status": "done"}],
+        begins=[{"tool": "t_house", "operation": "act", "at": 1003.0}],
+    )
+    other_shape = kept(calls=[call(1000.2)], launches=[], begins=[])
+    old = a_pass(7)
+    [series] = summary([quick, slow, other_shape])
+    timeline: Any = series["timeline"]
+    assert timeline["passes"] == 2
+    assert timeline["prepared"] == 0.21
+    assert [(c["start"], c["seconds"]) for c in timeline["calls"]] == [
+        (pytest.approx(0.3), pytest.approx(2.5)),
+        (pytest.approx(3.5), pytest.approx(2.0)),
+    ]
+    assert timeline["calls"][0]["first"] == 0.64 and timeline["calls"][0]["out"] == 80
+    assert timeline["launches"] == [
+        {"operation": "act", "start": pytest.approx(2.5), "seconds": pytest.approx(0.7)}
+    ]
+    text = report([quick, slow, other_shape])
+    assert "timeline, median of 2 right passes with 2 calls and 1 launches" in text
+    assert "prepared 0.21 s" in text
+    assert "call 1: at 0.3 s, 2.5 s (first 0.64 s), out 80" in text
+    assert "launch 1 (act): at 2.5 s, 0.7 s" in text
+    # In order of start: the launch stands between the two calls.
+    assert text.index("call 1:") < text.index("launch 1 (") < text.index("call 2:")
+    # Passes written before this was kept have no timeline, and break nothing.
+    del old["each_call"], old["each_launch"], old["prepared_seconds"]
+    [before] = summary([old])
+    assert before["timeline"] is None
+    assert "timeline" not in report([old])
+
+
+def test_the_rows_of_a_pass_name_tools_and_operations_never_an_argument():
+    """What is read of a launch is its tool's name and the name of the operation its program
+    began (the audit's own line), with times: no query reads the arguments of a call. The
+    reply's words are read (the bench's own house, no real person)."""
+    stack: Any = FakeStack([1000.0])
+    found = run._rows_of(stack, "p-1", 0, 0)  # pyright: ignore[reportPrivateUsage]
+    assert found is not None and found.begins == [] and found.reply is None
+    asked = "\n".join(stack.queries)
+    assert "t.name AS tool" in asked and "made_tool_launches" in asked
+    assert "details->'facts'->>'operation' AS operation" in asked
+    assert "'program.begin'" in asked
+    assert "m.content AS reply" in asked and "m.role = 'assistant'" in asked
+    assert "arguments" not in asked

@@ -10,8 +10,9 @@ It brings up the product **built from** ``--checkout`` (its own ``compose.yaml``
 ``compose.bench.yaml`` on top: the fake house of this branch (``tests/fakes/fake_device``: 1 800
 things, each answer 400 ms late), in a Compose project named after the label. It reads only what
 exists before this piece too (the page; the tables ``messages``, ``message_actions``,
-``model_calls``, ``made_tool_launches`` and ``audit_log``, read only; the core's log), so the
-same script measures the product as it was.
+``model_calls``, ``made_tool_launches``, ``made_tools`` and ``audit_log``, read only; the core's
+log), so the same script measures the product as it was. Of a launch it keeps the tool's name,
+the name of the operation its program began, and times: never an argument of a call.
 
 The key of the model is read from the file ``EVAL_API_KEY_FILE`` names (one line: ``KEY=value``
 or the key alone) and typed into the vault's own form: never an argument, never printed, never in
@@ -397,8 +398,24 @@ def _rows_of(stack: Stack, person_id: str, log_before: int, turn: int = 0) -> Ro
         "ORDER BY a.created_at"
     )
     launches = stack.rows(
-        "SELECT extract(epoch FROM l.at) AS at, l.seconds, l.status FROM made_tool_launches l "
+        "SELECT t.name AS tool, extract(epoch FROM l.at) AS at, l.seconds, l.status "
+        "FROM made_tool_launches l JOIN made_tools t ON t.id = l.tool_id "
         f"WHERE extract(epoch FROM l.at) >= {since} ORDER BY l.at"
+    )
+    # The operation each program began, from the audit's own line: the tool and the name of
+    # the operation, never what a call was given.
+    begins = stack.rows(
+        "SELECT details->>'tool' AS tool, details->'facts'->>'operation' AS operation, "
+        "extract(epoch FROM ts) AS at FROM audit_log "
+        "WHERE action = 'policy.decision' AND details->>'action_type' = 'program.begin' "
+        f"AND extract(epoch FROM ts) >= {since} ORDER BY id"
+    )
+    # The words of the turn: the bench's own house and persons, nobody real.
+    said = stack.rows(
+        "SELECT m.content AS reply FROM messages m "
+        "JOIN conversations c ON c.id = m.conversation_id "
+        f"WHERE c.person_id = '{person_id}' AND m.role = 'assistant' "
+        f"AND extract(epoch FROM m.created_at) >= {since} ORDER BY m.created_at LIMIT 1"
     )
     changed = stack.house("GET", "/house/changed")
     switches = stack.house("GET", "/house/states?kind=switch")
@@ -416,6 +433,8 @@ def _rows_of(stack: Stack, person_id: str, log_before: int, turn: int = 0) -> Ro
         changed=[str(name) for name in changed] if isinstance(changed, list) else [],  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
         switches=states,
         log="\n".join(stack.logs("core").splitlines()[log_before:]),
+        begins=begins,
+        reply=str(said[0].get("reply") or "") if said else None,
     )
 
 

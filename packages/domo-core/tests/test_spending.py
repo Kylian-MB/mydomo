@@ -1356,7 +1356,7 @@ MODEL_CALL_LINE = re.compile(
     r"^model call: task=(?P<task>\S+) model=(?P<model>\S+) effort=(?P<effort>\S+) "
     r"seconds=(?P<seconds>\d+\.\d{3}) first=(?P<first>\d+\.\d{3}|none) in=(?P<input>\d+) "
     r"cache_read=(?P<cache_read>\d+) cache_write=(?P<cache_write>\d+) out=(?P<out>\d+) "
-    r"thinking=(?P<thinking>\d+) cut=(?P<cut>True|False)$"
+    r"thinking=(?P<thinking>\d+) cut=(?P<cut>True|False) choice=(?P<choice>auto|none)$"
 )
 
 
@@ -1413,6 +1413,7 @@ async def test_a_model_call_logs_its_times_and_tokens(owner, session_factory, cl
         "out": "90",
         "thinking": "40",
         "cut": "False",
+        "choice": "auto",
     }
     assert 0.04 <= float(first["first"]) < float(first["seconds"])
     assert float(first["seconds"]) >= 0.09
@@ -1420,3 +1421,6 @@ async def test_a_model_call_logs_its_times_and_tokens(owner, session_factory, cl
     assert (cut["effort"], cut["cut"], cut["input"], cut["out"]) == ("unsaid", "True", "0", "0")
     # A call that failed before anything came is logged too.
     assert (failed["first"], failed["cut"]) == ("none", "False")
+    # Whether the call could ask for a tool is told as it was sent.
+    await run(metered(Cut(), key, owner, session_factory, clock), tool_choice="none")
+    assert model_call_lines(caplog)[-1]["choice"] == "none"

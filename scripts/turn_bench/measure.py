@@ -13,12 +13,23 @@ changed; for ``switch.*``, every switch is as it says at the end and nothing but
 changed: a pass starts with a few of them the other way, ``run.START_ON``). On the branch the
 log adds the thinking tokens and the time to the first word.
 
+What was read is kept too, not only summed: ``each_call`` (per call of the conversation's model:
+when it began since the message, how long, its tokens, and from the log its first item, its
+level, its thinking and whether it could call a tool), ``each_launch`` (the tool, the name of
+the operation its program began, when it began, how long: names and times, never an argument of
+a call), ``each_action`` (the tool of each action and when it was recorded),
+``prepared_seconds`` and ``reply`` (the words of the turn: the bench's own house, no real
+person). Where the product writes no such log line (before this piece), what only the log tells
+is ``None``.
+
 A summary (``summary``, ``report``) is given per series, and apart for the passes made after a
 pause: the median and the worst time of the passes that did the right thing (a pass that did
 nothing, or the wrong thing, is counted apart: its time is not a time of the act), how many took
 more than 15 seconds, how many were right, and how many passes made how many calls of the model.
 The passes that acted and were not right are told apart too: their median and worst time, and
-how many things each of them changed.
+how many things each of them changed. And the median timeline (``timeline``): of the right passes
+of the most usual shape (so many calls, so many launches), the median preparation and, per call
+and per launch, its median start and time.
 """
 
 import json
@@ -54,9 +65,12 @@ class Rows:
     settled (``None``: it never was). ``calls`` are the calls of the models made for the person
     since the message (``task``, ``started``, ``settled``, the four token counts, ``cost_usd``);
     ``actions`` the actions of the reply (``tool``, ``status``, ``at``); ``launches`` the
-    launches of the tool (``at``, ``seconds``, ``status``). ``changed`` are the things of the
-    house whose state changed during the pass and ``switches`` the state of each switch after
-    it. ``log`` is the core's log of the pass (empty where it says nothing of a turn)."""
+    launches of the tools (``tool``, ``at`` when it ended, ``seconds``, ``status``). ``changed``
+    are the things of the house whose state changed during the pass and ``switches`` the state
+    of each switch after it. ``log`` is the core's log of the pass (empty where it says nothing
+    of a turn). ``begins`` are the operations the programs began (``tool``, ``operation``,
+    ``at``: the audit's own lines, names only) and ``reply`` the words of the turn (``None``:
+    not read)."""
 
     asked_at: float
     ended_at: float | None
@@ -66,6 +80,8 @@ class Rows:
     changed: Sequence[str]
     switches: Mapping[str, str]
     log: str = ""
+    begins: Sequence[Row] = ()
+    reply: str | None = None
 
 
 def expected_of(text: str) -> dict[str, str]:
@@ -132,7 +148,7 @@ _MODEL_CALL: Final = re.compile(
     r"model call: task=(?P<task>\S+) model=(?P<model>\S+) effort=(?P<effort>\S+) "
     r"seconds=(?P<seconds>\d+\.\d+) first=(?P<first>\d+\.\d+|none) in=(?P<input>\d+) "
     r"cache_read=(?P<cache_read>\d+) cache_write=(?P<cache_write>\d+) out=(?P<out>\d+) "
-    r"thinking=(?P<thinking>\d+) cut=(?P<cut>True|False)\s*$"
+    r"thinking=(?P<thinking>\d+) cut=(?P<cut>True|False)(?: choice=(?P<choice>\S+))?\s*$"
 )
 _TURN_ENDED: Final = re.compile(
     r"turn ended: reply=(?P<reply>[0-9a-f-]{36}) status=(?P<status>\S+) "
@@ -164,6 +180,7 @@ def read_log(text: str) -> tuple[list[dict[str, object]], list[dict[str, object]
                     "out": int(call["out"]),
                     "thinking": int(call["thinking"]),
                     "cut": call["cut"] == "True",
+                    "tool_choice": call["choice"],
                 }
             )
             continue
@@ -196,6 +213,7 @@ def _from_the_log(log: str) -> dict[str, object]:
         "first_word_seconds": None,
         "kept_aside": None,
         "tools_declared": None,
+        "prepared_seconds": None,
     }
     if conversation:
         found["thinking_tokens"] = sum(int(str(call["thinking"])) for call in conversation)
@@ -203,9 +221,80 @@ def _from_the_log(log: str) -> dict[str, object]:
         turn = turns[-1]
         found["kept_aside"] = turn["kept_aside"]
         found["tools_declared"] = turn["tools_declared"]
+        found["prepared_seconds"] = turn["prepared"]
         first = conversation[0]["first"] if conversation else None
         if isinstance(first, float):
             found["first_word_seconds"] = round(float(str(turn["prepared"])) + first, 3)
+    return found
+
+
+# What only the log tells of a call.
+_LOGGED: Final = ("first", "effort", "thinking", "tool_choice")
+# How far the clock of an audit line may be from the clock of a launch's trace.
+_CLOCKS_APART_SECONDS: Final = 0.25
+
+
+def _each_call(conversation: Sequence[Row], log: str, asked_at: float) -> list[dict[str, object]]:
+    """Each call of the conversation's model, in order: from its row, when it began since the
+    message, how long it took (reserved to settled) and its tokens; from the log, its first
+    item, the time of its stream, its level, its thinking and whether it could call a tool.
+    The log is matched by order, and only when it tells as many calls as the rows: otherwise
+    what it alone tells is ``None``."""
+    logged = [call for call in read_log(log)[0] if call["task"] == CONVERSATION]
+    told: Sequence[Mapping[str, object] | None] = (
+        logged if len(logged) == len(conversation) else [None] * len(conversation)
+    )
+    found: list[dict[str, object]] = []
+    for row, line in zip(conversation, told, strict=True):
+        began = _number(row, "started")
+        one: dict[str, object] = {
+            "start": round(began - asked_at, 3),
+            "seconds": round(_number(row, "settled") - began, 3) if row.get("settled") else None,
+            "tokens_in": _whole(row, "input_tokens"),
+            "cache_read": _whole(row, "cache_read_tokens"),
+            "cache_write": _whole(row, "cache_write_tokens"),
+            "out": _whole(row, "output_tokens"),
+            "stream_seconds": None if line is None else line["seconds"],
+        }
+        one.update({key: None if line is None else line[key] for key in _LOGGED})
+        found.append(one)
+    return found
+
+
+def _each_launch(
+    launches: Sequence[Row], begins: Sequence[Row], asked_at: float
+) -> list[dict[str, object]]:
+    """Each launch, in the order they began: its tool, when it began since the message (its end
+    less its time), how long it ran, how it ended, and the name of the operation its program
+    began: the first begin of that tool, not yet given to a launch, made while it ran."""
+    left = sorted(begins, key=lambda begin: _number(begin, "at"))
+    found: list[dict[str, object]] = []
+    for launch in sorted(launches, key=lambda one: _number(one, "at") - _number(one, "seconds")):
+        ended = _number(launch, "at")
+        began = ended - _number(launch, "seconds")
+        tool = launch.get("tool")
+        begun = next(
+            (
+                begin
+                for begin in left
+                if (tool is None or begin.get("tool") == tool)
+                and began - _CLOCKS_APART_SECONDS
+                <= _number(begin, "at")
+                <= ended + _CLOCKS_APART_SECONDS
+            ),
+            None,
+        )
+        if begun is not None:
+            left = [begin for begin in left if begin is not begun]
+        found.append(
+            {
+                "tool": tool,
+                "operation": None if begun is None else begun.get("operation"),
+                "start": round(began - asked_at, 3),
+                "seconds": launch.get("seconds"),
+                "status": launch.get("status"),
+            }
+        )
     return found
 
 
@@ -253,9 +342,128 @@ def measured(
         "acted": bool(done),
         "right": bool(done) and _is_right(rows, expected),
         "changed": list(rows.changed),
+        "each_call": _each_call(conversation, rows.log, rows.asked_at),
+        "each_launch": _each_launch(rows.launches, rows.begins, rows.asked_at),
+        "each_action": [
+            {
+                "tool": action.get("tool"),
+                "status": action.get("status"),
+                "at": round(_number(action, "at") - rows.asked_at, 3),
+            }
+            for action in sorted(rows.actions, key=lambda action: _number(action, "at"))
+        ],
+        "reply": rows.reply,
     }
     found.update(_from_the_log(rows.log))
     return found
+
+
+def _median(values: Iterable[object]) -> float | None:
+    """The median of ``values``, rounded; ``None`` when one of them is not a number."""
+    numbers = list(values)
+    if not numbers or not all(
+        isinstance(value, int | float) and not isinstance(value, bool) for value in numbers
+    ):
+        return None
+    return round(statistics.median(cast(list[float], numbers)), 3)
+
+
+def _dicts(value: object) -> list[dict[str, object]] | None:
+    if not isinstance(value, list):
+        return None
+    return [cast(dict[str, object], one) for one in cast(list[object], value)]
+
+
+def _agreed(values: Sequence[object]) -> object:
+    """What every one of ``values`` is, when they all are the same; ``None`` otherwise."""
+    return values[0] if len({str(value) for value in values}) == 1 else None
+
+
+def timeline(right: Sequence[Pass]) -> dict[str, object] | None:
+    """The median timeline of the passes of ``right`` that have the most usual shape (so many
+    calls of the model, so many launches): the median preparation, per call its median start,
+    time, first item and output tokens (with the level and the choice of tools the passes
+    agree on), per launch its median start and time and the operation most passes began there.
+    ``None`` when no pass kept its calls (a file written before they were)."""
+    shaped: list[tuple[list[dict[str, object]], list[dict[str, object]], Pass]] = []
+    for one in right:
+        calls, launches = _dicts(one.get("each_call")), _dicts(one.get("each_launch"))
+        if calls is not None and launches is not None:
+            shaped.append((calls, launches, one))
+    if not shaped:
+        return None
+    shapes = Counter((len(calls), len(launches)) for calls, launches, _ in shaped)
+    usual = max(shapes, key=lambda shape: (shapes[shape], -shape[0], -shape[1]))
+    ones = [found for found in shaped if (len(found[0]), len(found[1])) == usual]
+    told_calls: list[dict[str, object]] = []
+    for place in range(usual[0]):
+        calls_there = [calls[place] for calls, _, _ in ones]
+        told_calls.append(
+            {
+                "start": _median(call.get("start") for call in calls_there),
+                "seconds": _median(call.get("seconds") for call in calls_there),
+                "first": _median(call.get("first") for call in calls_there),
+                "out": _median(call.get("out") for call in calls_there),
+                "effort": _agreed([call.get("effort") for call in calls_there]),
+                "tool_choice": _agreed([call.get("tool_choice") for call in calls_there]),
+            }
+        )
+    told_launches: list[dict[str, object]] = []
+    for place in range(usual[1]):
+        launches_there = [launches[place] for _, launches, _ in ones]
+        operations = Counter(str(launch.get("operation")) for launch in launches_there)
+        most = operations.most_common(1)[0][0]
+        told_launches.append(
+            {
+                "operation": None if most == "None" else most,
+                "start": _median(launch.get("start") for launch in launches_there),
+                "seconds": _median(launch.get("seconds") for launch in launches_there),
+            }
+        )
+    return {
+        "passes": len(ones),
+        "prepared": _median(one.get("prepared_seconds") for _, _, one in ones),
+        "calls": told_calls,
+        "launches": told_launches,
+    }
+
+
+def _absent(value: object, unit: str = " s") -> str:
+    return "absent" if value is None else f"{value}{unit}"
+
+
+def _began(one: Mapping[str, object]) -> float:
+    start = one["start"]
+    return float(start) if isinstance(start, int | float) else 0.0
+
+
+def _timeline_lines(told: Mapping[str, object]) -> list[str]:
+    """The timeline in words: the preparation, then each call and each launch in the order
+    they began. What the product did not tell is said ``absent``."""
+    calls = cast(list[dict[str, object]], told["calls"])
+    launches = cast(list[dict[str, object]], told["launches"])
+    lines = [
+        f"  timeline, median of {told['passes']} right passes with {len(calls)} calls and "
+        f"{len(launches)} launches: prepared {_absent(told['prepared'])}"
+    ]
+    events: list[tuple[float, str]] = []
+    for number, call in enumerate(calls, start=1):
+        text = (
+            f"    call {number}: at {_absent(call['start'])}, {_absent(call['seconds'])} "
+            f"(first {_absent(call['first'])}), out {_absent(call['out'], '')}"
+        )
+        if call["effort"] is not None:
+            text += f", effort {call['effort']}"
+        if call["tool_choice"] is not None:
+            text += f", tools {call['tool_choice']}"
+        events.append((_began(call), text))
+    for number, launch in enumerate(launches, start=1):
+        text = (
+            f"    launch {number} ({launch['operation'] or 'operation absent'}): "
+            f"at {_absent(launch['start'])}, {_absent(launch['seconds'])}"
+        )
+        events.append((_began(launch), text))
+    return lines + [text for _, text in sorted(events, key=lambda event: event[0])]
 
 
 def _series_of(passes: Iterable[Pass]) -> dict[tuple[str, str, str, bool, bool], list[Pass]]:
@@ -309,6 +517,7 @@ def summary(passes: Iterable[Pass]) -> list[dict[str, object]]:
                 "discarded": sum(int(str(one["discarded"])) for one in ones),
                 "held_the_listing": sum(1 for one in ones if one["held_the_listing"]),
                 "usd": f"{sum((Decimal(str(one['usd'])) for one in ones), Decimal(0)):.6f}",
+                "timeline": timeline(right),
             }
         )
     return told
@@ -347,6 +556,9 @@ def report(passes: Iterable[Pass]) -> str:
             f"  {series['discarded']} calls thrown away, {series['held_the_listing']} passes "
             f"held the whole listing again, {series['usd']} $"
         )
+        told = series["timeline"]
+        if told is not None:
+            lines.extend(_timeline_lines(cast(dict[str, object], told)))
     return "\n".join(lines)
 
 

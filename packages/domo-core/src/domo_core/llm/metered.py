@@ -247,6 +247,7 @@ class MeteredModel:
                 first=first,
                 usage=usage,
                 cut=cut,
+                tool_choice=tool_choice,
             )
 
     def _log_the_call(
@@ -257,16 +258,18 @@ class MeteredModel:
         first: float | None,
         usage: ChatUsage | None,
         cut: bool,
+        tool_choice: ToolChoice,
     ) -> None:
         """One line per call that was reserved, whatever became of it: its times and what the
         provider counted (the measuring script reads these keys, ``scripts/turn_bench``).
         ``first`` is the time to the first item streamed (``none`` when nothing came):
         the time to the first word. Never a word of the conversation: the task, the model's id
-        (its spaces replaced: one key, one value), a level, times and counts."""
+        (its spaces replaced: one key, one value), a level, times and counts, and whether the
+        call could ask for a tool (``choice``)."""
         counted = ChatUsage(0, 0) if usage is None else usage
         logger.info(
             "model call: task=%s model=%s effort=%s seconds=%.3f first=%s in=%d cache_read=%d "
-            "cache_write=%d out=%d thinking=%d cut=%s",
+            "cache_write=%d out=%d thinking=%d cut=%s choice=%s",
             self._route.task,
             "_".join(self._route.model_id.split()) or "unnamed",
             "unsaid" if effort is None else effort,
@@ -278,6 +281,7 @@ class MeteredModel:
             counted.output_tokens,
             counted.thinking_tokens,
             cut,
+            tool_choice,
         )
 
     async def _reserve(self, max_usd: Decimal) -> UUID:
