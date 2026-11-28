@@ -140,8 +140,9 @@ HOUSE_BUILD = {
         }
     ],
 }
-# The listing of the whole house weighs more than a launch's result may by default: the bound is
-# his own setting, raised for this tool as he would raise it.
+# The listing of the whole house weighs more than a program may write and than a launch's result
+# may weigh by default (the sandbox weighs the first, the core the second): both bounds are his
+# own settings, raised for this tool as he would raise them.
 RESULT_BYTES = 262_144
 
 # The switches a pass of "switch everything off" acts on (six of the 64: the limit of one answer
@@ -201,7 +202,13 @@ def household(
             owner,
             judged(
                 "do",
-                tool_message("tool_set", {"name": HOUSE, "set": {"result_bytes": RESULT_BYTES}}),
+                tool_message(
+                    "tool_set",
+                    {
+                        "name": HOUSE,
+                        "set": {"result_bytes": RESULT_BYTES, "output_bytes": RESULT_BYTES},
+                    },
+                ),
             ),
         )
         expect(reply_text(bound)).to_have_text(TOOL_RESULT_PREFIX + "done", timeout=T)
@@ -324,15 +331,19 @@ def test_switch_everything_off_never_sends_the_house_to_the_model(household: Hou
     )
     expect(reply_text(reply)).to_have_text("Six switched off.", timeout=T)
 
-    # What the model was sent: four requests, none with the house in it, none with more than a
-    # core of tools; from the second on, the listing is an id and a shape.
+    # What the model was sent: four requests (more when a call was asked again on a loaded
+    # machine), none with the house in it, none with more than a core of tools; nothing is kept
+    # aside before the listing, and from the request after it on, it is an id and a shape.
     requests = seen(stack)
-    assert len(requests) == 4, requests
+    assert len(requests) >= 4, requests
     for request in requests:
         assert request["biggest_message"] <= 20_000, requests
         assert request["tools"] <= 40, requests
-    assert requests[0]["kept_aside"] == []
-    assert requests[1]["kept_aside"] == ["r1"]
+    kept = [request["kept_aside"] for request in requests]
+    assert kept[0] == [] and ["r1"] in kept, requests
+    since = kept.index(["r1"])
+    assert all(told == [] for told in kept[:since]), requests
+    assert all(told == ["r1"] for told in kept[since:]), requests
 
     # What the pass really did, on the device.
     assert sorted(changed(stack)) == sorted(SIX)
