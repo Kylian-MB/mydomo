@@ -690,14 +690,14 @@ def test_the_notes_line_says_to_tell_a_note_and_stop_and_that_domo_in_it_is_him(
 
 
 def test_note_leave_says_who_is_meant_for_a_reader_who_saw_nothing():
-    """In the owner's trial of 0.7.1, "tell Justine I updated you" was left as "I updated you":
-    for Justine, the "you" became her, when the owner had updated Domo. What is noted names who
+    """In the owner's trial of 0.7.1, "tell Dana I updated you" was left as "I updated you":
+    for Dana, the "you" became her, when the owner had updated Domo. What is noted names who
     and what is meant, and Domo asks when he cannot tell."""
     leave = TOOLS["note_leave"].definition
     told = " ".join(leave.description.split())
     assert "for a reader who saw nothing of this conversation" in told
     assert "say in text who and what is meant" in told
-    assert "the person updated the assistant, not Justine" in told
+    assert "the person updated the assistant, not Dana" in told
     assert "ask them before you leave the note" in told
     assert "The recipient's assistant is you too: telling the note, he says 'I' of himself" in told
     text = " ".join(leave.parameters["properties"]["text"]["description"].split())
