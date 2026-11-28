@@ -48,6 +48,7 @@ and it no longer signs in, since its record is merged; a split within 90 days br
 The functions flush and do not commit: the caller does.
 """
 
+import math
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -78,7 +79,16 @@ from domo_core.people.models import (
 )
 from domo_core.policy.models import PolicyRight
 
-__all__ = ["MERGE_KEPT", "Split", "TraceGone", "merge", "purge", "split", "told_to_owner"]
+__all__ = [
+    "MERGE_KEPT",
+    "Split",
+    "TraceGone",
+    "merge",
+    "purge",
+    "split",
+    "told_to_owner",
+    "what_a_split_gives",
+]
 
 # How long a merge can be split again (ruling 4); the trace is emptied afterwards.
 MERGE_KEPT: Final = timedelta(days=90)
@@ -838,6 +848,52 @@ async def _access_back(
     except (records.UnderDirective, records.NotPossible):
         return "not_given"
     return None
+
+
+async def what_a_split_gives(
+    session: AsyncSession, merged: RecordMerge, now: datetime
+) -> dict[str, str | int | bool | None]:
+    """What splitting ``merged`` at ``now`` would give, as the facts of the gesture for its judge:
+    whether the absorbed record would get its access back (``gives_access_back``: it had one that
+    ran when merged, and its made role was not deleted; the owner's directives still decide at
+    the door, ``records.give_access``), its ``role``, the name of its made role (``made_role``),
+    the days left of its stay (``days_left``, ``None`` for none or no end), and whether the kept
+    record had an access removed since the merge (``removed_since_merge``). ``TraceGone`` when
+    the absorbed record is gone. Reads only."""
+    absorbed = await session.get(Person, merged.absorbed_id)
+    if absorbed is None:
+        raise TraceGone
+    moved = merged.moved
+    role = None
+    role_id = moved.get("made_role_id")
+    if role_id is not None:
+        role = await made_roles.by_id(session, uuid.UUID(role_id))
+    role_gone = role_id is not None and (role is None or role.deleted_at is not None)
+    gives = (
+        moved.get("state") == "has_access"
+        and absorbed.disabled_at is None
+        and (absorbed.expires_at is None or absorbed.expires_at > now)
+        and not role_gone
+    )
+    days_left = None
+    if gives and absorbed.expires_at is not None:
+        days_left = max(math.ceil((absorbed.expires_at - now) / timedelta(days=1)), 1)
+    removed = await session.scalar(
+        select(PersonAct.id)
+        .where(
+            PersonAct.act == "access_removed",
+            PersonAct.person_id == merged.kept_id,
+            PersonAct.at > merged.merged_at,
+        )
+        .limit(1)
+    )
+    return {
+        "gives_access_back": gives,
+        "role": absorbed.role,
+        "made_role": role.name if gives and role is not None else None,
+        "days_left": days_left,
+        "removed_since_merge": removed is not None,
+    }
 
 
 async def split(

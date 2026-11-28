@@ -756,7 +756,18 @@ _FACTS: dict[str, dict[str, FactType]] = {
     "people.unlink": {"from": "person", "to": "person"},
     # The two records a merge makes one (the record kept, the one absorbed), and splits again.
     "people.merge": {"kept": "person", "absorbed": "person"},
-    "people.split": {"kept": "person", "absorbed": "person"},
+    # A split also says whether it gives the absorbed record its access back
+    # (``people.merge.what_a_split_gives``): with its role, its made role and the days left of
+    # its stay, and whether the kept record had its access removed since the merge.
+    "people.split": {
+        "kept": "person",
+        "absorbed": "person",
+        "gives_access_back": "boolean",
+        "role": "role",
+        "made_role": "text",
+        "days_left": "number",
+        "removed_since_merge": "boolean",
+    },
     "note.leave": {"recipient": "person", "recipient_role": "role", "length": "number"},
     "note.withdraw": {"recipient": "person", "seen": "boolean"},
     # ``days`` is how many days from today the author keeps the note until.
@@ -958,9 +969,9 @@ CHANGES_NOTHING: frozenset[str] = frozenset(
 # invalid, failed). The action is still stored with its reply, and the model reads its result in
 # the turn.
 # Of the gestures on people, those that give nothing to anyone: a record opened, completed or
-# erased, a link made or undone, a merge split, a mistake of access taken back, a role deleted, a
-# promise noted or dropped. The code's own guards hold on them (the owner's directives, the child
-# mark, the ceiling of the roles; an end of stay is only ever moved earlier on a stay that runs,
+# erased, a link made or undone, a mistake of access taken back, a promise noted or dropped. The
+# code's own guards hold on them (the owner's directives, the child mark, the ceiling of the
+# roles; an end of stay is only ever moved earlier on a stay that runs,
 # ``people.records.only_shortens``: a later one gives an access, the judged gestures' part); they
 # are never shown, never judged, and an idea of the assistant still reaches them
 # (``SILENT_YET_HIS_IDEA``).
@@ -971,10 +982,11 @@ _SILENT_PEOPLE_GESTURES: Final[frozenset[str]] = frozenset(
         "people.erase",
         "people.link",
         "people.unlink",
-        "people.split",
         "people.mistake",
-        # Not ``role.delete``: deleting a role people carry changes what they may do, so it is
-        # judged and shown as a change of role is (the owner's answer of 2026-11-27).
+        # Not ``people.split``: a split may give an access back (``people.records.give_access``),
+        # so it is judged and shown as a merge is. Not ``role.delete``: deleting a role people
+        # carry changes what they may do, so it is judged and shown as a change of role is (the
+        # owner's answer of 2026-11-27).
         "access.promise",
         "access.promise_drop",
     }
@@ -1340,6 +1352,7 @@ PERMISSION_TYPES: Final[frozenset[str]] = frozenset(
         "household.send_link",
         "access.promise_keep",
         "people.merge",
+        "people.split",
         "role.create",
         "role.change",
         "role.delete",

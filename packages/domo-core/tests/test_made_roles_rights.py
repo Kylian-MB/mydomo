@@ -99,6 +99,8 @@ SHOWN_AND_JUDGED = (
     "household.send_link",
     "access.promise_keep",
     "people.merge",
+    # A split may give an access back.
+    "people.split",
     "role.create",
     "role.change",
     # Deleting a role people carry changes what they may do (ruling 20).
@@ -114,7 +116,6 @@ SILENT_YET_HIS = (
     "people.erase",
     "people.link",
     "people.unlink",
-    "people.split",
     "people.mistake",
     "access.promise",
     "access.promise_drop",

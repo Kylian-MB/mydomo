@@ -6,7 +6,9 @@ one) and may close an account: it is shown and judged. When each record has an a
 owner's decision of 2026-11-26), the kept record's account stays and the other is closed: hard to
 undo, so the assistant must be sure, which is his judgement and his judge's, never a code gate;
 the owner is told whenever it is not his own request (the act is ``owed_to_owner``, a turn for
-him is due). Splitting it again only puts back what moved, and is silent. Once either is
+him is due). Splitting it again puts back what moved, and may give the absorbed record its access
+back (through ``records.give_access``): it is shown and judged too, told what it gives
+(``merge.what_a_split_gives``). Once either is
 committed, the channels are told (``people.hooks``: the references of a channel that moved).
 Whose act it is follows ``people.whose``: a call carries ``reason`` exactly when it is the
 assistant's own. When he splits a merge as his own, it is a mistake of his he corrects: the fact
@@ -278,13 +280,23 @@ class RecordsSplit:
         async with ctx.session_factory() as session:
             person = await record_named(session, name, ctx)
             trace = await _merge_of(session, person)
+            try:
+                gives = await merge.what_a_split_gives(session, trace, ctx.clock())
+            except merge.TraceGone:
+                raise InvalidArguments(
+                    "not_possible", "this merge can no longer be split: its 90 days are past"
+                ) from None
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
             target=f"person:{trace.kept_id}",
-            effect="self_profile",
+            effect="permissions",
             destination="household",
-            facts={"kept": f"person:{trace.kept_id}", "absorbed": f"person:{trace.absorbed_id}"},
+            facts={
+                "kept": f"person:{trace.kept_id}",
+                "absorbed": f"person:{trace.absorbed_id}",
+                **gives,
+            },
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:

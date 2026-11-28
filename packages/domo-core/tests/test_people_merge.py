@@ -18,6 +18,7 @@ from domo_core.accounts.models import Account, Person, WebSession
 from domo_core.accounts.sessions import is_active
 from domo_core.audit.log import append_audit
 from domo_core.chat.models import MessageAction
+from domo_core.confirmations.judge import fallback
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.store import create_confirmation
 from domo_core.conversation.execution import handle_tool_call
@@ -933,6 +934,74 @@ async def test_a_split_gives_an_access_back_only_through_the_single_door(session
     assert back.merged_into_id is None
     assert back.state != "has_access"
     assert done.without_access == "not_given"
+
+
+async def _tom_merged_into_sam_then_sam_removed(session_factory: Any) -> dict[str, Person]:
+    """The assistant merged Tom (an adult with an access) into Sam (a record) yesterday; Dana
+    removed Sam this morning: splitting gives Tom his access back."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    async with session_factory() as writer:
+        sam = a_record("Sam")
+        tom = a_record(
+            "Tom", role="adult", state="has_access", first_access_at=LIVE - timedelta(days=3)
+        )
+        writer.add_all([sam, tom])
+        await writer.flush()
+        await merged(writer, sam, tom, now=LIVE - timedelta(days=1))
+        sam = await fresh(writer, sam)
+        assert sam.state == "has_access"
+        sam.state, sam.disabled_at = "gone", LIVE - timedelta(hours=12)
+        await acts.note_act(
+            writer,
+            act="access_removed",
+            by=f"person:{people['Dana'].id}",
+            reason=None,
+            turn_of=people["Dana"].id,
+            person_id=sam.id,
+            now=LIVE - timedelta(hours=12),
+        )
+        await writer.commit()
+    return {**people, "Sam": sam, "Tom": tom}
+
+
+async def test_a_split_that_gives_an_access_back_is_judged_with_what_it_gives(
+    session_factory, monkeypatch
+):
+    people = await _tom_merged_into_sam_then_sam_removed(session_factory)
+    judged = _judge(monkeypatch)
+    ctx, reply_id, _ = await _turn(session_factory, people["Dana"], said="Sam and Tom are two.")
+    done = await run(
+        ctx,
+        reply_id,
+        mark(SPLIT),
+        call("records_split", person=f"person:{people['Sam'].id}", reason=SPLIT),
+    )
+    assert done.status == "done", done.model_result
+    [case] = judged.cases
+    facts = case.action["facts"]
+    assert isinstance(facts, dict)
+    assert facts["gives_access_back"] is True
+    assert facts["removed_since_merge"] is True
+    assert (facts["role"], facts["made_role"], facts["days_left"]) == ("adult", None, None)
+    async with session_factory() as reader:
+        tom = await reader.get(Person, people["Tom"].id)
+        assert tom is not None and tom.merged_into_id is None and is_active(tom, LIVE)
+
+
+async def test_a_split_his_judge_is_silent_on_is_left_undone(session_factory, monkeypatch):
+    people = await _tom_merged_into_sam_then_sam_removed(session_factory)
+    _judge(monkeypatch, fallback("no_model", they_asked=False))
+    ctx, reply_id, _ = await _turn(session_factory, people["Dana"], said="Sam and Tom are two.")
+    done = await run(
+        ctx,
+        reply_id,
+        mark(SPLIT),
+        call("records_split", person=f"person:{people['Sam'].id}", reason=SPLIT),
+    )
+    assert done.status != "done", done.model_result
+    async with session_factory() as reader:
+        tom = await reader.get(Person, people["Tom"].id)
+        assert tom is not None and tom.merged_into_id == people["Sam"].id
 
 
 async def test_what_stayed_on_the_absorbed_record_goes_when_the_trace_is_emptied(

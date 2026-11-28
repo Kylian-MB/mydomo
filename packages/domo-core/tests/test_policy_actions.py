@@ -243,7 +243,19 @@ _FIVE_FIELDS: dict[str, Any] = {
         ("people.unlink", {"from": "person", "to": "person"}),
         # The two records a merge makes one, and splits again.
         ("people.merge", {"kept": "person", "absorbed": "person"}),
-        ("people.split", {"kept": "person", "absorbed": "person"}),
+        # A split also says what access it gives back (the judge weighs it).
+        (
+            "people.split",
+            {
+                "kept": "person",
+                "absorbed": "person",
+                "gives_access_back": "boolean",
+                "role": "role",
+                "made_role": "text",
+                "days_left": "number",
+                "removed_since_merge": "boolean",
+            },
+        ),
         (
             "household.transfer_ownership",
             {
@@ -335,6 +347,8 @@ def test_a_fact_never_holds_a_free_text_of_any_length():
         ("spending.limit", "key_kind"),
         ("key.admin", "key_of"),
         ("key.admin", "key_kind"),
+        # The name of the made role a split gives back with an access.
+        ("people.split", "made_role"),
         # The names of a tool of Domo's and of one of its declared operations (never what a
         # program wrote: an operation it does not declare is refused before it is described), and
         # the period of an agreement (day, week or month).
