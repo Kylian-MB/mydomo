@@ -23,6 +23,11 @@ taken for each other, and the same throttle holds them back.
 
 A link that cannot be used (unknown, already used, cancelled or expired, or a return link for
 someone who is in the household again) gets one page, the same for each case, with the status 410.
+A link the owner's word that nobody new is wanted stops, made before it, is judged when its page
+is opened: the assistant weighs, once per link and in a few seconds at most, whether the owner's
+exception in his own words covers this person (``household.opening``); only "covered" shows the
+form, and the form's submission reads that verdict, never judging. Otherwise it is the page of a
+link that cannot be used. The owner is told once per link either way, and woken at once.
 A username that is taken or not valid, or a password that is too short, gets the form again (400)
 and the link still works; so does a request refused because too many wait for argon2 (503 with
 ``Retry-After``).
@@ -80,6 +85,7 @@ what he remembers. The page has no control: changes go through the assistant.
 """
 
 import contextlib
+import logging
 import math
 import re
 import uuid
@@ -89,7 +95,7 @@ from datetime import datetime
 from typing import Annotated, Final
 
 from domo_common.meanings import has_meaning, holes
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import RedirectResponse, Response
@@ -113,6 +119,7 @@ from domo_core.accounts.throttle import LoginThrottle
 from domo_core.audit.log import append_audit
 from domo_core.config import CoreSettings
 from domo_core.gatekeeper_client import GatekeeperError
+from domo_core.household import opening
 from domo_core.household.models import Invitation
 from domo_core.household.service import (
     LINK_TAKEN,
@@ -135,8 +142,8 @@ from domo_core.household.service import (
     returning_account,
     reveal_link,
     shown_to_the_owner,
-    tell_the_owner_nobody_new_came,
 )
+from domo_core.llm.types import ChatModel
 from domo_core.people import directives, made_roles, promises
 from domo_core.people.models import Access, MadeRole
 from domo_core.policy.catalog import OpenKind
@@ -150,7 +157,7 @@ from domo_core.texts.languages import (
     known_languages,
     version_for,
 )
-from domo_core.texts.scheduler import TextWriting
+from domo_core.texts.scheduler import TextWriting, person_models
 from domo_core.texts.store import Reader
 from domo_core.texts.view import RecueilTexts, Texts, recueil_for, shown_groups
 from domo_core.web.deps import (
@@ -159,10 +166,13 @@ from domo_core.web.deps import (
     get_clock,
     get_session,
     get_settings,
+    model_factory_of,
     require_owner,
 )
 from domo_core.web.language import request_texts, use_texts
 from domo_core.web.templating import render
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -201,19 +211,70 @@ class _Link:
     returning_username: str | None
 
 
-async def _usable_link(session: AsyncSession, token: str, now: datetime) -> _Link | None:
-    """The link of ``token`` at ``now``, ``None`` when it cannot be used (nothing is locked)."""
+def _owner_model(request: Request, clock: Callable[[], datetime]) -> opening.ModelOf:
+    """The model of the task ``judge`` on a key the owner may use (a key past one of its limits
+    is passed over), whose calls count for him: the question of his exception at the opening of a
+    link is his (``household.opening``)."""
+    app = request.app
+
+    async def model_of(owner_id: uuid.UUID) -> ChatModel | None:
+        models = await person_models(
+            app.state.session_factory, lambda: model_factory_of(app), clock, owner_id
+        )
+        return None if models is None else await models.model_for("judge")
+
+    return model_of
+
+
+def news_kept(app: FastAPI, person_id: uuid.UUID) -> None:
+    """Tell the core that news were just kept (committed) for ``person_id``
+    (``Conversation.notify``): a turn of theirs is considered now, if they are there. Nothing
+    where the application offers Domo no arrival turns (as ``channels.turns.person_is_there``).
+    It never fails the page: what goes wrong is logged, by its kind alone."""
+    if getattr(app.state, "arrival_turns", None) is None:
+        return
+    # Here: the channels' turns read the household's pages.
+    from domo_core.channels.turns import app_turn_deps
+    from domo_core.conversation.service import Conversation
+
+    try:
+        Conversation(app_turn_deps(app)).notify(person_id)
+    except Exception as error:
+        logger.error("News could not be told to the core (%s)", type(error).__name__)
+
+
+def _waker(request: Request) -> opening.Notify:
+    """``news_kept`` for the application of ``request`` (read when it is called)."""
+    app = request.app
+    return lambda person_id: news_kept(app, person_id)
+
+
+async def _usable_link(
+    request: Request,
+    session: AsyncSession,
+    token: str,
+    now: datetime,
+    *,
+    opened: Callable[[], datetime] | None = None,
+) -> _Link | None:
+    """The link of ``token`` at ``now``, ``None`` when it cannot be used. ``opened``: the page is
+    opened (on the clock of the page), and a link the owner's "nobody new" stops is judged then,
+    once (``household.opening``); the form's submission only reads the verdict kept."""
     invitation = await invitation_of(session, token, now)
     if invitation is None:
         return None
     if invitation.kind == "record" and await record_unavailable(session, invitation, now):
         # The record could not have an account now: the page says so at once, as the form would.
         return None
-    if await nobody_new_since(session, invitation, now):
-        # The owner said since that nobody new is wanted: the page of a link that cannot be used,
-        # and he is told once that it stopped someone (his news are kept for his next visit).
-        await tell_the_owner_nobody_new_came(session, invitation, now)
-        await session.commit()
+    if await nobody_new_since(session, invitation, now) and not await opening.at_the_page(
+        session,
+        invitation,
+        now,
+        model_of=None if opened is None else _owner_model(request, opened),
+        notify=_waker(request),
+    ):
+        # The owner said since that nobody new is wanted, and his exception was not judged to let
+        # this person through: the page of a link that cannot be used, and he is told once, now.
         return None
     if invitation.kind != "return":
         return _Link(invitation, None)
@@ -235,7 +296,7 @@ async def _form(
 ) -> Response:
     """The form of the open invitation of ``token`` (``_form_of``), or the page of a link that
     cannot be used."""
-    link = await _usable_link(session, token, now)
+    link = await _usable_link(request, session, token, now)
     if link is None:
         return _unavailable(request)
     return _form_of(
@@ -352,7 +413,7 @@ async def invitation_page(
     clock: Annotated[Callable[[], datetime], Depends(get_clock)],
 ) -> Response:
     now = clock()
-    link = await _usable_link(session, token, now)
+    link = await _usable_link(request, session, token, now, opened=clock)
     if link is None:
         return _unavailable(request)
     # Shown once in the texts the visitor reads, to learn which texts the page shows.
