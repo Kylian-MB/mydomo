@@ -813,6 +813,29 @@ async def test_a_change_of_role_that_lifts_the_end_says_it_on_the_card_and_in_th
     assert entry.details["no_end"] is True
 
 
+async def test_no_end_given_to_a_stay_with_no_end_takes_nothing_away(session_factory):
+    """Tom, a guest whose stay has no end, is "given" no end again: nothing went, so the entry
+    does not say an end was taken away (the next turn would read "end of their access taken
+    away"). Sam's stay had an end: taking it away says so."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    await _records(session_factory, "Tom", state="has_access")
+    await _records(session_factory, "Sam", state="has_access", expires_at=LIVE + timedelta(days=3))
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    for who in ("Tom", "Sam"):
+        lifted = _call("household_change_role", person=who, role="guest", no_end=True)
+        done = await _run(ctx, reply_id, lifted)
+        assert done.status == "done", done.model_result
+    async with session_factory() as reader:
+        entries = {
+            entry.details["name"]: entry.details
+            for entry in await reader.scalars(
+                select(AuditEntry).where(AuditEntry.action == "household.stay_changed")
+            )
+        }
+    assert "no_end" not in entries["Tom"]
+    assert entries["Sam"]["no_end"] is True
+
+
 async def test_an_end_only_kept_does_not_say_who_set_it(session_factory, judged):
     """Alex: "Dana's access ends in three days"; the assistant then makes Dana a guest, with no
     days: her end is only kept, and it stays Alex's. The assistant sets Sam's end; Alex then makes

@@ -185,10 +185,13 @@ def _on_a_return_link(
 
 
 def comes_back_with(role_id: UUID, now: datetime) -> ColumnElement[bool]:
-    """A record that would come back with the role: its return link, open at ``now``, names it
-    (it does not carry it yet). One that is still a record, as ``carries``."""
+    """A record that would come back with the role: its return link, open at ``now``, names it,
+    and it does not carry it (one that does is among those who carry it, ``carries``). One that
+    is still a record."""
     return (
         Person.id.in_(select(Invitation.person_id).where(_names_it(role_id, now)))
+        # Not ``~carries``: a record that carries no made role has none to compare (NULL).
+        & Person.made_role_id.is_distinct_from(role_id)
         & Person.merged_into_id.is_(None)
         & Person.forgotten_at.is_(None)
     )
@@ -337,6 +340,16 @@ async def change(
     return role
 
 
+@dataclass(frozen=True)
+class Deleted:
+    """Whom a deletion of a made role reaches (``delete``): the records that carried it, back
+    to its base now (``carried``), and those who will come back with the plain base role, their
+    return link naming it (``coming``). Each is told."""
+
+    carried: list[UUID]
+    coming: list[UUID]
+
+
 async def lock_if_free(session: AsyncSession, role_id: UUID) -> bool:
     """Lock the made role ``role_id`` as ``delete`` does, when no other act holds it; ``False``
     at once otherwise (never waited for: for a caller that already holds a record that carries
@@ -358,12 +371,12 @@ async def delete(
     turn_of: UUID | None = None,
     now: datetime,
     by_owner: bool = False,
-) -> list[UUID]:
+) -> Deleted:
     """``role`` deleted (kept, marked) at once: each record that carries it goes back to the
     role's base (its built-in role, which it already holds) and is told (its news are kept); the
     owner's answer of 2026-11-27. Whoever would come back with it (``comes_back_with``) will come
     back with the base, and is told the same way. ``RoleInUse`` while a promise of access that
-    waits names it. Returns the ids of the records that carried it, then of those. A role that
+    waits names it. Returns whom it reaches (``Deleted``). A role that
     holds a line the owner said is deleted only on his own request (``by_owner``; ``OwnersRule``
     otherwise). Flushed."""
     _needs_a_reason(by, reason)
@@ -381,22 +394,20 @@ async def delete(
         select(MadeRole.id).where(MadeRole.id == role.id).with_for_update(key_share=True)
     )
     holders = list(await session.scalars(select(Person).where(carries(role.id))))
-    coming = [
-        person_id
-        for person_id in await session.scalars(
+    coming = list(
+        await session.scalars(
             select(Person.id).where(comes_back_with(role.id, now)).order_by(Person.created_at)
         )
-        if person_id not in {holder.id for holder in holders}
-    ]
+    )
     for holder in holders:
         holder.made_role_id = None
     role.deleted_at = now
     await session.flush()
     await _trace(session, "role_deleted", role, by=by, reason=reason, turn_of=turn_of, now=now)
-    told = [holder.id for holder in holders] + coming
-    for person_id in told:
+    carried = [holder.id for holder in holders]
+    for person_id in carried + coming:
         await news_for(session, person_id, now=now)
-    return told
+    return Deleted(carried=carried, coming=coming)
 
 
 async def unused(session: AsyncSession, *, before: datetime, now: datetime) -> list[MadeRole]:

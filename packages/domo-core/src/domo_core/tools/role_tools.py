@@ -16,6 +16,7 @@ tools give back is data for the assistant: he writes every text himself.
 
 from datetime import datetime
 from typing import Final, cast
+from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -504,7 +505,7 @@ class RoleDelete:
         async with ctx.session_factory() as session:
             role = await _role_named(session, named)
             try:
-                holders = await made_roles.delete(
+                deleted = await made_roles.delete(
                     session,
                     role,
                     by=by,
@@ -527,23 +528,31 @@ class RoleDelete:
                 if whose.tells_the_owner(arguments, ctx.acting)
                 else None
             )
-            names = (
-                list(
-                    await session.scalars(select(Person.display_name).where(Person.id.in_(holders)))
-                )
-                if holders
-                else []
-            )
+            names = await _names_of(session, deleted.carried)
+            coming = await _names_of(session, deleted.coming)
             await session.commit()
         if ctx.notify is not None:
-            for holder in holders:
-                ctx.notify(holder)
+            for one in deleted.carried + deleted.coming:
+                ctx.notify(one)
             if told is not None:
                 ctx.notify(told)
         done: JsonObject = {"deleted": True}
         if names:
+            # Back to its base now.
             done["back_to_base"] = list(names)
+        if coming:
+            # Not carrying it yet: they will come back with the plain base role.
+            done["comes_back_without_it"] = list(coming)
         return ToolOutcome(status="done", model_result=done, card=_CARD)
+
+
+async def _names_of(session: AsyncSession, ids: list[UUID]) -> list[str]:
+    """The display names of the records ``ids``, in their order."""
+    if not ids:
+        return []
+    rows = await session.execute(select(Person.id, Person.display_name).where(Person.id.in_(ids)))
+    found = {one: name for one, name in rows}
+    return [found[one] for one in ids if one in found]
 
 
 class RolesLook:

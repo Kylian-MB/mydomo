@@ -1375,7 +1375,9 @@ class HouseholdChangeRole:
                     # An end that stays: its days only when this act set it, never "no end".
                     if sets_the_end:
                         changed["guest_days"] = stay
-                elif role == "guest" or facts["no_end"] is True:
+                elif end is None and end_before is not None and end_before > now:
+                    # An end still to come went with it: "no end" only then (a stay that had
+                    # none is not told it lost one).
                     changed["no_end"] = True
                 if facts.get("comes_to_live") is True:
                     model_result["lives_here"] = True

@@ -787,11 +787,57 @@ async def test_deleting_a_role_a_return_link_names_tells_who_would_come_back_wit
     [case] = [c for c in judged.cases if c.action["type"] == "role.delete"]  # type: ignore[index]
     facts = case.action["facts"]  # type: ignore[index]
     assert (facts["carried_by"], facts["comes_back_with_it"]) == (0, "Sam")
-    assert deleted.model_result["back_to_base"] == ["Sam"]
+    # Nobody goes back to the base now; Sam will come back with the plain role.
+    assert "back_to_base" not in deleted.model_result
+    assert deleted.model_result["comes_back_without_it"] == ["Sam"]
     assert sam.id in set(notified)
     async with session_factory() as reader:
         told = await reader.get(Person, sam.id)
     assert told is not None and told.news_at is not None
+
+
+async def test_someone_who_carries_a_role_and_whose_link_names_it_is_counted_once(
+    session_factory, judged
+):
+    """Tom carries "nanny" and his return link names it too (kept for a return): the look counts
+    him once, among those who carry it; the judge reads him among the carriers only, and the
+    result says he goes back to the base."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    role = await made(session_factory, "nanny", base="adult", allow=["note.leave"])
+    async with session_factory() as writer:
+        tom = Person(
+            display_name="Tom",
+            role="adult",
+            state="gone",
+            disabled_at=LIVE - timedelta(days=3),
+            made_role_id=role.id,
+        )
+        writer.add(tom)
+        await writer.flush()
+        writer.add(Account(person_id=tom.id, username="tom", password_hash="hash"))
+        await create_return_invitation(
+            writer,
+            person=tom,
+            role="adult",
+            guest_days=None,
+            display_name="Tom",
+            created_by=people["Alex"].id,
+            now=LIVE,
+            made_role_id=role.id,
+        )
+        await writer.commit()
+    owner, owners_reply, _ = await _turn(session_factory, people["Alex"])
+    look = await run(owner, owners_reply, call("roles_look", role="nanny"))
+    [shown] = look.model_result["roles"]
+    assert (shown["carried_by"], shown["coming_back_with_it"]) == (1, 0)
+    ctx, reply_id, _ = await _turn(session_factory, people["Dana"])
+    deleted = await run(ctx, reply_id, mark(WHY), call("role_delete", role="nanny", reason=WHY))
+    assert deleted.status == "done", deleted.model_result
+    [case] = [c for c in judged.cases if c.action["type"] == "role.delete"]  # type: ignore[index]
+    facts = case.action["facts"]  # type: ignore[index]
+    assert (facts["carriers"], facts["comes_back_with_it"]) == ("Tom", None)
+    assert deleted.model_result["back_to_base"] == ["Tom"]
+    assert "comes_back_without_it" not in deleted.model_result
 
 
 class Ticking:
