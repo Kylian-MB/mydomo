@@ -687,8 +687,8 @@ _NOTES_TOLD_WITHOUT_TOOLS: Final = (
 # the person asks for
 # the exact words, and shown on the card of ``note_show`` when the turn offers it; never quoted
 # from memory. That passage was said to the author's Domo: its "you" is seldom the recipient
-# ("tell Justine I updated you"). And the note is for the person: in the owner's trial of 0.7.3,
-# told "Justine wants you to know that I can say vous", Domo said "she told me" and ended on
+# ("tell Dana I updated you"). And the note is for the person: in the owner's trial of 0.7.3,
+# told "Dana wants you to know that I can say vous", Domo said "she told me" and ended on
 # "I note it, thanks to her", when he kept nothing. On a smaller model, the habit came back in
 # another form ("I note he thought of me"), and a note's "has updated Domo" was told with his own
 # name: the line says to tell and stop, whatever the wording, and that Domo in a note is him.

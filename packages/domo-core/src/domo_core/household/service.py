@@ -387,27 +387,27 @@ async def resolve_person(
 
     1. the whole display name;
     2. a nickname the person who speaks (``speaker``) keeps for someone (``household.nicknames``:
-       "Juju" for whoever they mean by it); never someone else's nickname, and nothing without a
+       "Boss" for whoever they mean by it); never someone else's nickname, and nothing without a
        speaker;
-    3. the first word of the display name ("Alex" for "Alex Martin");
-    4. the beginning of the display name ("Sam" for "Samuel"), which starts where the name starts:
-       a piece from inside a word ("muel") or from a later word ("Martin") means nobody;
+    3. the first word of the display name ("Tom" for "Tom Junior");
+    4. the beginning of the display name ("Pa" for "Paul"), which starts where the name starts:
+       a piece from inside a word ("ul") or from a later word ("Junior") means nobody;
 
     and, among the records for a ``speaker``, a fifth: what a link that stands says of the speaker
     ("my mother", "ma mère": the relation of a record whose link ends at the speaker,
     ``people.links``; never a link nobody who can know has confirmed).
 
-    So "Sam" is Sam when there is one, never Samuel, whatever nickname anyone keeps: a whole name
-    always means its owner. ``whole_name_only`` keeps to the first step, for a caller that looks
-    somewhere else before a shorter name may count; ``exact_only`` to the first two (and the
+    So "Tom" is Tom when there is one, never Tom Junior, whatever nickname anyone keeps: a whole
+    name always means its owner. ``whole_name_only`` keeps to the first step, for a caller that
+    looks somewhere else before a shorter name may count; ``exact_only`` to the first two (and the
     relation words), for a caller that must not take a first name or a beginning for a member (a
-    later step of a chain, which may name someone who has not joined yet by a shorter form of
-    their name).
+    later step of a chain, which may name someone who has not joined yet by a shorter form of their
+    name).
 
     A name that is the whole name of an invitation that waits never goes past the first step:
     that name is someone who has not joined yet, never a member whose name begins the same way
-    nor one a nickname means ("remove Sam", while Sam's invitation waits, removes nobody, not
-    Samuel). The refusal then names the members it could have meant, for Domo to ask.
+    nor one a nickname means ("remove Tom", while Tom's invitation waits, removes nobody, not
+    Tom Junior). The refusal then names the members it could have meant, for Domo to ask.
 
     ``InvalidArguments("not_found")`` when nobody matches, ``InvalidArguments("ambiguous")`` when
     several people do: nobody is picked at random. Among the household the refusal gives their
@@ -517,8 +517,8 @@ async def whole_names(
     """``arguments`` with each name among the arguments ``names`` (a ``tools.context.NamesPeople``
     tool's ``person_arguments``) replaced by the whole display name of the one person it means now
     to the person who speaks (``resolve_person`` with ``speaker``, whose nicknames count; ``None``
-    for none), among the household or the records (``among``): "Sam" becomes "Samuel" when Samuel
-    is the one it means. A name that means nobody or several, or whose key (``text.name_key``) is
+    for none), among the household or the records (``among``): "Pa" becomes "Paul" when Paul is
+    the one it means. A name that means nobody or several, or whose key (``text.name_key``) is
     in ``leave`` (someone a chain is about to invite, say), stays as it was given: the tool refuses
     it, or reads it, itself. With ``exact_only``, only a whole name or a nickname of the speaker is
     replaced: a first name or a beginning stays as it was given (``resolve_person``). Reads
@@ -1651,6 +1651,10 @@ async def accept_return(
     # Whatever the age of the link: the owner's withdrawal or refusal gives nothing back.
     if await under_directive(session, person.id, now) is not None:
         raise InvitationUnavailable
+    # Not the one door for an access (``people.records.give_access``): this is the person's own
+    # use of a link someone gave them (the act was the link, judged and traced when it was made),
+    # at the password step; going through that door would add a program's refusal there. The
+    # owner's directives are read just above.
     person.disabled_at = None
     person.state = "has_access"
     person.role = invitation.role

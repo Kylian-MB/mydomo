@@ -1,4 +1,4 @@
-"""The names each person uses for the others ("Sam" for Samuel, "Juju" for someone else).
+"""The names each person uses for the others ("Pa" for Paul, "Boss" for someone else).
 
 A nickname is one person's own way of naming someone of the household (spec 6.7): the person who
 uses it (``person_id``) and the one it means (``target_id``). Someone else may use the same word

@@ -273,7 +273,7 @@ _KNOWN: Final[tuple[str, ...]] = (
     "plan.cancel",
     # The name each person calls Domo by (0.9.0, spec 6.7): theirs alone, never judged nor shown.
     "profile.name_domo",
-    # The names each person uses for the others ("Sam" for Samuel, 0.9.0, spec 6.7): theirs
+    # The names each person uses for the others ("Pa" for Paul, 0.9.0, spec 6.7): theirs
     # alone, never judged nor shown.
     "people.nickname_keep",
     "people.nickname_forget",

@@ -423,9 +423,9 @@ class NoteLeave:
             "conversation: the recipient's assistant. Words that point at someone or something "
             'here ("I", "you", "he", "it", "that", "tomorrow") change meaning once they leave '
             "this conversation, so say in text who and what is meant: the person by their name, "
-            'yourself as the assistant, a day by its date. "Tell Justine I updated you", said to '
+            'yourself as the assistant, a day by its date. "Tell Dana I updated you", said to '
             "you, "
-            "means that the person updated the assistant, not Justine: the text says so. The "
+            "means that the person updated the assistant, not Dana: the text says so. The "
             "recipient's assistant is you too: telling the note, he says 'I' of himself. If you "
             "cannot tell who or what the person means, or it could mean two things, ask them "
             "before you leave the note. Give in exact the part of the person's own message that "

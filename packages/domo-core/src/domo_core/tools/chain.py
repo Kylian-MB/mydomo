@@ -3,7 +3,7 @@
 (spec 4.4).
 
 Domo uses it only when the steps depend on each other: one changes what the next one needs
-("hand my role to Justine, then remove me"). For actions that do not depend on each other, it
+("hand my role to Dana, then remove me"). For actions that do not depend on each other, it
 calls the tools one by one, as usual.
 
 When the chain is asked for (``DoInOrder.plan``, which ``conversation.execution`` uses in place of
@@ -712,7 +712,7 @@ class DoInOrder:
         description=(
             f"Do {MIN_STEPS} to {MAX_STEPS} of your tools in order, in one request with one yes, "
             "only when the steps depend on each other: one changes what the next one needs "
-            '("hand my role to Justine, then remove me"). For actions that do not depend on each '
+            '("hand my role to Dana, then remove me"). For actions that do not depend on each '
             "other, call the tools one by one, as usual. Give each step as you would call its "
             "tool; a do_in_order given as a step is flattened (its steps take its place, and "
             f"count in the {MAX_STEPS}). For more steps, make several chains, one after the "
