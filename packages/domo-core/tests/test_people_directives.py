@@ -39,7 +39,7 @@ from domo_core.people.directives import (
     set_directive,
     under_directive,
 )
-from domo_core.people.models import AccessPromise, OwnerDirective, PersonAct
+from domo_core.people.models import AccessPromise, OwnerDirective, PersonAct, RoleAccess
 from domo_core.people.reach import can_answer
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Asked
@@ -151,9 +151,14 @@ async def test_a_refusal_lifted_without_a_leaving_date_dates_it_at_the_lift(sess
     assert (back.state, back.disabled_at) == ("gone", later)
 
 
-async def test_a_withdrawal_takes_the_steps_of_a_removal(session, add_person):
-    """Alex: "Tom must never come back". Tom had an access with a role made for the house: he
-    leaves that role, and the assistant owes him one last review, as for a removal."""
+@pytest.mark.parametrize(("kind", "state"), [("withdraw", "withdrawn"), ("refuse", "refused")])
+@pytest.mark.parametrize("owners_line", [False, True])
+async def test_a_withdrawal_takes_the_steps_of_a_removal(
+    session, add_person, kind, state, owners_line
+):
+    """Alex: "Tom must never come back" (or refuses him). Tom had an access with a role made for
+    the house: he leaves that role, and the assistant owes him one last review, as for a removal.
+    The role goes once nobody carries it, unless Alex wrote a line on it: then it stays."""
     alex = await add_person("Alex", "owner")
     await add_person("Dana", "adult")
     role = await made_roles.create(
@@ -166,13 +171,17 @@ async def test_a_withdrawal_takes_the_steps_of_a_removal(session, add_person):
         reason="Alex wants a role for neighbours",
         now=NOW,
     )
+    if owners_line:
+        session.add(
+            RoleAccess(role_id=role.id, action_type="plan.set", access="allow", by_owner=True)
+        )
     tom = await add_person("Tom", "guest")
     tom.made_role_id = role.id
     tom.last_review_due = False
     await session.flush()
     await set_directive(
         session,
-        kind="withdraw",
+        kind=kind,
         person=tom,
         description=None,
         except_words=None,
@@ -181,7 +190,9 @@ async def test_a_withdrawal_takes_the_steps_of_a_removal(session, add_person):
         now=NOW,
     )
     gone = await session.get(Person, tom.id)
-    assert (gone.state, gone.made_role_id, gone.last_review_due) == ("withdrawn", None, True)
+    assert (gone.state, gone.made_role_id, gone.last_review_due) == (state, None, True)
+    await session.refresh(role)
+    assert (role.deleted_at is None) is owners_line
 
 
 async def test_the_assistant_never_gives_back_an_access_the_owner_withdrew(session, add_person):
