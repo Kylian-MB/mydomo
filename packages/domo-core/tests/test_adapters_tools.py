@@ -830,6 +830,16 @@ async def test_a_call_with_no_tool_marks_no_message(wire_for):
     assert "cache_control" not in json.dumps(messages)
 
 
+async def test_the_last_round_of_a_turn_marks_no_message(wire_for):
+    # A round that may call no tool is the last one: nobody reads its conversation again.
+    wire = wire_for("anthropic")
+    history = answer_of([AssistantToolCalls("", (LIST_CALL,)), LIST_RESULT])
+    await send(wire, history, tool_choice="none")
+    body = wire.last.json()
+    assert "cache_control" not in json.dumps(body["messages"])
+    assert "cache_control" in body["tools"][-1]
+
+
 async def test_four_marks_at_most(wire_for):
     wire = wire_for("anthropic")
     wire.reply_text(["ok"])

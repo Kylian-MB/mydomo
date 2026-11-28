@@ -11,14 +11,16 @@ values differ from one model to the next, and which a server may not know at all
 - no thinking asks ``"none"``, then ``"minimal"``, then ``"low"``, then says nothing;
 - a level (``low``, ``medium``, ``high``) goes by its name, then nothing is said.
 
-A step is taken each time the server refuses the request with a 4xx that is not about the key or
-the rate (``_support.refuses_a_setting``: the words of a refusal differ too much to be read; a
-home server answers 400, 404 or 422 to a setting it does not know); a server error is the call's
-error at once. What worked is remembered for the server and the model, apart for the calls that
-do not think and for those that do, for the life of the process, and only once a request went
-through: when the request that says nothing is refused too, the refusal was about something else
-(a model that knows no tools, say), that error is the call's, and nothing is remembered. A call
-that says nothing about thinking sends nothing about it.
+A step is taken each time the server refuses the request with a 400, a 404 or a 422
+(``_support.refuses_a_setting``: the words of a refusal differ too much to be read, and that is
+what a home server answers to a setting it does not know); any other error is the call's at
+once. What worked is remembered for the server and the model, apart for the calls that do not
+think and for those that do, for the life of the process (``_support.Learning``): the place
+reached is kept as soon as a step is taken, so that a call cancelled in the middle (a judgement
+that has two seconds) does not start over; when the request that says nothing is refused too,
+the refusal was about something else (a model that knows no tools, say), that error is the
+call's, and nothing stays remembered. Once a level went through, a call that is refused steps
+down for itself only. A call that says nothing about thinking sends nothing about it.
 
 Reasoning is never streamed as text here. How many of the output tokens it took, and how many
 input tokens were written to the provider's cache, are reported when the server says.
@@ -37,11 +39,11 @@ from openai.types.chat import (
 )
 
 from domo_core.llm.adapters._support import (
+    Learning,
     PendingCall,
     asked_thinking,
     kind_for_status,
     log_failure,
-    logger,
     new_sdk_http_client,
     object_arguments_text,
     refuses_a_setting,
@@ -73,14 +75,16 @@ _NO_THINKING: Final[tuple[_Level, ...]] = ("none", "minimal", "low")
 # that ask for some.
 _Kind = Literal["off", "on"]
 # Where each model starts among the things to try (``_levels``), by the relay's address of its
-# server, its id and the kind of call: the place of what went through after a refusal. Kept for
-# the life of the process, and learnt again after it.
+# server, its id and the kind of call. Kept for the life of the process, and learnt again after
+# it. ``_settled`` holds those for which a request went through (``_support.Learning``).
 _what_models_want: dict[tuple[str, str, _Kind], int] = {}
+_settled: set[tuple[str, str, _Kind]] = set()
 
 
 def forget_what_models_want() -> None:
     """Forget what the models were found to want about thinking (for the tests)."""
     _what_models_want.clear()
+    _settled.clear()
 
 
 def _levels(asked: Thinking | None) -> tuple[_Level | None, ...]:
@@ -195,7 +199,7 @@ class OpenAICompatChat:
         # One ceiling for the reasoning and the answer.
         ceiling = max_output_tokens + (0 if asked is None else asked.room)
         levels = _levels(asked)
-        learnt = (self._base_url, self._model, "off" if levels[0] == "none" else "on")
+        kind: _Kind = "off" if levels[0] == "none" else "on"
 
         failure: ErrorKind | None = None
         usage: ChatUsage | None = None
@@ -213,11 +217,16 @@ class OpenAICompatChat:
                 timeout=sdk_timeout(),
                 http_client=new_sdk_http_client(self._transport),
             ) as client:
-                # Where this model starts among the levels to try, and whether a step was taken.
-                at = min(_what_models_want.get(learnt, 0), len(levels) - 1)
-                stepped = False
+                # Where this model starts among the levels to try.
+                learning = Learning(
+                    _what_models_want,
+                    _settled,
+                    (self._base_url, self._model, kind),
+                    0,
+                    model=self._model,
+                )
                 while True:
-                    level = levels[at]
+                    level = levels[min(learning.way, len(levels) - 1)]
                     try:
                         completion = await client.chat.completions.create(
                             model=self._model,
@@ -236,21 +245,17 @@ class OpenAICompatChat:
                         break
                     except APIStatusError as refused:
                         # A server that refuses the request while a level is being sent is
-                        # asked again with the next thing to try. With none sent, or for the
-                        # key, the rate or a server error, the refusal is the call's error.
-                        if level is None or not refuses_a_setting(refused.status_code):
+                        # asked again with the next thing to try. With none sent, the refusal
+                        # was about something else; any other error is the call's at once.
+                        if not refuses_a_setting(refused.status_code):
                             raise
-                        at += 1
-                        stepped = True
-                if stepped:
-                    # The request went through after a refusal: that is what this model wants.
-                    _what_models_want[learnt] = at
-                    logger.info(
-                        "The model %s is asked %s with %s",
-                        self._model,
-                        "not to think" if learnt[2] == "off" else "to think",
-                        "no setting" if levels[at] is None else f"the level {levels[at]}",
-                    )
+                        if level is None:
+                            if asked is not None:
+                                learning.nothing_left()
+                            raise
+                        learning.step(learning.way + 1)
+                if asked is not None:
+                    learning.went_through()
                 async with completion:
                     seen_an_event = False
                     async for chunk in completion:

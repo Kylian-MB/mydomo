@@ -695,13 +695,17 @@ class Httpx2Wire(Wire):
     def reply_probe(self, probe: StreamProbe) -> None:
         self._script = lambda: httpx2.Response(200, headers=SSE_HEADERS, stream=_Httpx2Body(probe))
 
-    def reply_in_turn(self, *answers: tuple[int, bytes]) -> None:
+    def reply_in_turn(self, *answers: tuple[int, bytes] | BaseException) -> None:
         """Answer the first request with ``answers[0]`` (a status and a body: JSON for an error,
         a stream of events for 200), the second with ``answers[1]``, and so on (the last one
-        again for the requests after them)."""
+        again for the requests after them). An answer that is an exception is raised instead:
+        ``asyncio.CancelledError()`` is a call cancelled while it waits for the answer."""
 
         def script() -> httpx2.Response:
-            status, body = answers[min(len(self.requests), len(answers)) - 1]
+            answer = answers[min(len(self.requests), len(answers)) - 1]
+            if isinstance(answer, BaseException):
+                raise answer
+            status, body = answer
             headers = SSE_HEADERS if status == 200 else JSON_HEADERS
             return httpx2.Response(status, headers=dict(headers), content=body)
 
@@ -758,11 +762,14 @@ class HttpxWire(Wire):
     def reply_probe(self, probe: StreamProbe) -> None:
         self._script = lambda: httpx.Response(200, headers=SSE_HEADERS, stream=_HttpxBody(probe))
 
-    def reply_in_turn(self, *answers: tuple[int, bytes]) -> None:
+    def reply_in_turn(self, *answers: tuple[int, bytes] | BaseException) -> None:
         """As ``Httpx2Wire.reply_in_turn``: one answer per request, the last one again after."""
 
         def script() -> httpx.Response:
-            status, body = answers[min(len(self.requests), len(answers)) - 1]
+            answer = answers[min(len(self.requests), len(answers)) - 1]
+            if isinstance(answer, BaseException):
+                raise answer
+            status, body = answer
             headers = SSE_HEADERS if status == 200 else JSON_HEADERS
             return httpx.Response(status, headers=dict(headers), content=body)
 

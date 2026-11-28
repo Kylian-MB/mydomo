@@ -14,12 +14,15 @@ import pytest
 from domo_core.llm.factory import build_chat_model
 from domo_core.llm.provider_kinds import PROVIDER_KINDS
 from domo_core.llm.types import (
+    AssistantToolCalls,
     ChatChunk,
     ChatMessage,
     ChatUsage,
     ModelCallError,
     Thinking,
+    ToolCall,
     ToolDefinition,
+    ToolResult,
 )
 from llm_support import (
     CORE_TOKEN,
@@ -970,6 +973,116 @@ async def test_a_call_that_says_nothing_about_thinking_sends_nothing(wire_for):
     assert body["max_tokens"] == 8
 
 
+# --- what is learnt about a model, and what is not ---------------------------------------------
+
+# A refusal that says "thinking" and is about the conversation, not about what was asked.
+THINKING_IN_HISTORY = _refusal(
+    "messages.1.content.0.type: Expected `thinking` or `redacted_thinking`, but found `tool_use`."
+)
+A_TOOL = ToolDefinition("note_find", "Find a note.", {"type": "object", "properties": {}})
+A_TOOL_EXCHANGE = [
+    ChatMessage("user", "hi"),
+    AssistantToolCalls("", (ToolCall("c1", "note_find", "{}"),)),
+    ToolResult("c1", "note_find", '{"status":"done"}'),
+]
+LOW = Thinking("low", 2048)
+
+
+async def test_a_call_cancelled_in_the_middle_of_its_steps_leaves_the_next_one_where_it_was(
+    wire_for,
+):
+    # A judgement that has two seconds may be cancelled before the request that answers: the
+    # next one must not pay for the same refusals again.
+    wire = wire_for("anthropic")
+    wire.reply_in_turn(USE_BETWEEN_TOOLS, THINKING_UNKNOWN, asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        await run(wire.model, max_output_tokens=4, think=False)
+    assert len(wire.requests) == 3
+    wire.requests.clear()
+    wire.reply_text(["yes"])
+    assert text_of(await run(wire.model, max_output_tokens=4, think=False)) == "yes"
+    assert _thinking_sent(wire) == [(None, {"effort": "low"})]
+
+
+async def test_a_way_that_worked_and_is_refused_once_stays_the_model_s(wire_for):
+    wire = wire_for("anthropic")
+    wire.reply_text(["yes"])
+    await run(wire.model, max_output_tokens=2048, thinking=LOW)
+    # One call meets a refusal that speaks of thinking: it steps down for itself...
+    wire.requests.clear()
+    wire.reply_in_turn(ADAPTIVE_UNKNOWN, OK_STREAM, OK_STREAM)
+    assert text_of(await run(wire.model, max_output_tokens=2048, thinking=LOW)) == "yes"
+    # ...and the next call is asked what worked before, not what that one call ended with.
+    await run(wire.model, max_output_tokens=2048, thinking=LOW)
+    assert _thinking_sent(wire) == [
+        ({"type": "adaptive"}, {"effort": "low"}),
+        ({"type": "enabled", "budget_tokens": 2048}, None),
+        ({"type": "adaptive"}, {"effort": "low"}),
+    ]
+
+
+async def test_what_was_learnt_after_a_refusal_is_not_changed_by_a_later_one(wire_for):
+    wire = wire_for("anthropic")
+    wire.reply_in_turn(USE_BETWEEN_TOOLS, OK_STREAM)
+    await run(wire.model, max_output_tokens=4, think=False)
+    wire.requests.clear()
+    wire.reply_in_turn(THINKING_UNKNOWN, OK_STREAM, OK_STREAM)
+    await run(wire.model, max_output_tokens=4, think=False)
+    await run(wire.model, max_output_tokens=4, think=False)
+    assert _thinking_sent(wire) == [
+        ({"type": "between_tools"}, {"effort": "low"}),
+        (None, {"effort": "low"}),
+        ({"type": "between_tools"}, {"effort": "low"}),
+    ]
+
+
+async def test_nothing_is_learnt_about_thinking_from_a_call_whose_history_holds_tool_calls(
+    wire_for,
+):
+    # Such a refusal can be about the conversation (the thinking of the answer that called is
+    # not handed back): the call is still answered, and the model keeps being asked to think.
+    wire = wire_for("anthropic")
+    wire.reply_in_turn(THINKING_IN_HISTORY, THINKING_IN_HISTORY, OK_STREAM)
+    events = await run(
+        wire.model, max_output_tokens=2048, messages=A_TOOL_EXCHANGE, tools=[A_TOOL], thinking=LOW
+    )
+    assert text_of(events) == "yes"
+    assert _thinking_sent(wire) == [
+        ({"type": "adaptive"}, {"effort": "low"}),
+        ({"type": "enabled", "budget_tokens": 2048}, None),
+        (None, None),
+    ]
+    wire.requests.clear()
+    wire.reply_text(["yes"])
+    await run(wire.model, max_output_tokens=2048, thinking=LOW)
+    assert _thinking_sent(wire) == [({"type": "adaptive"}, {"effort": "low"})]
+
+
+async def test_a_step_down_is_a_warning_that_holds_no_word_of_the_provider(wire_for, caplog):
+    wire = wire_for("anthropic")
+    wire.reply_in_turn(ADAPTIVE_UNKNOWN, OK_STREAM)
+    with caplog.at_level(logging.DEBUG):
+        await run(wire.model, max_output_tokens=2048, thinking=LOW)
+    (warning,) = [record for record in caplog.records if record.levelno == logging.WARNING]
+    assert "test-model" in warning.getMessage()
+    assert "Input should be" not in caplog.text and TOKEN_FRAGMENT not in caplog.text
+
+
+async def test_a_budget_that_cannot_fit_under_the_ceiling_is_not_sent(wire_for):
+    wire = wire_for("anthropic")
+    wire.reply_in_turn(ADAPTIVE_UNKNOWN, OK_STREAM)
+    # The provider takes no budget under 1024 nor one that is not under the ceiling: with a
+    # ceiling of 1024 the step is skipped, for this call only.
+    events = await run(wire.model, max_output_tokens=1024, thinking=Thinking("low", 0))
+    assert text_of(events) == "yes"
+    assert _thinking_sent(wire) == [({"type": "adaptive"}, {"effort": "low"}), (None, None)]
+    # A call with room is asked with a budget: "nothing" was not made the model's rule.
+    wire.requests.clear()
+    wire.reply_text(["yes"])
+    await run(wire.model, max_output_tokens=2048, thinking=LOW)
+    assert _thinking_sent(wire) == [({"type": "enabled", "budget_tokens": 2048}, None)]
+
+
 # --- Google, OpenAI and the home servers: the sum, and a level as small as it can be ----------
 
 OPENAI_KINDS = ["openai", "openai_compatible"]
@@ -1079,7 +1192,7 @@ async def test_google_fails_when_the_request_with_no_setting_is_refused_too(wire
     assert _google_thinking(wire)[3:] == [{"thinking_level": "MINIMAL"}]
 
 
-@pytest.mark.parametrize("status", [401, 403, 409, 429, 500, 503])
+@pytest.mark.parametrize("status", [401, 402, 403, 408, 409, 413, 429, 500, 503])
 async def test_google_never_steps_down_for_the_key_the_rate_or_a_server_error(wire_for, status):
     wire = wire_for("google")
     wire.reply_in_turn((status, REFUSED[1]))
@@ -1123,22 +1236,29 @@ async def test_none_goes_down_the_levels_a_server_refuses_and_remembers(wire_for
     await run(wire.model, thinking=NONE)
     await run(wire.model, think=False)
     assert _efforts(wire)[3:] == ["low", "low"]
-    # A server that knows no such setting at all is sent none in the end, and from then on.
-    wire.requests.clear()
-    wire.reply_in_turn(REFUSED, ok)
-    assert text_of(await run(wire.model, thinking=NONE)) == "yes"
-    await run(wire.model, thinking=NONE)
-    assert _efforts(wire) == ["low", None, None]
 
 
 @pytest.mark.parametrize("kind", OPENAI_KINDS)
-async def test_a_level_goes_by_its_name_and_is_dropped_when_refused(wire_for, kind):
+async def test_a_server_that_knows_no_such_setting_is_sent_none_from_then_on(wire_for, kind):
+    wire = wire_for(kind)
+    wire.reply_in_turn(REFUSED, REFUSED, REFUSED, (200, openai_sse(["yes"])))
+    assert text_of(await run(wire.model, thinking=NONE)) == "yes"
+    await run(wire.model, thinking=NONE)
+    assert _efforts(wire) == ["none", "minimal", "low", None, None]
+
+
+@pytest.mark.parametrize("kind", OPENAI_KINDS)
+async def test_a_level_goes_by_its_name(wire_for, kind):
     wire = wire_for(kind)
     wire.reply_text(["ok"])
     for effort in ("low", "medium", "high"):
         await run(wire.model, thinking=Thinking(effort, 2048))
     assert _efforts(wire) == ["low", "medium", "high"]
-    wire.requests.clear()
+
+
+@pytest.mark.parametrize("kind", OPENAI_KINDS)
+async def test_a_level_that_is_refused_is_dropped(wire_for, kind):
+    wire = wire_for(kind)
     wire.reply_in_turn(REFUSED, (200, openai_sse(["yes"])))
     assert text_of(await run(wire.model, thinking=Thinking("medium", 8192))) == "yes"
     await run(wire.model, thinking=Thinking("high", 16384))
@@ -1146,6 +1266,70 @@ async def test_a_level_goes_by_its_name_and_is_dropped_when_refused(wire_for, ki
     # What was learnt for the calls that think is not used for those that do not.
     await run(wire.model, thinking=NONE)
     assert _efforts(wire)[3:] == ["none"]
+
+
+@pytest.mark.parametrize("kind", ["openai", "openai_compatible", "google"])
+async def test_a_judgement_cancelled_between_two_refusals_does_not_start_over(wire_for, kind):
+    # The voice's quick judgements have two seconds: one cancelled after two refusals leaves
+    # the next one at the third thing to try.
+    wire = wire_for(kind)
+    wire.reply_in_turn(REFUSED, REFUSED, asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        await run(wire.model, think=False)
+    assert len(wire.requests) == 3
+    wire.requests.clear()
+    wire.reply_text(["yes"])
+    assert text_of(await run(wire.model, think=False)) == "yes"
+    await run(wire.model, think=False)
+    if kind == "google":
+        assert _google_thinking(wire) == [None, None]
+    else:
+        assert _efforts(wire) == ["low", "low"]
+
+
+@pytest.mark.parametrize("kind", ["openai", "openai_compatible", "google"])
+async def test_a_refusal_met_once_by_a_setting_that_worked_is_not_the_model_s_rule(wire_for, kind):
+    wire = wire_for(kind)
+    wire.reply_text(["yes"])
+    await run(wire.model, thinking=LOW)
+    # A proxy, a model being loaded: one call is refused, steps down for itself, and the next
+    # call is asked with the level again.
+    wire.requests.clear()
+    ok = (200, google_sse(["yes"]) if kind == "google" else openai_sse(["yes"]))
+    wire.reply_in_turn(REFUSED, ok, ok)
+    assert text_of(await run(wire.model, thinking=LOW)) == "yes"
+    await run(wire.model, thinking=LOW)
+    if kind == "google":
+        assert _google_thinking(wire) == [
+            {"thinking_level": "LOW"},
+            None,
+            {"thinking_level": "LOW"},
+        ]
+    else:
+        assert _efforts(wire) == ["low", None, "low"]
+
+
+@pytest.mark.parametrize("kind", ["openai", "openai_compatible", "google"])
+async def test_the_other_providers_warn_of_a_step_down(wire_for, kind, caplog):
+    wire = wire_for(kind)
+    ok = (200, google_sse(["yes"]) if kind == "google" else openai_sse(["yes"]))
+    wire.reply_in_turn(REFUSED, ok)
+    with caplog.at_level(logging.DEBUG):
+        await run(wire.model, thinking=LOW)
+    (warning,) = [record for record in caplog.records if record.levelno == logging.WARNING]
+    assert "test-model" in warning.getMessage()
+    assert "Unknown setting" not in caplog.text and TOKEN_FRAGMENT not in caplog.text
+
+
+async def test_a_2_5_model_with_no_room_to_think_is_sent_no_budget(wire_for, gk_client):
+    wire = wire_for("google")
+    wire.reply_text(["ok"])
+    older = _google_model(wire, gk_client, "gemini-2.5-pro")
+    # A budget of 0 would switch thinking off, or be refused: nothing is said for this call.
+    await run(older, max_output_tokens=2048, thinking=Thinking("low", 0))
+    await run(older, max_output_tokens=2048, thinking=LOW)
+    assert _google_thinking(wire) == [None, {"thinking_budget": 2048}]
+    assert len(wire.requests) == 2
 
 
 @pytest.mark.parametrize("status", [404, 422])
@@ -1173,7 +1357,7 @@ async def test_a_refusal_with_no_setting_left_is_the_call_s_error_and_nothing_is
     assert _efforts(wire)[4:] == ["none"]
 
 
-@pytest.mark.parametrize("status", [401, 403, 409, 429, 500, 503])
+@pytest.mark.parametrize("status", [401, 402, 403, 408, 409, 413, 429, 500, 503])
 async def test_a_401_or_a_429_never_steps_down(wire_for, status):
     wire = wire_for("openai_compatible")
     wire.reply_in_turn((status, REFUSED[1]))

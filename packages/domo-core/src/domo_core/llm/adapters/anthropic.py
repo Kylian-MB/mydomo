@@ -34,10 +34,16 @@ provider's minimum and under the ceiling) and no ``output_config``, then once wi
 three requests at most.
 
 A refusal after that, a refusal that is not about thinking or the effort, and any other error
-are the call's error. What worked is remembered for the model, apart for the calls that do not
-think and for those that do, for the life of the process (``_what_models_want``: a type's name
-and whether the level is sent, no secret), so that the next call does not pay for the refusal
-again. Nothing is remembered from a call that never went through.
+are the call's error. A budget that cannot be accepted (the ceiling is not above the provider's
+least budget) is not sent: that call says nothing, and nothing is learnt from it.
+
+What worked is remembered for the model, apart for the calls that do not think and for those
+that do, for the life of the process (``_what_models_want``: a type's name and whether the level
+is sent, no secret; ``_support.Learning``): the place reached is kept as soon as a step is taken,
+so that a call cancelled in the middle does not start over, and taken back when everything was
+refused. Once a way went through, a call that is refused steps down for itself only. And nothing
+is learnt about thinking from a call whose history holds tool calls: the thinking of the answer
+that called is not handed back, so such a refusal can be about the conversation, not the model.
 
 **The provider's cache.** What a request holds before a mark (``cache_control``) is read from
 the cache when a later request starts with the same: the tools, then the system text, then the
@@ -73,12 +79,12 @@ from anthropic.types import (
 )
 
 from domo_core.llm.adapters._support import (
+    Learning,
     PendingCall,
     arguments_as_object,
     asked_thinking,
     kind_for_status,
     log_failure,
-    logger,
     new_sdk_http_client,
     sdk_timeout,
 )
@@ -135,13 +141,16 @@ _FIRST: Final[dict[_Kind, _Way]] = {
     "on": _Way("adaptive", effort=True),
 }
 # What each model was found to want, by model id and kind of call. A model that is not here is
-# sent ``_FIRST``. Kept for the life of the process, and learnt again after it.
+# sent ``_FIRST``. Kept for the life of the process, and learnt again after it. ``_settled``
+# holds those for which a request went through (``_support.Learning``).
 _what_models_want: dict[tuple[str, _Kind], _Way] = {}
+_settled: set[tuple[str, _Kind]] = set()
 
 
 def forget_what_models_want() -> None:
     """Forget what the models were found to want about thinking (for the tests)."""
     _what_models_want.clear()
+    _settled.clear()
 
 
 def _refusal_about_thinking(error: APIStatusError) -> str | None:
@@ -215,7 +224,7 @@ def _thinking_param(way: _Way, asked: Thinking, max_tokens: int) -> ThinkingConf
         return None
     if way.type == "enabled":
         # A budget in tokens: the thinking's room, at least what the provider takes, and under
-        # the ceiling when it can be.
+        # the ceiling (a ceiling with no place for it is never asked this way: ``stream``).
         budget = max(_LEAST_BUDGET, min(asked.room, max_tokens - 1))
         return {"type": "enabled", "budget_tokens": budget}
     return cast(ThinkingConfigParam, {"type": way.type})
@@ -357,9 +366,10 @@ class AnthropicChat:
         thinking: Thinking | None = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         # A conversation with tools is sent again at the next round: it is marked for the
-        # cache. A call with no tool (the judge, the short calls) is never read again, and
-        # would pay for the writing of a cache nobody reads.
-        request = _request_messages(messages, mark=bool(tools))
+        # cache. A call with no tool (the judge, the short calls) or that may call none (the
+        # last round of a turn) is never read again, and would pay for the writing of a cache
+        # nobody reads.
+        request = _request_messages(messages, mark=bool(tools) and tool_choice != "none")
         # What the call says about thinking: its level, else no thinking and no room for a call
         # asked not to think, else nothing.
         asked = asked_thinking(think, thinking)
@@ -389,10 +399,26 @@ class AnthropicChat:
             ) as client:
                 # How the request speaks of thinking: what the model is known to want, else
                 # the first thing to try (nothing at all for a call that says nothing).
-                way = _what_models_want.get((self._model, kind), _FIRST[kind])
+                learning = Learning(
+                    _what_models_want,
+                    _settled,
+                    (self._model, kind),
+                    _FIRST[kind],
+                    model=self._model,
+                    # A refusal that speaks of thinking can be about a history with tool calls.
+                    learns=not (
+                        kind == "on"
+                        and any(isinstance(item, AssistantToolCalls) for item in messages)
+                    ),
+                )
                 sent: list[_Way] = []
                 followed_a_name = effort_refused = False
                 while True:
+                    if learning.way.type == "enabled" and max_tokens <= _LEAST_BUDGET:
+                        # No budget fits under this ceiling: nothing is said, for this call.
+                        learning.alone()
+                        learning.way = _Way(None, effort=False)
+                    way = learning.way
                     about = None if asked is None else _thinking_param(way, asked, max_tokens)
                     level = None if asked is None else _output_config(way, asked)
                     try:
@@ -426,21 +452,14 @@ class AnthropicChat:
                             effort_refused=effort_refused,
                         )
                         if after is None:
+                            learning.nothing_left()
                             raise
                         if kind == "off" and after.type not in (None, way.type):
                             followed_a_name = True
                         effort_refused = effort_refused or (way.effort and not after.effort)
-                        way = after
-                if sent:
-                    # The request went through after a refusal: that is what this model wants.
-                    _what_models_want[self._model, kind] = way
-                    logger.info(
-                        "The model %s is asked %s with %s and %s",
-                        self._model,
-                        "not to think" if kind == "off" else "to think",
-                        "no thinking type" if way.type is None else f"the thinking type {way.type}",
-                        "a level" if way.effort else "no level",
-                    )
+                        learning.step(after)
+                if asked is not None:
+                    learning.went_through()
                 async with events:
                     seen_an_event = False
                     async for event in events:

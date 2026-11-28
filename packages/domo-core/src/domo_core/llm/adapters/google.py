@@ -23,12 +23,16 @@ setting:
 - any other model takes a level (``thinking_level``), and refuses a budget: ``minimal`` for no
   thinking, then ``low``; a level by its name.
 
-A step is taken each time the provider refuses the request with a 4xx that is not about the key
-or the rate (``_support.refuses_a_setting``), and after the last setting nothing is said about
-thinking; a server error is the call's error at once. What worked is remembered for the model,
-apart for the calls that do not think and for those that do, for the life of the process, and
-only once a request went through: when the request that says nothing is refused too, that error
-is the call's and nothing is remembered. A call that says nothing about thinking sends nothing.
+A step is taken each time the provider refuses the request with a 400, a 404 or a 422
+(``_support.refuses_a_setting``), and after the last setting nothing is said about thinking; any
+other error is the call's at once. What worked is remembered for the model, apart for the calls
+that do not think and for those that do, for the life of the process (``_support.Learning``):
+the place reached is kept as soon as a step is taken, so that a call cancelled in the middle does
+not start over; when the request that says nothing is refused too, that error is the call's and
+nothing stays remembered. Once a setting went through, a call that is refused steps down for
+itself only. A level with no room to think on a ``2.5`` model sends no budget (0 would switch
+thinking off): nothing is said for that call, and nothing is learnt from it. A call that says
+nothing about thinking sends nothing.
 
 Thinking summaries are never streamed as text. Thinking tokens are billed as output: they are
 counted in the output tokens and told apart (``ChatUsage.thinking_tokens``). An answer that
@@ -48,12 +52,12 @@ from google.genai import errors, types
 
 from domo_core.gatekeeper_client import new_http_client
 from domo_core.llm.adapters._support import (
+    Learning,
     PendingCall,
     arguments_as_object,
     asked_thinking,
     kind_for_status,
     log_failure,
-    logger,
     refuses_a_setting,
 )
 from domo_core.llm.types import (
@@ -87,21 +91,31 @@ _LEVELS: Final = {
 # The two kinds of calls that say something about thinking: those that ask for none, and those
 # that ask for some.
 _Kind = Literal["off", "on"]
-# Where each model starts among the things to try (``_settings``), by model id and kind of call:
-# the place of what went through after a refusal. Kept for the life of the process, and learnt
-# again after it.
+# Where each model starts among the things to try (``_settings``), by model id and kind of call.
+# Kept for the life of the process, and learnt again after it. ``_settled`` holds those for which
+# a request went through (``_support.Learning``).
 _what_models_want: dict[tuple[str, _Kind], int] = {}
+_settled: set[tuple[str, _Kind]] = set()
 
 
 def forget_what_models_want() -> None:
     """Forget what the models were found to want about thinking (for the tests)."""
     _what_models_want.clear()
+    _settled.clear()
+
+
+def _no_budget_fits(model: str, asked: Thinking | None) -> bool:
+    """Whether ``asked`` is a level with no room to think on a model that takes a budget: the
+    budget would be 0, which switches thinking off (or is refused)."""
+    return (
+        asked is not None and asked.effort != "none" and _BUDGET_FAMILY in model and asked.room <= 0
+    )
 
 
 def _settings(model: str, asked: Thinking | None) -> tuple[types.ThinkingConfig | None, ...]:
     """What to send as the thinking config of a call to ``model``, in the order to try; ``None``
     is no config, and is always last."""
-    if asked is None:
+    if asked is None or _no_budget_fits(model, asked):
         return (None,)
     if _BUDGET_FAMILY in model:
         budgets = (
@@ -278,7 +292,9 @@ class GoogleChat:
         # One ceiling for the thinking and the answer.
         ceiling = max_output_tokens + (0 if asked is None else asked.room)
         settings = _settings(self._model, asked)
-        learnt = (self._model, "off" if asked is None or asked.effort == "none" else "on")
+        kind: _Kind = "off" if asked is None or asked.effort == "none" else "on"
+        # A call that says nothing, or whose budget cannot be sent, teaches nothing.
+        learns = asked is not None and not _no_budget_fits(self._model, asked)
 
         def config_with(setting: types.ThinkingConfig | None) -> types.GenerateContentConfig:
             return types.GenerateContentConfig(
@@ -320,12 +336,19 @@ class GoogleChat:
                 vertexai=False,
                 http_options=types.HttpOptions(base_url=self._base_url, httpx_async_client=http),
             )
-            # Where this model starts among the settings to try, and whether a step was taken.
-            at = min(_what_models_want.get(learnt, 0), len(settings) - 1)
-            stepped = False
+            # Where this model starts among the settings to try.
+            learning = Learning(
+                _what_models_want,
+                _settled,
+                (self._model, kind),
+                0,
+                model=self._model,
+                learns=learns,
+            )
             while True:
+                setting = settings[min(learning.way, len(settings) - 1)] if learns else None
                 stream = await client.aio.models.generate_content_stream(  # pyright: ignore[reportUnknownMemberType]
-                    model=self._model, contents=contents, config=config_with(settings[at])
+                    model=self._model, contents=contents, config=config_with(setting)
                 )
                 try:
                     # The request is sent when the first chunk is asked for: a refusal comes here.
@@ -333,30 +356,19 @@ class GoogleChat:
                 except BaseException as error:
                     await _close(stream)
                     # A provider that refuses the request while a setting is being sent is
-                    # asked again with the next thing to try. With none sent, or for the key,
-                    # the rate or a server error, the refusal is the call's error.
-                    if (
-                        isinstance(error, errors.APIError)
-                        and settings[at] is not None
-                        and refuses_a_setting(error.code)
-                    ):
-                        at += 1
-                        stepped = True
-                        continue
+                    # asked again with the next thing to try. With none sent, the refusal was
+                    # about something else; any other error is the call's at once.
+                    if isinstance(error, errors.APIError) and refuses_a_setting(error.code):
+                        if setting is not None:
+                            learning.step(learning.way + 1)
+                            continue
+                        learning.nothing_left()
                     raise
                 break
             try:
                 if chunk is None:
                     raise _EmptyStream
-                if stepped:
-                    # The request went through after a refusal: that is what this model wants.
-                    _what_models_want[learnt] = at
-                    logger.info(
-                        "The model %s is asked %s with %s",
-                        self._model,
-                        "not to think" if learnt[1] == "off" else "to think",
-                        "no thinking config" if settings[at] is None else "a lower setting",
-                    )
+                learning.went_through()
                 while chunk is not None:
                     counts = chunk.usage_metadata
                     if counts is not None:
