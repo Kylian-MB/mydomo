@@ -76,22 +76,34 @@ async def test_login_does_not_hold_a_db_connection_while_hashing(
     client_factory: ClientFactory,
     add_owner_in_database: Callable[[], Awaitable[Account]],
     slow_hash: SlowHash,
-    max_checked_out_connections: Connections,
+    checked_out_connections: Connections,
 ):
+    """Every login of a flood is stopped inside its hashing step (``VERIFY_CONCURRENCY`` hashes
+    run, held; the others wait for their turn), and the pool is read at that moment: no connection
+    is out. Nothing here depends on how fast the machine is. How many connections the reads took
+    on the way there is not what is asked: only what is held once the hashing step is reached.
+
+    Fewer logins than the pool has connections (fifteen): a login that kept its connection would
+    then be counted here, one each, instead of waiting for the pool."""
+    logins = 3 * VERIFY_CONCURRENCY
     await add_owner_in_database()
     app = app_factory()
-
-    async def attempt(client: httpx.AsyncClient, index: int) -> httpx.Response:
-        # One every 25 ms: twenty reads at the very same instant would take up to the pool's
-        # fifteen connections for a few milliseconds, whatever the login does next. What matters
-        # here is what is held during the half second that each hash takes.
-        await asyncio.sleep(index * 0.025)
-        return await flood_login(client, index)
-
-    async with slow_hash(seconds=0.5), client_factory(app) as client:
-        responses = await asyncio.gather(*(attempt(client, index) for index in range(20)))
-    assert [r.status_code for r in responses] == [400] * 20
-    assert max_checked_out_connections(app) <= 5
+    async with client_factory(app) as client, slow_hash(gated=True) as probe:
+        sent = [asyncio.ensure_future(flood_login(client, index)) for index in range(logins)]
+        try:
+            # A login is handed to the line after its read, and its hash is held until the
+            # release: once all were handed over, each one is running its hash or waiting for it.
+            await wait_until(
+                lambda: probe.queued == logins and probe.running == VERIFY_CONCURRENCY,
+                "every login is in its hashing step",
+            )
+            assert probe.started == VERIFY_CONCURRENCY  # the others wait: none has ended
+            assert not any(login.done() for login in sent)
+            assert checked_out_connections(app) == 0
+        finally:
+            probe.release()
+        responses = await asyncio.gather(*sent)
+    assert [r.status_code for r in responses] == [400] * logins
 
 
 async def test_at_most_four_hashes_run_at_once(
