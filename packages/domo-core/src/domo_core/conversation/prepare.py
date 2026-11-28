@@ -889,6 +889,8 @@ async def _money_of(
             model_id=route.model_id,
             level=route.level,
             price_known=route.price_known,
+            # How much he thinks before a step: his own setting on that key, as it is now.
+            thinking=(await load_choices(session, used.id)).thinking_level,
         )
     )
     # The keys the person may use (their own among them, said so): the tools of keys name one by

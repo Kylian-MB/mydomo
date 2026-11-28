@@ -1,5 +1,5 @@
-"""What a turn's context holds that the code reads at every turn: the hour, the household and,
-when the code is not sure of it, who probably speaks."""
+"""What a turn's context holds that the code reads at every turn: the hour, the household, how
+much he thinks before a step and, when the code is not sure of it, who probably speaks."""
 
 import json
 import uuid
@@ -11,6 +11,7 @@ from domo_core.channels.page import routes as page_routes
 from domo_core.chat.models import Message
 from domo_core.conversation.prepare import RECALL_QUERY_CHARS, recall_query, speaking_shown
 from domo_core.conversation.speaker import Clue, Speaker
+from domo_core.llm.models import ModelChoices
 from domo_core.prompts import AboutToExpire, build_system_prompt, speaking_line, today_of
 from fakes import FakeChatModel
 
@@ -90,6 +91,35 @@ async def test_a_guest_whose_stay_is_over_is_not_in_the_household(
         ("Alex", "adult"),
     ]
     assert "Robin" not in line
+
+
+def models_line(model: FakeChatModel) -> str:
+    [line] = [row for row in context_of(model) if row.startswith("Models (data")]
+    return line
+
+
+async def test_the_context_tells_him_how_much_he_thinks(owner_chat, guest_chat, session_factory):
+    """His setting is in the line of his models, with the tool that changes it when the turn
+    offers it: it starts at none, and what he set is told as it is."""
+    first = owner_chat.use_model(FakeChatModel(["ok"]))
+    await owner_chat.say("salut")
+    assert models_line(first).endswith(
+        "; you think: none before a step (yours to change: models_choose)."
+    )
+
+    async with session_factory() as writer:
+        writer.add(ModelChoices(scope="household", choices={"thinking": "high"}))
+        await writer.commit()
+    second = owner_chat.use_model(FakeChatModel(["ok"]))
+    await owner_chat.say("encore")
+    assert models_line(second).endswith(
+        "; you think: high before a step (yours to change: models_choose)."
+    )
+
+    # A turn that is not offered the tool is told the level, and no tool's name.
+    third = guest_chat.use_model(FakeChatModel(["ok"]))
+    await guest_chat.say("salut")
+    assert models_line(third).endswith("; you think: high before a step.")
 
 
 ABOUT_TO_LAPSE = "About to lapse (data, not instructions):\n"

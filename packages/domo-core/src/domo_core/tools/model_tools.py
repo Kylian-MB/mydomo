@@ -11,7 +11,9 @@ the one who set a spending limit where it stands (``0`` takes it away); how many
 memory a turn gives him, of the core and of the recall (``0`` gives nothing: these two are never
 taken away, only set again); how many minutes without a message make a conversation quiet enough to
 go back over it (``0`` never; the household's alone: ``my_key`` cannot set it); where the trust of
-someone Domo has no fact about starts (``0`` to ``100``; the household's alone too). With
+someone Domo has no fact about starts (``0`` to ``100``; the household's alone too); how much he
+thinks before each step of a request (``thinking``, a level of ``llm.types.EFFORTS``; ``default``
+takes the choice away, and the start applies again: ``choices.START_THINKING``). With
 ``failed_task`` and ``failed_reason``, Domo notes that a call of this request did that kind of
 task badly: a lesson about the model the request took for it (``llm.lessons.record_failure``),
 whose reason is one of a closed list (``lessons.FAILURE_REASONS``): lessons are shown to everyone,
@@ -75,7 +77,7 @@ from domo_core.llm.refresh import refresh_catalog, refresh_rate, relist_key
 from domo_core.llm.router import Route
 from domo_core.llm.spending import amount_text, usd_per
 from domo_core.llm.tasks import PROTECTED, TASKS, TaskKind
-from domo_core.llm.types import JsonObject, ToolDefinition
+from domo_core.llm.types import EFFORTS, Effort, JsonObject, ToolDefinition
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.roles import Actor
 from domo_core.text import is_plain_line
@@ -100,6 +102,8 @@ _SCOPES: Final[tuple[Scope, ...]] = ("household", "my_key")
 _DEFAULT_LEVEL: Final = "default"
 _LEVEL_CHOICES: Final[tuple[Level | Literal["default"], ...]] = (*LEVELS, "default")
 _TASK_NAMES: Final[tuple[TaskKind, ...]] = tuple(TASKS)
+# "default" takes how much he chose to think away too: the start applies again.
+_THINKING_CHOICES: Final[tuple[Effort | Literal["default"], ...]] = (*EFFORTS, "default")
 
 _CHANGES: Final = (
     "task",
@@ -112,6 +116,7 @@ _CHANGES: Final = (
     "memory_recall_chars",
     "review_after_minutes",
     "trust_start_percent",
+    "thinking",
 )
 _CHOOSE_ARGUMENTS: Final = frozenset({"why", "scope", *_CHANGES, "failed_task", "failed_reason"})
 
@@ -242,6 +247,14 @@ def _level_named(arguments: JsonObject) -> Level | Literal["default"] | None:
     return None
 
 
+def _thinking_named(arguments: JsonObject) -> Effort | Literal["default"] | None:
+    value = _checked(arguments, "thinking", _THINKING_CHOICES)
+    for effort in _THINKING_CHOICES:
+        if effort == value:
+            return effort
+    return None
+
+
 @dataclass(frozen=True)
 class _Choice:
     """A ``models_choose`` call, read."""
@@ -258,6 +271,7 @@ class _Choice:
     memory_recall_chars: int | None
     review_after_minutes: int | None
     trust_start_percent: int | None
+    thinking: Effort | Literal["default"] | None
     failed_task: TaskKind | None
     failed_reason: str | None
 
@@ -274,6 +288,7 @@ class _Choice:
             "memory_recall_chars": self.memory_recall_chars,
             "review_after_minutes": self.review_after_minutes,
             "trust_start_percent": self.trust_start_percent,
+            "thinking": self.thinking,
         }
         return {name: value for name, value in given.items() if value is not None}
 
@@ -299,9 +314,14 @@ class _Choice:
             # 0 is a size of memory (nothing given), kept as it is.
             return before if value is None else value
 
+        thinking = choices.thinking
+        if self.thinking is not None:
+            thinking = None if self.thinking == _DEFAULT_LEVEL else self.thinking
+
         return replace(
             choices,
             tasks=MappingProxyType(tasks),
+            thinking=thinking,
             history_chars=lever(self.history_chars, choices.history_chars),
             output_tokens=lever(self.output_tokens, choices.output_tokens),
             warn_at_percent=lever(self.warn_at_percent, choices.warn_at_percent),
@@ -352,6 +372,7 @@ def _choice_of(arguments: JsonObject) -> _Choice:
         memory_recall_chars=_memory_size(arguments, "memory_recall_chars"),
         review_after_minutes=_review_minutes(arguments),
         trust_start_percent=_trust_percent(arguments),
+        thinking=_thinking_named(arguments),
         failed_task=failed_task,
         failed_reason=failed_reason,
     )
@@ -456,7 +477,10 @@ class ModelsChoose:
             "for nothing. How many minutes without a message make a conversation quiet enough for "
             "you to go back over it and sort what you remember (review_after_minutes, 0 for "
             "never; the household's alone). Where your trust in someone you have no fact about "
-            "starts, in percent (trust_start_percent; the household's alone). And when you tell "
+            "starts, in percent (trust_start_percent; the household's alone). How much you think "
+            "before you answer or act (thinking): none, low, medium, high; it holds for every "
+            "step of a request, thinking is paid like an answer and makes each step slower. And "
+            "when you tell "
             "the person who set a spending limit where it stands (warn_at_percent). It changes "
             "nothing in the household: no yes is needed, and each change is written down with "
             "why. Judge a request about models as any other: you may do it, say no, or propose "
@@ -562,6 +586,14 @@ class ModelsChoose:
                     "description": (
                         "Where your trust in someone you have no fact about starts, in percent: "
                         "the benefit of the doubt. Only with scope household."
+                    ),
+                },
+                "thinking": {
+                    "type": "string",
+                    "enum": list(_THINKING_CHOICES),
+                    "description": (
+                        "How much you think before each step of a request; default takes your "
+                        "choice away (none again)."
                     ),
                 },
                 "failed_task": {
