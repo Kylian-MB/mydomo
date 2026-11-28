@@ -1932,7 +1932,8 @@ class Turn:
         """``record``, or, when the model called with wrong arguments a tool of the turn that
         was not declared to it: the same refusal with the tool's parameters, under a reason that
         is no mistake of the model (``not_open``: it was never shown them), and the tool's family
-        opened, so that the next call declares it. A right call to such a tool simply ran."""
+        opened, so that the next call declares it. What the tool said of the call is kept as it
+        is. A right call to such a tool simply ran."""
         tool = self._ctx.registry.get(call.name)
         if (
             tool is None
@@ -1944,15 +1945,15 @@ class Turn:
         family = family_of(call.name)
         if family is not None:
             open_family(self._ctx, family)
+        # What the tool itself said of the call stays (``detail``: a tool refuses a rule of its
+        # own under the same reason as arguments it cannot read, and its words are the answer).
         result: JsonObject = {
+            "detail": NOT_OPEN_DETAIL,
             **record.model_result,
             "reason": NOT_OPEN,
+            "not_shown": NOT_OPEN_DETAIL,
             "parameters": tool.definition.parameters,
-            "detail": NOT_OPEN_DETAIL,
         }
-        if "detail" in record.model_result:
-            # What the tool itself said of the arguments.
-            result["why"] = record.model_result["detail"]
         return replace(record, model_result=result)
 
     def _set_aside(self, record: ActionRecord) -> ActionRecord:

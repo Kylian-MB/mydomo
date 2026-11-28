@@ -2002,7 +2002,8 @@ async def test_a_withdrawn_note_cannot_be_withdrawn_again(
     live_clock.advance(timedelta(minutes=1))
     reply = await adult_chat.say_with_tool("note_withdraw", {"note": str(note.id)}, judge="do")
     assert reply.actions == [{"tool": "note_withdraw", "status": "invalid", "reason": "invalid"}]
-    assert reply.model_results[-1]["reason"] == "invalid"
+    # (Not declared in this plain turn: its refusal comes with its parameters, in its words.)
+    assert reply.model_results[-1]["reason"] == "not_open"
     assert "taken back already" in reply.model_result_text
     # The first answer was not undone by the second.
     [again] = await stored_notes()

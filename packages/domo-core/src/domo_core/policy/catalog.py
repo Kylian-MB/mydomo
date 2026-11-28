@@ -1373,6 +1373,8 @@ NOT_WEAKLY: Final[frozenset[str]] = (
     # Devices; memory searched, changed or forgotten; what is private to the person; trust.
     | _OWN_DEVICE_ACTIONS
     | {"memory.forget", "memory.change", "memory.search"}
+    # What was kept aside of a result: it may hold anything a program gave the person.
+    | {"shelf.look"}
     | TRUST_ACTIONS
     | DELIVERY_ACTIONS
     | _RECEIVED_NOTE_ACTIONS
@@ -1412,5 +1414,7 @@ WEAKLY_FINE: Final[frozenset[str]] = frozenset(
         "learning.asked",
         "voice.stop_listening",
         MANNER_NOTE,
+        # What a turn declares to the model, never what anyone may do.
+        "tools.open",
     }
 )

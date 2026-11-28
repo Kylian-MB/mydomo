@@ -23,6 +23,7 @@ from chat_support import Member, live_http_client, log_in_live, status_of
 from domo_common.i18n import t
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
+from domo_core.chat.store import ConversationStore
 from domo_core.confirmations.store import ANSWER_BY_THE_OWNER
 from domo_core.policy import catalog
 from domo_core.policy.actions import DescribedAction
@@ -823,6 +824,13 @@ async def _owner_id(chat_server) -> uuid.UUID:
 
 async def test_a_person_sees_the_tools_of_their_own_rights(adult_chat, grant):
     model = adult_chat.use_model(FakeChatModel(["ok"]))
+    await adult_chat.say("hello")
+    # A turn declares the families it needs or he opened: of them, what is the person's.
+    async with adult_chat.server.session_factory() as session:
+        conversation = await ConversationStore(session).active_conversation(adult_chat.person.id)
+    recent = adult_chat.server.app.state.shelves.recent(conversation.id)
+    for family in ("household", "notes"):
+        recent.open_family(family, adult_chat.server.clock())
     await adult_chat.say("hello")
     before = names(model.calls[-1].tools)
     # (An adult invites by default since 0.9.1: changing a role is still the owner's.)

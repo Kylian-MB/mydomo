@@ -742,9 +742,11 @@ async def test_an_undeclared_tool_called_wrong_gets_its_parameters_and_is_no_mis
     assert result["status"] == "invalid"
     assert result["reason"] == "not_open"
     assert result["parameters"] == TOOLS["note_leave"].definition.parameters
-    assert result["detail"] == (
+    assert result["not_shown"] == (
         "this tool was not shown to you: here are its parameters, call it again"
     )
+    # What the tool itself said of the arguments is kept as it is.
+    assert result["detail"] and result["detail"] != result["not_shown"]
     # Its family is declared from the next call on.
     assert declared_in(model.calls[1]) == [*CORE_NAMES, *of_family("notes")]
     # No mistake of the model: the next round is no new try one level up, and no lesson.
