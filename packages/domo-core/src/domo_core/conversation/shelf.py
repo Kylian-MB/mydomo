@@ -36,7 +36,7 @@ from typing import Any, Final, cast
 from uuid import UUID
 
 from domo_core.chat.agent import ActionRecord
-from domo_core.llm.costs import estimate_tokens
+from domo_core.llm.costs import CHARS_PER_TOKEN, estimate_tokens
 from domo_core.llm.types import Effort
 from domo_core.tools.context import OutsideKind, OutsideSource, brings_outside_text
 
@@ -207,6 +207,12 @@ class Shelf:
         """About how many minutes a result stays, in words of a figure (``10``, ``2.5``)."""
         return f"{self._shelves.minutes:g}"
 
+    @property
+    def result_chars(self) -> int:
+        """The most characters a look in a result gives back at once (the bound of what a model
+        reads at once, by the project's estimate)."""
+        return self._shelves.result_tokens * CHARS_PER_TOKEN
+
     def keep(
         self,
         value: JsonValue,
@@ -240,19 +246,16 @@ class Shelf:
         return kept
 
     def get(self, id: str, now: datetime) -> Kept | None:
-        """The result ``id``; ``None`` when there is none, or once it is too old."""
+        """The result ``id``; ``None`` when there is none, or once it is too old (what is too
+        old leaves the shelf then)."""
+        self.forget_old(now)
         entry = self._entries.get(id)
-        if entry is None or self._shelves.too_old(entry.kept.kept_at, now):
-            return None
-        return entry.kept
+        return None if entry is None else entry.kept
 
     def listing(self, now: datetime) -> tuple[Kept, ...]:
-        """The results still kept, the oldest first."""
-        return tuple(
-            entry.kept
-            for entry in self._entries.values()
-            if not self._shelves.too_old(entry.kept.kept_at, now)
-        )
+        """The results still kept, the oldest first (what is too old leaves the shelf)."""
+        self.forget_old(now)
+        return tuple(entry.kept for entry in self._entries.values())
 
     def sizes(self) -> list[tuple[datetime, str, int]]:
         """When each result held was kept, its id and its size in bytes (``Shelves``)."""
@@ -312,9 +315,17 @@ class Shelves:
     never written, never logged, gone at a restart."""
 
     def __init__(
-        self, *, minutes: float, most: int = MOST_KEPT, most_bytes: int = MOST_BYTES
+        self,
+        *,
+        minutes: float,
+        most: int = MOST_KEPT,
+        most_bytes: int = MOST_BYTES,
+        result_tokens: int = 4000,
     ) -> None:
         self.minutes = minutes
+        # The most a model reads at once of a result (``CoreSettings.result_tokens``): above it
+        # a program's result is set aside, and a look in it gives no more.
+        self.result_tokens = result_tokens
         self._lasts = timedelta(minutes=minutes)
         self.most = most
         self._most_bytes = most_bytes
@@ -356,7 +367,7 @@ class Shelves:
         for _, id, size, shelf in held:
             if total <= self._most_bytes:
                 break
-            if shelf.get(id, now) is keeping:
+            if id == keeping.id and shelf.get(id, now) is keeping:
                 continue
             shelf.drop(id)
             total -= size

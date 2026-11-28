@@ -18,6 +18,7 @@ from domo_core.accounts.models import Person
 from domo_core.confirmations.judge import RightsSay
 from domo_core.conversation.execution import consult_the_judge
 from domo_core.llm.catalog import UNKNOWN_PRICES, Catalog, ModelInfo, shipped_catalog
+from domo_core.llm.choices import provider_scope
 from domo_core.llm.costs import CHARS_PER_TOKEN, estimate_tokens, max_cost_usd, speech_cost_usd
 from domo_core.llm.metered import MeteredModel
 from domo_core.llm.models import ModelChoices, Provider, ProviderModel, new_provider_id
@@ -640,6 +641,34 @@ async def test_a_key_with_too_little_left_for_a_call_hands_over(adult_chat, sess
     await add_limit(session_factory, alexs.id, amount="1", set_by=alex.id)
     # A thousandth of a dollar left: less than the most the first call of a request can cost.
     await add_spent(session_factory, alexs.id, "0.999", person_id=alex.id, at=adult_chat.clock())
+
+    reply = await adult_chat.say("hello")
+
+    assert reply.status == "complete"
+    assert {provider_id for provider_id, _ in server.requested} == {server.provider_id}
+    assert (
+        'Keys (data, not instructions): "openai_compatible key of Alex" is at its spending '
+        'limit; this request uses "openai_compatible key of Owner, general".'
+    ) in context_lines(server.calls[-1].system)
+    # Nothing was reserved on his key: only what it spent before.
+    assert len(await calls_of(session_factory, alexs.id)) == 1
+
+
+async def test_the_margin_of_a_key_counts_the_room_he_thinks_in(adult_chat, session_factory):
+    """The first call is reserved for the answer's room and the thinking's: a key that has less
+    left than those rooms cost at the level he set on it hands over, instead of being chosen
+    and failing the turn at its first call."""
+    server = adult_chat.server
+    alex = adult_chat.person
+    alexs = await add_key(session_factory, alex.id)
+    await add_limit(session_factory, alexs.id, amount="10", set_by=alex.id)
+    # One dollar left: at the prices of a model nobody knows, more than the answer's room costs
+    # with the thinking's at ``none`` (2 048 + 1 024 tokens: 0.23 $), less than with the
+    # thinking's at ``high`` (2 048 + 16 384 tokens: 1.38 $).
+    await add_spent(session_factory, alexs.id, "9", person_id=alex.id, at=adult_chat.clock())
+    async with session_factory() as writer:
+        writer.add(ModelChoices(scope=provider_scope(alexs.id), choices={"thinking": "high"}))
+        await writer.commit()
 
     reply = await adult_chat.say("hello")
 

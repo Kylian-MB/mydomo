@@ -176,7 +176,40 @@ async def test_an_answer_cut_short_with_nothing_said_gives_the_sentence_of_the_c
     assert listener.events == [Words(sentence), Ended("complete")]
     kept = await stored(chat_server.session_factory, reply.id)
     assert (kept.content, kept.status) == (sentence, "complete")
-    # A turn gives each call a level: an answer that was all thinking is asked again once.
+    # The call did not think (no thinking token counted): it was a long answer being written,
+    # asked again twice with four times the room, the thinking's room as it was, and no lesson
+    # about the model.
+    limits = [call.max_output_tokens for call in model.calls]
+    assert len(limits) == 3 and limits[1] == 4 * limits[0] and limits[2] == 4 * limits[1]
+    assert [call.thinking for call in model.calls] == [Thinking("none", 1024)] * 3
+    async with chat_server.session_factory() as reader:
+        assert (await reader.execute(select(ModelLesson))).scalars().all() == []
+
+
+async def test_an_answer_that_was_all_thinking_costs_a_turn_one_retry_and_a_lesson(
+    chat_server: ChatServer,
+    owner_member: Member,
+    settings: CoreSettings,
+    gk_client: GatekeeperClient,
+):
+    """The call really thought (the provider counted thinking tokens) and said nothing: asked
+    again once with more of both rooms, and the model gets its lesson."""
+    owner = owner_member.person
+    model = FakeChatModel([], usage=ChatUsage(10, 2048, cut_short=True, thinking_tokens=2048))
+    deps = turn_deps(
+        session_factory=chat_server.session_factory,
+        model=model,
+        settings=settings,
+        gatekeeper=gk_client,
+        clock=chat_server.clock,
+    )
+    reply = await said(chat_server.session_factory, owner, "Hi")
+    turn = await prepare_turn(
+        deps, person=owner, reply=reply, request=request_of(owner, chat_server.clock())
+    )
+    listener = Collecting()
+    assert await turn.run(listener) == "silent"
+    assert listener.events == [Words(t("chat.cut_short", "en")), Ended("complete")]
     limits = [call.max_output_tokens for call in model.calls]
     assert len(limits) == 2 and limits[1] == 2 * limits[0]
     assert [call.thinking for call in model.calls] == [

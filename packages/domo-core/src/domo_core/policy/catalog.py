@@ -66,7 +66,9 @@ is every member's, and changes nothing.
 
 Domo's own choices of models (``models.choose``, spec 4.6) are every member's to ask for, and a
 step up to a stronger model for the rest of a request (``models.step_up``) everyone's, the guest's
-too: both change nothing in the household (the judge is not asked). The level of a model
+too: both change nothing in the household (the judge is not asked). Thinking more for the rest of
+a request (``models.think_more``) is everyone's too, a silent act of his that changes nothing. The
+level of a model
 (``models.set_level``) is the owner's word: it decides which models may judge a yes, so it is the
 owner's alone, and judged.
 

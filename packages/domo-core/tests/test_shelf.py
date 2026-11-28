@@ -61,6 +61,23 @@ def test_a_result_is_found_by_its_id_for_ten_minutes_then_gone():
     assert shelf.get("", NOW) is None
 
 
+def test_a_result_past_its_time_is_dropped_when_it_is_looked_for():
+    """Gone means gone: a result too old leaves the memory at the next look or listing, not
+    only when something else is kept."""
+    shelves = Shelves(minutes=10)
+    shelf, other = shelves.of(uuid.uuid4()), shelves.of(uuid.uuid4())
+    keep(shelf, ["a"])
+    keep(shelf, ["b"], NOW + minutes(5))
+    keep(other, ["c"])
+
+    assert shelf.get("r1", NOW + minutes(11)) is None
+    assert [id for _, id, _ in shelf.sizes()] == ["r2"]
+    assert other.listing(NOW + minutes(11)) == ()
+    assert other.sizes() == []
+    # What is still young stays.
+    assert shelf.get("r2", NOW + minutes(11)) is not None
+
+
 def test_looking_does_not_make_it_younger():
     shelf = Shelves(minutes=10).of(uuid.uuid4())
     keep(shelf, ["a"])

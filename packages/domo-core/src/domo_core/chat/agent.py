@@ -246,10 +246,12 @@ async def run_turn(
     how much room (``llm.picker.ModelPicker.thinking_now``): the call is given it, and is told
     nothing about thinking when there is no ``thinking`` or it gives ``None`` (the model's own
     default then). An answer cut at the limit with nothing said and no call is asked again: when
-    its call was given a level, once, at the same level, with ``MORE_ANSWER_FACTOR`` times the
-    answer's room and ``MORE_THINKING_FACTOR`` times the thinking's, after ``on_all_thinking()``
-    (a lesson about the model); when it was given none, ``MAX_MORE_ROOM`` times with
-    ``MORE_ROOM_FACTOR`` times the room. The room it got stays for the rest of the turn.
+    its call was given a level and really thought (the provider counted thinking tokens for it),
+    once, at the same level, with ``MORE_ANSWER_FACTOR`` times the answer's room and
+    ``MORE_THINKING_FACTOR`` times the thinking's, after ``on_all_thinking()`` (a lesson about the
+    model); when it was given no level, or counted no thinking (a long answer or a call was
+    being written: no lesson), ``MAX_MORE_ROOM`` times with ``MORE_ROOM_FACTOR`` times the room,
+    the thinking's room as it was. The room it got stays for the rest of the turn.
     """
     if tools and handle_tool_call is None:
         raise ValueError("Tools need a handle_tool_call")
@@ -262,6 +264,7 @@ async def run_turn(
     retried_without_tools = False
     rounds = 0
     more_room = 0
+    more_thinking_room = 0
     # How many times the thinking's room of a call is multiplied (an answer that was all
     # thinking).
     thinking_factor = 1
@@ -348,10 +351,15 @@ async def run_turn(
         if cut_short and not calls:
             # The answer stopped at the token limit: a call it was writing is lost. Nothing said
             # yet: the same round again, with more room. Otherwise the turn ends, and says so.
-            if not text and level is not None and more_room < MAX_MORE_THINKING_ROOM:
-                # The call had a level and a room for its thinking: the answer was all thinking.
-                # Once more, at the same level, with more of both rooms.
-                more_room += 1
+            if (
+                not text
+                and level is not None
+                and thought > 0
+                and more_thinking_room < MAX_MORE_THINKING_ROOM
+            ):
+                # The call had a level and thought (the provider counted it): the answer was
+                # all thinking. Once more, at the same level, with more of both rooms.
+                more_thinking_room += 1
                 max_output_tokens *= MORE_ANSWER_FACTOR
                 thinking_factor *= MORE_THINKING_FACTOR
                 if on_all_thinking is not None:
@@ -366,7 +374,8 @@ async def run_turn(
                     level.room * MORE_THINKING_FACTOR,
                 )
                 continue
-            if not text and level is None and more_room < MAX_MORE_ROOM:
+            if not text and (level is None or thought == 0) and more_room < MAX_MORE_ROOM:
+                # No level, or no thinking counted: an answer or a call was being written.
                 more_room += 1
                 max_output_tokens *= MORE_ROOM_FACTOR
                 logger.info(

@@ -144,7 +144,7 @@ from domo_core.llm.models import Provider
 from domo_core.llm.newcomers import newcomers_told
 from domo_core.llm.router import KeyChoice, Route, choose_key, key_label, text_keys
 from domo_core.llm.spending import LimitNote, at_limit, limit_notes
-from domo_core.llm.types import ChatMessage, ErrorKind, effort_rank
+from domo_core.llm.types import THINKING_ROOM, ChatMessage, ErrorKind, effort_rank
 from domo_core.madetools.launch import LaunchDeps
 from domo_core.madetools.offered import being_built_for, offer_named, offers, set_aside_for
 from domo_core.madetools.risks import operations_of, reaches_told
@@ -893,8 +893,12 @@ async def _money_of(
     size = estimate_tokens(sum(len(message.content) for message in history))
 
     async def at_its_limit(key: Provider, route: Route) -> bool:
-        # The most the first call on that route may cost: the request, and the longest answer.
-        need = max_cost_usd(route.prices, input_tokens=size, max_output_tokens=max_output_tokens)
+        # The most the first call on that route may cost: the request, the longest answer and
+        # the room he thinks in on that key, as the call is reserved (``llm.metered``).
+        thinks = THINKING_ROOM[(await load_choices(session, key.id)).thinking_level]
+        need = max_cost_usd(
+            route.prices, input_tokens=size, max_output_tokens=max_output_tokens + thinks
+        )
         return await at_limit(
             session,
             provider=key,

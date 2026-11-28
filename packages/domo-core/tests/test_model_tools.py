@@ -896,17 +896,19 @@ def test_think_more_says_what_it_costs_and_from_when_it_holds():
     for words in (
         "One level up",
         f"{MAX_THINK_UPS} times at most",
-        "your next step",
-        "your next request",
+        "The result says from when it holds",
         "paid like an answer",
         "slower",
-        "from none mid-request, the whole conversation is read again once outside the cache",
-        "raised from a level, nothing is read again",
+        "what it makes be read again",
         "models_choose",
     ):
         assert words in told, words
+    # Nothing that cannot happen with today's table, and no re-read stated as a general fact:
+    # the result says what was seen on the kind of key of the request.
+    for words in ("next request", "cannot change", "outside the cache", "nothing is read again"):
+        assert words not in told, words
     # Short: it is declared in every call.
-    assert len(told) < 700
+    assert len(told) < 420
 
 
 async def test_what_think_more_describes_to_the_barrier():

@@ -772,11 +772,9 @@ class ThinkMore:
             "Think more, when a request deserves it (several things to weigh, a mistake to "
             f"understand). One level up, {MAX_THINK_UPS} times at most in a request; it lasts "
             "for that request, then your setting applies again. The result says from when it "
-            "holds: your next step, or your next request here when your model cannot change "
-            "mid-request. Thinking is paid like an answer and makes each step slower. Raised "
-            "from none mid-request, the whole conversation is read again once outside the "
-            "cache; raised from a level, nothing is read again. For good, change your setting "
-            "with models_choose."
+            "holds and, where it was tried on your kind of key, what it makes be read again. "
+            "Thinking is paid like an answer and makes each step slower. For good, change your "
+            "setting with models_choose."
         ),
         parameters={
             "type": "object",

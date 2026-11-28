@@ -343,3 +343,21 @@ async def test_without_a_level_the_model_is_not_given_the_argument():
     events = await collect(model, thinking=lambda: None)
     assert events == [TurnDone(DEFAULT_USAGE)]
     assert model.calls == 2
+
+
+async def test_a_level_but_no_thinking_counted_follows_the_old_rule():
+    """A call given a level that did not think (the provider counted no thinking token, or
+    reports none) and was cut with nothing said was writing a long answer: asked again twice
+    with four times the room, its thinking's room unchanged, and no lesson about the model."""
+    model = FakeChatModel([], usage=CUT)
+    noted: list[str] = []
+    events = await collect(
+        model,
+        thinking=lambda: Thinking("none", 1024),
+        on_all_thinking=lambda: noted.append("all thinking"),
+    )
+    assert [call.max_output_tokens for call in model.calls] == [32, 128, 512]
+    assert [call.thinking for call in model.calls] == [Thinking("none", 1024)] * 3
+    [done] = events
+    assert isinstance(done, TurnDone) and done.cut_short
+    assert noted == []
