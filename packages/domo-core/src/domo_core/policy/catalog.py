@@ -844,11 +844,13 @@ _FACTS: dict[str, dict[str, FactType]] = {
     "texts.language": {"house_follows": "boolean"},
     # Whose device is taken back, and whether it is the one's who asks: never its name.
     "device.remove": {"person": "person", "is_self": "boolean"},
-    # Whose spoken phrase is removed, their role, whether it is the one's who asks, and whether
-    # the one who asks invited them (the owner, or an adult for a child: 2026-11-27).
+    # Whose spoken phrase is removed, their role, whether their record marks them as a child
+    # (whatever the role), whether it is the one's who asks, and whether the one who asks invited
+    # them (the owner, or an adult for a child: 2026-11-27).
     "proof.phrase_remove": {
         "person": "person",
         "person_role": "role",
+        "child": "boolean",
         "is_self": "boolean",
         "invited_them": "boolean",
     },

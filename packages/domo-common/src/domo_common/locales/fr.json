@@ -757,7 +757,7 @@
   "rights.example.agreement.drop": "{who} retire un accord qui dure (pour la maison : {for_house}).",
   "rights.example.proof.phrase_agree": "{who} convient d'une phrase à dire à voix haute comme preuve.",
   "rights.example.proof.phrase_change": "{who} change la phrase dite à voix haute comme preuve.",
-  "rights.example.proof.phrase_remove": "{who} retire la phrase que {person} ({person_role}) dit à voix haute comme preuve (la sienne : {is_self} ; invité par lui ou elle : {invited_them}).",
+  "rights.example.proof.phrase_remove": "{who} retire la phrase que {person} ({person_role} ; un enfant : {child}) dit à voix haute comme preuve (la sienne : {is_self} ; invité par lui ou elle : {invited_them}).",
   "rights.example.voice.stop_listening": "{who} demande à l'assistant d'éteindre le micro.",
   "rights.example.voice.unlearn": "{who} demande à l'assistant d'oublier ce qu'il a appris de sa voix.",
   "rights.example.voice.manner_note": "{who} demande à l'assistant de noter la façon de parler de quelqu'un, pour mieux savoir qui parle.",

@@ -757,7 +757,7 @@
   "rights.example.agreement.drop": "{who} withdraws a standing agreement (for the house: {for_house}).",
   "rights.example.proof.phrase_agree": "{who} agrees a phrase to say aloud as a proof.",
   "rights.example.proof.phrase_change": "{who} changes the phrase they say aloud as a proof.",
-  "rights.example.proof.phrase_remove": "{who} removes the phrase {person} ({person_role}) says aloud as a proof (their own: {is_self}; invited by them: {invited_them}).",
+  "rights.example.proof.phrase_remove": "{who} removes the phrase {person} ({person_role}; a child: {child}) says aloud as a proof (their own: {is_self}; invited by them: {invited_them}).",
   "rights.example.voice.stop_listening": "{who} has the assistant turn the microphone off.",
   "rights.example.voice.unlearn": "{who} has the assistant forget what he learnt of their voice.",
   "rights.example.voice.manner_note": "{who} has the assistant note how someone speaks, to help tell who is talking.",
