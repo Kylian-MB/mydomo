@@ -52,6 +52,9 @@ CORE: Final[frozenset[str]] = frozenset(
         "tool_build",
         "program_run",
         "went_wrong_note",
+        # What he learns in silence: nobody asks for it, so nothing would prompt an opening.
+        "texts_note",
+        "trust_note",
         "household_list",
         "models_step_up",
         "models_choose",
@@ -66,6 +69,7 @@ HOUSEHOLD: Final = "household"
 NOTES: Final = "notes"
 REQUESTS: Final = "requests"
 MODELS: Final = "models"
+MEMORY: Final = "memory"
 PLANS: Final = "plans"
 MY_TOOLS: Final = "my_tools"
 GOING_OUT: Final = "going_out"
@@ -145,7 +149,6 @@ _FAMILIES: Final[tuple[Family, ...]] = (
                 "rights_apply",
                 "agreement_keep",
                 "agreement_drop",
-                "trust_note",
                 "trust_look",
                 "trust_correct",
             }
@@ -178,7 +181,6 @@ _FAMILIES: Final[tuple[Family, ...]] = (
                 "texts_rewrite",
                 "texts_restore",
                 "texts_language",
-                "texts_note",
                 "texts_for_someone",
                 "texts_rewrite_language",
                 "writing_choose",
@@ -186,7 +188,7 @@ _FAMILIES: Final[tuple[Family, ...]] = (
         ),
     ),
     Family(
-        "memory",
+        MEMORY,
         "change or forget a memory, what went wrong and was asked",
         frozenset({"memory_change", "memory_forget", "went_wrong_asked"}),
     ),

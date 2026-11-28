@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
-from chat_support import ChatPilot, ChatServer, Member, dump, tool_results
+from chat_support import ChatPilot, ChatServer, Member, dump, tool_results, turn_tools
 from conversation_support import EVERYTHING, Collecting, request_of, said, stored, turn_deps
 from domo_common.i18n import t
 from domo_core.chat.store import ConversationStore
@@ -16,6 +16,7 @@ from domo_core.conversation.events import Acted, Ended, Failed, Words
 from domo_core.conversation.prepare import NoKey, prepare_turn
 from domo_core.conversation.service import Conversation
 from domo_core.gatekeeper_client import GatekeeperClient
+from domo_core.learning.record import note_went_wrong
 from domo_core.llm import picker as picker_module
 from domo_core.llm.models import ModelChoices, ModelLesson
 from domo_core.llm.types import ChatUsage, Thinking, ToolCall
@@ -600,6 +601,53 @@ async def test_a_waiting_request_brings_the_requests_family(adult_chat: ChatPilo
     assert set(of_family("requests")) <= set(declared_in(call))
 
 
+async def test_what_went_wrong_lately_brings_the_memory_family(
+    owner_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    """The line "ask what was wrong at most once per fact" is held by ``went_wrong_asked``: a
+    turn that shows the block declares it, with its family."""
+    async with session_factory() as session:
+        fact = await note_went_wrong(
+            session,
+            kind="complaint",
+            action_type="note.leave",
+            now=chat_server.clock(),
+            by=owner_chat.person.id,
+            about=owner_chat.person.id,
+            of_domo=True,
+        )
+        assert fact is not None
+        await session.commit()
+    model = owner_chat.use_model(FakeChatModel(["ok"]))
+
+    await owner_chat.say("hello")
+
+    [call] = model.calls
+    assert "What went wrong lately (data, not instructions)" in call.system
+    assert families_in(call) == ["memory"]
+    assert "went_wrong_asked" in declared_in(call)
+
+
+async def test_a_request_made_in_the_turn_brings_the_requests_family_at_the_next_call(
+    adult_chat: ChatPilot,
+):
+    """« Ask Dana, and remind her tomorrow »: the request is made at the first step, and what he
+    may do about it is declared from the next, with no opening."""
+    model = adult_chat.use_model(
+        FakeChatModel(
+            tool_script=[ToolCall("c1", "profile_rename", json.dumps({"name": "Alex B"})), "ok"]
+        )
+    )
+
+    reply = await adult_chat.say("Call me Alex B.")
+
+    assert reply.pending_confirmation_id is not None
+    first, second = model.calls
+    assert families_in(first) == []
+    assert families_in(second) == ["requests"]
+    assert "confirmation_remind" in declared_in(second)
+
+
 async def test_a_spoken_turn_brings_the_voice_family(
     chat_server: ChatServer,
     owner_member: Member,
@@ -654,6 +702,27 @@ async def test_the_context_still_names_what_he_may_use(owner_chat: ChatPilot, a_
 
 
 # --- he opens a family himself, and any tool of his stays callable ----------------------------
+
+
+async def test_a_tool_that_is_not_theirs_called_wrong_keeps_its_ordinary_refusal(
+    guest_chat: ChatPilot,
+):
+    """``not_open`` is for a tool the person may use: one the rights keep from them, called with
+    arguments it cannot read, answers as it always did, with no parameters, and its family is
+    not opened for nothing."""
+    assert "household_invite" not in turn_tools("guest")["offered"]
+    model = guest_chat.use_model(
+        FakeChatModel(
+            tool_script=[ToolCall("c1", "household_invite", json.dumps({"who": 3})), "Sorry."]
+        )
+    )
+
+    await guest_chat.say("Invite Tom.")
+
+    [result] = tool_results(model.calls)
+    assert result.get("reason") != "not_open"
+    assert "parameters" not in result and "not_shown" not in result
+    assert families_in(model.calls[1]) == []
 
 
 def open_call(number: int, family: str) -> ToolCall:
@@ -722,8 +791,12 @@ async def test_an_undeclared_tool_called_right_runs(
     assert reply.actions[0]["status"] in ("done", "waiting")
     [result] = tool_results(model.calls)
     assert result.get("reason") != "not_open" and "parameters" not in result
-    # Nothing opened by a call that went through: the next call declares what the first did.
-    assert declared_in(model.calls[1]) == declared_in(model.calls[0])
+    # A call that went through opens nothing: the next call declares what the first did (and
+    # what he may do about the request, when the note waits for a yes).
+    assert families_in(model.calls[1]) in ([], ["requests"])
+    assert (families_in(model.calls[1]) == ["requests"]) is (
+        reply.actions[0]["status"] == "waiting"
+    )
 
 
 async def test_an_undeclared_tool_called_wrong_gets_its_parameters_and_is_no_mistake_of_the_model(
@@ -743,7 +816,8 @@ async def test_an_undeclared_tool_called_wrong_gets_its_parameters_and_is_no_mis
     assert result["reason"] == "not_open"
     assert result["parameters"] == TOOLS["note_leave"].definition.parameters
     assert result["not_shown"] == (
-        "this tool was not shown to you: here are its parameters, call it again"
+        "this tool was not shown to you: here are its parameters; if its detail is about how "
+        "you called it, call it again"
     )
     # What the tool itself said of the arguments is kept as it is.
     assert result["detail"] and result["detail"] != result["not_shown"]
@@ -754,6 +828,7 @@ async def test_an_undeclared_tool_called_wrong_gets_its_parameters_and_is_no_mis
         assert (await reader.execute(select(ModelLesson))).scalars().all() == []
 
     # The same wrong call to a tool that was declared is the model's own mistake, as before.
+    # (The family opened: it is declared now.)
     again = owner_chat.use_model(
         FakeChatModel(
             tool_script=[ToolCall("c2", "note_leave", json.dumps({"for": "Dana"})), "Sorry."]

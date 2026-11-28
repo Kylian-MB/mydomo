@@ -246,7 +246,10 @@ logger = logging.getLogger(__name__)
 # parameters (``Turn._shown_if_not_open``): not one of the model's mistakes of form
 # (``chat.agent``).
 NOT_OPEN: Final = "not_open"
-NOT_OPEN_DETAIL: Final = "this tool was not shown to you: here are its parameters, call it again"
+NOT_OPEN_DETAIL: Final = (
+    "this tool was not shown to you: here are its parameters; if its detail is about how you "
+    "called it, call it again"
+)
 
 # How a reply is stored once its turn is over.
 ReplyStatus = Literal["complete", "error", "partial"]
@@ -1944,6 +1947,10 @@ class Turn:
             record = await handle_tool_call(
                 call, ctx=self._ctx, reply_id=self._p.reply_id, over_limit=over_limit
             )
+            if record.confirmation_id is not None:
+                # A request was made, or is the one the call was about: what he may do about
+                # it (remind, let lapse, change) is declared from his next step.
+                self._needs = self._needs | {REQUESTS}
             return self._set_aside(self._shown_if_not_open(call, record))
         # A shield without a deadline that nobody cancels never stops what it holds.
         raise AssertionError("unreachable")
@@ -1953,11 +1960,13 @@ class Turn:
         was not declared to it: the same refusal with the tool's parameters, under a reason that
         is no mistake of the model (``not_open``: it was never shown them), and the tool's family
         opened, so that the next call declares it. What the tool said of the call is kept as it
-        is. A right call to such a tool simply ran."""
+        is. A right call to such a tool simply ran. A tool the rights keep from the person
+        answers as it always did: it is not theirs to call again."""
         tool = self._ctx.registry.get(call.name)
         if (
             tool is None
             or call.name in self._declared_now
+            or all(call.name != theirs.name for theirs in self._p.tools)
             or record.status != "invalid"
             or record.model_result.get("reason") != "invalid"
         ):

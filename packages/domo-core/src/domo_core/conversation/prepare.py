@@ -199,6 +199,7 @@ from domo_core.tools.families import (
     FAMILIES,
     GOING_OUT,
     HOUSEHOLD,
+    MEMORY,
     MODELS,
     MY_TOOLS,
     NOTES,
@@ -1453,6 +1454,9 @@ async def prepare_turn(
     if same_name is not None:
         # He may offer to change a name, his or the house's.
         needs.add(HOUSEHOLD)
+    if went_wrong:
+        # "Ask what was wrong at most once per fact" is held by a call (``went_wrong_asked``).
+        needs.add(MEMORY)
     shelf, recent = aside_of(deps.shelves, request, reply.conversation_id)
     # A raise of his thinking that waited for his next request is taken by a turn that answers
     # a message of the person, once: a turn he starts himself does not use it up.

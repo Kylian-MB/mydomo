@@ -101,10 +101,10 @@ def test_a_plain_turn_declares_the_core_and_his_tools_only():
     plain = declared([*ALLOWED, HOUSE], opened=(), needs=())
 
     assert names(plain) == [*(name for name in TOOLS if name in CORE), "t_house"]
-    assert len(plain) == len(CORE) + 1 == 18
+    assert len(plain) == len(CORE) + 1 == 20
     assert all(tool.stable for tool in plain)
     # Against about 133 000 characters for the whole registry.
-    assert weight(plain) < 36_000
+    assert weight(plain) < 40_000
     assert weight(ALLOWED) > 130_000
 
 
@@ -161,27 +161,46 @@ def _named_in(text: str) -> set[str]:
     return {name for name in TOOLS if re.search(rf"(?<![a-z_]){name}(?![a-z_])", text)}
 
 
-def test_every_tool_the_fixed_text_or_a_core_description_names_is_core_or_listed_by_its_family():
-    """Any tool name he reads anywhere leads somewhere: it is declared in every turn, or it is
-    on the line of its family, which the tool that opens families tells."""
+# The families a turn's context brings by itself (``conversation.prepare``): what a line of the
+# context leans on comes with the line. The others (rules, texts) come only when he opens them.
+BROUGHT_BY_NEED = {
+    "household",
+    "notes",
+    "requests",
+    "models",
+    "memory",
+    "plans",
+    "my_tools",
+    "going_out",
+    "voice",
+}
+
+
+def test_every_tool_the_fixed_text_or_a_context_line_names_is_core_or_comes_by_need():
+    """A tool the fixed text or a line of the context tells him to use is declared without an
+    opening: it is in the core, or in a family that the turn's context brings by itself. A new
+    line that names a tool of a family nothing brings fails here, until the tool is core or the
+    family comes with the line (and joins the set above)."""
     fixed = (Path(prompts.__file__).parent / "system.md").read_text(encoding="utf-8")
     constants = "\n".join(
         value for value in vars(prompts).values() if isinstance(value, str) and value
     )
-    core = "\n".join(
-        json.dumps(asdict(TOOLS[name].definition), ensure_ascii=False)
-        for name in TOOLS
-        if name in CORE
-    )
-    told = families_told()
-    read = _named_in(fixed) | _named_in(constants) | _named_in(core)
+    read = _named_in(fixed) | _named_in(constants)
     # The test reads something: these names are in the texts today.
-    assert {"plan_set", "note_told", "models_choose", "confirmation_amend"} <= read
+    assert {"note_told", "texts_note", "confirmation_amend", "house_name"} <= read
+    assert set(FAMILIES) > BROUGHT_BY_NEED
     for name in sorted(read):
-        family = family_of(name)
-        assert name in CORE or (
-            family is not None and re.search(rf"(?<![a-z_]){name}(?![a-z_])", told)
-        ), f"{name} is named in a text he reads and is neither core nor told with its family"
+        assert name in CORE or family_of(name) in BROUGHT_BY_NEED, (
+            f"{name} is named in a text he reads in a plain turn, and is neither core nor in "
+            "a family the context brings"
+        )
+
+
+def test_what_he_learns_in_silence_is_core():
+    """Nobody asks him to note how to write to someone, or what a word was worth: nothing would
+    prompt an opening, so these are declared in every turn."""
+    assert {"texts_note", "trust_note", "went_wrong_note"} <= CORE
+    assert family_of("went_wrong_asked") == "memory"
 
 
 # --- he opens a family himself (``tools_open``) ------------------------------------------------

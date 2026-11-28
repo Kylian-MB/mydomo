@@ -23,7 +23,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Final, cast
 
-from domo_core.conversation.shelf import Kept, shape_of
+from domo_core.conversation.shelf import Kept, key_told, shape_of
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.open_catalog import load_policy
@@ -171,26 +171,28 @@ def _down(value: Any, step: str) -> list[Any]:
     if isinstance(value, dict):
         fields = cast(dict[str, Any], value)
         return [fields[step]] if step in fields else []
-    if isinstance(value, list) and step.isdigit():
+    # A place is a plain number: other digits (a superscript, another script's) name nothing.
+    if isinstance(value, list) and step.isascii() and step.isdecimal():
         items = cast(list[Any], value)
         return [items[int(step)]] if int(step) < len(items) else []
     return []
 
 
 def _largest_list(value: Any, depth: int = _LIST_DEPTH) -> tuple[str, list[Any]] | None:
-    """The largest list of ``value`` at most ``depth`` objects down, with the key that names it
-    (the first one met among the largest)."""
+    """The largest list of ``value`` at most ``depth`` objects down, with the keys that name it
+    as they are told (the first one met among the largest): each key cut as the keys of a shape
+    are (``conversation.shelf.key_told``), since a key is the program's own text."""
     best: tuple[str, list[Any]] | None = None
     if not isinstance(value, dict):
         return None
     for name, inner in cast(dict[str, Any], value).items():
         found: tuple[str, list[Any]] | None = None
         if isinstance(inner, list):
-            found = (name, cast(list[Any], inner))
+            found = (key_told(name), cast(list[Any], inner))
         elif depth > 1:
             below = _largest_list(inner, depth - 1)
             if below is not None:
-                found = (f"{name}{_SEPARATOR}{below[0]}", below[1])
+                found = (f"{key_told(name)}{_SEPARATOR}{below[0]}", below[1])
         if found is not None and (best is None or len(found[1]) > len(best[1])):
             best = found
     return best
@@ -202,17 +204,18 @@ def _as_json(value: Any) -> str:
 
 def _items(look: _Look, items: list[Any], room: int) -> JsonObject:
     """The items of a list that the look asks for, as many as fit in ``room`` characters."""
-    matching: list[Any] = items
+    # Each item with its place in the whole list, which the filters do not change.
+    matching: list[tuple[int, Any]] = list(enumerate(items))
     if look.where:
-        matching = [item for item in matching if _fits(item, look.where)]
+        matching = [(place, item) for place, item in matching if _fits(item, look.where)]
     if look.contains is not None:
         words = look.contains.lower()
-        matching = [item for item in matching if words in _as_json(item).lower()]
+        matching = [(place, item) for place, item in matching if words in _as_json(item).lower()]
     limit = DEFAULT_LIMIT if look.limit is None else look.limit
     given: list[Any] = []
     used = 0
     too_big: JsonObject | None = None
-    for place, item in enumerate(matching[look.offset : look.offset + limit]):
+    for place, item in matching[look.offset : look.offset + limit]:
         shown = item
         if look.fields and isinstance(item, dict):
             shown = {name: cast(dict[str, Any], item)[name] for name in look.fields if name in item}
@@ -221,7 +224,7 @@ def _items(look: _Look, items: list[Any], room: int) -> JsonObject:
             if not given:
                 # One item alone is more than a model reads at once: its shape, and the way in.
                 too_big = {
-                    "at": look.offset + place,
+                    "at": place,
                     "shape": shape_of(shown),
                     "how": (
                         "this item alone is too big: name it with in (the list's key, a dot, "
@@ -232,7 +235,8 @@ def _items(look: _Look, items: list[Any], room: int) -> JsonObject:
             break
         given.append(shown)
         used += size
-    after = look.offset + len(given)
+    # The look goes on after what it gave, and past an item it could only give the shape of.
+    after = look.offset + len(given) + (0 if too_big is None else 1)
     result: JsonObject = {"matched": len(matching), "items": given, "more": after < len(matching)}
     if after < len(matching):
         result["next_offset"] = after
@@ -401,12 +405,15 @@ class ShelfLook:
             "id": kept.id,
             "minutes_old": int((now - kept.kept_at).total_seconds() // 60),
         }
-        if named is not None:
+        if gave and named is not None:
+            # Where it looked is told only with something of the result: the key of the list
+            # he is given by default is the program's own text too.
             result["in"] = named
         result.update(found_there)
         if gave:
-            # What it gives is the program's text, as the launch gave it: the turn is marked as
-            # the launch marked its own, with the kind and the source that were kept.
+            # What it gives is the program's text, as the launch gave it (a key included): the
+            # turn is marked as the launch marked its own, with the kind and the source that
+            # were kept.
             ctx.raise_outside_text(kept.kind, kept.source)
             whole: Any = kept.value
             if isinstance(whole, dict) and "from" in whole:

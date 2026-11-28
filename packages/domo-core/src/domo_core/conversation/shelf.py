@@ -30,7 +30,7 @@ never a refusal: anything kept can be read whole, piece by piece.
 """
 
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Final, cast
 from uuid import UUID
@@ -65,7 +65,9 @@ _HOW: Final = (
 )
 
 
-def _key(name: object) -> str:
+def key_told(name: object) -> str:
+    """A key of a result as it is told: its first characters (a key is the program's own
+    text, and is never told at length)."""
     text = str(name)
     return text if len(text) <= _SHAPE_KEY_CHARS else f"{text[:_SHAPE_KEY_CHARS]}{_DEEPER}"
 
@@ -89,7 +91,7 @@ def shape_of(value: JsonValue, depth: int = SHAPE_DEPTH) -> JsonValue:
     if isinstance(value, dict):
         items = list(cast(dict[object, JsonValue], value).items())
         shape: dict[str, JsonValue] = {
-            _key(name): shape_of(inner, depth - 1) for name, inner in items[:_SHAPE_KEYS]
+            key_told(name): shape_of(inner, depth - 1) for name, inner in items[:_SHAPE_KEYS]
         }
         if len(items) > _SHAPE_KEYS:
             shape[_DEEPER] = f"{len(items) - _SHAPE_KEYS} more keys"
@@ -102,7 +104,7 @@ def shape_of(value: JsonValue, depth: int = SHAPE_DEPTH) -> JsonValue:
         keys: dict[str, None] = {}
         for item in listed[:_SHAPE_ITEMS]:
             if isinstance(item, dict):
-                keys.update(dict.fromkeys(_key(name) for name in cast(dict[object, Any], item)))
+                keys.update(dict.fromkeys(key_told(name) for name in cast(dict[object, Any], item)))
         if keys:
             told["keys"] = list(keys)[:_SHAPE_KEYS]
         return told
@@ -180,7 +182,8 @@ class Kept:
     tool: str
     action_type: str
     person_id: UUID
-    value: JsonValue
+    # Never in a representation: a result may hold anything a program gave back.
+    value: JsonValue = field(repr=False)
     tokens: int
     kept_at: datetime
     kind: OutsideKind
