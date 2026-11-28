@@ -1371,8 +1371,10 @@ class HouseholdChangeRole:
                 # are no news.
                 model_result["stay_changed"] = True
                 changed: dict[str, str | int | bool] = {"person_id": str(person.id), "name": shown}
-                if isinstance(stay, int) and sets_the_end:
-                    changed["guest_days"] = stay
+                if isinstance(stay, int):
+                    # An end that stays: its days only when this act set it, never "no end".
+                    if sets_the_end:
+                        changed["guest_days"] = stay
                 elif role == "guest" or facts["no_end"] is True:
                     changed["no_end"] = True
                 if facts.get("comes_to_live") is True:

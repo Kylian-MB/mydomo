@@ -837,6 +837,8 @@ async def test_an_end_only_kept_does_not_say_who_set_it(session_factory, judged)
         "household.stay_changed",
     ]
     assert all("guest_days" not in entry.details for entry in kept)
+    # Nor that the end goes: it stays (the next turn would be told "it has no end from then").
+    assert all("no_end" not in entry.details for entry in kept)
 
 
 async def test_the_owner_s_limit_binds_an_adult_s_end_lifted_and_an_adult_invited_for_days(
