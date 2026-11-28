@@ -183,6 +183,10 @@ async def _clear_account(uid: int, steps: Steps | None = None) -> bool:
         if limits.account_has_ipc(uid):
             logger.error("a run left IPC objects that could not be removed (account %s)", uid)
             return False
+        # That helper ran as the account: one that did not end in its time is a process of it.
+        if limits.account_has_processes(uid):
+            logger.error("a helper of the account %s did not end: it is kept out of use", uid)
+            return False
     if steps is not None:
         steps.done("ipc")
     return True

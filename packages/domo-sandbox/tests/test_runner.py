@@ -395,6 +395,25 @@ async def test_the_times_of_a_run_are_told_at_debug_with_names_and_numbers_only(
     assert secret not in line
 
 
+async def test_a_helper_left_alive_under_the_account_keeps_it_out_of_use(
+    account: FakeAccount, monkeypatch: pytest.MonkeyPatch
+):
+    """The helper that clears what an account left runs as that account: one that did not end
+    in its time is a process of the account. The account is looked at once more after it, and
+    is not freed while anything of it lives."""
+    account.empty, account.ipc = True, True
+    real_clear = account.clear_ipc
+
+    async def clear_and_stay(uid: int) -> None:
+        await real_clear(uid)
+        account.alive = True
+
+    monkeypatch.setattr(runner.limits, "clear_ipc", clear_and_stay)
+    result = await run(RunRequest(code=ONE, entry={}, max_seconds=10))
+    assert result.status == "killed"
+    assert runner._taken_accounts == {20123}
+
+
 class Kernel:
     """Stands in for what the kernel and ``/proc`` say of an account."""
 
