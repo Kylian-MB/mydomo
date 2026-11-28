@@ -39,6 +39,14 @@ think and for those that do, for the life of the process (``_what_models_want``:
 and whether the level is sent, no secret), so that the next call does not pay for the refusal
 again. Nothing is remembered from a call that never went through.
 
+**The provider's cache.** What a request holds before a mark (``cache_control``) is read from
+the cache when a later request starts with the same: the tools, then the system text, then the
+conversation. The system text is marked; so is the last tool, and the last of the stable tools
+when others follow it (``ToolDefinition.stable``); and, when the call declares tools, the last
+block of the conversation, so that a round of a turn does not pay again in full for what the
+rounds before it brought (a long result of a tool above all). Four marks, the most a request
+takes.
+
 Whatever was asked, thinking never comes out as text: only ``text_delta`` pieces are streamed,
 and a thinking block (its ``thinking_delta`` and ``signature_delta``) is skipped, and not handed
 back with the history. A model that thinks anyway is still bounded by the ceiling, and says so
@@ -54,6 +62,7 @@ from typing import Final, Literal, cast
 import httpx2
 from anthropic import APIConnectionError, APIStatusError, AsyncAnthropic, omit
 from anthropic.types import (
+    CacheControlEphemeralParam,
     ContentBlockParam,
     MessageParam,
     OutputConfigParam,
@@ -75,6 +84,7 @@ from domo_core.llm.adapters._support import (
 from domo_core.llm.types import (
     AssistantToolCalls,
     ChatChunk,
+    ChatMessage,
     ChatUsage,
     ErrorKind,
     HistoryItem,
@@ -86,6 +96,9 @@ from domo_core.llm.types import (
     ToolResult,
 )
 
+# The mark that tells the provider to cache what comes before it. A request takes four at most:
+# here, two on the tools, one on the system text and one on the conversation.
+_CACHE_MARK: Final[CacheControlEphemeralParam] = {"type": "ephemeral"}
 # The stop reasons of an answer that ran out of room: what it was writing is cut.
 _LIMIT_STOP_REASONS = ("max_tokens", "model_context_window_exceeded")
 
@@ -228,10 +241,15 @@ def _classify(error: Exception) -> ErrorKind:
     return "upstream"
 
 
-def _request_messages(messages: Sequence[HistoryItem]) -> list[MessageParam]:
+def _request_messages(messages: Sequence[HistoryItem], *, mark: bool) -> list[MessageParam]:
+    """The conversation as the API wants it. With ``mark``, the last block of the last message
+    carries the cache mark: what comes before it (the whole conversation so far) is read from
+    the provider's cache when the next round sends it again."""
     request: list[MessageParam] = []
     # The results of the calls of one answer, which the API wants together, in one user message.
     results: list[ToolResultBlockParam] | None = None
+    # The blocks of the last message, when it is made of blocks (else it is a text).
+    last_blocks: list[ContentBlockParam] | list[ToolResultBlockParam] | None = None
     for message in messages:
         if isinstance(message, ToolResult):
             block: ToolResultBlockParam = {
@@ -242,6 +260,7 @@ def _request_messages(messages: Sequence[HistoryItem]) -> list[MessageParam]:
             if results is None:
                 results = [block]
                 request.append({"role": "user", "content": results})
+                last_blocks = results
             else:
                 results.append(block)
             continue
@@ -260,16 +279,35 @@ def _request_messages(messages: Sequence[HistoryItem]) -> list[MessageParam]:
                 for call in message.calls
             )
             request.append({"role": "assistant", "content": content})
+            last_blocks = content
         elif message.role == "user":
             request.append({"role": "user", "content": message.content})
+            last_blocks = None
         else:
             request.append({"role": "assistant", "content": message.content})
+            last_blocks = None
+    if not mark or not request:
+        return request
+    if last_blocks is not None:
+        if last_blocks:
+            # Every kind of block built above (text, tool_use, tool_result) takes the mark.
+            cast(dict[str, object], last_blocks[-1])["cache_control"] = _CACHE_MARK
+        return request
+    last = messages[-1]
+    # A text becomes one text block for the mark (an empty one cannot carry it).
+    if isinstance(last, ChatMessage) and last.content:
+        marked: TextBlockParam = {
+            "type": "text",
+            "text": last.content,
+            "cache_control": _CACHE_MARK,
+        }
+        request[-1] = {"role": last.role, "content": [marked]}
     return request
 
 
 def _request_system(system: str) -> list[TextBlockParam]:
     # The fixed text is marked for the provider's cache: what comes before the mark is reused.
-    return [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+    return [{"type": "text", "text": system, "cache_control": _CACHE_MARK}]
 
 
 def _request_tools(tools: Sequence[ToolDefinition]) -> list[ToolParam]:
@@ -278,7 +316,12 @@ def _request_tools(tools: Sequence[ToolDefinition]) -> list[ToolParam]:
         for tool in tools
     ]
     # The mark on the last definition covers all of them.
-    request[-1]["cache_control"] = {"type": "ephemeral"}
+    request[-1]["cache_control"] = _CACHE_MARK
+    # The stable tools come first: a mark of their own on the last of them keeps them readable
+    # from the cache when the tools declared after them change.
+    stable = [at for at, tool in enumerate(tools) if tool.stable]
+    if stable and stable[-1] < len(tools) - 1:
+        request[stable[-1]]["cache_control"] = _CACHE_MARK
     return request
 
 
@@ -312,7 +355,10 @@ class AnthropicChat:
         think: bool = True,
         thinking: Thinking | None = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
-        request = _request_messages(messages)
+        # A conversation with tools is sent again at the next round: it is marked for the
+        # cache. A call with no tool (the judge, the short calls) is never read again, and
+        # would pay for the writing of a cache nobody reads.
+        request = _request_messages(messages, mark=bool(tools))
         # What the call says about thinking: its level, else no thinking and no room for a call
         # asked not to think, else nothing.
         asked = thinking or (None if think else Thinking("none", 0))

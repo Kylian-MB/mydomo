@@ -682,7 +682,13 @@ async def test_anthropic_gets_the_call_as_a_tool_use_and_the_result_in_a_user_me
         {
             "role": "user",
             "content": [
-                {"type": "tool_result", "tool_use_id": "c1", "content": '{"status":"done"}'}
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "c1",
+                    "content": '{"status":"done"}',
+                    # The last block of a conversation with tools carries the cache mark.
+                    "cache_control": {"type": "ephemeral"},
+                }
             ],
         },
     ]
@@ -721,6 +727,126 @@ async def test_anthropic_goes_on_with_the_conversation_after_the_results(wire_fo
     await send(wire, history)
     roles = [m["role"] for m in wire.last.json()["messages"]]
     assert roles == ["user", "assistant", "user", "assistant", "user"]
+
+
+# --- Anthropic: the provider's cache covers the conversation of a turn -----------------------
+
+CACHE_MARK = {"type": "ephemeral"}
+
+
+def marked_blocks(messages: list[dict[str, Any]]) -> list[tuple[int, int]]:
+    """Where the cache marks of ``messages`` are: (message, block) positions."""
+    return [
+        (at, block_at)
+        for at, message in enumerate(messages)
+        if isinstance(message["content"], list)
+        for block_at, block in enumerate(message["content"])
+        if "cache_control" in block
+    ]
+
+
+async def test_the_last_block_of_the_conversation_is_marked(wire_for):
+    wire = wire_for("anthropic")
+    history = answer_of([AssistantToolCalls("", (LIST_CALL, FIND_CALL)), LIST_RESULT, FIND_RESULT])
+    await send(wire, history, [LIST_HOUSEHOLD, FIND_NOTE])
+    messages = wire.last.json()["messages"]
+    # The second result is the last block: what comes before it is read from the cache at the
+    # next round, the listing of the first result included.
+    assert messages[2]["content"] == [
+        {"type": "tool_result", "tool_use_id": "c1", "content": '{"status":"done"}'},
+        {
+            "type": "tool_result",
+            "tool_use_id": "c2",
+            "content": '{"status":"done","notes":[]}',
+            "cache_control": CACHE_MARK,
+        },
+    ]
+    assert marked_blocks(messages) == [(2, 1)]
+
+
+async def test_a_plain_last_message_is_marked_as_a_text_block(wire_for):
+    wire = wire_for("anthropic")
+    history = [ASK, ChatMessage("assistant", "Nobody yet."), ChatMessage("user", "ok")]
+    await send(wire, history)
+    assert wire.last.json()["messages"] == [
+        {"role": "user", "content": "who?"},
+        {"role": "assistant", "content": "Nobody yet."},
+        {"role": "user", "content": [{"type": "text", "text": "ok", "cache_control": CACHE_MARK}]},
+    ]
+
+
+async def test_an_answer_with_calls_that_comes_last_is_marked_on_its_last_call(wire_for):
+    wire = wire_for("anthropic")
+    await send(wire, answer_of([AssistantToolCalls("Let me look.", (LIST_CALL,))]))
+    messages = wire.last.json()["messages"]
+    assert messages[1]["content"][-1] == {
+        "type": "tool_use",
+        "id": "c1",
+        "name": "household_list",
+        "input": {},
+        "cache_control": CACHE_MARK,
+    }
+    assert marked_blocks(messages) == [(1, 1)]
+
+
+async def test_an_empty_last_message_is_not_marked(wire_for):
+    # The provider refuses a mark on an empty text block.
+    wire = wire_for("anthropic")
+    await send(wire, [ASK, ChatMessage("assistant", "")])
+    assert wire.last.json()["messages"][-1] == {"role": "assistant", "content": ""}
+
+
+async def test_a_call_with_no_tool_marks_no_message(wire_for):
+    # The judge, the short calls: nobody reads that conversation again, so nothing is written
+    # to the cache for it.
+    wire = wire_for("anthropic")
+    wire.reply_text(["ok"])
+    history = answer_of([ChatMessage("assistant", "Nobody yet."), ChatMessage("user", "ok")])
+    await run(wire.model, messages=history)
+    messages = wire.last.json()["messages"]
+    assert messages[-1] == {"role": "user", "content": "ok"}
+    assert "cache_control" not in json.dumps(messages)
+
+
+async def test_four_marks_at_most(wire_for):
+    wire = wire_for("anthropic")
+    wire.reply_text(["ok"])
+    opened = ToolDefinition("opened_later", "Opened by need.", NO_ARGUMENTS, stable=False)
+    history = answer_of([AssistantToolCalls("", (LIST_CALL,)), LIST_RESULT])
+    await run(wire.model, system="SYS", messages=history, tools=[LIST_HOUSEHOLD, FIND_NOTE, opened])
+    body = wire.last.json()
+    # The provider takes four: two on the tools, one on the system text, one on the conversation.
+    assert json.dumps(body).count('"cache_control"') == 4
+    assert "cache_control" in body["system"][0]
+    assert marked_blocks(body["messages"]) == [(2, 0)]
+
+
+def marked_tools(body: dict[str, Any]) -> list[str]:
+    return [tool["name"] for tool in body["tools"] if "cache_control" in tool]
+
+
+async def test_the_stable_head_of_the_tools_keeps_its_own_mark(wire_for):
+    wire = wire_for("anthropic")
+
+    def tool(name: str, *, stable: bool = True) -> ToolDefinition:
+        return ToolDefinition(name, "A tool.", NO_ARGUMENTS, stable=stable)
+
+    async def marks(*tools: ToolDefinition) -> list[str]:
+        await send(wire, [ASK], tools)
+        return marked_tools(wire.last.json())
+
+    # The tools that are always declared come first: they stay readable from the cache when
+    # others are declared after them.
+    assert await marks(tool("a"), tool("b"), tool("c", stable=False), tool("d", stable=False)) == [
+        "b",
+        "d",
+    ]
+    # Nothing after the stable ones, or none of them: the one mark of the last tool.
+    assert await marks(tool("a"), tool("b")) == ["b"]
+    assert await marks(tool("a", stable=False), tool("b", stable=False)) == ["b"]
+    assert await marks(tool("a", stable=False), tool("b")) == ["b"]
+    # The definition itself is sent as before: ``stable`` is not the provider's to read.
+    assert "stable" not in json.dumps(wire.last.json())
 
 
 async def test_google_gets_the_call_as_a_function_call_and_the_result_as_a_function_response(

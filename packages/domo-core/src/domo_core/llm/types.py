@@ -71,11 +71,17 @@ class ChatMessage:
 @dataclass(frozen=True)
 class ToolDefinition:
     """A tool the model may call. ``parameters`` is a JSON Schema describing an object (the
-    arguments of the call)."""
+    arguments of the call).
+
+    ``stable`` says that the tool is declared in every call of its kind, at the same place: the
+    stable tools come first, and an adapter whose provider caches what it is sent can keep them
+    readable from the cache when the tools after them change (Anthropic; the others ignore it).
+    It is never sent to a provider."""
 
     name: str
     description: str
     parameters: JsonObject
+    stable: bool = True
 
 
 @dataclass(frozen=True)
