@@ -778,7 +778,8 @@ _FACTS: dict[str, dict[str, FactType]] = {
     # A split also says whether it gives the absorbed record its access back
     # (``people.merge.what_a_split_gives``): with its role, its made role and the days left of
     # its stay (the same end is kept), whether that stay ended since the merge (then nothing is
-    # given back), and whether the kept record had its access removed since the merge.
+    # given back), whether the kept record had its access removed since the merge, and whether
+    # the kept record gets back an access the merge took from it.
     "people.split": {
         "kept": "person",
         "absorbed": "person",
@@ -788,6 +789,7 @@ _FACTS: dict[str, dict[str, FactType]] = {
         "days_left": "number",
         "stay_over": "boolean",
         "removed_since_merge": "boolean",
+        "kept_access_back": "boolean",
     },
     "note.leave": {"recipient": "person", "recipient_role": "role", "length": "number"},
     "note.withdraw": {"recipient": "person", "seen": "boolean"},

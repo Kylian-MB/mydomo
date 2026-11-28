@@ -43,7 +43,7 @@ from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.memory.models import Memory
 from domo_core.memory.service import free_text_about
 from domo_core.people import directives, forget, hooks, made_roles, records, whose
-from domo_core.people.acts import note_act, tell_owner, why
+from domo_core.people.acts import note_act, tell_owner, tell_owner_of, why
 from domo_core.people.models import PersonAct, PersonLink
 from domo_core.people.reach import known_records
 from domo_core.policy.actions import DescribedAction
@@ -348,13 +348,15 @@ _LIFT_MARK: Final = "people.child_mark_lift"
 
 
 async def _mark_lift_facts(
-    session: AsyncSession, person: Person, arguments: JsonObject, now: datetime
+    session: AsyncSession, person: Person, arguments: JsonObject, now: datetime, *, theirs: bool
 ) -> dict[str, str | int | bool | None]:
     """The facts of the assistant's lifting of ``person``'s child mark: the date of birth it rests
     on (the call's, else the record's), the age it gives, and where that date comes from
     (``catalog.DATE_FROM``): the child's own word (a memory ``born_on`` they said of themselves)
-    whatever path brought it, else this call, else the record, else none."""
-    given = arguments.get("born_on")
+    whatever path brought it, else this call, else the record, else none. In the child's own
+    turn (``theirs``) the date of the call is kept as their word, never lifted on
+    (``records.complete``): the record's is told."""
+    given = None if theirs else arguments.get("born_on")
     known = _day(given, "born_on") if given is not None else person.born_on
     source = "none" if known is None else "this_call" if given is not None else "the_record"
     if known is not None:
@@ -396,7 +398,7 @@ class RecordComplete:
             "person:<id> when two records share a name. A child's mark is lifted by the "
             "household's owner, or by you once a date of birth you know makes them of age; a "
             "date of birth the child gives in their own words is kept as what they said, never "
-            "used to lift it. " + whose.HIS_OWN_IDEA
+            "used to lift it. " + whose.TELL_OWNER_IS_YOURS + " " + whose.HIS_OWN_IDEA
         ),
         parameters={
             "type": "object",
@@ -431,6 +433,7 @@ class RecordComplete:
                     "description": "Identifiers of memories that are about them.",
                 },
                 "reason": _REASON_PROPERTY,
+                "tell_owner": whose.TELL_OWNER_PROPERTY,
             },
             "required": ["person"],
             "additionalProperties": False,
@@ -444,7 +447,7 @@ class RecordComplete:
     )
 
     def _read(self, arguments: JsonObject, now: datetime) -> _Changes:
-        _only(arguments, self._CHANGES | {"person", "reason"}, frozenset({"person"}))
+        _only(arguments, self._CHANGES | {"person", "reason", "tell_owner"}, frozenset({"person"}))
         if not self._CHANGES & frozenset(arguments):
             raise InvalidArguments("invalid", "say what to complete: name, standing, is_child...")
         return _Changes(
@@ -469,6 +472,7 @@ class RecordComplete:
         self, arguments: JsonObject, actor: Actor, ctx: ToolContext
     ) -> DescribedAction:
         whose.check(arguments, actor)
+        whose.tells_the_owner(arguments, actor)
         self._read(arguments, ctx.clock())
         async with ctx.session_factory() as session:
             person = await record_named(session, _name(arguments["person"], "person"), ctx)
@@ -485,7 +489,13 @@ class RecordComplete:
                     target=f"person:{person.id}",
                     effect="permissions",
                     destination="household",
-                    facts=await _mark_lift_facts(session, person, arguments, ctx.clock()),
+                    facts=await _mark_lift_facts(
+                        session,
+                        person,
+                        arguments,
+                        ctx.clock(),
+                        theirs=whose.turn_of(arguments, ctx) == person.id,
+                    ),
                 )
         return DescribedAction(
             connector="core",
@@ -557,7 +567,22 @@ class RecordComplete:
                 completed["gives_access_by"] = (
                     "household_change_role" if runs else "household_bring_back"
                 )
+            # His own completion (a child's mark lifted, say) is told to the owner when he
+            # judged the owner would want it.
+            owner = (
+                await tell_owner_of(
+                    session,
+                    "completed",
+                    knows=lambda one: whose.owner_knows(ctx, one),
+                    now=ctx.clock(),
+                    person_id=person.id,
+                )
+                if whose.tells_the_owner(arguments, ctx.acting)
+                else None
+            )
             await session.commit()
+        if owner is not None and ctx.notify is not None:
+            ctx.notify(owner)
         return ToolOutcome(status="done", model_result=completed, card=_CARD)
 
 

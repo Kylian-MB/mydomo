@@ -26,7 +26,7 @@ from domo_core.accounts.models import Account, Person
 from domo_core.learning.undone import note_his_mistake
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import hooks, merge, records, whose
-from domo_core.people.acts import tell_owner
+from domo_core.people.acts import tell_owner, tell_owner_of
 from domo_core.people.models import PersonAct, RecordMerge
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.roles import Actor
@@ -248,7 +248,10 @@ class RecordsSplit:
             "Name the record that was kept. What moved goes back to the other record; what was "
             "added since stays. Possible for 90 days after the merge; an account closed by the "
             "merge is open again. When the merge was yours, keep afterwards what you learn from "
-            "it (memory_keep, a lesson with lesson_of). " + whose.HIS_OWN_IDEA
+            "it (memory_keep, a lesson with lesson_of). "
+            + whose.TELL_OWNER_IS_YOURS
+            + " "
+            + whose.HIS_OWN_IDEA
         ),
         parameters={
             "type": "object",
@@ -258,6 +261,7 @@ class RecordsSplit:
                     "description": "The record kept by the merge: a name, or person:<id>.",
                 },
                 "reason": whose.REASON_PROPERTY,
+                "tell_owner": whose.TELL_OWNER_PROPERTY,
             },
             "required": ["person"],
             "additionalProperties": False,
@@ -269,13 +273,14 @@ class RecordsSplit:
 
     @staticmethod
     def _read(arguments: JsonObject) -> str:
-        _only(arguments, frozenset({"person", "reason"}), frozenset({"person"}))
+        _only(arguments, frozenset({"person", "reason", "tell_owner"}), frozenset({"person"}))
         return _name(arguments, "person")
 
     async def describe(
         self, arguments: JsonObject, actor: Actor, ctx: ToolContext
     ) -> DescribedAction:
         whose.check(arguments, actor)
+        whose.tells_the_owner(arguments, actor)
         name = self._read(arguments)
         async with ctx.session_factory() as session:
             person = await record_named(session, name, ctx)
@@ -353,6 +358,18 @@ class RecordsSplit:
                 split["sign_in_again"] = True
             if done.devices_stay_removed:
                 split["devices_stay_removed"] = done.devices_stay_removed
+            # His own split is told to the owner when he judged the owner would want it.
+            owner = (
+                await tell_owner_of(
+                    session,
+                    "split",
+                    knows=lambda one: whose.owner_knows(ctx, one),
+                    now=now,
+                    person_id=trace.kept_id,
+                )
+                if whose.tells_the_owner(arguments, ctx.acting)
+                else None
+            )
             told = hooks.RecordEvent(
                 kind="split",
                 person_id=back.id,
@@ -362,5 +379,7 @@ class RecordsSplit:
                 at=now,
             )
             await session.commit()
+        if owner is not None and ctx.notify is not None:
+            ctx.notify(owner)
         await ctx.record_listeners.emit(told)
         return ToolOutcome(status="done", model_result=split, card=_CARD)

@@ -572,6 +572,53 @@ async def test_a_lift_with_no_date_known_says_so(session_factory, monkeypatch):
     assert (facts["born_on"], facts["age"], facts["date_from"]) == (None, None, "none")
 
 
+async def test_in_the_child_s_own_turn_the_judge_reads_the_date_the_lift_rests_on(
+    session_factory, monkeypatch
+):
+    """In Tom's own turn the date he gives is kept as his word, never lifted on: the judge is told
+    the date the lift would rest on (none here), not the one of the call."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Tom", "guest"), grants=False)
+    async with session_factory() as writer:
+        tom = await writer.get(Person, people["Tom"].id)
+        assert tom is not None
+        tom.is_child = True
+        await writer.commit()
+    adult = NOW.date().replace(year=NOW.year - 19).isoformat()
+    facts = await _lift_facts(session_factory, monkeypatch, people["Tom"], born_on=adult)
+    assert (facts["born_on"], facts["age"], facts["date_from"]) == (None, None, "none")
+
+
+async def test_his_own_lift_tells_the_owner_when_he_judges_so(session_factory, monkeypatch):
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    tom, adult = await _marked_tom_who_said_his_age(session_factory, people["Alex"])
+    _judge(monkeypatch)
+    ctx, reply_id, notified = await _turn(session_factory, people["Dana"])
+    await handle_tool_call(mark("Tom is nineteen"), ctx=ctx, reply_id=reply_id)
+    arguments = {
+        "person": "Tom",
+        "is_child": False,
+        "born_on": adult,
+        "reason": "Tom is nineteen",
+        "tell_owner": True,
+    }
+    done = await handle_tool_call(call("record_complete", arguments), ctx=ctx, reply_id=reply_id)
+    assert done.status == "done", done.model_result
+    assert notified == [people["Alex"].id]
+    [act] = [
+        a
+        for a in await _acts(session_factory)
+        if a.act == "completed" and a.by == "domo" and a.person_id == tom.id and a.owed_to_owner
+    ]
+    assert act.reason == "Tom is nineteen"
+    # A person's own call never says it: it is the assistant's judgement.
+    refused = await handle_tool_call(
+        call("record_complete", {"person": "Tom", "name": "Tomás", "tell_owner": True}),
+        ctx=ctx,
+        reply_id=reply_id,
+    )
+    assert refused.status == "invalid", refused.model_result
+
+
 async def test_a_mark_lift_his_judge_is_silent_on_is_left_undone(session_factory, monkeypatch):
     people = await _people(session_factory, ("Alex", "owner"), grants=False)
     tom, adult = await _marked_tom_who_said_his_age(session_factory, people["Alex"])

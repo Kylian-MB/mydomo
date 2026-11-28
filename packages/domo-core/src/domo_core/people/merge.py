@@ -852,6 +852,92 @@ async def _access_back(
     return None
 
 
+def _runs(before: Mapping[str, str | None], now: datetime) -> bool:
+    """Whether the kept record's columns ``before`` the merge held an access that runs at
+    ``now``."""
+    end = before.get("expires_at")
+    return (
+        before.get("state") == "has_access"
+        and before.get("disabled_at") is None
+        and (end is None or datetime.fromisoformat(end) > now)
+    )
+
+
+async def _kept_access_back(session: AsyncSession, merged: RecordMerge, now: datetime) -> bool:
+    """Whether splitting ``merged`` at ``now`` gives the kept record back an access the merge
+    took from it: it is unchanged since the merge, no withdrawal or refusal of the owner's stays on
+    it once the absorbed record's own go back with it, and it had an access that still runs. Reads
+    only."""
+    kept = await session.get(Person, merged.kept_id)
+    sides = merged.moved.get("kept", {})
+    if kept is None or not sides or _columns_of(kept) != sides.get("after"):
+        return False
+    before = cast("dict[str, str | None]", sides.get("before", {}))
+    if not _runs(before, now) or is_active(kept, now):
+        return False
+    going_back = {str(key[0]) for key in merged.moved.get("rows", {}).get(_DIRECTIVES, [])}
+    staying = await session.scalars(
+        select(OwnerDirective.id).where(
+            OwnerDirective.person_id == kept.id,
+            OwnerDirective.kind.in_(("withdraw", "refuse")),
+            directives.in_force(now),
+        )
+    )
+    return all(str(one) in going_back for one in staying)
+
+
+async def _kept_back(
+    session: AsyncSession,
+    kept: Person,
+    before: Mapping[str, str | None],
+    by: str,
+    reason: str | None,
+    turn_of: uuid.UUID | None,
+    now: datetime,
+) -> None:
+    """Put back what the merge changed of the kept record (``before``): an access it had that
+    still runs comes back through the single door (``records.give_access``: its act, with its role,
+    its made role and its end), the rest as it was. Flushed."""
+    if not _runs(before, now) or is_active(kept, now):
+        for name, value in before.items():
+            setattr(kept, name, _read_column(name, value))
+        return
+    for name in ("first_access_at", "is_child"):
+        if name in before:
+            setattr(kept, name, _read_column(name, before[name]))
+    role_id = before.get("made_role_id")
+    role = None if role_id is None else await made_roles.by_id(session, uuid.UUID(role_id))
+    end = before.get("expires_at")
+    owner = (
+        await session.get(Person, uuid.UUID(by.removeprefix("person:")))
+        if by.startswith("person:")
+        else None
+    )
+    try:
+        await records.give_access(
+            session,
+            kept,
+            role=cast(MemberRole, before.get("role") or kept.role),
+            made_role=(
+                role
+                if role is not None
+                and role.deleted_at is None
+                and role.base == (before.get("role") or kept.role)
+                else None
+            ),
+            standing=None,
+            guest_days=None,
+            by=by,
+            by_owner=owner is not None and owner.role == "owner",
+            reason=reason,
+            turn_of=turn_of,
+            now=now,
+            until=None if end is None else datetime.fromisoformat(end),
+        )
+    except (records.UnderDirective, records.NotPossible):
+        return
+
+
 async def what_a_split_gives(
     session: AsyncSession, merged: RecordMerge, now: datetime
 ) -> dict[str, str | int | bool | None]:
@@ -860,10 +946,10 @@ async def what_a_split_gives(
     ran when merged, and its made role was not deleted; the owner's directives still decide at
     the door, ``records.give_access``), its ``role``, the name of its made role (``made_role``),
     the days left of its stay (``days_left``, ``None`` for none or no end; the same end is kept),
-    whether its stay ended since the merge (``stay_over``: then it is not given back), and whether
-    the kept
-    record had an access removed since the merge (``removed_since_merge``). ``TraceGone`` when
-    the absorbed record is gone. Reads only."""
+    whether its stay ended since the merge (``stay_over``: then it is not given back), whether the
+    kept record had an access removed since the merge (``removed_since_merge``), and whether the
+    kept record gets back an access the merge took from it (``kept_access_back``). ``TraceGone``
+    when the absorbed record is gone. Reads only."""
     absorbed = await session.get(Person, merged.absorbed_id)
     if absorbed is None:
         raise TraceGone
@@ -895,7 +981,10 @@ async def what_a_split_gives(
     return {
         "gives_access_back": gives,
         "role": absorbed.role,
-        "made_role": role.name if gives and role is not None else None,
+        "made_role": (
+            role.name if gives and role is not None and role.base == absorbed.role else None
+        ),
+        "kept_access_back": await _kept_access_back(session, merged, now),
         "days_left": days_left,
         "stay_over": moved.get("state") == "has_access" and stay_over,
         "removed_since_merge": removed is not None,
@@ -989,8 +1078,8 @@ async def split(
         and _columns_of(kept) == sides.get("after")
         and await directives.under_directive(session, kept.id, now) is None
     ):
-        for name, value in cast("dict[str, str | None]", sides.get("before", {})).items():
-            setattr(kept, name, _read_column(name, value))
+        before = cast("dict[str, str | None]", sides.get("before", {}))
+        await _kept_back(session, kept, before, by, reason, turn_of, now)
     merged.split_at = now
     await session.flush()
     went = {(str(c), str(r)) for c, r in moved.get("channel_refs", [])}

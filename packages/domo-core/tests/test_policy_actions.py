@@ -261,6 +261,7 @@ _FIVE_FIELDS: dict[str, Any] = {
                 "days_left": "number",
                 "stay_over": "boolean",
                 "removed_since_merge": "boolean",
+                "kept_access_back": "boolean",
             },
         ),
         (
