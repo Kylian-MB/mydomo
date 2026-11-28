@@ -337,6 +337,18 @@ async def change(
     return role
 
 
+async def lock_if_free(session: AsyncSession, role_id: UUID) -> bool:
+    """Lock the made role ``role_id`` as ``delete`` does, when no other act holds it; ``False``
+    at once otherwise (never waited for: for a caller that already holds a record that carries
+    it, which ``delete`` would lock after the role)."""
+    held = await session.scalar(
+        select(MadeRole.id)
+        .where(MadeRole.id == role_id)
+        .with_for_update(key_share=True, skip_locked=True)
+    )
+    return held is not None
+
+
 async def delete(
     session: AsyncSession,
     role: MadeRole,
@@ -362,7 +374,9 @@ async def delete(
     if await session.scalar(select(AccessPromise.id).where(_waiting(role.id)).limit(1)):
         raise RoleInUse(role.name)
     # Locked before its carriers are read: a return link being used at the same moment
-    # (``household.service.accept_return`` locks it too) is settled first, or after.
+    # (``household.service.accept_return`` locks it too) is settled first, or after. The one lock
+    # order: a made role before the records that carry it (a caller that holds a record first
+    # takes it with ``lock_if_free``, never waiting).
     await session.execute(
         select(MadeRole.id).where(MadeRole.id == role.id).with_for_update(key_share=True)
     )

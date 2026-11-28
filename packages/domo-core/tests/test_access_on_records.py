@@ -29,7 +29,7 @@ from domo_core.people.directives import under_directive
 from domo_core.people.models import MadeRole, OwnerDirective, PersonAct
 from domo_core.policy.models import PolicyRight
 from domo_core.tools.household_admin import OWNER_ROLE_NEVER_GIVEN
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import DBAPIError
 from test_concerned_person import _people, _requests, _turn, _yes
 from test_own_idea import LIVE, Judged, mark
@@ -798,3 +798,76 @@ async def test_using_a_return_link_holds_its_made_role_until_it_is_settled(sessi
                 .with_for_update(nowait=True, key_share=True)
             )
         await using.commit()
+
+
+async def test_using_a_return_link_locks_the_role_before_the_person(session_factory):
+    """The one lock order for a made role and the records that carry it: the role first, then
+    the records (``made_roles.delete``). Using Sam's link, which names "Nanny" while his record
+    carries it too, takes the role's lock before his record's, never the other way round."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    async with session_factory() as writer:
+        nanny = await made_roles.create(
+            writer, name="Nanny", base="adult", allow=(), deny=(), by="domo", reason="x", now=LIVE
+        )
+        await writer.commit()
+    sam = await _gone_with_a_link_naming(session_factory, people["Alex"], nanny)
+    async with session_factory() as writer:
+        carrier = await writer.get(Person, sam.id)
+        assert carrier is not None
+        carrier.made_role_id = nanny.id
+        link = await writer.scalar(select(Invitation).where(Invitation.person_id == sam.id))
+        await writer.commit()
+    assert link is not None
+    returning = Returning(
+        invitation_id=link.id, person_id=sam.id, username="sam", display_name="Sam"
+    )
+    locks: list[str] = []
+
+    def seen(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        if " FOR UPDATE" in statement or " FOR NO KEY UPDATE" in statement:
+            locks.append(statement)
+
+    async with session_factory() as using:
+        engine = using.bind.sync_engine  # type: ignore[union-attr]
+        event.listen(engine, "before_cursor_execute", seen)
+        try:
+            await accept_return(using, returning, hash_password("a new password"), now=LIVE)
+            await using.commit()
+        finally:
+            event.remove(engine, "before_cursor_execute", seen)
+    tables = [
+        "roles" if "FROM roles" in lock else "persons" if "FROM persons" in lock else "other"
+        for lock in locks
+    ]
+    assert "roles" in tables and "persons" in tables
+    assert tables.index("roles") < tables.index("persons")
+
+
+async def test_leaving_a_role_someone_else_holds_does_not_wait_for_it(session_factory):
+    """Dana leaves "Nanny", the last to carry it, while another act holds the role (a deletion
+    of it under way): she leaves it at once, and its deletion as unused is left to that act or to
+    the upkeep, never waited for with her record held."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    async with session_factory() as writer:
+        nanny = await made_roles.create(
+            writer, name="Nanny", base="adult", allow=(), deny=(), by="domo", reason="x", now=LIVE
+        )
+        dana = await writer.get(Person, people["Dana"].id)
+        assert dana is not None
+        dana.made_role_id = nanny.id
+        await writer.commit()
+    async with session_factory() as holding, session_factory() as leaving:
+        await holding.execute(
+            select(MadeRole.id).where(MadeRole.id == nanny.id).with_for_update(key_share=True)
+        )
+        await leaving.execute(text("SET LOCAL lock_timeout = '3s'"))
+        her = await leaving.get(Person, people["Dana"].id)
+        assert her is not None
+        await records.leave_role(leaving, her, now=LIVE)
+        await leaving.commit()
+        await holding.rollback()
+    async with session_factory() as reader:
+        role = await reader.get(MadeRole, nanny.id)
+        left = await reader.get(Person, people["Dana"].id)
+    assert left is not None and left.made_role_id is None
+    assert role is not None and role.deleted_at is None
