@@ -4,7 +4,8 @@ house system beside it, a series of passes, and what each one did.
     EVAL_API_KEY_FILE=<a file holding the key> uv run --no-sync python -m scripts.turn_bench.run \\
         --checkout <path> --label before|after --phrase "<words>" \\
         --expects <id>=<state>[,...] --passes N --level medium|small \\
-        [--warm] [--pause-minutes M [--pause-passes K]] --out <file.jsonl>
+        [--warm [--warm-phrase "<words>"]] [--pause-minutes M [--pause-passes K]] \\
+        --out <file.jsonl>
 
 It brings up the product **built from** ``--checkout`` (its own ``compose.yaml``), with
 ``compose.bench.yaml`` on top: the fake house of this branch (``tests/fakes/fake_device``: 1 800
@@ -25,9 +26,13 @@ is expected to switch off starts on, so that what is expected is always a change
 is seeded and signs in (a new conversation, nothing said before), one message is sent, and the
 script waits for the reply to settle. A result kept aside stays the ten minutes of an
 installation; nothing of a pass reaches the next one, which is another person's conversation.
-With ``--warm`` the phrase is said twice in the pass's conversation, the house put back to its
-start between the two, and the second turn is the one measured: what a request costs when he
-already holds the listing. With ``--pause-minutes M`` it waits M minutes before a pass (above
+With ``--warm`` a pass is two turns of one conversation: the phrase is said (not measured), the
+script puts the house back to its start (the same switches on again), then the words of
+``--warm-phrase`` are said and that second turn is the one measured: what a request costs when
+he already holds the listing. Those words are how he is told the house changed (« I put lights
+back on, switch it all off »): the script does not change it behind his back. Without the
+option the phrase itself is said again, and by what he knows nothing changed.
+With ``--pause-minutes M`` it waits M minutes before a pass (above
 five the provider's cache has gone) and marks the pass ``after_a_pause``: every pass of the run,
 or only the last K with ``--pause-passes K``.
 
@@ -113,6 +118,7 @@ class Asked:
     passes: int
     level: str
     warm: bool
+    warm_phrase: str | None
     pause_minutes: float
     pause_passes: int | None
     out: Path
@@ -142,6 +148,7 @@ def arguments(argv: Sequence[str]) -> Asked:
     parser.add_argument("--passes", required=True, type=int)
     parser.add_argument("--level", required=True, choices=["medium", "small"])
     parser.add_argument("--warm", action="store_true")
+    parser.add_argument("--warm-phrase", default=None)
     parser.add_argument("--pause-minutes", type=float, default=0.0)
     parser.add_argument("--pause-passes", type=int, default=None)
     parser.add_argument("--out", required=True, type=Path)
@@ -153,6 +160,10 @@ def arguments(argv: Sequence[str]) -> Asked:
         parser.error(f"{len(unknown)} argument(s) not known (the key is never an argument)")
     if given.passes < 1:
         parser.error("--passes must be at least 1")
+    if given.warm_phrase is not None and not given.warm:
+        parser.error("--warm-phrase is the second turn of a --warm pass")
+    if given.warm_phrase is not None and not given.warm_phrase.strip():
+        parser.error("--warm-phrase takes words")
     if given.pause_passes is not None and not 0 <= given.pause_passes <= given.passes:
         parser.error("--pause-passes is between 0 and --passes")
     try:
@@ -169,12 +180,22 @@ def arguments(argv: Sequence[str]) -> Asked:
         passes=given.passes,
         level=given.level,
         warm=given.warm,
+        warm_phrase=given.warm_phrase,
         pause_minutes=given.pause_minutes,
         pause_passes=given.pause_passes,
         out=given.out,
         dry_run=given.dry_run,
         keep=given.keep,
     )
+
+
+def said_in(asked: Asked) -> list[str]:
+    """What is said in a pass, turn by turn; the last turn is the one measured. A warm pass
+    says the phrase, then (the house put back to its start in between) the words of
+    ``--warm-phrase``, or the phrase again when none were given."""
+    if not asked.warm:
+        return [asked.phrase]
+    return [asked.phrase, asked.phrase if asked.warm_phrase is None else asked.warm_phrase]
 
 
 def planned(asked: Asked) -> list[Planned]:
@@ -502,8 +523,8 @@ def _one_pass(
     start: str,
 ) -> dict[str, object]:
     """One pass: the house at its start (``start``, the request that resets it), a new person,
-    the phrase, and what the turn that answered it did. With ``--warm`` the phrase is said
-    once first, the house is put back to its start, and the second turn is the one measured."""
+    what ``said_in`` gives, and what the last turn did. Between two turns of a warm pass the
+    house is put back to its start: the words of the second turn are what tells him so."""
     if one.after_a_pause:
         print(f"pass {one.index}: waiting {asked.pause_minutes} minutes first", flush=True)
         time.sleep(asked.pause_minutes * 60)
@@ -511,20 +532,21 @@ def _one_pass(
     password = secrets.token_urlsafe(18)
     person_id, username = seed.new_person(stack, one.index, password)
     log_before = len(stack.logs("core").splitlines())
+    said = said_in(asked)
     turn = 0
     context = browser.new_context(ignore_https_errors=True, locale="en-US")
     try:
         page = context.new_page()
         _sign_in(page, stack, username, password)
-        _say(page, asked.phrase)
-        if asked.warm:
-            # The first turn is over and written; the house goes back to its start, and the
-            # same words are said again in the same conversation.
+        _say(page, said[0])
+        for words in said[1:]:
+            # The turn before is over and written; the house goes back to its start, and the
+            # next words are said in the same conversation.
             _settled(stack, person_id, log_before, one.index, turn)
             stack.house("POST", start)
             log_before = len(stack.logs("core").splitlines())
-            turn = 1
-            _say(page, asked.phrase)
+            turn += 1
+            _say(page, words)
     finally:
         context.close()
     rows = _settled(stack, person_id, log_before, one.index, turn)
@@ -536,6 +558,7 @@ def _one_pass(
         index=one.index,
         after_a_pause=one.after_a_pause,
         warm=asked.warm,
+        warm_phrase=said[-1] if asked.warm else None,
         level=asked.level,
     )
 
@@ -600,10 +623,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         command = compose_command(asked)
         print("would run:", " ".join([*command, "up", "--detach", "--build", "--wait"]))
         print(f"level: {asked.level}; out: {asked.out}")
-        said = "said twice, the second turn measured" if asked.warm else "said once"
+        words = said_in(asked)
+        said = f"« {asked.phrase} » said once"
+        if asked.warm:
+            said = (
+                f"« {words[0]} » said first, not measured, the house put back to its start, "
+                f"then « {words[-1]} », measured"
+            )
         for one in planned(asked):
             when = f"after {asked.pause_minutes} minutes" if one.after_a_pause else "at once"
-            print(f"pass {one.index}: « {asked.phrase} » {said}, {when}, expecting {asked.expects}")
+            print(f"pass {one.index}: {said}, {when}, expecting {asked.expects}")
         if asked.keep:
             print(kept_notice(asked))
         return 0

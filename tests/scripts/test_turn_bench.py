@@ -711,3 +711,61 @@ def test_the_rows_of_a_pass_name_tools_and_operations_never_an_argument():
     assert "'program.begin'" in asked
     assert "m.content AS reply" in asked and "m.role = 'assistant'" in asked
     assert "arguments" not in asked
+
+
+# --- a warm pass says what the bench did to the house -------------------------------------------
+
+
+def warm_args(*more: str) -> run.Asked:
+    return run.arguments(
+        ["--checkout", ".", "--label", "after", "--phrase", "switch it all off",
+         "--expects", "switch.*=off", "--passes", "1", "--level", "medium", "--out", "o.jsonl",
+         *more]
+    )  # fmt: skip
+
+
+def test_a_warm_pass_says_the_phrase_then_the_warm_phrase():
+    """A warm pass is two turns of one conversation: the phrase (not measured), the house put
+    back to its start by the script, then the words ``--warm-phrase`` gives, measured. They are
+    how the script tells him the house changed: it no longer changes it behind his back. Without
+    the option the phrase itself is said again, as before."""
+    assert run.said_in(warm_args()) == ["switch it all off"]
+    assert run.said_in(warm_args("--warm")) == ["switch it all off", "switch it all off"]
+    told = warm_args("--warm", "--warm-phrase", "I put lights back on, switch it all off")
+    assert run.said_in(told) == ["switch it all off", "I put lights back on, switch it all off"]
+    assert told.warm_phrase == "I put lights back on, switch it all off"
+    # The words are of a warm pass only.
+    with pytest.raises(SystemExit):
+        warm_args("--warm-phrase", "again")
+    with pytest.raises(SystemExit):
+        warm_args("--warm", "--warm-phrase", "  ")
+
+
+def test_a_dry_run_tells_both_phrases_of_a_warm_pass(capsys):
+    run.main(
+        ["--checkout", ".", "--label", "after", "--phrase", "switch it all off", "--expects",
+         "switch.*=off", "--passes", "1", "--level", "medium", "--out", "o.jsonl", "--warm",
+         "--warm-phrase", "lights are back on, switch it all off", "--dry-run"]
+    )  # fmt: skip
+    out = capsys.readouterr().out
+    assert "« switch it all off » said first, not measured" in out
+    assert "the house put back to its start" in out
+    assert "then « lights are back on, switch it all off », measured" in out
+
+
+def test_warm_passes_with_other_words_are_another_series():
+    """What was said at the measured turn is kept in the pass, and two warm series that said
+    different words are summed apart."""
+    same = measured(rows(), LIVING_ROOM_OFF, label="after", phrase="p", index=0, warm=True)
+    told = measured(
+        rows(), LIVING_ROOM_OFF, label="after", phrase="p", index=1, warm=True, warm_phrase="q"
+    )
+    cold = measured(rows(), LIVING_ROOM_OFF, label="after", phrase="p", index=2)
+    assert (same["warm_phrase"], told["warm_phrase"], cold["warm_phrase"]) == ("p", "q", None)
+    first, second, third = summary([same, told, cold])
+    assert (first["warm_phrase"], second["warm_phrase"], third["warm_phrase"]) == ("p", "q", None)
+    text = report([same, told, cold])
+    assert "warm (measured: « q »)" in text
+    # A file written before the words were kept: a warm pass said the phrase again.
+    del same["warm_phrase"]
+    assert summary([same])[0]["warm_phrase"] == "p"

@@ -307,9 +307,11 @@ def measured(
     index: int,
     after_a_pause: bool = False,
     warm: bool = False,
+    warm_phrase: str | None = None,
     level: str = "",
 ) -> Pass:
-    """One pass, as it is written and summed up (see the module docstring)."""
+    """One pass, as it is written and summed up (see the module docstring). ``warm_phrase``:
+    what was said at the measured turn of a warm pass, when it is not the phrase again."""
     conversation = sorted(
         (call for call in rows.calls if call.get("task") == CONVERSATION),
         key=lambda call: _number(call, "started"),
@@ -324,6 +326,8 @@ def measured(
         "index": index,
         "after_a_pause": after_a_pause,
         "warm": warm,
+        # What was said at the measured turn of a warm pass; ``None`` for a pass of one turn.
+        "warm_phrase": (phrase if warm_phrase is None else warm_phrase) if warm else None,
         "turn_seconds": None if rows.ended_at is None else round(rows.ended_at - rows.asked_at, 3),
         "first_action_seconds": round(at[0] - rows.asked_at, 3) if at else None,
         "last_action_seconds": round(at[-1] - rows.asked_at, 3) if at else None,
@@ -466,14 +470,21 @@ def _timeline_lines(told: Mapping[str, object]) -> list[str]:
     return lines + [text for _, text in sorted(events, key=lambda event: event[0])]
 
 
-def _series_of(passes: Iterable[Pass]) -> dict[tuple[str, str, str, bool, bool], list[Pass]]:
-    series: dict[tuple[str, str, str, bool, bool], list[Pass]] = {}
+_Series = tuple[str, str, str, bool, str | None, bool]
+
+
+def _series_of(passes: Iterable[Pass]) -> dict[_Series, list[Pass]]:
+    series: dict[_Series, list[Pass]] = {}
     for one in passes:
+        warm = bool(one.get("warm", False))
+        # A warm pass written before its second words were kept said the phrase again.
+        second = one.get("warm_phrase") or one["phrase"]
         key = (
             str(one["label"]),
             str(one["phrase"]),
             str(one.get("level", "")),
-            bool(one.get("warm", False)),
+            warm,
+            str(second) if warm else None,
             bool(one["after_a_pause"]),
         )
         series.setdefault(key, []).append(one)
@@ -481,10 +492,10 @@ def _series_of(passes: Iterable[Pass]) -> dict[tuple[str, str, str, bool, bool],
 
 
 def summary(passes: Iterable[Pass]) -> list[dict[str, object]]:
-    """One summary per series (a label, a phrase, a level, warm or not), the passes made after a
-    pause apart, in the order the series first appear."""
+    """One summary per series (a label, a phrase, a level, warm or not and with which second
+    words), the passes made after a pause apart, in the order the series first appear."""
     told: list[dict[str, object]] = []
-    for (label, phrase, level, warm, paused), ones in _series_of(passes).items():
+    for (label, phrase, level, warm, warm_phrase, paused), ones in _series_of(passes).items():
         right = [one for one in ones if one["right"]]
         times = [
             float(str(one["turn_seconds"])) for one in right if one["turn_seconds"] is not None
@@ -500,6 +511,7 @@ def summary(passes: Iterable[Pass]) -> list[dict[str, object]]:
                 "phrase": phrase,
                 "level": level,
                 "warm": warm,
+                "warm_phrase": warm_phrase,
                 "after_a_pause": paused,
                 "passes": len(ones),
                 "right": len(right),
@@ -531,6 +543,8 @@ def report(passes: Iterable[Pass]) -> str:
         kind = f"{series['label']}, {series['level'] or 'level not said'}"
         if series["warm"]:
             kind += ", warm"
+            if series["warm_phrase"] != series["phrase"]:
+                kind += f" (measured: « {series['warm_phrase']} »)"
         lines.append(f"{kind}, {when}: « {series['phrase']} »")
         lines.append(
             f"  {series['right']} of {series['passes']} right "
