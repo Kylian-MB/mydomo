@@ -164,6 +164,7 @@ from domo_core.conversation.execution import (
     store_action,
 )
 from domo_core.conversation.once import said_once
+from domo_core.conversation.shelf import set_aside
 from domo_core.conversation.speaker import joined_by
 from domo_core.conversation.visits import clear_news
 from domo_core.db import SessionFactory
@@ -183,12 +184,13 @@ from domo_core.llm.types import (
     ToolCall,
     ToolDefinition,
 )
+from domo_core.madetools.models import OFFERED_PREFIX
 from domo_core.memory.embedder import Embedder
 from domo_core.memory.search import embed_missing
 from domo_core.memory.service import mark_served
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Ask, most_demanding
-from domo_core.policy.catalog import is_silent
+from domo_core.policy.catalog import PROGRAM_RUN, is_silent
 from domo_core.policy.catalog import shown as action_shown
 from domo_core.policy.decision import doubted
 from domo_core.policy.rights import load_rights
@@ -214,6 +216,7 @@ from domo_core.prompts import (
     OwnershipNote,
     PendingRequest,
     PlanLine,
+    ShelfLine,
     SpendingNote,
     Today,
     ToolAside,
@@ -226,7 +229,7 @@ from domo_core.prompts import (
 )
 from domo_core.text import PlainStream
 from domo_core.texts.view import REFERENCE, Texts
-from domo_core.tools.context import ToolContext, tools_for, tools_kept_from
+from domo_core.tools.context import OutsideSource, ToolContext, tools_for, tools_kept_from
 from domo_core.tools.notes import mark_told
 from domo_core.trust.service import Trust
 
@@ -466,7 +469,8 @@ class Prompt:
     for a turn they woke him for (``conversation.tool_wakes.tool_wake_turn``). ``building`` are the
     builds of tools they opened that are in progress (``madetools.offered.being_built_for``).
     ``speaking`` is who probably speaks, when the code is not sure of it
-    (``prompts.speaking_line``), ``None`` when it is."""
+    (``prompts.speaking_line``), ``None`` when it is. ``shelf`` are the results kept aside in
+    the conversation that can still be looked in (``conversation.shelf``), the oldest first."""
 
     display_name: str
     role: Role
@@ -507,6 +511,7 @@ class Prompt:
     agreements: tuple[AgreementLine, ...] = ()
     expiring: AboutToExpire | None = None
     speaking: str | None = None
+    shelf: tuple[ShelfLine, ...] = ()
 
     def build(
         self,
@@ -565,6 +570,7 @@ class Prompt:
             agreements=self.agreements,
             expiring=self.expiring,
             speaking=self.speaking,
+            shelf=self.shelf,
         )
 
 
@@ -806,6 +812,8 @@ class Turn:
         # Whether a call of the turn kept or changed a memory: its vector is computed once the turn
         # is over (``_after_memories``).
         self._memories_written = False
+        # How many results of the turn were set aside on the shelf (``_set_aside``).
+        self._kept_aside = 0
         # The models of the turn, on its key, each call counted, the main calls of the kind
         # ``main_task``. The size of the request of the main calls is told to it once the text
         # they are sent is built (``_write``).
@@ -1879,11 +1887,50 @@ class Turn:
         person's card (``_mind_the_reader``)."""
         self._mind_the_reader()
         with anyio.CancelScope(shield=True):
-            return await handle_tool_call(
+            record = await handle_tool_call(
                 call, ctx=self._ctx, reply_id=self._p.reply_id, over_limit=over_limit
             )
+            return self._set_aside(record)
         # A shield without a deadline that nobody cancels never stops what it holds.
         raise AssertionError("unreachable")
+
+    def _set_aside(self, record: ActionRecord) -> ActionRecord:
+        """``record`` as the model is given it: what a tool he made or a program run by hand
+        gave back above the bound (``CoreSettings.result_tokens``) is kept on the conversation's
+        shelf, with the kind and the source its launch told of its text, and the model reads its
+        shape and an id (``conversation.shelf.set_aside``). The action was stored before, whole
+        and untouched."""
+        by_hand = record.action_type == PROGRAM_RUN
+        kept = set_aside(
+            record,
+            self._ctx.shelf,
+            most_tokens=self._deps.settings.result_tokens,
+            now=self._ctx.clock(),
+            person_id=self._ctx.person.id,
+            kind="program" if by_hand else "tool",
+            source=self._source_of(record, by_hand=by_hand),
+        )
+        if kept is not record:
+            self._kept_aside += 1
+        return kept
+
+    def _source_of(self, record: ActionRecord, *, by_hand: bool) -> OutsideSource | None:
+        """Which program the launch behind ``record`` said its text is from, among the sources
+        the turn was marked with (``ToolContext.raise_outside_text``): the run of a program run
+        by hand, the tool of that name; ``None`` when the launch named none."""
+        run = record.model_result.get("run")
+        name = record.tool_name.removeprefix(OFFERED_PREFIX)
+        for source in reversed(self._ctx.outside.sources):
+            if (
+                by_hand
+                and source.kind == "program"
+                and source.run is not None
+                and source.run == run
+            ):
+                return source
+            if not by_hand and source.kind == "tool" and source.name == name:
+                return source
+        return None
 
     async def _settle(
         self,

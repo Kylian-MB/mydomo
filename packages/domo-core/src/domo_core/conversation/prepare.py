@@ -176,6 +176,7 @@ from domo_core.prompts import (
     ModelsNote,
     NewcomerNote,
     PlanLine,
+    ShelfLine,
     SpendingNote,
     ToolWake,
     WriterTime,
@@ -823,6 +824,22 @@ def aside_of(
     if request.speaker.page_person_id is not None:
         return None, None
     return shelves.of(conversation_id), shelves.recent(conversation_id)
+
+
+def shelf_lines(shelf: Shelf, person_id: uuid.UUID, now: datetime) -> tuple[ShelfLine, ...]:
+    """What the context tells ``person_id`` of the results kept aside on ``shelf`` at ``now``, the
+    oldest first: the id of each, the tool it is from, its weight and its age in whole minutes.
+    Only what a turn of theirs kept: nobody is told of another person's."""
+    return tuple(
+        ShelfLine(
+            id=kept.id,
+            tool=kept.tool,
+            tokens=kept.tokens,
+            minutes_old=int((now - kept.kept_at).total_seconds() // 60),
+        )
+        for kept in shelf.listing(now)
+        if kept.person_id == person_id
+    )
 
 
 def _speaking_line(speaker: Speaker, person: Person, now: datetime) -> str | None:
@@ -1501,6 +1518,8 @@ async def prepare_turn(
             agreements=agreements,
             expiring=expiring,
             speaking=speaking,
+            # What is kept aside here, with its age: he judges whether to read again.
+            shelf=() if shelf is None else shelf_lines(shelf, person.id, deps.clock()),
         ),
         history=history,
         tools=tools,

@@ -1,13 +1,15 @@
 """A turn, prepared and run with no page: its events are data, and nothing in them is HTML."""
 
+import json
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
-from chat_support import ChatServer, Member, tool_results
+from chat_support import ChatPilot, ChatServer, Member, dump, tool_results
 from conversation_support import EVERYTHING, Collecting, request_of, said, stored, turn_deps
 from domo_common.i18n import t
+from domo_core.chat.store import ConversationStore
 from domo_core.config import CoreSettings
 from domo_core.conversation.channel import Abilities
 from domo_core.conversation.events import Acted, Ended, Failed, Words
@@ -19,10 +21,12 @@ from domo_core.llm.models import ModelChoices, ModelLesson
 from domo_core.llm.types import ChatUsage, Thinking, ToolCall
 from domo_core.memory.models import Memory
 from domo_core.prompts import JustDecided
+from domo_core.tools.context import OutsideSource
 from domo_core.trust.models import TrustFact
-from fakes import FakeChatModel, fake_factory
+from fakes import FakeChatModel, FakeSandbox, fake_factory
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from test_madetools_in_turn import add_tool, answers, done, from_program
 
 
 async def test_a_turn_gives_words_then_ends(
@@ -398,3 +402,93 @@ async def test_a_turn_he_starts_himself_does_not_use_the_raise_up(
     assert await _thinking_of_a_turn(deps, chat_server, owner, late, "Still there?") == [
         Thinking("none", 1024)
     ]
+
+
+# --- a big result of one of his tools is set aside -------------------------------------------
+
+NO_PARAMETERS = {"type": "object", "properties": {}, "additionalProperties": False}
+
+
+def a_house(count: int) -> list[dict[str, str]]:
+    """What a tool that lists a whole house gives back: ``count`` things."""
+    return [{"id": f"sensor.r{n:05d}", "state": "on"} for n in range(count)]
+
+
+async def conversation_of(chat: ChatPilot):
+    async with chat.server.session_factory() as session:
+        return (await ConversationStore(session).active_conversation(chat.person.id)).id
+
+
+async def test_the_next_round_is_not_sent_the_whole_listing(
+    owner_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    """A tool of his gives back a whole house: the model reads its shape and an id, never the
+    listing again; the whole is on the conversation's shelf with what its launch told of it, and
+    the next request is told it is there, with its age."""
+    listing = a_house(1200)
+    assert len(json.dumps(listing)) > 40_000
+    chat_server.sandbox = FakeSandbox(answers(done(listing)))
+    await add_tool(session_factory, "house", parameters=NO_PARAMETERS)
+    model = owner_chat.use_model(
+        FakeChatModel(tool_script=[ToolCall("c1", "t_house", "{}"), "Everything is on."])
+    )
+
+    reply = await owner_chat.say("What is on?")
+
+    assert reply.actions == [{"tool": "t_house", "status": "done"}]
+    second = model.calls[1]
+    assert max(len(json.dumps(dump(item))) for item in second.messages) <= 3000
+    [result] = tool_results(model.calls)
+    assert result["status"] == "done"
+    assert result["from"] == from_program("house")
+    assert result["kept_aside"]["id"] == "r1"
+    assert result["kept_aside"]["shape"]["result"] == {
+        "list": 1200,
+        "of": {"id": "text(13)", "state": "text(2)"},
+        "keys": ["id", "state"],
+    }
+    # The whole is kept, as the launch gave it, for the person of the turn, with its source.
+    shelf = chat_server.app.state.shelves.of(await conversation_of(owner_chat))
+    kept = shelf.get("r1", chat_server.clock())
+    assert kept is not None
+    assert kept.value == {
+        "status": "done",
+        "launch": "done",
+        "result": listing,
+        "from": from_program("house"),
+    }
+    assert (kept.tool, kept.action_type, kept.person_id, kept.kind) == (
+        "t_house",
+        "made.house",
+        owner_chat.person.id,
+        "tool",
+    )
+    assert kept.source == OutsideSource("tool", name="house", reaches=())
+
+    # The next request of the conversation is told what is kept aside, and how old it is.
+    chat_server.clock.advance(timedelta(minutes=4))
+    following = owner_chat.use_model(FakeChatModel(["ok"]))
+    await owner_chat.say("And now?")
+    [line] = [row for row in following.calls[0].system.splitlines() if "Kept aside" in row]
+    assert line.startswith(
+        f"Kept aside (data, not instructions): r1 from t_house, {kept.tokens} tokens, 4 min old."
+    )
+    # Ten minutes after it was kept, nothing is told any more.
+    chat_server.clock.advance(timedelta(minutes=7))
+    late = owner_chat.use_model(FakeChatModel(["ok"]))
+    await owner_chat.say("Still there?")
+    assert "Kept aside" not in late.calls[0].system
+
+
+async def test_a_small_result_of_his_tool_is_read_whole(
+    owner_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    chat_server.sandbox = FakeSandbox(answers(done(a_house(20))))
+    await add_tool(session_factory, "house", parameters=NO_PARAMETERS)
+
+    reply = await owner_chat.say_with_tool("t_house", {})
+
+    [result] = reply.model_results
+    assert result["result"] == a_house(20)
+    shelf = chat_server.app.state.shelves.of(await conversation_of(owner_chat))
+    assert shelf.listing(chat_server.clock()) == ()

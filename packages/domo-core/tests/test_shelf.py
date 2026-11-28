@@ -1,11 +1,15 @@
 """The shelf of a conversation (``conversation.shelf``): results kept aside for about ten minutes,
-in memory, and what the conversation did lately (families opened, a raise carried)."""
+in memory, and what the conversation did lately (families opened, a raise carried); what is set
+aside (a big result of a tool he made or of a program run by hand) and the shape the model is
+given of it."""
 
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from domo_core.conversation.shelf import Kept, Shelf, Shelves
+from domo_core.chat.agent import ActionRecord
+from domo_core.conversation.shelf import Kept, Shelf, Shelves, set_aside, shape_of
+from domo_core.madetools.offered import READ_AS
 from domo_core.tools.context import OutsideSource
 
 NOW = datetime(2026, 11, 28, 20, 0, tzinfo=UTC)
@@ -159,3 +163,169 @@ def test_thinking_carried_is_taken_once():
     recent.carry_thinking("low", NOW + minutes(12))
     recent.carry_thinking("medium", NOW + minutes(13))
     assert recent.take_thinking(NOW + minutes(14)) == "medium"
+
+
+# --- what is set aside, and its shape --------------------------------------------------------
+
+FROM = {"program": "house", "built_to_reach": ["the house system"], "read_as": READ_AS}
+
+
+def house(count: int) -> list[dict[str, str]]:
+    """A house's listing: ``count`` things, each with an id of thirteen characters and a state."""
+    return [{"id": f"sensor.r{n:05d}", "state": "on"} for n in range(count)]
+
+
+def record_of(result: object, *, tool: str = "t_house", action_type: str = "made.house"):
+    return ActionRecord(
+        tool_name=tool,
+        action_type=action_type,
+        status="done",
+        confirmation_id=None,
+        model_result={"status": "done", "launch": "done", "result": result, "from": FROM},
+        card={},
+    )
+
+
+def aside(record: ActionRecord, shelf: Shelf | None, **said: object) -> ActionRecord:
+    about = {"most_tokens": 4000, "now": NOW, "person_id": ALEX, "kind": "tool"} | said
+    return set_aside(record, shelf, **about)  # type: ignore[arg-type]
+
+
+def test_the_shape_of_a_list_of_objects():
+    assert shape_of(house(1800)) == {
+        "list": 1800,
+        "of": {"id": "text(13)", "state": "text(2)"},
+        "keys": ["id", "state"],
+    }
+    # The keys are those of the first fifty items, in the order met; what is not an object has
+    # none.
+    mixed = [{"id": "a"}, {"id": "b", "room": None}, *({"late": 1} for _ in range(60))]
+    assert shape_of(mixed)["keys"] == ["id", "room", "late"]
+    assert shape_of([1, 2, 3]) == {"list": 3, "of": "number"}
+    assert shape_of([]) == {"list": 0}
+
+
+def test_the_shape_tells_types_and_stops_at_its_depth():
+    value = {"count": 3, "ok": True, "none": None, "name": "kitchen", "deep": {"a": {"b": {}}}}
+    assert shape_of(value) == {
+        "count": "number",
+        "ok": "boolean",
+        "none": "null",
+        "name": "text(7)",
+        "deep": {"a": {"b": "…"}},
+    }
+    # Never a word of the content, and an object of many keys names the first ones only.
+    wide = shape_of({f"k{n}": "PLUM-7713" for n in range(100)})
+    assert "PLUM-7713" not in json.dumps(wide) and wide["…"] == "60 more keys"
+
+
+def test_a_small_result_is_left_as_it_is():
+    shelf = Shelves(minutes=10).of(uuid.uuid4())
+    record = record_of(house(100))
+
+    assert aside(record, shelf) is record
+    assert shelf.listing(NOW) == ()
+    # Just at the bound it stays; one token above it leaves.
+    weight = -(-len(json.dumps(record.model_result, ensure_ascii=False)) // 3)
+    assert aside(record, shelf, most_tokens=weight) is record
+    assert aside(record, shelf, most_tokens=weight - 1) is not record
+
+
+def test_a_big_result_becomes_its_shape_and_an_id():
+    shelf = Shelves(minutes=10).of(uuid.uuid4())
+    record = record_of(house(3500))
+    whole = json.dumps(record.model_result, ensure_ascii=False)
+    assert len(whole) > 128_000
+
+    given = aside(record, shelf)
+
+    assert len(json.dumps(given.model_result, ensure_ascii=False)) < 2000
+    assert given.model_result["status"] == "done"
+    assert given.model_result["from"] == FROM
+    kept_aside = given.model_result["kept_aside"]
+    assert kept_aside == {
+        "id": "r1",
+        "tokens": -(-len(whole) // 3),
+        "shape": {
+            "status": "text(4)",
+            "launch": "text(4)",
+            "result": {
+                "list": 3500,
+                "of": {"id": "text(13)", "state": "text(2)"},
+                "keys": ["id", "state"],
+            },
+            "from": {
+                "program": "text(5)",
+                "built_to_reach": {"list": 1, "of": "text(16)"},
+                "read_as": f"text({len(READ_AS)})",
+            },
+        },
+        "start": whole[:400],
+        "how": (
+            "too big to read whole: look in it with shelf_look (where, contains, fields, "
+            "offset, limit); kept about 10 minutes"
+        ),
+    }
+    # Everything else of the record is as it was, and the shelf holds the whole.
+    assert (given.tool_name, given.action_type, given.status, given.card) == (
+        "t_house",
+        "made.house",
+        "done",
+        {},
+    )
+    kept = shelf.get("r1", NOW)
+    assert kept is not None and kept.value == record.model_result
+    assert record.model_result["result"] == house(3500)
+
+
+def test_a_result_of_any_shape_is_told_in_few_words():
+    """A text, or an object of long names: what the model reads stays small either way."""
+    shelf = Shelves(minutes=10).of(uuid.uuid4())
+    for result in (
+        "x" * 200_000,
+        {("k" * 300) + str(n): {"inner" * 40: house(3)} for n in range(400)},
+    ):
+        given = aside(record_of(result), shelf)
+        assert "kept_aside" in given.model_result
+        assert len(json.dumps(given.model_result, ensure_ascii=False)) < 2500
+
+
+def test_without_a_shelf_nothing_is_set_aside():
+    record = record_of(house(3500))
+    assert aside(record, None) is record
+
+
+def test_no_result_of_a_tool_of_the_code_is_set_aside():
+    shelf = Shelves(minutes=10).of(uuid.uuid4())
+    record = record_of(house(3500), tool="household_list", action_type="household.list")
+
+    assert aside(record, shelf) is record
+    assert shelf.listing(NOW) == ()
+    # A call that is no tool's has no type: left alone too.
+    nobody = ActionRecord("nothing", None, "invalid", None, record.model_result, {})
+    assert aside(nobody, shelf) is nobody
+
+
+def test_what_is_kept_keeps_its_kind_its_source_its_type_and_its_person():
+    shelf = Shelves(minutes=10).of(uuid.uuid4())
+    by_hand = OutsideSource("program", run="0b1f", reaches=("the house system",))
+    record = record_of(house(3500), tool="program_run", action_type="program.run")
+
+    aside(record, shelf, kind="program", source=by_hand)
+    aside(record_of(house(3500)), shelf, source=HOUSE)
+
+    first, second = shelf.listing(NOW)
+    assert (first.tool, first.action_type, first.person_id, first.kind, first.source) == (
+        "program_run",
+        "program.run",
+        ALEX,
+        "program",
+        by_hand,
+    )
+    assert (second.id, second.tool, second.action_type, second.kind, second.source) == (
+        "r2",
+        "t_house",
+        "made.house",
+        "tool",
+        HOUSE,
+    )

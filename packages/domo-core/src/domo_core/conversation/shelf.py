@@ -19,17 +19,26 @@ opened where someone else hears. Each result keeps whose turn kept it and under 
 action, so that it is given back only to that person while that type is still theirs, and what
 its launch told of its text (``kind``, ``source``), so that a look marks the turn as the launch
 did.
+
+What is set aside (``set_aside``, called by the turn once a call's action is stored whole): only
+what a program gave back, a tool he made or a program he ran by hand
+(``tools.context.brings_outside_text``), above the bound of what a model reads at once
+(``CoreSettings.result_tokens``). The results of the code's own tools are bounded by the code
+and stay as they are. The model is given the result's shape (``shape_of``), its id and how it
+starts, and looks in it with ``shelf_look`` (``tools.shelf_tools``). It is a way round a bound,
+never a refusal: anything kept can be read whole, piece by piece.
 """
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, cast
 from uuid import UUID
 
+from domo_core.chat.agent import ActionRecord
 from domo_core.llm.costs import estimate_tokens
 from domo_core.llm.types import Effort
-from domo_core.tools.context import OutsideKind, OutsideSource
+from domo_core.tools.context import OutsideKind, OutsideSource, brings_outside_text
 
 # A value as JSON holds it: an object, a list, a text, a number, a boolean or nothing.
 JsonValue = Any
@@ -37,6 +46,127 @@ JsonValue = Any
 # How many results a conversation keeps aside at most, and how many bytes the process in all.
 MOST_KEPT: Final = 8
 MOST_BYTES: Final = 64 * 2**20
+
+# The shape of a result: how deep it tells objects and lists, how many items of a list it reads
+# for their keys, how many keys of an object it names, and how long it may be as JSON (deeper
+# parts are left out until it fits).
+SHAPE_DEPTH: Final = 3
+_SHAPE_ITEMS: Final = 50
+_SHAPE_KEYS: Final = 40
+_SHAPE_KEY_CHARS: Final = 60
+_SHAPE_CHARS: Final = 1200
+_DEEPER: Final = "…"
+# How much of a result's start is told with its shape, in characters of its JSON text.
+START_CHARS: Final = 400
+# What the model is told with a result set aside. The minutes are the setting's.
+_HOW: Final = (
+    "too big to read whole: look in it with shelf_look (where, contains, fields, offset, "
+    "limit); kept about {minutes} minutes"
+)
+
+
+def _key(name: object) -> str:
+    text = str(name)
+    return text if len(text) <= _SHAPE_KEY_CHARS else f"{text[:_SHAPE_KEY_CHARS]}{_DEEPER}"
+
+
+def shape_of(value: JsonValue, depth: int = SHAPE_DEPTH) -> JsonValue:
+    """The shape of ``value``, never its content: an object is its keys with the shape of each
+    value (the first ``_SHAPE_KEYS`` of them, then how many more), a list is its length, the
+    shape of its first item and, when its items are objects, the keys of its first
+    ``_SHAPE_ITEMS`` items; a text is its length, a number, a boolean or nothing its JSON type.
+    An object or a list deeper than ``depth`` is left as ``"…"``."""
+    if isinstance(value, str):
+        return f"text({len(value)})"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int | float):
+        return "number"
+    if value is None:
+        return "null"
+    if depth <= 0:
+        return _DEEPER
+    if isinstance(value, dict):
+        items = list(cast(dict[object, JsonValue], value).items())
+        shape: dict[str, JsonValue] = {
+            _key(name): shape_of(inner, depth - 1) for name, inner in items[:_SHAPE_KEYS]
+        }
+        if len(items) > _SHAPE_KEYS:
+            shape[_DEEPER] = f"{len(items) - _SHAPE_KEYS} more keys"
+        return shape
+    if isinstance(value, list | tuple):
+        listed = cast(list[JsonValue], value)
+        told: dict[str, JsonValue] = {"list": len(listed)}
+        if listed:
+            told["of"] = shape_of(listed[0], depth - 1)
+        keys: dict[str, None] = {}
+        for item in listed[:_SHAPE_ITEMS]:
+            if isinstance(item, dict):
+                keys.update(dict.fromkeys(_key(name) for name in cast(dict[object, Any], item)))
+        if keys:
+            told["keys"] = list(keys)[:_SHAPE_KEYS]
+        return told
+    return _DEEPER
+
+
+def _shape_that_fits(value: JsonValue) -> JsonValue:
+    """The deepest shape of ``value`` that stays short as JSON."""
+    for depth in range(SHAPE_DEPTH, 0, -1):
+        shape = shape_of(value, depth)
+        if len(json.dumps(shape, ensure_ascii=False)) <= _SHAPE_CHARS:
+            return shape
+    return _DEEPER
+
+
+def set_aside(
+    record: ActionRecord,
+    shelf: "Shelf | None",
+    *,
+    most_tokens: int,
+    now: datetime,
+    person_id: UUID,
+    kind: OutsideKind,
+    source: OutsideSource | None = None,
+) -> ActionRecord:
+    """``record`` as the model is given it: unchanged when there is no shelf, when its type
+    brings no program's text (``brings_outside_text``: only what a tool he made or a program run
+    by hand gave back is set aside), or when what it gave weighs ``most_tokens`` at most by the
+    project's estimate. Otherwise the whole result is kept on ``shelf`` (with the record's tool
+    and type, the person of the turn, and what the launch told of its text: ``kind``,
+    ``source``) and the model reads its status, what speaks in it (``from``, as it was), and
+    under ``kept_aside`` its id, its weight, its shape, how it starts and how to look in it."""
+    if shelf is None or not brings_outside_text(record.action_type or ""):
+        return record
+    whole = record.model_result
+    text = json.dumps(whole, ensure_ascii=False)
+    tokens = estimate_tokens(len(text))
+    if tokens <= most_tokens:
+        return record
+    # The value is kept as it is, not copied: from here the record holds another object, the
+    # action was stored before, and whoever looks in it builds new lists and never writes in it
+    # (``tools.shelf_tools``). A copy would hold a whole house twice for nothing.
+    kept = shelf.keep(
+        whole,
+        tool=record.tool_name,
+        action_type=record.action_type or "",
+        person_id=person_id,
+        kind=kind,
+        source=source,
+        now=now,
+    )
+    told: dict[str, JsonValue] = {
+        "status": whole.get("status", record.status),
+        "kept_aside": {
+            "id": kept.id,
+            "tokens": tokens,
+            "shape": _shape_that_fits(whole),
+            "start": text[:START_CHARS],
+            "how": _HOW.format(minutes=shelf.minutes),
+        },
+    }
+    if "from" in whole:
+        told["from"] = whole["from"]
+    return replace(record, model_result=told)
 
 
 @dataclass(frozen=True)
@@ -71,6 +201,11 @@ class Shelf:
         self._entries: dict[str, _Entry] = {}
         # Ids are never used again, whatever left the shelf.
         self._next = 1
+
+    @property
+    def minutes(self) -> str:
+        """About how many minutes a result stays, in words of a figure (``10``, ``2.5``)."""
+        return f"{self._shelves.minutes:g}"
 
     def keep(
         self,
@@ -179,6 +314,7 @@ class Shelves:
     def __init__(
         self, *, minutes: float, most: int = MOST_KEPT, most_bytes: int = MOST_BYTES
     ) -> None:
+        self.minutes = minutes
         self._lasts = timedelta(minutes=minutes)
         self.most = most
         self._most_bytes = most_bytes
