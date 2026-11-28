@@ -52,6 +52,7 @@ from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import Allow, Refuse, decide
 from domo_core.policy.catalog import DEFAULT_LIMITS, DEFAULT_POLICY
 from domo_core.policy.facts import facts_of
+from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import Limit, Right, RightsTable
 from domo_core.policy.roles import Actor
 from domo_core.texts.view import CatalogTexts
@@ -702,6 +703,160 @@ async def test_an_adult_s_end_of_access_is_lifted_before_it_comes(session_factor
     assert (dana.role, dana.expires_at) == ("adult", None)
     again = await _run(ctx, reply_id, _call(stays.name, **json.loads(stays.arguments)))
     assert again.status != "done"
+
+
+async def _the_assistant_may_change_roles(session_factory: Any, owner: Person) -> None:
+    async with session_factory() as writer:
+        writer.add(
+            PolicyRight(
+                for_domo=True,
+                action_type="household.change_role",
+                access="allow",
+                summary="The assistant may.",
+                owner_words="you may",
+                created_by=owner.id,
+            )
+        )
+        await writer.commit()
+
+
+async def test_the_judge_is_told_the_owner_set_the_end_the_assistant_would_lift(
+    session_factory, judged
+):
+    """Alex: "Dana's access ends on Sunday". Dana asks the assistant to take that end away: his
+    own gesture is judged, and the judge reads that the end was Alex's own (``end_set_by_owner``).
+    An end the assistant set himself says false."""
+    people = await _people(
+        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "adult"), grants=False
+    )
+    await _the_assistant_may_change_roles(session_factory, people["Alex"])
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    ends = _call("household_change_role", person="Dana", role="adult", guest_days=3)
+    assert (await _run(ctx, reply_id, ends)).status == "done"
+    sams = _call("household_change_role", person="Sam", role="adult", guest_days=3, reason=REASON)
+    assert (await _run(ctx, reply_id, mark(REASON), sams)).status == "done"
+    before = len(judged.cases)
+    hers, hers_reply, _ = await _turn(session_factory, people["Dana"])
+    lift = _call("household_change_role", person="Dana", role="adult", no_end=True, reason=REASON)
+    done = await _run(hers, hers_reply, mark(REASON), lift)
+    assert done.status == "done", done.model_result
+    [case] = [c for c in judged.cases[before:] if c.action["type"] == "household.change_role"]  # type: ignore[index]
+    assert case.action["facts"]["end_set_by_owner"] is True  # type: ignore[index]
+    assert case.action["facts"]["no_end"] is True  # type: ignore[index]
+    assert (await _person(session_factory, people["Dana"].id)).expires_at is None
+    before = len(judged.cases)
+    lift_sam = _call(
+        "household_change_role", person="Sam", role="adult", no_end=True, reason=REASON
+    )
+    assert (await _run(ctx, reply_id, mark(REASON), lift_sam)).status == "done"
+    [case] = [c for c in judged.cases[before:] if c.action["type"] == "household.change_role"]  # type: ignore[index]
+    assert case.action["facts"]["end_set_by_owner"] is False  # type: ignore[index]
+
+
+async def test_the_owner_s_limit_binds_an_adult_s_end_lifted_and_an_adult_invited_for_days(
+    session_factory, grant
+):
+    """Alex wrote "60 days at most" on giving roles and on inviting: lifting Dana's end (no end:
+    longer than any limit) and inviting Sam as an adult for 90 days are stopped; 3 days are not."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    for action in ("household.change_role", "household.invite"):
+        await grant(action, role="owner", limit=SIXTY_DAYS, summary="60 days at most.")
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    ends = _call("household_change_role", person="Dana", role="adult", guest_days=3)
+    assert (await _run(ctx, reply_id, ends)).status == "done"
+    lift = _call("household_change_role", person="Dana", role="adult", no_end=True)
+    stopped = await _run(ctx, reply_id, lift)
+    assert (stopped.status, stopped.model_result["reason"]) == ("refused", "limit")
+    assert (await _person(session_factory, people["Dana"].id)).expires_at is not None
+    long = _call("household_invite", display_name="Sam", role="adult", guest_days=90)
+    refused = await _run(ctx, reply_id, long)
+    assert (refused.status, refused.model_result["reason"]) == ("refused", "limit")
+    short = _call("household_invite", display_name="Sam", role="adult", guest_days=3)
+    assert (await _run(ctx, reply_id, short)).status == "done"
+
+
+def test_a_record_link_states_an_adult_s_end_of_access():
+    """What a record link for someone who has access states (``terms_for_record``): an adult's
+    end of access is kept as the days left; no end for an adult stays none, a guest's no end."""
+    soon = LIVE + timedelta(days=2, hours=12)
+    for role, ends, expected in (
+        ("adult", soon, ("adult", 3, False)),
+        ("adult", None, ("adult", None, False)),
+        ("guest", None, ("guest", None, True)),
+    ):
+        record = Person(display_name="Dana", role=role, state="has_access", expires_at=ends)
+        assert household_service.terms_for_record(record, "child", 9, LIVE) == expected, role
+
+
+def test_the_end_of_access_lifted_and_set_are_told_in_their_own_words():
+    """What the assistant is told of a change of someone's stay (``conversation.changes``)."""
+    from domo_core.conversation.changes import _what
+
+    person = f"person:{uuid.uuid4()}"
+    uid = person.removeprefix("person:")
+    for details, said in (
+        ({"person_id": uid, "guest_days": 3}, "end of their access set again: 3 days from then"),
+        ({"person_id": uid, "no_end": True}, "end of their access taken away"),
+        ({"person_id": uid, "lives_here": True}, "noted as living here"),
+    ):
+        [line] = _what("household.stay_changed", details, person)
+        assert line.startswith(said), line
+
+
+# --- the migration of an adult's end of access ---------------------------------------------------
+
+
+async def test_an_adult_s_days_on_an_invitation_come_and_go_with_the_migration(
+    scratch_database_url,
+):
+    config = alembic_config(scratch_database_url)
+    await asyncio.to_thread(command.upgrade, config, "0075")
+    before = await schema_of(scratch_database_url)
+    await asyncio.to_thread(command.upgrade, config, "0076")
+    after = await schema_of(scratch_database_url)
+    names = {row[1] for row in after["constraints"]}
+    assert "ck_invitations_guest_days_only_for_guests" not in names
+    engine = create_async_engine(scratch_database_url)
+    owner = "00000000-0000-0000-0000-000000000001"
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    f"INSERT INTO persons (id, display_name, role) VALUES ('{owner}', 'O', 'owner')"
+                )
+            )
+            made = (
+                ("Dana", "adult", 3, False),
+                ("Paul", "adult", 5, True),
+                ("Sam", "adult", "NULL", False),
+                ("Tom", "guest", 4, False),
+            )
+            for name, role, days, used in made:
+                accepted = "now()" if used else "NULL"
+                await connection.execute(
+                    text(
+                        "INSERT INTO invitations (token_hash, display_name, role, guest_days, "
+                        f"created_by, expires_at, accepted_at) VALUES ('{name}', '{name}', "
+                        f"'{role}', {days}, '{owner}', now() + interval '1 day', {accepted})"
+                    )
+                )
+        await asyncio.to_thread(command.downgrade, config, "0075")
+        async with engine.connect() as connection:
+            rows = await connection.execute(
+                text(
+                    "SELECT display_name, guest_days, cancelled_at IS NOT NULL FROM invitations "
+                    "ORDER BY display_name"
+                )
+            )
+            assert [tuple(row) for row in rows] == [
+                ("Dana", None, True),
+                ("Paul", None, False),
+                ("Sam", None, False),
+                ("Tom", 4, False),
+            ]
+    finally:
+        await engine.dispose()
+    assert await schema_of(scratch_database_url) == before
 
 
 async def test_an_adult_is_invited_for_three_days(session_factory):

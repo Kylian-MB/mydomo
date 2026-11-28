@@ -84,7 +84,7 @@ from domo_core.chat.models import Message
 from domo_core.chat.store import ConversationStore
 from domo_core.confirmations.models import Confirmation
 from domo_core.db import SessionFactory
-from domo_core.household.service import links_shown_to_the_owner
+from domo_core.household.service import LINK_TAKEN, links_shown_to_the_owner
 from domo_core.llm.choices import load_choices
 from domo_core.llm.newcomers import untold_newcomers
 from domo_core.people.acts import owed as acts_owed
@@ -308,7 +308,8 @@ async def what_is_new(
     who began using a key they gave and whom they were not told of
     (``llm.newcomers.untold_newcomers``), and the moments he could not answer them since his last
     complete reply (``unanswered_in``); only when there are some, the links that waited for them
-    and that the owner was shown since (``links_shown_to_the_owner``), and for the owner how many
+    and that the owner was shown since (``links_shown_to_the_owner``) or took for himself
+    (``links_taken_by_the_owner``), and for the owner how many
     acts he is owed the telling of (``owed``, ``people.acts.owed``). Reads only."""
     notes = len(await notes_to_tell(session, person.id))
     decided = 0
@@ -338,6 +339,9 @@ async def what_is_new(
     # of 2026-11-27): only when there are some.
     if shown := await links_shown_to_the_owner(session, person.id, since):
         news["links_shown_to_the_owner"] = shown
+    # Those the owner took for himself in a step of his chain: they wait for him now.
+    if taken := await links_shown_to_the_owner(session, person.id, since, action=LINK_TAKEN):
+        news["links_taken_by_the_owner"] = taken
     if person.role == "owner" and (owed := len(await acts_owed(session))):
         # What the owner is owed the telling of (the context lists each: ``people.acts``).
         news["owed"] = owed

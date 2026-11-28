@@ -666,8 +666,9 @@ _ALLOWED_ACTIONS: dict[Role, frozenset[str]] = {
 
 # The facts each action type is described with (spec 5.4): their names and kinds. The tool of the
 # action writes them (``DescribedAction.facts``); a limit can only be about these. An action with
-# no fact has none (``{}``). ``days`` is the days of a guest's stay, ``None`` for anyone else and
-# for a stay with no end (``no_end``). ``returns`` (``RETURNS_FACT``) is the judge's.
+# no fact has none (``{}``). ``days`` is the days of a guest's stay, or for anyone else the days
+# until their access ends; ``None`` for a stay with no end (``no_end``) and for anyone else given
+# no days. ``returns`` (``RETURNS_FACT``) is the judge's.
 # ``is_self`` says that the person acted on is the one who asks. Leaving says the role the person
 # who leaves has now (``current_role``): they act on themselves alone.
 # ``owner_first`` says that Domo judged the owner should say yes before the invitee joins (the
@@ -711,6 +712,9 @@ _FACTS: dict[str, dict[str, FactType]] = {
         "comes_to_live": "boolean",
         "off_the_guests_key_rule": "boolean",
         "may_then_agree_for_a_child": "boolean",
+        # The end of access they have now was set by the owner himself: lifting or moving it
+        # undoes his own act, for the judge to weigh.
+        "end_set_by_owner": "boolean",
         **_ON_A_RECORD,
     },
     # ``given_by_domo``: the access taken away is one the assistant gave (the last access given to

@@ -758,7 +758,13 @@ def on_a_record(action_type: str, facts: dict[str, Any]) -> dict[str, Any]:
     # Whether someone passing by now lives here, and what it changes (answer g, declared).
     living = (
         dict.fromkeys(
-            ("comes_to_live", "off_the_guests_key_rule", "may_then_agree_for_a_child"), False
+            (
+                "comes_to_live",
+                "off_the_guests_key_rule",
+                "may_then_agree_for_a_child",
+                "end_set_by_owner",
+            ),
+            False,
         )
         if action_type == "household.change_role"
         else {}

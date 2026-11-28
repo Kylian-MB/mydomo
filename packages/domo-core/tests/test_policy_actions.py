@@ -191,6 +191,7 @@ _FIVE_FIELDS: dict[str, Any] = {
                 "comes_to_live": "boolean",
                 "off_the_guests_key_rule": "boolean",
                 "may_then_agree_for_a_child": "boolean",
+                "end_set_by_owner": "boolean",
                 "has_account": "boolean",
                 "state": "text",
                 "made_role": "text",
@@ -566,6 +567,7 @@ _CALLS: dict[str, Any] = {
             "comes_to_live": False,
             "off_the_guests_key_rule": False,
             "may_then_agree_for_a_child": False,
+            "end_set_by_owner": False,
         },
     ),
     "access.promise_keep": (

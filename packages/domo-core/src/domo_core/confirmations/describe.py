@@ -700,7 +700,11 @@ def describe_household_change(
     """What a change of the household does, in one plain sentence: who, and the role in words
     (``household.role.<role>``), or for a guest (invited, or made one) how long they may stay, or
     that their stay has no end (``.no_end``); a guest who stays a guest (``facts``, the described
-    action's: ``current_role``) is given a new stay, from now (spec 5.5).
+    action's: ``current_role``) is given a new stay, from now (spec 5.5). Someone who is not a
+    guest may be given an end of their access, or have it lifted, their role unchanged
+    (``.access_ends``, ``.access_ends.lifted``), or be invited or brought back with one
+    (``.access_ends``); someone passing by who now lives here has words of their own
+    (``.lives_here``).
 
     ``ValueError`` when an argument is not of its kind, ``KeyError`` when the catalog lacks a
     word for it: the caller then says the general sentence."""

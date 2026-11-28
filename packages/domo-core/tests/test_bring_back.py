@@ -1275,6 +1275,25 @@ async def test_a_return_link_is_made_only_for_someone_who_left(
     assert invitation.token_hash == hashlib.sha256(token.encode()).hexdigest()
 
 
+async def test_an_adult_brought_back_for_two_days_has_an_end_of_access(
+    session, owner_account, add_person, add_account, clock
+):
+    """Alex: "bring Dana back, as an adult, for two days": once she uses her link, her role is
+    adult and her access ends two days later."""
+    dana = await add_person("Dana", "adult")
+    await add_account(dana, "dana", hash_password(OLD_PASSWORD))
+    await disable(session, dana, clock(), by=dana.id)
+    await session.refresh(dana)
+    _, token = await a_return_link(session, dana, owner_account.person_id, clock, days=2)
+    returning = await check_return(session, token=token, password=NEW_PASSWORD, now=clock())
+    back = await accept_return(session, returning, hash_password(NEW_PASSWORD), now=clock())
+    assert (back.role, back.expires_at, back.last_review_due) == (
+        "adult",
+        clock() + timedelta(days=2),
+        True,
+    )
+
+
 async def test_accepting_a_return_checks_again_that_the_person_is_still_away(
     session, owner_account, add_person, add_account, clock
 ):

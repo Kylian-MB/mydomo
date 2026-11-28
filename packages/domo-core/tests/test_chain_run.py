@@ -423,17 +423,17 @@ async def test_a_chain_cannot_hand_the_role_over_twice(
     owner_chat, adult_member, add_member, steps_rows, person_row
 ):  # spec 10.1, variant
     # With an account: whoever gets the owner's role has one (else refused before any yes).
-    bea = await add_member("Bea", "adult", username="bea")
+    tom = await add_member("Tom", "adult", username="tom")
     reply = await owner_chat.say_with_tool(
         TOOL,
         chain(
             ("household_transfer_ownership", {"person": "Alex"}),
-            ("household_transfer_ownership", {"person": "Bea"}),
+            ("household_transfer_ownership", {"person": "Tom"}),
         ),
     )
     assert (await owner_chat.confirm_last(reply)).status == "failed"
     assert (await person_row(adult_member.person)).role == "owner"
-    assert (await person_row(bea)).role == "adult"
+    assert (await person_row(tom)).role == "adult"
     rows = await steps_rows(reply.pending_confirmation_id)
     assert steps_of_rows(rows) == [(0, "done"), (1, "failed")]
     assert rows[1].result is not None and rows[1].result["reason"] == "no_longer_possible"

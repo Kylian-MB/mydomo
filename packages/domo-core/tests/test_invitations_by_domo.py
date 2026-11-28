@@ -1628,6 +1628,35 @@ async def test_the_owner_s_chain_step_takes_a_link_that_waits_for_someone_else(s
     invitation = await _invitation(session_factory, "Tom")
     assert (invitation.token_hash, invitation.link_for_id) == (None, alex.id)
     assert told == [dana.id]
+    # The trace says the link was taken by Alex, for Dana's; it was shown to nobody yet.
+    async with session_factory() as reader:
+        [taken] = await reader.scalars(
+            select(AuditEntry).where(AuditEntry.action == "household.link_taken")
+        )
+        shown_count = await reader.scalar(
+            select(func.count())
+            .select_from(AuditEntry)
+            .where(AuditEntry.action == "household.link_shown")
+        )
+        hers_now = await reader.get(Person, dana.id)
+        assert hers_now is not None
+        new = await what_is_new(reader, hers_now, since=None)
+    assert taken.actor == f"person:{alex.id}"
+    assert taken.details == {"invitation_id": str(invitation.id), "waited_for": str(dana.id)}
+    assert shown_count == 0
+    assert hers_now.news_at == LIVE
+    assert new["links_taken_by_the_owner"] == 1 and "links_shown_to_the_owner" not in new
+    # What her card's button then says: Alex has it, it waits for him.
+    said = render_fragment(
+        create_templates(),
+        "fragments/invitation_link.html",
+        CatalogTexts("en"),
+        link=None,
+        once=None,
+        shown_to=None,
+        taken_by="Alex",
+    )
+    assert "Alex asked for this link: it waits for Alex now" in said
     # Dana's own request for it finds nothing now: it waits for Alex.
     hers, hers_reply, _ = await _turn(session_factory, dana)
     none = await handle_tool_call(

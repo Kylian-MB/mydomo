@@ -133,10 +133,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.accounts.models import Account, Person
 from domo_core.accounts.sessions import is_active
 from domo_core.audit.log import append_audit
+from domo_core.audit.models import AuditEntry
 from domo_core.household.models import Invitation
 from domo_core.household.service import (
     GUEST_DAYS_DEFAULT,
     LINK_SHOWN,
+    LINK_TAKEN,
     MAX_USERNAME_LENGTH,
     MEMBER_ROLES,
     Among,
@@ -479,7 +481,8 @@ def stay_given(
     ``records.give_access`` and the days it lasts from now (the facts' ``days``; ``None``: no end).
     The days the call gave; else the end they have, when it is still to come; else, for a guest
     with an account, ``GUEST_DAYS_DEFAULT`` days; else no end (a record without an account: the
-    assistant judges when they left). Anyone but a guest stays for good."""
+    assistant judges when they left). Anyone but a guest given no days stays for good; given days,
+    their access ends then, their role unchanged."""
     if no_end:
         return None, None
     if days is not None:
@@ -494,6 +497,46 @@ def stay_given(
     if has_account:
         return GUEST_DAYS_DEFAULT, GUEST_DAYS_DEFAULT
     return None, None
+
+
+async def end_set_by_owner(session: AsyncSession, person: Person, now: datetime) -> bool:
+    """Whether the end of access ``person`` has now (still to come) was set by the owner of now:
+    the last act that set it was his, a change of their stay or role with days
+    (``household.stay_changed``, ``household.role_changed``) or the invitation they joined or came
+    back with. ``False`` with no end to come, or no owner. Reads only."""
+    if days_left(person, now) is None:
+        return False
+    try:
+        owner = await owner_of_now(session, now)
+    except LookupError:
+        return False
+    changed = (
+        await session.execute(
+            select(AuditEntry.actor, AuditEntry.ts)
+            .where(
+                AuditEntry.action.in_(("household.stay_changed", "household.role_changed")),
+                AuditEntry.details["person_id"].astext == str(person.id),
+                AuditEntry.details.has_key("guest_days"),
+            )
+            .order_by(AuditEntry.ts.desc())
+            .limit(1)
+        )
+    ).first()
+    joined = (
+        await session.execute(
+            select(Invitation.created_by, Invitation.accepted_at)
+            .where(
+                Invitation.accepted_person_id == person.id,
+                Invitation.guest_days.is_not(None),
+                Invitation.accepted_at.is_not(None),
+            )
+            .order_by(Invitation.accepted_at.desc())
+            .limit(1)
+        )
+    ).first()
+    if changed is not None and (joined is None or changed.ts >= joined.accepted_at):
+        return changed.actor == f"person:{owner}"
+    return joined is not None and joined.created_by == owner
 
 
 def card_date(moment: datetime) -> str:
@@ -1163,6 +1206,9 @@ class HouseholdChangeRole:
             "comes_to_live": False,
             "off_the_guests_key_rule": False,
             "may_then_agree_for_a_child": False,
+            # Whether the end their access has now is the owner's own act: what lifting or moving
+            # it would undo, for the judge (as ``closed_by_owner`` for an address).
+            "end_set_by_owner": await end_set_by_owner(session, person, now),
         }
         if _comes_to_live(arguments) and person.standing != "lives_here":
             # Someone passing by who now lives here (the owner's answer of 2026-11-27, judged and
@@ -2030,7 +2076,8 @@ class InvitationLinkAgain:
 
 _NO_LINK_WAITS_FOR_THEM: Final = (
     "no invitation that waits for its link has this name for this person: the link may have "
-    "been shown already (give it again with invitation_link_again), or be someone else's"
+    "been shown already (a new link can then be made, by whoever may invite), or be someone "
+    "else's"
 )
 _NOT_ON_YOUR_IDEA: Final = (
     "a link that waits is shown only when the person it waits for asks for it, in a turn that "
@@ -2176,11 +2223,12 @@ class InvitationLinkShow:
                     await news_for(session, someone_else, now=now)
                     other = await session.get(Person, someone_else)
                     model_result["waited_for"] = None if other is None else other.display_name
-                # Last, just before the commit. The invitation, never the link.
+                # Last, just before the commit. The invitation, never the link: shown, or (a
+                # step of a chain) taken by the owner, waiting for him now and shown to nobody.
                 await append_audit(
                     session,
                     actor=f"person:{ctx.person.id}",
-                    action=LINK_SHOWN,
+                    action=LINK_SHOWN if token is not None else LINK_TAKEN,
                     details=details,
                 )
                 await session.commit()

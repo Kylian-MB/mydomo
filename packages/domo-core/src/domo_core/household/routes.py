@@ -115,6 +115,7 @@ from domo_core.config import CoreSettings
 from domo_core.gatekeeper_client import GatekeeperError
 from domo_core.household.models import Invitation
 from domo_core.household.service import (
+    LINK_TAKEN,
     MAX_USERNAME_LENGTH,
     InvalidUsername,
     InvitationUnavailable,
@@ -506,14 +507,28 @@ async def show_link(
     )
     row = found.first()
     if row is None:
-        raise HTTPException(status_code=404)
+        # The owner took it for himself in a step of his chain: it waits for him now, and the one
+        # it waited for is told so, by his name.
+        owner = await shown_to_the_owner(session, wanted, person.id, action=LINK_TAKEN)
+        owner_row = None if owner is None else await session.get(Person, owner)
+        if owner_row is None:
+            raise HTTPException(status_code=404)
+        return render(
+            request,
+            "fragments/invitation_link.html",
+            status_code=410,
+            link=None,
+            once=None,
+            shown_to=None,
+            taken_by=owner_row.display_name,
+        )
     name, link_kind = row
     try:
         token = await reveal_link(session, wanted, person.id, clock())
     except InvitationUnavailable:
         asker = person.id
         await session.rollback()
-        # The owner was shown it in their place: they are told so, by his name.
+        # The owner was shown it in their place (``LINK_SHOWN``): they are told so, by his name.
         owner = await shown_to_the_owner(session, wanted, asker)
         owner_row = None if owner is None else await session.get(Person, owner)
         return render(
@@ -523,6 +538,7 @@ async def show_link(
             link=None,
             once=None,
             shown_to=None if owner_row is None else owner_row.display_name,
+            taken_by=None,
         )
     # Last, just before the commit. The invitation, never the link.
     await append_audit(

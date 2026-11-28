@@ -831,27 +831,32 @@ async def reveal_link(
 
 
 # The audit action of a link shown, whose details say whom it waited for when the owner was shown
-# it in their place (``tools.household_admin.InvitationLinkShow``).
+# it in their place (`tools.household_admin.InvitationLinkShow`).
 LINK_SHOWN: Final = "household.link_shown"
+# The audit action of a link that waited for someone and that the owner took for himself, in a
+# step of his chain, before it was made: it waits behind his step's button, it was shown to nobody
+# (its details say whom it waited for, `waited_for`).
+LINK_TAKEN: Final = "household.link_taken"
 
 
-def _shown_to_the_owner_for(person_id: UUID) -> ColumnElement[bool]:
-    """The audit entries of links that waited for ``person_id`` and were shown to the owner."""
-    return (AuditEntry.action == LINK_SHOWN) & (
+def _the_owner_s_instead_of(person_id: UUID, action: str) -> ColumnElement[bool]:
+    """The audit entries `action` (`LINK_SHOWN`, `LINK_TAKEN`) of links that waited for
+    `person_id` and that the owner had instead."""
+    return (AuditEntry.action == action) & (
         AuditEntry.details["waited_for"].astext == str(person_id)
     )
 
 
 async def shown_to_the_owner(
-    session: AsyncSession, invitation_id: UUID, person_id: UUID
+    session: AsyncSession, invitation_id: UUID, person_id: UUID, *, action: str = LINK_SHOWN
 ) -> UUID | None:
-    """Who, the owner, was shown the link of ``invitation_id`` that waited for ``person_id``,
-    when it was (the audit entry ``household.link_shown`` with ``waited_for``); ``None``
-    otherwise. Reads only."""
+    """Who, the owner, was shown the link of `invitation_id` that waited for `person_id`
+    (`action` `LINK_TAKEN`: who took it for himself, the link waiting for him now), when it
+    was (the audit entry with `waited_for`); `None` otherwise. Reads only."""
     actor = await session.scalar(
         select(AuditEntry.actor)
         .where(
-            _shown_to_the_owner_for(person_id),
+            _the_owner_s_instead_of(person_id, action),
             AuditEntry.details["invitation_id"].astext == str(invitation_id),
         )
         .order_by(AuditEntry.ts.desc())
@@ -863,12 +868,15 @@ async def shown_to_the_owner(
 
 
 async def links_shown_to_the_owner(
-    session: AsyncSession, person_id: UUID, since: datetime | None
+    session: AsyncSession, person_id: UUID, since: datetime | None, *, action: str = LINK_SHOWN
 ) -> int:
-    """How many links that waited for ``person_id`` were shown to the owner instead, since
-    ``since`` (all of them for ``None``). Reads only."""
+    """How many links that waited for `person_id` were shown to the owner instead (`action`
+    `LINK_TAKEN`: taken by him, still to be made), since `since` (all of them for `None`).
+    Reads only."""
     statement = (
-        select(func.count()).select_from(AuditEntry).where(_shown_to_the_owner_for(person_id))
+        select(func.count())
+        .select_from(AuditEntry)
+        .where(_the_owner_s_instead_of(person_id, action))
     )
     if since is not None:
         statement = statement.where(AuditEntry.ts > since)
