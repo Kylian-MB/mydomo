@@ -371,9 +371,9 @@ async def give_access(
     whatever the role (it is lifted by ``complete`` alone). A guest stays ``guest_days`` from now,
     with no end (``no_end``), or keeps the end of stay the record already has when it is still to
     come (none otherwise); any other role stays for good. ``until`` keeps, for any role, the end
-    an access already had (a split gives it back as it was), when it is still to come. No length is
-    refused here. A record whose
-    access sleeps (its stay is over; not one removed) and wakes at the next visit
+    an access already had (a split gives it back as it was): it is still to come (``ValueError``
+    otherwise, a malformed call), and its last review is owed. No length is refused here. A record
+    whose access sleeps (its stay is over; not one removed) and wakes at the next visit
     (``access_returns``) is given a new stay: the act says it (``returns``).
 
     ``UnderDirective`` when the owner's withdrawal or refusal is in force for the record, unless
@@ -386,6 +386,9 @@ async def give_access(
     _needs_a_reason(by, reason)
     if made_role is not None and made_role.base != role:
         raise ValueError("a made role is given with its base role")
+    if until is not None and until <= now:
+        # The caller gives back an end still to come: one passed would read as no end at all.
+        raise ValueError("an end kept is still to come")
     directive = await directives.under_directive(session, person.id, now)
     if directive is not None:
         owner = await _owner_of(session, by) if by_owner else None
@@ -400,9 +403,11 @@ async def give_access(
         person.expires_at = now + timedelta(days=guest_days)
         # A stay ends by itself: the last review it is owed once it is over (``memory.review``).
         person.last_review_due = True
-    elif until is not None and until > now and not no_end:
-        # The end the access had, kept as it was, whatever the role.
+    elif until is not None and not no_end:
+        # The end the access had, kept as it was, whatever the role; its last review is owed
+        # once it is over, as for any stay that ends by itself.
         person.expires_at = until
+        person.last_review_due = True
     elif role != "guest" or no_end or person.expires_at is None or person.expires_at <= now:
         person.expires_at = None
     if person.made_role_id is not None and (

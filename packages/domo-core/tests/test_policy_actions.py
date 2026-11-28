@@ -262,6 +262,7 @@ _FIVE_FIELDS: dict[str, Any] = {
                 "stay_over": "boolean",
                 "removed_since_merge": "boolean",
                 "kept_access_back": "boolean",
+                "owner_withdrew": "boolean",
             },
         ),
         (

@@ -741,6 +741,28 @@ async def test_the_built_in_child_role_keeps_its_mark(session, add_person):
 # --- giving and taking an access -----------------------------------------------------------------
 
 
+async def test_the_door_never_turns_an_end_passed_into_an_access_for_good(session, add_person):
+    """An end kept (``until``) that is not still to come is a malformed call of the code."""
+    alex = await add_person("Alex", "owner")
+    tom = await _tom(session, alex, is_child=False)
+    with pytest.raises(ValueError):
+        await records.give_access(
+            session,
+            tom,
+            role="adult",
+            made_role=None,
+            standing=None,
+            guest_days=None,
+            by="domo",
+            by_owner=False,
+            reason="he is back",
+            turn_of=None,
+            now=NOW,
+            until=NOW - timedelta(hours=1),
+        )
+    assert tom.state == "known"
+
+
 async def test_giving_access_is_the_one_place_a_record_gets_it(session, add_person):
     alex = await add_person("Alex", "owner")
     tom = await _tom(session, alex)

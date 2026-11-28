@@ -769,7 +769,7 @@
   "rights.example.people.link": "{who} note ce que {from} est pour {to}.",
   "rights.example.people.unlink": "{who} retire ce que {from} était dit être pour {to}.",
   "rights.example.people.merge": "{who} fait une seule fiche des fiches de {kept} et de {absorbed}, une même personne.",
-  "rights.example.people.split": "{who} sépare de nouveau {absorbed} de {kept} : deux personnes, finalement (accès rendu : {gives_access_back}, comme {role} ; rôle fait pour la maison : {made_role} ; jours restants : {days_left} ; séjour fini depuis : {stay_over} ; accès retiré depuis la fusion : {removed_since_merge} ; accès rendu à {kept} : {kept_access_back}).",
+  "rights.example.people.split": "{who} sépare de nouveau {absorbed} de {kept} : deux personnes, finalement (accès rendu : {gives_access_back}, comme {role} ; rôle fait pour la maison : {made_role} ; jours restants : {days_left} ; séjour fini depuis : {stay_over} ; accès retiré depuis la fusion : {removed_since_merge} ; accès rendu à {kept} : {kept_access_back} ; tenu à l'écart par ta règle : {owner_withdrew}).",
   "rights.example.people.mistake": "{who} retire un accès donné par erreur.",
   "rights.example.people.child_mark_lift": "{who} retire la marque d'enfant de {person} (date de naissance : {born_on}, {age} ans ; la date vient de : {date_from}).",
   "rights.example.date_from.their_word": "ce que l'enfant a dit de soi",

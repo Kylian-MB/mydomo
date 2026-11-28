@@ -1217,7 +1217,9 @@ async def test_a_record_that_had_access_stays_one_that_had_it_once_merged(sessio
         await records.erase(session, kept, by="domo", reason=SPLIT, turn_of=None, now=NOW)
 
 
-async def test_a_split_does_not_give_back_an_access_whose_made_role_is_gone(session, add_person):
+async def test_a_split_gives_back_the_plain_role_when_the_made_role_is_gone(session, add_person):
+    """The made role Tom carried was deleted since the merge: Tom comes back with its base role,
+    as anyone who carried a deleted role, and the facts name no made role."""
     await add_person("Alex", "owner")
     dana = await add_person("Dana", "adult")
     role = await made_roles.create(
@@ -1229,10 +1231,43 @@ async def test_a_split_does_not_give_back_an_access_whose_made_role_is_gone(sess
     trace = await merged(session, dana, tom)
     await session.refresh(role)
     assert role.deleted_at is not None
+    gives = await merge.what_a_split_gives(session, trace, NOW)
+    assert (gives["gives_access_back"], gives["role"], gives["made_role"]) == (True, "guest", None)
     done = await merge.split(session, trace, by="domo", reason=SPLIT, turn_of=None, now=NOW)
-    assert done.without_access == "made_role_gone"
+    assert done.without_access is None
     back = await fresh(session, tom)
-    assert (back.state, back.made_role_id) == ("gone", None)
+    assert (back.state, back.role, back.made_role_id) == ("has_access", "guest", None)
+
+
+async def test_a_split_gives_back_the_plain_role_when_the_made_role_s_base_changed(
+    session, add_person
+):
+    """The made role Tom carried has another base since the merge: Tom comes back with his own
+    base role, the made role neither given nor named, as for a deleted one."""
+    await add_person("Alex", "owner")
+    sam = a_record("Sam", role="adult", state="has_access", first_access_at=NOW)
+    role = await made_roles.create(
+        session, name="neighbour", base="guest", allow=(), deny=(), by="domo", reason=WHY, now=NOW
+    )
+    other = await made_roles.create(
+        session, name="helper", base="guest", allow=(), deny=(), by="domo", reason=WHY, now=NOW
+    )
+    tom = a_record("Tom", state="has_access", first_access_at=NOW, made_role_id=role.id)
+    keeper = a_record("Paul", state="has_access", first_access_at=NOW, made_role_id=other.id)
+    session.add_all([sam, tom, keeper])
+    await session.flush()
+    trace = await merged(session, sam, tom)
+    found = await made_roles.by_id(session, role.id)
+    assert found is not None
+    found.deleted_at = None
+    found.base = "adult"
+    await session.flush()
+    gives = await merge.what_a_split_gives(session, trace, NOW)
+    assert (gives["gives_access_back"], gives["role"], gives["made_role"]) == (True, "guest", None)
+    done = await merge.split(session, trace, by="domo", reason=SPLIT, turn_of=None, now=NOW)
+    assert done.without_access is None
+    back = await fresh(session, tom)
+    assert (back.state, back.role, back.made_role_id) == ("has_access", "guest", None)
 
 
 async def test_a_split_gives_back_an_adult_s_access_with_the_same_end(session, add_person):
@@ -1347,6 +1382,114 @@ async def test_his_own_split_tells_the_owner_when_he_judges_so(session_factory, 
     async with session_factory() as reader:
         [act] = (await reader.scalars(select(PersonAct).where(PersonAct.act == "split"))).all()
         assert act.owed_to_owner is True
+
+
+async def _withdrawn(session: Any, alex: Person, person: Person, at: datetime) -> None:
+    await set_directive(
+        session,
+        kind="withdraw",
+        person=person,
+        description=None,
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=at,
+    )
+
+
+async def test_the_owner_s_split_never_lifts_his_withdrawal(session_factory, monkeypatch):
+    """Alex withdrew Tom; the assistant had wrongly merged Tom into Sam; Alex says "split them":
+    Tom's record is back, without access, the withdrawal stands, and the facts say so."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    async with session_factory() as writer:
+        alex = await writer.get(Person, people["Alex"].id)
+        assert alex is not None
+        sam = a_record("Sam")
+        tom = a_record("Tom", role="adult", state="has_access", first_access_at=LIVE)
+        writer.add_all([sam, tom])
+        await writer.flush()
+        await _withdrawn(writer, alex, tom, LIVE - timedelta(days=2))
+        await merged(writer, sam, tom, now=LIVE - timedelta(days=1))
+        await writer.commit()
+    judged = _judge(monkeypatch)
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"], said="Split them.")
+    done = await run(ctx, reply_id, call("records_split", person=f"person:{sam.id}"))
+    assert done.status == "done", done.model_result
+    [case] = judged.cases
+    facts = case.action["facts"]
+    assert isinstance(facts, dict)
+    assert (facts["gives_access_back"], facts["owner_withdrew"]) == (False, True)
+    async with session_factory() as reader:
+        back = await reader.get(Person, tom.id)
+        assert back is not None and back.merged_into_id is None and not is_active(back, LIVE)
+        assert await directives.under_directive(reader, tom.id, LIVE) is not None
+
+
+async def test_a_withdrawal_set_on_the_kept_record_since_the_merge_is_told_and_kept(
+    session_factory, monkeypatch
+):
+    """Tom (with an access) merged into Sam; Alex then withdrew Sam: it binds both. Alex splits:
+    Tom comes back without access, under the withdrawal, and the facts say so."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    async with session_factory() as writer:
+        alex = await writer.get(Person, people["Alex"].id)
+        assert alex is not None
+        sam = a_record("Sam")
+        tom = a_record("Tom", role="adult", state="has_access", first_access_at=LIVE)
+        writer.add_all([sam, tom])
+        await writer.flush()
+        await merged(writer, sam, tom, now=LIVE - timedelta(days=2))
+        await _withdrawn(writer, alex, await fresh(writer, sam), LIVE - timedelta(days=1))
+        await writer.commit()
+    judged = _judge(monkeypatch)
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"], said="Split them.")
+    done = await run(ctx, reply_id, call("records_split", person=f"person:{sam.id}"))
+    assert done.status == "done", done.model_result
+    [case] = judged.cases
+    facts = case.action["facts"]
+    assert isinstance(facts, dict)
+    assert (facts["gives_access_back"], facts["owner_withdrew"]) == (False, True)
+    assert facts["kept_access_back"] is False
+    async with session_factory() as reader:
+        back = await reader.get(Person, tom.id)
+        assert back is not None and back.merged_into_id is None and not is_active(back, LIVE)
+        assert await directives.under_directive(reader, tom.id, LIVE) is not None
+        kept = await reader.get(Person, sam.id)
+        assert kept is not None and not is_active(kept, LIVE)
+
+
+async def test_giving_an_access_back_at_a_split_never_lifts_the_owner_s_withdrawal(
+    session, add_person
+):
+    """The door the split goes through, asked by the owner himself: his withdrawal stays."""
+    alex = await add_person("Alex", "owner")
+    tom = a_record("Tom", role="adult", state="gone", first_access_at=NOW, disabled_at=NOW)
+    session.add(tom)
+    await session.flush()
+    await _withdrawn(session, alex, tom, NOW)
+    tom.state = "gone"
+    await session.flush()
+    said = await merge._access_back(  # noqa: SLF001
+        session, tom, None, f"person:{alex.id}", None, alex.id, NOW + timedelta(hours=1)
+    )
+    assert said == "not_given"
+    assert await directives.under_directive(session, tom.id, NOW + timedelta(hours=1)) is not None
+
+
+async def test_the_kept_record_gets_back_an_access_with_its_end(session, add_person):
+    alex = await add_person("Alex", "owner")
+    end = NOW + timedelta(days=3)
+    sam = a_record("Sam", role="adult", state="has_access", first_access_at=NOW, expires_at=end)
+    tom = a_record("Tom")
+    session.add_all([sam, tom])
+    await session.flush()
+    await _withdrawn(session, alex, tom, NOW)
+    trace = await merged(session, sam, tom)
+    later = NOW + timedelta(hours=1)
+    await merge.split(session, trace, by="domo", reason=SPLIT, turn_of=None, now=later)
+    back = await fresh(session, sam)
+    assert is_active(back, later) and back.expires_at == end
+    assert back.last_review_due is True
 
 
 async def test_what_cannot_go_back_on_a_split_is_said(session, add_person):
