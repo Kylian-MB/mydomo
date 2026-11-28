@@ -183,13 +183,11 @@ async def set_directive(
         directive.set_at = now
     await session.flush()
     if person is not None:
-        # The steps of a removal (``records.remove``): the role made for the household goes, and
-        # someone who had an access is owed one last review (``memory.review``).
+        # The owner's own act takes the steps of a removal (``records.remove``): the role made for
+        # the household is left, and deleted once nobody wants it (``records.leave_role``).
         # Not at the top: ``people.records`` reads the directives.
         from domo_core.people.records import leave_role
 
-        if person.state == "has_access":
-            person.last_review_due = True
         await leave_role(session, person, now=now)
         await _take_the_access_away(session, person, kind, owner=owner, now=now)
     return directive
@@ -198,7 +196,11 @@ async def set_directive(
 async def _take_the_access_away(
     session: AsyncSession, person: Person, kind: Kind, *, owner: Person, now: datetime
 ) -> None:
-    """What a withdrawal or a refusal does to the record at once (``set_directive``)."""
+    """What a withdrawal or a refusal does to the record at once (``set_directive``,
+    ``apply_in_force``): it carries no role made for the household any more (the role itself is
+    deleted here by nobody: the owner's ``set_directive`` leaves it through ``records.leave_role``
+    first; a merge or a split deletes none, so that a split can give it back), and someone who had
+    an access is owed one last review (``memory.review``)."""
     # Not at the top: ``household.service`` reads the directives to bring someone back.
     from domo_core.household.service import refuse_requests_of
 
@@ -218,6 +220,10 @@ async def _take_the_access_away(
                 else_=Person.disabled_at,
             ),
         }
+    values["made_role_id"] = None
+    values["last_review_due"] = case(
+        (Person.state == "has_access", True), else_=Person.last_review_due
+    )
     await session.execute(
         update(Person)
         .where(Person.id == person.id)
@@ -247,7 +253,9 @@ async def _take_the_access_away(
 async def apply_in_force(session: AsyncSession, person: Person, now: datetime) -> None:
     """What the withdrawal and the refusal in force for the record do to it, as when the owner set
     them (``set_directive``): a record merged with one under a directive ends as that directive
-    says (``people.merge``). A refusal is applied last: it is the stricter. Flushed."""
+    says (``people.merge``). A refusal is applied last: it is the stricter. The record leaves its
+    role made for the household and is owed its last review, but the role is never deleted here
+    (a merge deletes none by itself: a split gives it back). Flushed."""
     for kind in _ABOUT_A_PERSON:
         directive = (
             await session.execute(

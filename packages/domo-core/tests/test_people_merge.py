@@ -1373,6 +1373,22 @@ async def _sam_with_a_made_role_merged_with_withdrawn_tom(
     return sam, role, trace
 
 
+async def test_a_directive_a_merge_applies_takes_the_role_off_without_deleting_it(
+    session, add_person
+):
+    """Sam, carrying "nanny", is kept when Tom, whom Alex withdrew, is merged into him: Sam stands
+    withdrawn, no longer carries "nanny" and is owed his last review, as under any withdrawal;
+    the merge deletes no role by itself, so a split can give it back."""
+    sam, role, trace = await _sam_with_a_made_role_merged_with_withdrawn_tom(session, add_person)
+    kept = await fresh(session, sam)
+    assert (kept.state, kept.made_role_id, kept.last_review_due) == ("withdrawn", None, True)
+    await session.refresh(role)
+    assert role.deleted_at is None
+    later = NOW + timedelta(hours=1)
+    await merge.split(session, trace, by="domo", reason=SPLIT, turn_of=None, now=later)
+    assert (await fresh(session, sam)).made_role_id == role.id
+
+
 async def test_the_kept_record_back_with_the_plain_role_when_its_made_role_is_gone(
     session, add_person
 ):
