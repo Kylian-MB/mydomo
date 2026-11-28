@@ -1949,6 +1949,15 @@ def whose_voice_prompt() -> str:
 
 
 @cache
+def exception_at_opening_prompt() -> str:
+    """The instructions of the one small question asked when a link that the owner's word that
+    nobody new is wanted stops is opened (``exception_at_opening.md``, read once): does his
+    exception, in his own words, cover this person (``household.opening``)."""
+    path = resources.files("domo_core.prompts").joinpath("exception_at_opening.md")
+    return path.read_text(encoding="utf-8").strip()
+
+
+@cache
 def heard_sorting_prompt() -> str:
     """The instructions of the sorting of what a microphone heard that was not said to Domo
     (``heard_sorting.md``, read once): he keeps what he judges useful with the tools of his
