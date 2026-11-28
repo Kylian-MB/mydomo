@@ -1,0 +1,480 @@
+"""Measure a turn on a real model, before and after: the product built from a checkout, a fake
+house system beside it, a series of passes, and what each one did.
+
+    EVAL_API_KEY_FILE=<a file holding the key> uv run --no-sync python -m scripts.turn_bench.run \\
+        --checkout <path> --label before|after --phrase "<words>" \\
+        --expects <id>=<state>[,...] --passes N --level medium|small \\
+        [--warm] [--pause-minutes M [--pause-passes K]] --out <file.jsonl>
+
+It brings up the product **built from** ``--checkout`` (its own ``compose.yaml``), with
+``compose.bench.yaml`` on top: the fake house of this branch (``tests/fakes/fake_device``: 1 800
+things, each answer 400 ms late), in a Compose project named after the label. It reads only what
+exists before this piece too (the page; the tables ``messages``, ``message_actions``,
+``model_calls``, ``made_tool_launches`` and ``audit_log``, read only; the core's log), so the
+same script measures the product as it was.
+
+The key of the model is read from the file ``EVAL_API_KEY_FILE`` names (``KEY=value`` or the key
+alone) and typed into the vault's own form: never an argument, never printed, never in the
+environment of a command. ``EVAL_PROVIDER`` is the kind of key (``anthropic`` by default).
+
+Each pass starts from the same state: the house is reset (every switch on), a new person is
+seeded and signs in (a new conversation, nothing said before), one message is sent, and the
+script waits for the reply to settle. With ``--pause-minutes M`` it waits M minutes before a
+pass (above five the provider's cache has gone) and marks the pass ``after_a_pause``: every pass
+of the run, or only the last K with ``--pause-passes K``. Without ``--warm`` nothing kept aside
+outlives a pass (``DOMO_SHELF_MINUTES=0.02``); with it, the ten minutes of an installation.
+
+One JSON line per pass is added to ``--out`` (``measure.measured``), and the summary of the file
+is printed at the end (``measure.report``). ``--dry-run`` starts nothing: it prints the commands
+and the passes it would make. ``--keep`` leaves the stack up at the end, to look at it.
+
+A development tool: never part of an installation, never in the usual suites. It spends money on
+the key it is given.
+"""
+
+import argparse
+import io
+import json
+import os
+import secrets
+import subprocess
+import sys
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final, cast
+
+import httpx
+from playwright.sync_api import Browser, Page, sync_playwright
+
+from scripts.turn_bench import seed
+from scripts.turn_bench.measure import Rows, expected_of, measured, read_passes, report, write_pass
+
+REPO_ROOT: Final = Path(__file__).resolve().parents[2]
+BENCH_COMPOSE: Final = Path(__file__).resolve().parent / "compose.bench.yaml"
+FAKE_DEVICE: Final = REPO_ROOT / "tests" / "fakes" / "fake_device"
+KEY_FILE_VARIABLE: Final = "EVAL_API_KEY_FILE"
+PROVIDER_VARIABLE: Final = "EVAL_PROVIDER"
+DELAY_MS: Final = "400"
+COLD_SHELF_MINUTES: Final = "0.02"
+WARM_SHELF_MINUTES: Final = "10"
+UP_TIMEOUT_S: Final = 1800.0
+READY_TIMEOUT_S: Final = 120.0
+# How long a reply may take to settle (the product before this piece took a minute and more).
+REPLY_TIMEOUT_MS: Final = 600_000
+# How long the rows of a turn may take to be written once its reply is settled on the page.
+SETTLED_WAIT_S: Final = 30.0
+# The ports and the networks of the two projects, apart from every stack of the tests.
+_PORTS: Final = {"before": ("18483", "18103"), "after": ("18484", "18104")}
+_NETWORKS: Final = {
+    "before": ("10.247.130", "10.247.131", "10.247.132", "10.247.133"),
+    "after": ("10.247.134", "10.247.135", "10.247.136", "10.247.137"),
+}
+
+
+@dataclass(frozen=True)
+class Asked:
+    """What a run was asked on its command line."""
+
+    checkout: Path
+    label: str
+    phrase: str
+    expects: str
+    passes: int
+    level: str
+    warm: bool
+    pause_minutes: float
+    pause_passes: int | None
+    out: Path
+    dry_run: bool
+    keep: bool
+
+
+@dataclass(frozen=True)
+class Planned:
+    """A pass to make: its place in the run, and whether it waits first."""
+
+    index: int
+    after_a_pause: bool
+
+
+def arguments(argv: Sequence[str]) -> Asked:
+    """The command line, read. No option takes the key."""
+    parser = argparse.ArgumentParser(
+        prog="python -m scripts.turn_bench.run",
+        description="Measure a turn on a real model (the key: the file EVAL_API_KEY_FILE names).",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--checkout", required=True, type=Path)
+    parser.add_argument("--label", required=True, choices=sorted(_PORTS))
+    parser.add_argument("--phrase", required=True)
+    parser.add_argument("--expects", required=True)
+    parser.add_argument("--passes", required=True, type=int)
+    parser.add_argument("--level", required=True, choices=["medium", "small"])
+    parser.add_argument("--warm", action="store_true")
+    parser.add_argument("--pause-minutes", type=float, default=0.0)
+    parser.add_argument("--pause-passes", type=int, default=None)
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--keep", action="store_true")
+    given, unknown = parser.parse_known_args(list(argv))
+    if unknown:
+        # Never repeated: someone may have typed a key where no option takes one.
+        parser.error(f"{len(unknown)} argument(s) not known (the key is never an argument)")
+    if given.passes < 1:
+        parser.error("--passes must be at least 1")
+    if given.pause_passes is not None and not 0 <= given.pause_passes <= given.passes:
+        parser.error("--pause-passes is between 0 and --passes")
+    try:
+        expected_of(given.expects)
+    except ValueError as error:
+        parser.error(str(error))
+    return Asked(
+        checkout=given.checkout,
+        label=given.label,
+        phrase=given.phrase,
+        expects=given.expects,
+        passes=given.passes,
+        level=given.level,
+        warm=given.warm,
+        pause_minutes=given.pause_minutes,
+        pause_passes=given.pause_passes,
+        out=given.out,
+        dry_run=given.dry_run,
+        keep=given.keep,
+    )
+
+
+def planned(asked: Asked) -> list[Planned]:
+    """The passes of the run, in order: those that wait first come last."""
+    paused = 0
+    if asked.pause_minutes > 0:
+        paused = asked.passes if asked.pause_passes is None else asked.pause_passes
+    return [Planned(index, index >= asked.passes - paused) for index in range(asked.passes)]
+
+
+def shelf_minutes(asked: Asked) -> str:
+    return WARM_SHELF_MINUTES if asked.warm else COLD_SHELF_MINUTES
+
+
+def key_of(environ: Mapping[str, str]) -> str:
+    """The key of the model: the content of the file ``EVAL_API_KEY_FILE`` names (``KEY=value``
+    or the key alone). Never shown."""
+    named = environ.get(KEY_FILE_VARIABLE)
+    if not named:
+        raise SystemExit(f"set {KEY_FILE_VARIABLE} to a file holding the key of the model")
+    key = Path(named).read_text(encoding="utf-8").strip()
+    if "=" in key:
+        key = key.split("=", 1)[1].strip()
+    if not key:
+        raise SystemExit(f"the file {KEY_FILE_VARIABLE} names holds no key")
+    return key
+
+
+def project_of(asked: Asked) -> str:
+    return f"domo-bench-{asked.label}"
+
+
+def compose_command(asked: Asked) -> list[str]:
+    """``docker compose`` for the product of the checkout with the fake house on top."""
+    checkout = asked.checkout.resolve()
+    return [
+        "docker",
+        "compose",
+        "-p",
+        project_of(asked),
+        "--project-directory",
+        str(checkout),
+        "-f",
+        str(checkout / "compose.yaml"),
+        "-f",
+        str(BENCH_COMPOSE),
+    ]
+
+
+def stack_environment(asked: Asked, *, device_token: str) -> dict[str, str]:
+    """The environment of the docker commands: the runner's, minus what could override the
+    stack's settings and minus where the key is, plus the settings of the run. Never the key."""
+    https, http = _PORTS[asked.label]
+    core, lan, speech, speech_egress = _NETWORKS[asked.label]
+    kept = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith(("DOMO_", "FAKE_", "EVAL_", "BENCH_"))
+    }
+    return kept | {
+        "DOMO_HTTPS_PORT": https,
+        "DOMO_HTTP_PORT": http,
+        "DOMO_SITE_ADDRESSES": "localhost",
+        "DOMO_BIND_ADDRESS": "127.0.0.1",
+        "TZ": "UTC",
+        "DOMO_CORE_NET_PREFIX": core,
+        "DOMO_LAN_NET_PREFIX": lan,
+        "DOMO_SPEECH_NET_PREFIX": speech,
+        "DOMO_SPEECH_EGRESS_NET_PREFIX": speech_egress,
+        "DOMO_SHELF_MINUTES": shelf_minutes(asked),
+        "BENCH_FAKE_DEVICE": str(FAKE_DEVICE),
+        "FAKE_DEVICE_TOKEN": device_token,
+        "FAKE_DEVICE_DELAY_MS": DELAY_MS,
+    }
+
+
+class Stack:
+    """The running product of a run: its page, and the commands of its Compose project."""
+
+    def __init__(self, asked: Asked, environment: Mapping[str, str]) -> None:
+        self._command = compose_command(asked)
+        self._environment = dict(environment)
+        self._base_url = f"https://localhost:{_PORTS[asked.label][0]}"
+
+    @property
+    def base_url(self) -> str:
+        return self._base_url
+
+    def compose(self, *args: str, timeout: float = 120.0) -> seed.Done:
+        done = subprocess.run(
+            [*self._command, *args],
+            env=self._environment,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+        return seed.Done(done.returncode, done.stdout, done.stderr)
+
+    def exec(self, service: str, command: Sequence[str], *, timeout: float = 120.0) -> seed.Done:
+        return self.compose("exec", "-T", service, *command, timeout=timeout)
+
+    def logs(self, service: str) -> str:
+        done = self.compose("logs", "--no-color", "--no-log-prefix", service)
+        if done.returncode != 0:
+            raise RuntimeError(f"`docker compose logs {service}` failed")
+        return done.stdout
+
+    def up(self) -> None:
+        self.down()
+        started = self.compose("up", "--detach", "--build", "--wait", timeout=UP_TIMEOUT_S)
+        if started.returncode != 0:
+            raise RuntimeError(f"`docker compose up` failed:\n{started.stderr[-4000:]}")
+        deadline = time.monotonic() + READY_TIMEOUT_S
+        while True:
+            try:
+                if httpx.get(f"{self.base_url}/ca.crt", verify=False, timeout=5).status_code == 200:
+                    return
+            except httpx.HTTPError:
+                pass
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"the page at {self.base_url} did not answer")
+            time.sleep(1)
+
+    def down(self) -> None:
+        self.compose("down", "--volumes", "--remove-orphans", timeout=300.0)
+
+    def rows(self, query: str) -> list[dict[str, object]]:
+        """What ``query`` selects, each row a JSON object (read only)."""
+        whole = f"SELECT coalesce(json_agg(t), '[]'::json) FROM ({query}) t"
+        done = self.exec(
+            "db",
+            ["psql", "--username=domo", "--dbname=domo", "--no-psqlrc", "--tuples-only",
+             "--no-align", "--command", whole],
+        )  # fmt: skip
+        if done.returncode != 0:
+            raise RuntimeError("a query of the measure failed")
+        loaded = json.loads(done.stdout.strip() or "[]")
+        found: list[dict[str, object]] = []
+        if isinstance(loaded, list):
+            for row in loaded:  # pyright: ignore[reportUnknownVariableType]
+                if isinstance(row, dict):
+                    found.append({str(key): value for key, value in row.items()})  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        return found
+
+    def house(self, method: str, path: str) -> object:
+        """What the fake house answers, asked from inside its own container (it publishes no
+        port; its token never leaves it)."""
+        code = (
+            "import os, sys, urllib.request as u\n"
+            "headers = {'Authorization': 'Bearer ' + os.environ['FAKE_DEVICE_TOKEN']}\n"
+            "data = None if sys.argv[1] == 'GET' else b''\n"
+            "url = 'http://127.0.0.1:8000' + sys.argv[2]\n"
+            "request = u.Request(url, method=sys.argv[1], headers=headers, data=data)\n"
+            "opener = u.build_opener(u.ProxyHandler({}))\n"
+            "sys.stdout.write(opener.open(request, timeout=30).read().decode())\n"
+        )
+        done = self.exec("device", ["python", "-c", code, method, path])
+        if done.returncode != 0:
+            raise RuntimeError(f"the fake house did not answer {method} {path}")
+        return json.loads(done.stdout)
+
+
+def _rows_of(stack: Stack, person_id: str, log_before: int) -> Rows | None:
+    """The rows of the pass of ``person_id`` (their only turn), once its turn is settled;
+    ``None`` while it is not."""
+    asked = stack.rows(
+        "SELECT extract(epoch FROM m.created_at) AS at FROM messages m "
+        "JOIN conversations c ON c.id = m.conversation_id "
+        f"WHERE c.person_id = '{person_id}' AND m.role = 'user' ORDER BY m.created_at LIMIT 1"
+    )
+    ended = stack.rows(
+        "SELECT extract(epoch FROM ts) AS at FROM audit_log "
+        f"WHERE action = 'chat.turn' AND actor = 'person:{person_id}' ORDER BY id LIMIT 1"
+    )
+    if not asked or not ended:
+        return None
+    since = float(str(asked[0]["at"]))
+    calls = stack.rows(
+        "SELECT task, extract(epoch FROM started_at) AS started, "
+        "extract(epoch FROM settled_at) AS settled, input_tokens, output_tokens, "
+        "cache_read_tokens, cache_write_tokens, cost_usd::text AS cost_usd FROM model_calls "
+        f"WHERE person_id = '{person_id}' ORDER BY started_at"
+    )
+    actions = stack.rows(
+        "SELECT a.tool_name AS tool, a.status, extract(epoch FROM a.created_at) AS at "
+        "FROM message_actions a JOIN messages m ON m.id = a.message_id "
+        "JOIN conversations c ON c.id = m.conversation_id "
+        f"WHERE c.person_id = '{person_id}' ORDER BY a.created_at"
+    )
+    launches = stack.rows(
+        "SELECT extract(epoch FROM l.at) AS at, l.seconds, l.status FROM made_tool_launches l "
+        f"WHERE extract(epoch FROM l.at) >= {since} ORDER BY l.at"
+    )
+    changed = stack.house("GET", "/house/changed")
+    switches = stack.house("GET", "/house/states?kind=switch")
+    states: dict[str, str] = {}
+    if isinstance(switches, list):
+        for thing in switches:  # pyright: ignore[reportUnknownVariableType]
+            if isinstance(thing, dict):
+                states[str(thing.get("id"))] = str(thing.get("state"))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+    return Rows(
+        asked_at=since,
+        ended_at=float(str(ended[0]["at"])),
+        calls=calls,
+        actions=actions,
+        launches=launches,
+        changed=[str(name) for name in changed] if isinstance(changed, list) else [],  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        switches=states,
+        log="\n".join(stack.logs("core").splitlines()[log_before:]),
+    )
+
+
+def _say(page: Page, stack: Stack, username: str, password: str, phrase: str) -> None:
+    """Sign in as the person of the pass, send ``phrase`` and wait for the reply to settle."""
+    page.goto(stack.base_url + "/login")
+    page.fill("[name=username]", username)
+    page.fill("[name=password]", password)
+    page.click("form[action='/login'] button[type=submit]")
+    page.wait_for_url("**/chat", timeout=seed.PAGE_TIMEOUT_MS)
+    # What opening the page may have made him write (an arrival) is over first.
+    page.wait_for_timeout(3000)
+    replies = page.locator(".message.assistant")
+    before = replies.count()
+    page.fill("#chat-form [name=text]", phrase)
+    page.click('#chat-form [data-action="send"]')
+    page.wait_for_function(
+        "before => document.querySelectorAll('.message.assistant').length > before",
+        arg=before,
+        timeout=REPLY_TIMEOUT_MS,
+    )
+    page.wait_for_function(
+        "before => { const all = document.querySelectorAll('.message.assistant');"
+        " return all[before].getAttribute('aria-busy') !== 'true'; }",
+        arg=before,
+        timeout=REPLY_TIMEOUT_MS,
+    )
+
+
+def _one_pass(
+    browser: Browser, stack: Stack, asked: Asked, one: Planned, expected: Mapping[str, str]
+) -> dict[str, object]:
+    if one.after_a_pause:
+        print(f"pass {one.index}: waiting {asked.pause_minutes} minutes first", flush=True)
+        time.sleep(asked.pause_minutes * 60)
+    stack.house("POST", "/house/reset")
+    password = secrets.token_urlsafe(18)
+    person_id, username = seed.new_person(stack, one.index, password)
+    log_before = len(stack.logs("core").splitlines())
+    context = browser.new_context(ignore_https_errors=True, locale="en-US")
+    try:
+        _say(context.new_page(), stack, username, password, asked.phrase)
+    finally:
+        context.close()
+    deadline = time.monotonic() + SETTLED_WAIT_S
+    rows = _rows_of(stack, person_id, log_before)
+    while rows is None and time.monotonic() < deadline:
+        time.sleep(1)
+        rows = _rows_of(stack, person_id, log_before)
+    if rows is None:
+        raise RuntimeError(f"the turn of pass {one.index} was never settled")
+    return measured(
+        rows,
+        expected,
+        label=asked.label,
+        phrase=asked.phrase,
+        index=one.index,
+        after_a_pause=one.after_a_pause,
+        warm=asked.warm,
+        level=asked.level,
+    )
+
+
+def _measure(asked: Asked, key: str) -> None:
+    """Bring the product up, set it up, make the passes, write each one."""
+    device_token = "dt-" + secrets.token_hex(16)
+    stack = Stack(asked, stack_environment(asked, device_token=device_token))
+    expected = expected_of(asked.expects)
+    stack.up()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                context = browser.new_context(ignore_https_errors=True, locale="en-US")
+                seed.first_setup(
+                    context.new_page(),
+                    stack,
+                    kind=os.environ.get(PROVIDER_VARIABLE, "anthropic"),
+                    key=key,
+                    password=secrets.token_urlsafe(18),
+                )
+                context.close()
+                seeded = seed.seed_house(stack, level=asked.level)
+                seed.give_the_token(stack, seeded["form"], device_token)
+                for one in planned(asked):
+                    found = _one_pass(browser, stack, asked, one, expected)
+                    write_pass(asked.out, found)
+                    print(
+                        f"pass {one.index}: {found['turn_seconds']} s, "
+                        f"{found['model_calls']} calls of the model, acted={found['acted']}, "
+                        f"right={found['right']}, {found['usd']} $",
+                        flush=True,
+                    )
+            finally:
+                browser.close()
+    finally:
+        if not asked.keep:
+            stack.down()
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    asked = arguments(sys.argv[1:] if argv is None else argv)
+    out: object = sys.stdout
+    if isinstance(out, io.TextIOWrapper):
+        # A console that cannot show a letter of the phrase must not stop a run.
+        cast(io.TextIOWrapper, out).reconfigure(errors="replace")
+    if asked.dry_run:
+        command = compose_command(asked)
+        print("would run:", " ".join([*command, "up", "--detach", "--build", "--wait"]))
+        print(f"shelf minutes: {shelf_minutes(asked)}; level: {asked.level}; out: {asked.out}")
+        for one in planned(asked):
+            when = f"after {asked.pause_minutes} minutes" if one.after_a_pause else "at once"
+            print(f"pass {one.index}: « {asked.phrase} » {when}, expecting {asked.expects}")
+        return 0
+    key = key_of(os.environ)
+    _measure(asked, key)
+    print(report(read_passes(asked.out)))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

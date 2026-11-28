@@ -1,0 +1,348 @@
+"""What a measuring run sets up before its first pass, and before each pass. No model is called
+here.
+
+* ``first_setup``: the owner's first set-up through the page, as a person does it (the setup code
+  of the core's log, a name and a password of the test, the kind of key), the real key typed
+  into the vault's own form. The key is read by the caller from the file ``EVAL_API_KEY_FILE``
+  names; it is never printed, never an argument of a command.
+* ``seed_house``: inside the core, through its own services (``IN_THE_CORE``, run in the core's
+  container): the address of the fake house opened for the tool, a house account whose token is
+  then typed into its one-time form (``give_the_token``), the level chosen for the
+  conversation, and one ready tool ``house`` with the three operations of the tool of the
+  owner's trial: every state (the listing as the house gives it), the states of one kind, an
+  act on one thing (which answers ``ok``). The key is made the house's general key, so that the
+  person of each pass talks on it.
+* ``new_person``: a new adult with an account of their own, for one pass: a new conversation,
+  with nothing said before.
+
+Only what exists on the product before this piece too is used, so that the same script measures
+it as it is. Never part of an installation.
+"""
+
+import json
+import re
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Final, Protocol
+
+import httpx
+from playwright.sync_api import Page
+
+OWNER_NAME: Final = "Alex"
+OWNER_USERNAME: Final = "alex"
+TOOL: Final = "house"
+ACCOUNT: Final = "house"
+HOUSE_HOST: Final = "device"
+HOUSE_PORT: Final = 8000
+HOUSE_URL: Final = f"http://{HOUSE_HOST}:{HOUSE_PORT}"
+# The listing of the whole house weighs more than a launch's result may by default.
+RESULT_BYTES: Final = 262_144
+PAGE_TIMEOUT_MS: Final = 120_000
+SETUP_CODE_WAIT_S: Final = 30
+SETUP_CODE_LINE: Final = re.compile(
+    r"The assistant setup code: ([A-HJ-NP-Z2-9]{4}(?:-[A-HJ-NP-Z2-9]{4}){2})"
+)
+
+# The tool of the trial: it lists everything, lists one kind, acts on one thing.
+HOUSE_CODE: Final = (
+    "import json\n"
+    "import domo\n"
+    "\n"
+    f'URL = "{HOUSE_URL}"\n'
+    "\n"
+    "\n"
+    "def run(entry):\n"
+    '    given = entry["arguments"]\n'
+    '    what = given["do"]\n'
+    "    domo.begin(what)\n"
+    '    if what == "act":\n'
+    '        body = json.dumps({"ids": [given["id"]], "state": given["state"]})\n'
+    '        headers = {"content-type": "application/json"}\n'
+    f'        domo.out("POST", URL + "/house/act", headers, body, "{ACCOUNT}")\n'
+    '        return "ok"\n'
+    '    path = "/house/states"\n'
+    '    if what == "list_kind":\n'
+    '        path += "?kind=" + given["kind"]\n'
+    f'    answer = domo.out("GET", URL + path, None, None, "{ACCOUNT}")\n'
+    "    if answer is None:\n"
+    "        return []\n"
+    '    return json.loads(answer["body"])\n'
+)
+HOUSE_DESCRIPTION: Final = (
+    "The house system: lists the things of the house with their state (do: list_all for every "
+    "thing, list_kind with a kind such as switch for one kind), and switches one thing on or off "
+    "(do: act, with its id and the state)."
+)
+HOUSE_PARAMETERS: Final[dict[str, object]] = {
+    "type": "object",
+    "properties": {
+        "do": {"type": "string", "enum": ["list_all", "list_kind", "act"]},
+        "kind": {"type": "string", "minLength": 1, "maxLength": 40},
+        "id": {"type": "string", "minLength": 1, "maxLength": 80},
+        "state": {"type": "string", "enum": ["on", "off"]},
+    },
+    "required": ["do"],
+    "additionalProperties": False,
+}
+_ADDRESS: Final[dict[str, object]] = {"host": HOUSE_HOST, "port": HOUSE_PORT}
+HOUSE_OPERATIONS: Final[dict[str, object]] = {
+    "list_all": {
+        "says": "Lists every thing of the house and its state.",
+        "risks": [],
+        "accounts": [ACCOUNT],
+        "addresses": [_ADDRESS],
+    },
+    "list_kind": {
+        "says": "Lists the things of one kind and their state.",
+        "risks": [],
+        "accounts": [ACCOUNT],
+        "addresses": [_ADDRESS],
+    },
+    "act": {
+        "says": "Switches one thing of the house on or off.",
+        "risks": ["physical"],
+        "harmless": True,
+        "accounts": [ACCOUNT],
+        "addresses": [_ADDRESS],
+    },
+}
+
+# Run in the core's container, with one JSON argument (``{"phase": ...}``); prints one JSON line.
+IN_THE_CORE: Final = """
+import asyncio, json, sys
+from datetime import UTC, datetime
+from sqlalchemy import select, update
+from domo_common.gatekeeper_api import SecretRequestCreate, location_fields
+from domo_core.accounts.models import Account, Person
+from domo_core.accounts.passwords import hash_password
+from domo_core.config import CoreSettings
+from domo_core.db import create_engine, load_models, make_session_factory
+from domo_core.gatekeeper_client import GatekeeperClient, load_core_token
+from domo_core.gatekeeper_client import new_http_client as gatekeeper_http
+from domo_core.llm.choices import Choices, TaskChoice, save_choices
+from domo_core.llm.models import Provider
+from domo_core.madetools.models import ActionKind, MadeTool, MadeToolVersion
+from domo_core.madetools.risks import kept_operations, read_operations
+from domo_core.madetools.service import fingerprint
+from domo_core.outward.service import PLACE, ask_account, bindings_of, open_address
+from domo_core.proofs.service import agree
+
+GIVEN = json.loads(sys.argv[1])
+
+
+def now():
+    return datetime.now(UTC)
+
+
+async def main():
+    load_models()
+    settings = CoreSettings()
+    factory = make_session_factory(create_engine(settings))
+    http = gatekeeper_http()
+    gatekeeper = GatekeeperClient(
+        settings.gatekeeper_url, load_core_token(settings.core_token_file), http
+    )
+    try:
+        if GIVEN["phase"] == "house":
+            found = await house(factory, gatekeeper)
+        else:
+            found = await person(factory)
+    finally:
+        await http.aclose()
+    print(json.dumps(found))
+
+
+async def house(factory, gatekeeper):
+    async with factory() as session:
+        owner = (await session.scalars(select(Person).where(Person.role == "owner"))).one()
+        place = PLACE.validate_python(
+            {"kind": "header", "name": "authorization", "template": "Bearer {value}"}
+        )
+        asked = await ask_account(
+            session,
+            gatekeeper,
+            name=GIVEN["account"],
+            person_id=None,
+            giver=owner,
+            hosts=[(GIVEN["host"], GIVEN["port"])],
+            place=place,
+            by=str(owner.id),
+            form=None,
+        )
+        view = await gatekeeper.create_secret_request(
+            SecretRequestCreate(
+                ref=asked.account.ref,
+                purpose="The token of the house system of the measure.",
+                bindings=bindings_of(asked.account),
+                fields=location_fields(place),
+            )
+        )
+        operations = kept_operations(read_operations(GIVEN["operations"]))
+        tool = MadeTool(
+            name=GIVEN["tool"],
+            description=GIVEN["description"],
+            parameters=GIVEN["parameters"],
+            operations=operations,
+            settings={"result_bytes": GIVEN["result_bytes"]},
+        )
+        session.add(tool)
+        await session.flush()
+        version = MadeToolVersion(
+            tool_id=tool.id,
+            fingerprint=fingerprint(GIVEN["code"]),
+            code=GIVEN["code"],
+            state="ready",
+        )
+        session.add(version)
+        await session.flush()
+        tool.current_version_id = version.id
+        session.add(
+            ActionKind(
+                action_type="made." + GIVEN["tool"],
+                physical=True,
+                default_roles=["owner", "adult", "child", "guest"],
+                description="Launch " + GIVEN["tool"] + ".",
+            )
+        )
+        await open_address(
+            session,
+            tool_name=GIVEN["tool"],
+            host=GIVEN["host"],
+            port=GIVEN["port"],
+            on_host=False,
+            by=str(owner.id),
+            now=now(),
+        )
+        choices = Choices(tasks={"conversation": TaskChoice(level=GIVEN["level"])})
+        await save_choices(
+            session, "household", choices, by=owner.id, why="the measure", now=now()
+        )
+        await session.execute(update(Provider).values(is_general=True))
+        await session.commit()
+    return {"owner": str(owner.id), "form": view.form_path}
+
+
+async def person(factory):
+    async with factory() as session:
+        one = Person(display_name=GIVEN["name"], role="adult")
+        session.add(one)
+        await session.flush()
+        session.add(
+            Account(
+                person_id=one.id,
+                username=GIVEN["username"],
+                password_hash=hash_password(GIVEN["password"]),
+            )
+        )
+        await session.flush()
+        await agree(session, one.id, "password", proposed_by="code", now=now())
+        await session.commit()
+    return {"person": str(one.id)}
+
+
+asyncio.run(main())
+"""
+
+
+@dataclass(frozen=True)
+class Done:
+    """What a command gave: its exit code and what it wrote."""
+
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+class Stack(Protocol):
+    """The running product, as the seed needs it (``run.Stack``)."""
+
+    @property
+    def base_url(self) -> str: ...
+
+    def exec(self, service: str, command: Sequence[str], *, timeout: float = 120.0) -> Done: ...
+
+    def logs(self, service: str) -> str: ...
+
+
+def setup_code(stack: Stack) -> str:
+    """The one-time setup code the core logged when it started."""
+    deadline = time.monotonic() + SETUP_CODE_WAIT_S
+    while True:
+        codes = SETUP_CODE_LINE.findall(stack.logs("core"))
+        if codes:
+            return str(codes[-1])
+        if time.monotonic() > deadline:
+            raise RuntimeError("the core's log has no setup code")
+        time.sleep(0.5)
+
+
+def first_setup(page: Page, stack: Stack, *, kind: str, key: str, password: str) -> None:
+    """The owner's first set-up, through the page: the setup code, a name and ``password``, then
+    a key of ``kind`` whose value ``key`` is typed into the vault's own form (the core's page
+    never sees it). Ends on the chat page."""
+    page.goto(stack.base_url + "/")
+    page.wait_for_url("**/setup/owner", timeout=PAGE_TIMEOUT_MS)
+    page.fill("[name=code]", setup_code(stack))
+    page.fill("[name=display_name]", OWNER_NAME)
+    page.fill("[name=username]", OWNER_USERNAME)
+    page.fill("[name=password]", password)
+    page.click("form[action='/setup/owner'] button[type=submit]")
+    page.wait_for_url("**/setup/model", timeout=PAGE_TIMEOUT_MS)
+    page.select_option("[name=kind]", kind)
+    page.click("form.model-form button[type=submit]")
+    vault = page.frame_locator("iframe[src^='/vault/r/']")
+    vault.locator("[name=value]").fill(key)
+    vault.locator("button[type=submit]").click()
+    page.wait_for_url("**/chat", timeout=PAGE_TIMEOUT_MS)
+
+
+def in_the_core(stack: Stack, given: Mapping[str, object]) -> dict[str, str]:
+    """Run ``IN_THE_CORE`` in the core's container with ``given``; what it printed last, as
+    JSON."""
+    done = stack.exec("core", ["python", "-c", IN_THE_CORE, json.dumps(given)], timeout=300.0)
+    if done.returncode != 0:
+        raise RuntimeError(f"the seed failed in the core: {done.stderr[-3000:]}")
+    loaded = json.loads(done.stdout.strip().splitlines()[-1])
+    if not isinstance(loaded, dict):
+        raise RuntimeError("the seed gave no answer")
+    return {str(key): str(value) for key, value in loaded.items()}  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+
+
+def seed_house(stack: Stack, *, level: str) -> dict[str, str]:
+    """The house of the measure, written through the core's own services: the address, the
+    account (its one-time form is ``form``), the ready tool and the level of the conversation."""
+    return in_the_core(
+        stack,
+        {
+            "phase": "house",
+            "tool": TOOL,
+            "account": ACCOUNT,
+            "host": HOUSE_HOST,
+            "port": HOUSE_PORT,
+            "level": level,
+            "code": HOUSE_CODE,
+            "description": HOUSE_DESCRIPTION,
+            "parameters": HOUSE_PARAMETERS,
+            "operations": HOUSE_OPERATIONS,
+            "result_bytes": RESULT_BYTES,
+        },
+    )
+
+
+def give_the_token(stack: Stack, form_path: str, token: str) -> None:
+    """Type the token of the house system into its one-time form, through the edge, as its
+    giver would: from a browser to the vault, never through the conversation."""
+    answer = httpx.post(stack.base_url + form_path, data={"value": token}, verify=False, timeout=30)
+    if answer.status_code != 200:
+        raise RuntimeError(f"the vault's form answered {answer.status_code}")
+
+
+def new_person(stack: Stack, index: int, password: str) -> tuple[str, str]:
+    """A new adult for the pass ``index``: their id, and the name they sign in with."""
+    username = f"pass{index:03d}"
+    found = in_the_core(
+        stack,
+        {"phase": "person", "name": f"Dana {index}", "username": username, "password": password},
+    )
+    return found["person"], username
