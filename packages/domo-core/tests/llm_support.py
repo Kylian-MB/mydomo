@@ -28,6 +28,7 @@ from domo_core.llm.types import (
     ChatModel,
     ChatUsage,
     HistoryItem,
+    Thinking,
     ToolCall,
     ToolChoice,
     ToolDefinition,
@@ -54,8 +55,11 @@ async def run(
     tools: Sequence[ToolDefinition] = (),
     tool_choice: ToolChoice = "auto",
     think: bool = True,
+    thinking: Thinking | None = None,
 ) -> list[ChatChunk | ToolCall | ChatUsage]:
-    """Everything ``model`` streams for one call (the stream is closed at the end)."""
+    """Everything ``model`` streams for one call (the stream is closed at the end). A level of
+    thinking is passed on only when one is given, as the callers of a model do."""
+    level: dict[str, Any] = {} if thinking is None else {"thinking": thinking}
     async with aclosing(
         model.stream(
             system=system,
@@ -64,6 +68,7 @@ async def run(
             tools=tools,
             tool_choice=tool_choice,
             think=think,
+            **level,
         )
     ) as events:
         return [event async for event in events]

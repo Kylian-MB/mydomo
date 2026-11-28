@@ -57,6 +57,7 @@ from domo_core.llm.types import (
     ErrorKind,
     HistoryItem,
     ModelCallError,
+    Thinking,
     ToolCall,
     ToolChoice,
     ToolDefinition,
@@ -206,6 +207,8 @@ class AnthropicChat:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        # Taken so that the adapter is a ``ChatModel``; no caller gives a level yet.
+        thinking: Thinking | None = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         request = _request_messages(messages)
 

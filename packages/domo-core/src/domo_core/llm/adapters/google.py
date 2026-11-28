@@ -44,6 +44,7 @@ from domo_core.llm.types import (
     HistoryItem,
     JsonObject,
     ModelCallError,
+    Thinking,
     ToolCall,
     ToolChoice,
     ToolDefinition,
@@ -201,6 +202,8 @@ class GoogleChat:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        # Taken so that the adapter is a ``ChatModel``; no caller gives a level yet.
+        thinking: Thinking | None = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         # The list the library takes holds any of its kinds of content (the images among them once
         # ``pillow`` is installed): ours are all ``Content``.

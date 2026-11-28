@@ -6,9 +6,12 @@ firm limit (``llm.spending``; spec 4.7, 4.8).
 1. it counts what it sends: the system text, the texts of the history, the arguments and results
    of the tools, and the JSON of the tools it declares;
 2. it reserves the most the call can cost (``costs.max_cost_usd``: that input, estimated in
-   tokens, and the call's ceiling of output: what the caller asks, but never more than the
-   catalog says the model gives, ``catalog.ModelInfo.output_tokens``, so that a model with a
-   smaller limit is not asked for more than it gives), in a short transaction of its own
+   tokens, and the call's ceiling of output: what the caller asks for the answer and, when the
+   call says how much it may think, the room of its thinking with it (``types.Thinking``: a
+   provider has one ceiling for both), but never more than the catalog says the model gives,
+   ``catalog.ModelInfo.output_tokens``, so that a model with a smaller limit is not asked for
+   more than it gives: the answer keeps its room first, thinking gets what is left), in a short
+   transaction of its own
    (``spending.reserve``). A limit that would be passed raises ``ModelCallError("limit_reached")``
    before any request, and a key that is gone ``ModelCallError("no_model")``;
 3. the model is asked with that ceiling, and its stream goes through as it is;
@@ -46,6 +49,7 @@ from domo_core.llm.types import (
     ChatUsage,
     HistoryItem,
     ModelCallError,
+    Thinking,
     ToolCall,
     ToolChoice,
     ToolDefinition,
@@ -99,6 +103,7 @@ def _added(total: ChatUsage | None, usage: ChatUsage) -> ChatUsage:
         total.output_tokens + usage.output_tokens,
         total.cache_read_tokens + usage.cache_read_tokens,
         total.cache_write_tokens + usage.cache_write_tokens,
+        thinking_tokens=total.thinking_tokens + usage.thinking_tokens,
     )
 
 
@@ -159,28 +164,49 @@ class MeteredModel:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: Thinking | None = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         if self._output_limit is not None:
             max_output_tokens = min(max_output_tokens, self._output_limit)
+            if thinking is not None:
+                # The answer keeps its room; thinking gets what the model has left.
+                room = max(0, min(thinking.room, self._output_limit - max_output_tokens))
+                thinking = Thinking(thinking.effort, room)
         input_chars = sent_chars(system, messages, tools)
+        # A provider has one ceiling for the thinking and the answer: both are reserved.
+        ceiling = max_output_tokens + (0 if thinking is None else thinking.room)
         call_id = await self._reserve(
             max_cost_usd(
                 self._route.prices,
                 input_tokens=estimate_tokens(input_chars),
-                max_output_tokens=max_output_tokens,
+                max_output_tokens=ceiling,
             )
         )
         usage: ChatUsage | None = None
         output_chars = 0
         answered = failed = False
         try:
-            inner = self._inner.stream(
-                system=system,
-                messages=messages,
-                max_output_tokens=max_output_tokens,
-                tools=tools,
-                tool_choice=tool_choice,
-                think=think,
+            # A level of thinking is passed on only when the call has one: a model that knows no
+            # such argument is called as before.
+            inner = (
+                self._inner.stream(
+                    system=system,
+                    messages=messages,
+                    max_output_tokens=max_output_tokens,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                    think=think,
+                )
+                if thinking is None
+                else self._inner.stream(
+                    system=system,
+                    messages=messages,
+                    max_output_tokens=max_output_tokens,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                    think=think,
+                    thinking=thinking,
+                )
             )
             async with aclosing(inner) as items:
                 async for item in items:
