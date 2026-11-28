@@ -332,8 +332,10 @@ async def _settle(session: AsyncSession, directive: OwnerDirective, now: datetim
     elif directive.kind == "withdraw" or person.first_access_at is not None:
         # Someone who had an access is someone who left: given one again, they are brought back
         # (``household_bring_back``: a return link and a new password for an account), never
-        # let in again on their old password.
+        # let in again on their old password. Someone who left has a date they left: one refused
+        # before a refusal dated it leaves at the lift.
         person.state = "gone"
+        person.disabled_at = person.disabled_at or now
     else:
         person.state = "known"
 

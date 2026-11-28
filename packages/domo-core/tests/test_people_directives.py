@@ -126,6 +126,31 @@ async def test_a_refusal_lifted_leaves_someone_who_had_an_access_gone(session, a
     assert (back.state, back.disabled_at) == ("gone", NOW)
 
 
+async def test_a_refusal_lifted_without_a_leaving_date_dates_it_at_the_lift(session, add_person):
+    """A refusal set before leaving was dated (a development database): lifting it leaves Sam
+    gone, his leaving dated at the lift, never a row the database refuses."""
+    alex = await add_person("Alex", "owner")
+    sam = await add_person("Sam", "adult")
+    sam.first_access_at = NOW - timedelta(days=10)
+    await session.flush()
+    refused = await set_directive(
+        session,
+        kind="refuse",
+        person=sam,
+        description=None,
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    sam.disabled_at = None
+    await session.flush()
+    later = NOW + timedelta(hours=1)
+    await lift(session, refused, owner=alex, now=later)
+    back = await session.get(Person, sam.id)
+    assert (back.state, back.disabled_at) == ("gone", later)
+
+
 async def test_a_withdrawal_takes_the_steps_of_a_removal(session, add_person):
     """Alex: "Tom must never come back". Tom had an access with a role made for the house: he
     leaves that role, and the assistant owes him one last review, as for a removal."""
