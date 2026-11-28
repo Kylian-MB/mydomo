@@ -95,6 +95,9 @@ START_ON: Final = (
 )
 UP_TIMEOUT_S: Final = 1800.0
 READY_TIMEOUT_S: Final = 120.0
+# The services whose log holds the times of their own steps (``domo_common.timing``), which the
+# measure's compose file asks them to show: the core's log is read for the turn's lines too.
+TIMED_SERVICES: Final = ("core", "sandbox", "gatekeeper")
 # How long a reply may take to settle (the product before this piece took a minute and more).
 REPLY_TIMEOUT_MS: Final = 600_000
 # How long the rows of a turn may take to be written once its reply is settled on the page.
@@ -384,9 +387,18 @@ class Stack:
         return json.loads(done.stdout)
 
 
-def _rows_of(stack: Stack, person_id: str, log_before: int, turn: int = 0) -> Rows | None:
+def _marks(stack: Stack) -> dict[str, int]:
+    """How many lines the log of each timed service holds now: where a pass begins in them."""
+    return {service: len(stack.logs(service).splitlines()) for service in TIMED_SERVICES}
+
+
+def _rows_of(
+    stack: Stack, person_id: str, log_before: int | Mapping[str, int], turn: int = 0
+) -> Rows | None:
     """The rows of the turn that answers the message number ``turn`` (from 0) of ``person_id``,
-    the last one they sent, once that turn is settled; ``None`` while it is not."""
+    the last one they sent, once that turn is settled; ``None`` while it is not. ``log_before``:
+    where the pass begins in the logs (``_marks``), or in the core's alone."""
+    marks = {"core": log_before} if isinstance(log_before, int) else dict(log_before)
     asked = stack.rows(
         "SELECT extract(epoch FROM m.created_at) AS at FROM messages m "
         "JOIN conversations c ON c.id = m.conversation_id "
@@ -453,7 +465,12 @@ def _rows_of(stack: Stack, person_id: str, log_before: int, turn: int = 0) -> Ro
         launches=launches,
         changed=[str(name) for name in changed] if isinstance(changed, list) else [],  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
         switches=states,
-        log="\n".join(stack.logs("core").splitlines()[log_before:]),
+        log="\n".join(stack.logs("core").splitlines()[marks.get("core", 0) :]),
+        other_logs={
+            service: "\n".join(stack.logs(service).splitlines()[before:])
+            for service, before in marks.items()
+            if service != "core"
+        },
         begins=begins,
         reply=str(said[0].get("reply") or "") if said else None,
     )
@@ -502,7 +519,9 @@ def switches_of(stack: Stack) -> list[str]:
     return found
 
 
-def _settled(stack: Stack, person_id: str, log_before: int, index: int, turn: int) -> Rows:
+def _settled(
+    stack: Stack, person_id: str, log_before: Mapping[str, int], index: int, turn: int
+) -> Rows:
     """The rows of the turn ``turn`` of the pass ``index``, waited for until it is settled."""
     deadline = time.monotonic() + SETTLED_WAIT_S
     rows = _rows_of(stack, person_id, log_before, turn)
@@ -531,7 +550,7 @@ def _one_pass(
     stack.house("POST", start)
     password = secrets.token_urlsafe(18)
     person_id, username = seed.new_person(stack, one.index, password)
-    log_before = len(stack.logs("core").splitlines())
+    log_before = _marks(stack)
     said = said_in(asked)
     turn = 0
     context = browser.new_context(ignore_https_errors=True, locale="en-US")
@@ -544,7 +563,7 @@ def _one_pass(
             # next words are said in the same conversation.
             _settled(stack, person_id, log_before, one.index, turn)
             stack.house("POST", start)
-            log_before = len(stack.logs("core").splitlines())
+            log_before = _marks(stack)
             turn += 1
             _say(page, words)
     finally:

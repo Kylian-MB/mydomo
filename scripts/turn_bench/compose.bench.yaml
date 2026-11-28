@@ -10,8 +10,21 @@
 #
 # One service is added: a house system (the fake device), on the egress network, the way out of
 # the gatekeeper, as a device on another machine of the house. It publishes no port.
+#
+# The core, the sandbox and the gatekeeper are asked for the times of their own steps
+# (DOMO_LOG_TIMINGS: one DEBUG line per launch, per request out, per run; names of steps and
+# milliseconds, nothing else). A product that knows no such setting ignores it.
 
 services:
+  core:
+    environment:
+      DOMO_LOG_TIMINGS: "1"
+  sandbox:
+    environment:
+      DOMO_LOG_TIMINGS: "1"
+  gatekeeper:
+    environment:
+      DOMO_LOG_TIMINGS: "1"
   device:
     build:
       context: ${BENCH_FAKE_DEVICE:?set BENCH_FAKE_DEVICE to the directory of the fake device}

@@ -35,6 +35,7 @@ from typing import Final
 from uuid import UUID
 
 import anyio
+from domo_common.timing import Steps, timing_logger
 
 from domo_core.db import SessionFactory
 from domo_core.llm.catalog import Catalog
@@ -58,6 +59,8 @@ from domo_core.llm.types import (
 from domo_core.policy.settings import load_policy_settings
 
 logger = logging.getLogger(__name__)
+# The times of the steps (``domo_common.timing``): ids, names of steps and milliseconds.
+_timing = timing_logger("domo_core")
 
 # How long writing what a call cost may take, once the call is over.
 _SETTLE_SECONDS: Final = 10.0
@@ -179,6 +182,8 @@ class MeteredModel:
         input_chars = sent_chars(system, messages, tools)
         # A provider has one ceiling for the thinking and the answer: both are reserved.
         ceiling = max_output_tokens + (0 if thinking is None else thinking.room)
+        # What is ours around the provider's stream: the reservation before, the settling after.
+        steps = Steps(_timing, "model.call")
         call_id = await self._reserve(
             max_cost_usd(
                 self._route.prices,
@@ -186,6 +191,7 @@ class MeteredModel:
                 max_output_tokens=ceiling,
             )
         )
+        steps.done("reserved")
         usage: ChatUsage | None = None
         output_chars = 0
         answered = failed = False
@@ -234,6 +240,7 @@ class MeteredModel:
             failed = True
             raise
         finally:
+            steps.done("stream")
             await self._settle(
                 call_id,
                 usage=usage,
@@ -241,6 +248,8 @@ class MeteredModel:
                 output_chars=output_chars,
                 failed_before_any_answer=failed and not answered,
             )
+            steps.done("settled")
+            steps.log()
             self._log_the_call(
                 effort=None if thinking is None else thinking.effort,
                 seconds=time.perf_counter() - began,

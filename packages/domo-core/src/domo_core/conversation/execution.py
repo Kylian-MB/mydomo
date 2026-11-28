@@ -128,12 +128,14 @@ leaves it so, and the chain's card has one button per such step, numbered (spec 
 import json
 import logging
 import math
+import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final, Literal, Protocol, cast, runtime_checkable
 
 import anyio
+from domo_common.timing import Steps, timing_logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -242,6 +244,8 @@ if TYPE_CHECKING:
     from domo_core.tools.chain import ChainPlan
 
 logger = logging.getLogger(__name__)
+# The times of the steps (``domo_common.timing``): ids, names of steps and milliseconds.
+_timing = timing_logger("domo_core")
 
 
 @runtime_checkable
@@ -2257,7 +2261,23 @@ async def handle_tool_call(
     (``too_many``) and never runs. The effect of a tool and its record are two transactions (the
     tool commits in its own session, the record comes after): if the record of an action that
     the barrier allowed cannot be written, the log says which one, for an operator to reconcile.
+
+    Its steps are timed on one DEBUG line (``domo_common.timing``): the reply's id, the names
+    of the steps and their milliseconds, never anything of the call.
     """
+    steps = Steps(_timing, "call", reply_id)
+    began = time.perf_counter()
+    try:
+        return await _handled(call, ctx, reply_id, over_limit, steps)
+    finally:
+        steps.add("total", time.perf_counter() - began)
+        steps.log()
+
+
+async def _handled(
+    call: ToolCall, ctx: ToolContext, reply_id: uuid.UUID | None, over_limit: bool, steps: Steps
+) -> ActionRecord:
+    """``handle_tool_call``, each of its steps marked in ``steps`` once it is over."""
     tool_name = storable(call.name)[:_MAX_TOOL_NAME_LENGTH]
     tool = ctx.registry.get(call.name)
     if tool is None and ctx.made_tool_named is not None:
@@ -2269,7 +2289,9 @@ async def handle_tool_call(
             logger.error(
                 "A tool of the assistant could not be looked for (%s)", type(error).__name__
             )
-    match await read_the_person_again(ctx):
+    person_now = await read_the_person_again(ctx)
+    steps.done("person")
+    match person_now:
         case "gone" if needs_them_in_the_household(ctx):
             logger.warning(
                 "A call of the model was refused: the person is no longer in the household"
@@ -2301,6 +2323,7 @@ async def handle_tool_call(
         )
         return await _recorded(ctx, reply_id, record)
     understood = await _with_whole_names(tool, tool_name, arguments, ctx)
+    steps.done("names")
     if isinstance(understood, str):
         # Nothing was decided, so nothing ran: it may be tried again.
         record = undecided_record(tool_name, tool.action_type, understood, what="names")
@@ -2319,6 +2342,7 @@ async def handle_tool_call(
     found = await _described_and_decided(
         tool, tool_name, arguments, ctx, actor, for_the_person=in_their_turn
     )
+    steps.done("decided")
     if isinstance(found, ActionRecord):
         # Nothing was decided, so nothing ran, and the mark waits for the next call.
         return await _recorded(ctx, reply_id, found)
@@ -2383,6 +2407,7 @@ async def handle_tool_call(
     waiting_for = (
         None if plan is not None else await _waits_for_a_yes(tool, tool_name, arguments, ctx)
     )
+    steps.done("yes")
     if isinstance(waiting_for, ActionRecord):
         return await _recorded(
             ctx,
@@ -2596,6 +2621,7 @@ async def handle_tool_call(
         # answers it.
         asked = what_to_ask(None, rule=decision.rule, raised=raised, never_ask=decision.never_ask)
         owners_rule_on_him = actor.subject == "domo"
+    steps.done("weighed")
     if isinstance(decision, Allow) and asked is None:
         if plan is not None and plan.waits > 0:
             # A chain let through that waits for an arrival keeps a request for the upkeep.
@@ -2679,6 +2705,7 @@ async def handle_tool_call(
             idea=idea,
             marked=taken is not None,
         )
+    steps.done("ran")
     stored = await _recorded(
         ctx,
         reply_id,
@@ -2689,6 +2716,7 @@ async def handle_tool_call(
         actor=actor,
         idea_reason=idea_reason,
     )
+    steps.done("recorded")
     if stored.action_id is None and reply_id is not None:
         logger.error(
             "The tool %s was allowed to do %s (it ended %s) but the action could not be "

@@ -55,12 +55,16 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import cast
 
+from domo_common.timing import Steps, timing_logger
 from pydantic import JsonValue
 from sqlalchemy import Text, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import Label
 
 from domo_core.audit.models import AuditEntry
+
+# The times of the steps (``domo_common.timing``): ids, names of steps and milliseconds.
+_timing = timing_logger("domo_core")
 
 # The ``prev_hash`` of the first entry.
 GENESIS_HASH = "0" * 64
@@ -177,6 +181,8 @@ async def append_audit(
     _check_label(action, "the action")
     cleaned = _clean_details(details)
 
+    # How long the chain's lock was waited for, and the line took to write: times alone.
+    steps = Steps(_timing, "audit")
     lock = await session.execute(
         select(
             func.pg_advisory_xact_lock(APPEND_LOCK_KEY),
@@ -184,6 +190,7 @@ async def append_audit(
         )
     )
     isolation = lock.one()[1]
+    steps.done("lock")
     if isolation != "read committed":
         raise RuntimeError(
             f"the audit log needs a read committed transaction (this one is {isolation})"
@@ -202,6 +209,8 @@ async def append_audit(
     )
     session.add(entry)
     await session.flush()
+    steps.done("written")
+    steps.log()
     return entry
 
 

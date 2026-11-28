@@ -20,7 +20,9 @@ the operation its program began, when it began, how long: names and times, never
 a call), ``each_action`` (the tool of each action and when it was recorded),
 ``prepared_seconds`` and ``reply`` (the words of the turn: the bench's own house, no real
 person). Where the product writes no such log line (before this piece), what only the log tells
-is ``None``.
+is ``None``. ``timings`` are the lines the three services write of their own steps
+(``domo_common.timing``, shown because the measure asks for them): per line the service, the
+work and the milliseconds of each step.
 
 A summary (``summary``, ``report``) is given per series, and apart for the passes made after a
 pause: the median and the worst time of the passes that did the right thing (a pass that did
@@ -29,7 +31,8 @@ more than 15 seconds, how many were right, and how many passes made how many cal
 The passes that acted and were not right are told apart too: their median and worst time, and
 how many things each of them changed. And the median timeline (``timeline``): of the right passes
 of the most usual shape (so many calls, so many launches), the median preparation and, per call
-and per launch, its median start and time.
+and per launch, its median start and time. And our own steps (``ours``): per service and work, how
+many times it was done in a pass and what each step took in the pass, both as medians.
 """
 
 import json
@@ -37,7 +40,7 @@ import re
 import statistics
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import Final, cast
@@ -70,7 +73,8 @@ class Rows:
     of each switch after it. ``log`` is the core's log of the pass (empty where it says nothing
     of a turn). ``begins`` are the operations the programs began (``tool``, ``operation``,
     ``at``: the audit's own lines, names only) and ``reply`` the words of the turn (``None``:
-    not read)."""
+    not read). ``other_logs`` are the logs of the pass of the other services that time their
+    steps, by service."""
 
     asked_at: float
     ended_at: float | None
@@ -82,6 +86,7 @@ class Rows:
     log: str = ""
     begins: Sequence[Row] = ()
     reply: str | None = None
+    other_logs: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
 def expected_of(text: str) -> dict[str, str]:
@@ -199,6 +204,28 @@ def read_log(text: str) -> tuple[list[dict[str, object]], list[dict[str, object]
                 }
             )
     return calls, turns
+
+
+_TIMED: Final = re.compile(
+    r"timed: what=(?P<what>[a-z]+(?:[._][a-z]+)*) id=\S+"
+    r"(?P<steps>(?: [a-z]+(?:_[a-z]+)*_ms=\d+\.\d)+)\s*$"
+)
+
+
+def read_timings(text: str, service: str) -> list[dict[str, object]]:
+    """The timing lines of the log ``text`` of ``service`` (``domo_common.timing``), in order:
+    the work and the milliseconds of each step. The id of a line is not kept."""
+    found: list[dict[str, object]] = []
+    for line in text.splitlines():
+        timed = _TIMED.search(line)
+        if timed is None:
+            continue
+        steps: dict[str, float] = {}
+        for part in timed["steps"].split():
+            name, _, value = part.partition("_ms=")
+            steps[name] = float(value)
+        found.append({"service": service, "what": timed["what"], "ms": steps})
+    return found
 
 
 def _from_the_log(log: str) -> dict[str, object]:
@@ -357,9 +384,55 @@ def measured(
             for action in sorted(rows.actions, key=lambda action: _number(action, "at"))
         ],
         "reply": rows.reply,
+        "timings": [
+            *read_timings(rows.log, "core"),
+            *(
+                line
+                for service, text in rows.other_logs.items()
+                for line in read_timings(text, service)
+            ),
+        ],
     }
     found.update(_from_the_log(rows.log))
     return found
+
+
+def ours(right: Sequence[Pass]) -> list[dict[str, object]]:
+    """Our own steps over the passes of ``right`` that kept timing lines: per service and work
+    (in the order they first appear), the median number of times it was done in a pass and,
+    per step, the median of what it took in a pass (the sum over its lines)."""
+    per_pass: list[dict[tuple[str, str], tuple[int, dict[str, float]]]] = []
+    for one in right:
+        lines = _dicts(one.get("timings"))
+        if not lines:
+            continue
+        summed: dict[tuple[str, str], tuple[int, dict[str, float]]] = {}
+        for line in lines:
+            key = (str(line.get("service")), str(line.get("what")))
+            times, steps = summed.get(key, (0, {}))
+            for name, value in cast(dict[str, object], line.get("ms") or {}).items():
+                if isinstance(value, int | float):
+                    steps[name] = steps.get(name, 0.0) + float(value)
+            summed[key] = (times + 1, steps)
+        per_pass.append(summed)
+    told: list[dict[str, object]] = []
+    for key in dict.fromkeys(key for summed in per_pass for key in summed):
+        with_it = [summed[key] for summed in per_pass if key in summed]
+        names = dict.fromkeys(name for _, steps in with_it for name in steps)
+        told.append(
+            {
+                "service": key[0],
+                "what": key[1],
+                "times": statistics.median(times for times, _ in with_it),
+                "ms": {
+                    name: round(
+                        statistics.median(steps[name] for _, steps in with_it if name in steps), 1
+                    )
+                    for name in names
+                },
+            }
+        )
+    return told
 
 
 def _median(values: Iterable[object]) -> float | None:
@@ -530,6 +603,7 @@ def summary(passes: Iterable[Pass]) -> list[dict[str, object]]:
                 "held_the_listing": sum(1 for one in ones if one["held_the_listing"]),
                 "usd": f"{sum((Decimal(str(one['usd'])) for one in ones), Decimal(0)):.6f}",
                 "timeline": timeline(right),
+                "ours": ours(right),
             }
         )
     return told
@@ -573,6 +647,16 @@ def report(passes: Iterable[Pass]) -> str:
         told = series["timeline"]
         if told is not None:
             lines.extend(_timeline_lines(cast(dict[str, object], told)))
+        own = cast(list[dict[str, object]], series["ours"])
+        if own:
+            lines.append("  our own steps, median per pass (ms):")
+        for work in own:
+            steps = ", ".join(
+                f"{name} {value}" for name, value in cast(dict[str, float], work["ms"]).items()
+            )
+            times = work["times"]
+            shown = int(times) if isinstance(times, float) and times.is_integer() else times
+            lines.append(f"    {work['service']} {work['what']} x{shown}: {steps}")
     return "\n".join(lines)
 
 

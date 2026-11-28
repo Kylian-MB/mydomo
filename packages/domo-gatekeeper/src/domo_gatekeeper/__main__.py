@@ -22,6 +22,7 @@ from typing import Any, Protocol
 import httpx
 import uvicorn
 from domo_common.startup import describe_settings_error, pin_loggers_at_warning
+from domo_common.timing import show_timings
 from fastapi import FastAPI
 from pydantic import ValidationError
 
@@ -65,6 +66,8 @@ def configure_logging() -> None:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     pin_http_loggers()
+    # The times of a request's steps, only when the environment asks (the measuring script).
+    show_timings("domo_gatekeeper")
 
 
 def create_http_client() -> httpx.AsyncClient:

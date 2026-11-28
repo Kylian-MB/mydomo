@@ -157,6 +157,7 @@ from typing import Final, cast
 
 from domo_common.gatekeeper_api import OpenAddress, OutMethod, OutRequest, OutResponse, Zone
 from domo_common.sandbox_api import ANSWER_CEILING_BYTES, ANSWER_CEILING_WORDS, JsonObject
+from domo_common.timing import Steps, timing_logger
 from pydantic import JsonValue
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -233,6 +234,8 @@ from domo_core.toolsdb.spaces import SpaceLogin, space_for
 from domo_core.toolsdb.store import BaseBounds, BaseBusy, BaseRefused, ToolsBase, Trial
 
 logger = logging.getLogger(__name__)
+# The times of the steps (``domo_common.timing``): ids, names of steps and milliseconds.
+_timing = timing_logger("domo_core")
 
 
 def too_many_requests(most: int) -> str:
@@ -528,6 +531,9 @@ class Means:
         # How many requests out this launch asked (``out_per_launch``).
         self.outs = 0
         self.too_many = False
+        # How long answering the program's requests took, in seconds, by kind of request
+        # (``begin``, ``out``...): for the line of the launch's times, never anything of them.
+        self.timed: dict[str, float] = {}
         # The operation begun last, what it said it costs, and whether the yes of this launch
         # covers it.
         self._begun: Operation | None = None
@@ -579,6 +585,15 @@ class Means:
             ask = read_ask(raw)
         except AskNotRight as wrong:
             return _refused("not_valid", str(wrong))
+        began = time.perf_counter()
+        try:
+            return await self._answer_to(ask)
+        finally:
+            kind = type(ask).__name__.removesuffix("Ask").lower()
+            self.timed[kind] = self.timed.get(kind, 0.0) + time.perf_counter() - began
+
+    async def _answer_to(self, ask: ProgramAsk) -> JsonObject | None:
+        """``answer``, once the request is read."""
         if isinstance(ask, WakeAsk):
             # Weighed with its form, before anything: the launch's wake_bytes.
             too_big = self._wake_too_big(ask)
@@ -1375,26 +1390,35 @@ class Means:
         trace = _OutTrace(host, port, ask.method, len(ask.body or b""))
         seconds = scope.bound("out_seconds")
         bound = wait_for(seconds) + wait_for(scope.bound("answer_seconds"))
+        # The times of its steps, on one line: the tool's id, never where it went.
+        steps = Steps(_timing, "out", scope.tool_id)
         try:
-            async with asyncio.timeout(bound):
-                answer = await self._sent_out(ask, literal, trace)
-        except TimeoutError:
-            logger.warning("A program's request out took too long to answer")
-            trace.refused = "too_slow"
-            answer = _refused("too_slow", setting=("out_seconds", seconds))
-        except _StopRun:
-            # A yes is needed: the barrier's line and the stop say so; nothing went out.
-            raise
-        except Exception:
+            try:
+                async with asyncio.timeout(bound):
+                    answer = await self._sent_out(ask, literal, trace, steps)
+            except TimeoutError:
+                logger.warning("A program's request out took too long to answer")
+                trace.refused = "too_slow"
+                answer = _refused("too_slow", setting=("out_seconds", seconds))
+            except _StopRun:
+                # A yes is needed: the barrier's line and the stop say so; nothing went out.
+                raise
+            except Exception:
+                if trace.audited:
+                    trace.refused = "failed"
+                    await self._out_audited(trace)
+                raise
             if trace.audited:
-                trace.refused = "failed"
+                steps.skip()
                 await self._out_audited(trace)
-            raise
-        if trace.audited:
-            await self._out_audited(trace)
-        return answer
+                steps.done("audited")
+            return answer
+        finally:
+            steps.log()
 
-    async def _sent_out(self, ask: OutAsk, literal: str, trace: _OutTrace) -> JsonObject:
+    async def _sent_out(
+        self, ask: OutAsk, literal: str, trace: _OutTrace, steps: Steps
+    ) -> JsonObject:
         """The request out: its address checked open, its zone found (a name is looked up first,
         ruling R14), judged with that zone, its account checked, then sent held to that zone:
         what the program reads (``trace`` notes what came of it, for the audit). For a launch
@@ -1406,7 +1430,9 @@ class Means:
         gatekeeper = self._deps.gatekeeper
         if gatekeeper is None:
             return trace.refuse("unreachable")
+        steps.skip()
         open_now = await self._open_now(trace)
+        steps.done("open")
         if not isinstance(open_now, list):
             return open_now
         scope = self._scope
@@ -1439,6 +1465,8 @@ class Means:
                 judged = (await gatekeeper.out(looked)).zone
             except OutRefused as refusal:
                 return self._out_refused(refusal, trace, most)
+            finally:
+                steps.done("lookup")
             trace.zone = judged
         # The one decision of the zone: an opened host port is the house, whatever its literal.
         internet = judged != "host" and (literal == "internet" or judged == "internet")
@@ -1449,13 +1477,16 @@ class Means:
             "writes": ask.writes,
             "with_account": ask.account is not None,
         }
+        steps.skip()
         refused = await self._judged(_program_action(PROGRAM_OUT, facts), ask, audited=True)
+        steps.done("judged")
         if refused is not None:
             trace.refused = str(refused["refused"])
             return refused
         ref: str | None = None
         if ask.account is not None:
             found = await self._account_ref(ask.account, trace)
+            steps.done("account")
             if not isinstance(found, str):
                 return found
             ref = found
@@ -1485,10 +1516,13 @@ class Means:
             session_idle_seconds=idle,
             expect_zone=judged,
         )
+        steps.skip()
         try:
             response = await gatekeeper.out(sent)
         except OutRefused as refusal:
             return self._out_refused(refusal, trace, most)
+        finally:
+            steps.done("sent")
         answer = self._read_back(response, trace)
         if opened and sealed is not None:
             # Sent when the address took it (a 2xx); what the program reads of the request that

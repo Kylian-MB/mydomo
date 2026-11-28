@@ -769,3 +769,107 @@ def test_warm_passes_with_other_words_are_another_series():
     # A file written before the words were kept: a warm pass said the phrase again.
     del same["warm_phrase"]
     assert summary([same])[0]["warm_phrase"] == "p"
+
+
+# --- the times of our own steps ------------------------------------------------------------------
+
+CORE_TIMED = """\
+2026-11-28 10:00:02,000 DEBUG domo_core.timing: timed: what=model.call id=- reserved_ms=20.0 \
+stream_ms=900.0 settled_ms=6.0
+2026-11-28 10:00:02,100 DEBUG domo_core.timing: timed: what=launch \
+id=7bdfbd98-dc1a-480b-9a42-066e9846ac90 judged_ms=17.4 sandbox_ms=612.0 ask_begin_ms=9.5 \
+ask_out_ms=450.0 kept_ms=14.6 woken_ms=0.0
+2026-11-28 10:00:02,200 INFO domo_core.other: timed: what=not_ours id=- a_ms=1.0 and more words
+2026-11-28 10:00:03,100 DEBUG domo_core.timing: timed: what=launch \
+id=7bdfbd98-dc1a-480b-9a42-066e9846ac90 judged_ms=12.6 sandbox_ms=588.0 kept_ms=15.4 woken_ms=0.0
+"""
+SANDBOX_TIMED = "DEBUG domo_sandbox.timing: timed: what=run id=20123 spawn_ms=18.0 lived_ms=480.0\n"
+
+
+def with_timings(**given: Any) -> dict[str, Any]:
+    said: dict[str, Any] = {
+        "log": CORE_TIMED,
+        "other_logs": {"sandbox": SANDBOX_TIMED, "gatekeeper": ""},
+    }
+    return measured(rows(**(said | given)), LIVING_ROOM_OFF, label="after", phrase="p", index=0)
+
+
+def test_the_timing_lines_of_the_three_services_are_read():
+    """A timing line (``domo_common.timing``) is read whole or not at all: the work, and per
+    step its milliseconds; the id is not kept. A line that says more is not one."""
+    assert measure.read_timings(CORE_TIMED, "core") == [
+        {
+            "service": "core",
+            "what": "model.call",
+            "ms": {"reserved": 20.0, "stream": 900.0, "settled": 6.0},
+        },
+        {
+            "service": "core",
+            "what": "launch",
+            "ms": {
+                "judged": 17.4,
+                "sandbox": 612.0,
+                "ask_begin": 9.5,
+                "ask_out": 450.0,
+                "kept": 14.6,
+                "woken": 0.0,
+            },
+        },
+        {
+            "service": "core",
+            "what": "launch",
+            "ms": {"judged": 12.6, "sandbox": 588.0, "kept": 15.4, "woken": 0.0},
+        },
+    ]
+    assert measure.read_timings("nothing of the kind", "sandbox") == []
+
+
+def test_a_pass_keeps_the_times_of_our_steps_and_the_summary_gives_their_medians():
+    found = with_timings()
+    assert [(one["service"], one["what"]) for one in found["timings"]] == [
+        ("core", "model.call"),
+        ("core", "launch"),
+        ("core", "launch"),
+        ("sandbox", "run"),
+    ]
+    # Before this piece nothing is timed: the key is there, empty.
+    assert kept()["timings"] == []
+    slower = with_timings(log=CORE_TIMED.replace("judged_ms=17.4", "judged_ms=37.4"))
+    [series] = summary([found, slower])
+    ours: Any = series["ours"]
+    launch = next(one for one in ours if (one["service"], one["what"]) == ("core", "launch"))
+    # Per pass: how many such lines, and the sum of each step over them; the medians of both.
+    assert launch["times"] == 2
+    assert launch["ms"]["judged"] == pytest.approx(40.0)  # median of 30.0 and 50.0
+    assert launch["ms"]["sandbox"] == pytest.approx(1200.0)
+    # A step only some lines have counts for what it took in the pass.
+    assert launch["ms"]["ask_out"] == pytest.approx(450.0)
+    text = report([found, slower])
+    assert "our own steps, median per pass (ms):" in text
+    assert "core launch x2: judged 40.0, sandbox 1200.0, ask_begin 9.5, ask_out 450.0" in text
+    assert "sandbox run x1: spawn 18.0, lived 480.0" in text
+    # A series with no timing line says nothing of them.
+    assert "our own steps" not in report([kept()])
+
+
+def test_the_logs_of_the_sandbox_and_the_gatekeeper_are_read_since_their_own_marks():
+    stack: Any = FakeStack([1000.0])
+    found = run._rows_of(  # pyright: ignore[reportPrivateUsage]
+        stack, "p-1", {"core": 2, "sandbox": 1, "gatekeeper": 3}, 0
+    )
+    assert found is not None
+    assert found.log == "third"
+    assert found.other_logs == {"sandbox": "second\nthird", "gatekeeper": ""}
+    # The marks of a pass: how many lines each of the three logs holds now.
+    assert run._marks(stack) == {"core": 3, "sandbox": 3, "gatekeeper": 3}  # pyright: ignore[reportPrivateUsage]
+
+
+def test_the_bench_asks_the_three_services_for_their_timing_lines():
+    """The measure's own compose file sets ``DOMO_LOG_TIMINGS`` for the core, the sandbox and
+    the gatekeeper; the product's own compose file never does."""
+    import yaml
+
+    bench = yaml.safe_load(run.BENCH_COMPOSE.read_text(encoding="utf-8"))
+    for service in ("core", "sandbox", "gatekeeper"):
+        assert bench["services"][service] == {"environment": {"DOMO_LOG_TIMINGS": "1"}}
+    assert "DOMO_LOG_TIMINGS" not in (run.REPO_ROOT / "compose.yaml").read_text(encoding="utf-8")
