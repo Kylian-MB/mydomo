@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from chat_support import GUEST_STAY
+from domo_core import prompts as prompts_module
 from domo_core.accounts.models import Person
 from domo_core.channels.page import routes as page_routes
 from domo_core.chat.agent import MAX_CALLS_PER_ANSWER, TOGETHER_AT_ONCE
@@ -25,6 +26,7 @@ from domo_core.conversation.shelf import Shelves
 from domo_core.conversation.speaker import Clue, Speaker
 from domo_core.conversation.tool_wakes import tool_wake_turn
 from domo_core.llm.models import ModelChoices
+from domo_core.madetools.models import OFFERED_PREFIX
 from domo_core.people import made_roles, records
 from domo_core.prompts import (
     AboutToExpire,
@@ -523,8 +525,9 @@ def test_he_is_told_that_his_launches_run_together():
     nor in a turn that cannot act."""
     line = (
         "Several calls in one answer: launches of your own tools run together (four at a time, "
-        "eight calls per answer), everything else in the order you wrote it. Use it to act on "
-        "several things at once. If one fails the others have gone: each has its own result."
+        "eight calls per answer), in no set order: never two launches on the same thing in one "
+        "answer. Everything else runs in the order you wrote it. Use it to act on several "
+        "things at once. If one fails the others have gone: each has its own result."
     )
 
     def context(**said) -> list[str]:
@@ -532,6 +535,8 @@ def test_he_is_told_that_his_launches_run_together():
         return system.split("\n\nContext\n")[1].splitlines()
 
     assert line in context(can_act=True, offered={"note_leave", "t_house"})
+    # The prefix of his own tools is the one the code offers them under.
+    assert prompts_module._OWN_TOOL_PREFIX == OFFERED_PREFIX  # pyright: ignore[reportPrivateUsage]
     assert line not in context(can_act=True, offered={"note_leave", "tools_open"})
     assert line not in context(can_act=False, offered={"note_leave", "t_house"})
     # The figures of the line are the code's.

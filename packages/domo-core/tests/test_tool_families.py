@@ -1,6 +1,7 @@
 """What a turn declares to the model (``tools.families``): a core, and the families it needs or
 he opened. The table decides what is declared, never what he may do."""
 
+import ast
 import json
 import re
 from dataclasses import asdict, replace
@@ -9,11 +10,13 @@ from pathlib import Path
 
 import domo_core.prompts as prompts
 import pytest
+from domo_core.conversation import prepare
 from domo_core.conversation.shelf import Shelves
 from domo_core.llm.adapters.anthropic import _request_tools  # pyright: ignore[reportPrivateUsage]
 from domo_core.llm.types import ToolDefinition
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.roles import Actor, as_role
+from domo_core.tools import families
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.families import (
     CORE,
@@ -161,19 +164,43 @@ def _named_in(text: str) -> set[str]:
     return {name for name in TOOLS if re.search(rf"(?<![a-z_]){name}(?![a-z_])", text)}
 
 
+def _brought_by_need() -> set[str]:
+    """The families ``conversation.prepare`` adds to a turn's needs, read from its code: every
+    name of a family given to ``needs.add`` or ``needs.update`` there."""
+    tree = ast.parse(Path(prepare.__file__).read_text(encoding="utf-8"))
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "needs"
+            and node.func.attr in ("add", "update")
+        ):
+            for inner in ast.walk(node):
+                if isinstance(inner, ast.Name) and inner.id.isupper():
+                    found.add(getattr(families, inner.id))
+    return found
+
+
 # The families a turn's context brings by itself (``conversation.prepare``): what a line of the
 # context leans on comes with the line. The others (rules, texts) come only when he opens them.
-BROUGHT_BY_NEED = {
-    "household",
-    "notes",
-    "requests",
-    "models",
-    "memory",
-    "plans",
-    "my_tools",
-    "going_out",
-    "voice",
-}
+BROUGHT_BY_NEED = _brought_by_need()
+
+
+def test_the_families_brought_by_need_are_read_from_the_code():
+    assert {
+        "household",
+        "notes",
+        "requests",
+        "models",
+        "memory",
+        "plans",
+        "my_tools",
+        "going_out",
+        "voice",
+    } == BROUGHT_BY_NEED
+    assert set(FAMILIES) > BROUGHT_BY_NEED
 
 
 def test_every_tool_the_fixed_text_or_a_context_line_names_is_core_or_comes_by_need():
