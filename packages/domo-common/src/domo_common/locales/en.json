@@ -1178,6 +1178,7 @@
   "audit.line.household.invitation_cancelled": "{when}: {who} cancelled the invitation of {name}.",
   "audit.line.household.link_given_again": "{when}: {who} had a new link made for the invitation of {name}.",
   "audit.line.household.link_shown": "{when}: {who} showed an invitation link again.",
+  "audit.line.household.link_taken": "{when}: {who} took an invitation link for themselves.",
   "audit.line.household.joined": "{when}: {who} joined the household.",
   "audit.line.household.brought_back": "{when}: {who} came back to the household.",
   "audit.line.household.bring_back_offered": "{when}: {who} offered {name} to come back.",

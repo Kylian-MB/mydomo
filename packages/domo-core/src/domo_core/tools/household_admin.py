@@ -501,8 +501,9 @@ def stay_given(
 
 async def end_set_by_owner(session: AsyncSession, person: Person, now: datetime) -> bool:
     """Whether the end of access ``person`` has now (still to come) was set by the owner of now:
-    the last act that set it was his, a change of their stay or role with days
-    (``household.stay_changed``, ``household.role_changed``) or the invitation they joined or came
+    the last act that set it was his, a change of their stay or role with days (those entries say
+    days only when the act set the end, never when it only kept it:
+    ``household.stay_changed``, ``household.role_changed``) or the invitation they joined or came
     back with. ``False`` with no end to come, or no owner. Reads only."""
     if days_left(person, now) is None:
         return False
@@ -1280,6 +1281,7 @@ class HouseholdChangeRole:
             had_access = facts["state"] == "has_access"
             leaves_the_child_role = old_role == "child" and role != "child"
             proposes = await records.may_propose_telling(session, person, by=by)
+            end_before = person.expires_at
             try:
                 await records.give_access(
                     session,
@@ -1335,6 +1337,10 @@ class HouseholdChangeRole:
             end = person.expires_at
             # The days of their stay, when it has an end (a guest's), or none.
             stay = facts["days"]
+            # The audit says the days only when this act set the end (days given, or an end that
+            # is not the one they had): an end only kept stays the act of whoever set it
+            # (``end_set_by_owner``).
+            sets_the_end = given is not None or end != end_before
             model_result: JsonObject = {"person": shown, "role": made.name if made else role}
             params = {"name": shown}
             dates: dict[str, str] = {}
@@ -1357,7 +1363,7 @@ class HouseholdChangeRole:
                 # are no news.
                 model_result["stay_changed"] = True
                 changed: dict[str, str | int | bool] = {"person_id": str(person.id), "name": shown}
-                if isinstance(stay, int):
+                if isinstance(stay, int) and sets_the_end:
                     changed["guest_days"] = stay
                 elif role == "guest" or facts["no_end"] is True:
                     changed["no_end"] = True
@@ -1405,7 +1411,7 @@ class HouseholdChangeRole:
                     "old_role": old_role,
                     "new_role": role,
                 }
-                if end is not None and isinstance(stay, int):
+                if end is not None and isinstance(stay, int) and sets_the_end:
                     details["guest_days"] = stay
                 await append_audit(
                     session, actor=by, action="household.role_changed", details=details
@@ -2225,12 +2231,14 @@ class InvitationLinkShow:
                     model_result["waited_for"] = None if other is None else other.display_name
                 # Last, just before the commit. The invitation, never the link: shown, or (a
                 # step of a chain) taken by the owner, waiting for him now and shown to nobody.
-                await append_audit(
-                    session,
-                    actor=f"person:{ctx.person.id}",
-                    action=LINK_SHOWN if token is not None else LINK_TAKEN,
-                    details=details,
-                )
+                if token is not None:
+                    await append_audit(
+                        session, actor=f"person:{ctx.person.id}", action=LINK_SHOWN, details=details
+                    )
+                else:
+                    await append_audit(
+                        session, actor=f"person:{ctx.person.id}", action=LINK_TAKEN, details=details
+                    )
                 await session.commit()
         if someone_else is not None and ctx.notify is not None:
             ctx.notify(someone_else)

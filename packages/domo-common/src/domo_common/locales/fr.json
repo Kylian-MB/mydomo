@@ -1178,6 +1178,7 @@
   "audit.line.household.invitation_cancelled": "{when} : {who} a annulé l'invitation de {name}.",
   "audit.line.household.link_given_again": "{when} : {who} a fait faire un nouveau lien pour l'invitation de {name}.",
   "audit.line.household.link_shown": "{when} : {who} a montré de nouveau un lien d'invitation.",
+  "audit.line.household.link_taken": "{when} : {who} a pris pour lui un lien d'invitation.",
   "audit.line.household.joined": "{when} : {who} a rejoint la maison.",
   "audit.line.household.brought_back": "{when} : {who} est revenu dans la maison.",
   "audit.line.household.bring_back_offered": "{when} : {who} a proposé à {name} de revenir.",

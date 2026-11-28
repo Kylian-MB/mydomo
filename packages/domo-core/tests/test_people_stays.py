@@ -56,7 +56,8 @@ from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import Limit, Right, RightsTable
 from domo_core.policy.roles import Actor
 from domo_core.texts.view import CatalogTexts
-from sqlalchemy import select, text
+from domo_core.tools import household_admin
+from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from test_concerned_person import _people, _requests, _turn
 from test_memory_review import review_calls
@@ -751,6 +752,61 @@ async def test_the_judge_is_told_the_owner_set_the_end_the_assistant_would_lift(
     assert (await _run(ctx, reply_id, mark(REASON), lift_sam)).status == "done"
     [case] = [c for c in judged.cases[before:] if c.action["type"] == "household.change_role"]  # type: ignore[index]
     assert case.action["facts"]["end_set_by_owner"] is False  # type: ignore[index]
+
+
+async def test_an_end_only_kept_does_not_say_who_set_it(session_factory, judged):
+    """Alex: "Dana's access ends in three days"; the assistant then makes Dana a guest, with no
+    days: her end is only kept, and it stays Alex's. The assistant sets Sam's end; Alex then makes
+    Sam a guest with no days: that end stays the assistant's. Nor does the assistant noting that
+    Dana lives here. None of these entries says days."""
+    people = await _people(
+        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "adult"), grants=False
+    )
+    await _the_assistant_may_change_roles(session_factory, people["Alex"])
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    ends = _call("household_change_role", person="Dana", role="adult", guest_days=3)
+    assert (await _run(ctx, reply_id, ends)).status == "done"
+    sams = _call("household_change_role", person="Sam", role="adult", guest_days=3, reason=REASON)
+    assert (await _run(ctx, reply_id, mark(REASON), sams)).status == "done"
+    keeps = _call("household_change_role", person="Dana", role="guest", reason=REASON)
+    assert (await _run(ctx, reply_id, mark(REASON), keeps)).status == "done"
+    alex_keeps = _call("household_change_role", person="Sam", role="guest")
+    assert (await _run(ctx, reply_id, alex_keeps)).status == "done"
+    # Dana was passing by; the assistant then notes that she lives here: a change of her stay,
+    # her end kept.
+    async with session_factory() as writer:
+        passing = await writer.get(Person, people["Dana"].id)
+        assert passing is not None
+        passing.standing = "visiting"
+        await writer.commit()
+    lives = _call(
+        "household_change_role", person="Dana", role="guest", lives_here=True, reason=REASON
+    )
+    assert (await _run(ctx, reply_id, mark(REASON), lives)).status == "done"
+    async with session_factory() as reader:
+        dana = await reader.get(Person, people["Dana"].id)
+        sam = await reader.get(Person, people["Sam"].id)
+        assert dana is not None and sam is not None
+        assert (dana.role, dana.expires_at) == ("guest", LIVE + timedelta(days=3))
+        assert (sam.role, sam.expires_at) == ("guest", LIVE + timedelta(days=3))
+        assert await household_admin.end_set_by_owner(reader, dana, LIVE) is True
+        assert await household_admin.end_set_by_owner(reader, sam, LIVE) is False
+        kept = (
+            await reader.scalars(
+                select(AuditEntry).where(
+                    or_(
+                        AuditEntry.details.has_key("lives_here"),
+                        AuditEntry.details["new_role"].astext == "guest",
+                    )
+                )
+            )
+        ).all()
+    assert sorted(entry.action for entry in kept) == [
+        "household.role_changed",
+        "household.role_changed",
+        "household.stay_changed",
+    ]
+    assert all("guest_days" not in entry.details for entry in kept)
 
 
 async def test_the_owner_s_limit_binds_an_adult_s_end_lifted_and_an_adult_invited_for_days(
