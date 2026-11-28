@@ -5,6 +5,8 @@ request over to the next key the person may use."""
 
 import asyncio
 import html
+import logging
+import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import replace
@@ -1345,3 +1347,75 @@ async def test_a_sound_reservation_not_settled_is_settled_at_its_maximum(
     done = {c.id: c for c in await calls_of(session_factory, key.id)}
     assert done[first].cost_usd == 0 and done[first].heard_seconds == Decimal("1.50")
     assert done[second].cost_usd == Decimal("0.25")
+
+
+# --- the times of a call, in the log ------------------------------------------------------------
+
+MODEL_CALL_LINE = re.compile(
+    r"^model call: task=(?P<task>\S+) model=(?P<model>\S+) effort=(?P<effort>\S+) "
+    r"seconds=(?P<seconds>\d+\.\d{3}) first=(?P<first>\d+\.\d{3}|none) in=(?P<input>\d+) "
+    r"cache_read=(?P<cache_read>\d+) cache_write=(?P<cache_write>\d+) out=(?P<out>\d+) "
+    r"thinking=(?P<thinking>\d+) cut=(?P<cut>True|False)$"
+)
+
+
+def model_call_lines(caplog) -> list[dict[str, str]]:
+    found = []
+    for record in caplog.records:
+        if record.name == "domo_core.llm.metered" and record.levelno == logging.INFO:
+            line = MODEL_CALL_LINE.match(record.getMessage())
+            if line is not None:
+                found.append(line.groupdict())
+    return found
+
+
+async def test_a_model_call_logs_its_times_and_tokens(owner, session_factory, clock, caplog):
+    """One line per call of a model, whatever became of it: the task and the model, the level
+    it was asked, how long it took and how long before its first item, and what the provider
+    counted. Exactly these keys, in this order: the measuring script reads them."""
+    key = await add_key(session_factory, owner.id, general=True)
+
+    class Slow(ThinkingModel):
+        async def stream(self, **asked):
+            await asyncio.sleep(0.05)
+            yield ChatChunk("ok")
+            await asyncio.sleep(0.05)
+            yield ChatUsage(
+                1200, 90, cache_read_tokens=1000, cache_write_tokens=150, thinking_tokens=40
+            )
+
+    class Cut(ThinkingModel):
+        async def stream(self, **asked):
+            yield ChatUsage(0, 0, cut_short=True)
+
+    class Fails(ThinkingModel):
+        async def stream(self, **asked):
+            raise ModelCallError("upstream")
+            yield  # pragma: no cover
+
+    caplog.set_level(logging.INFO, logger="domo_core.llm.metered")
+    await run(metered(Slow(), key, owner, session_factory, clock), thinking=Thinking("low", 2048))
+    await run(metered(Cut(), key, owner, session_factory, clock))
+    with pytest.raises(ModelCallError):
+        await run(metered(Fails(), key, owner, session_factory, clock))
+
+    first, cut, failed = model_call_lines(caplog)
+    assert first | {"seconds": "", "first": ""} == {
+        "task": "conversation",
+        "model": "example-sonnet-1",
+        "effort": "low",
+        "seconds": "",
+        "first": "",
+        "input": "1200",
+        "cache_read": "1000",
+        "cache_write": "150",
+        "out": "90",
+        "thinking": "40",
+        "cut": "False",
+    }
+    assert 0.04 <= float(first["first"]) < float(first["seconds"])
+    assert float(first["seconds"]) >= 0.09
+    # No level was said, the answer was cut, nothing was counted.
+    assert (cut["effort"], cut["cut"], cut["input"], cut["out"]) == ("unsaid", "True", "0", "0")
+    # A call that failed before anything came is logged too.
+    assert (failed["first"], failed["cut"]) == ("none", "False")

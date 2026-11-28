@@ -1,6 +1,8 @@
 """A turn, prepared and run with no page: its events are data, and nothing in them is HTML."""
 
 import json
+import logging
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -841,3 +843,85 @@ async def test_an_undeclared_tool_called_wrong_gets_its_parameters_and_is_no_mis
     async with session_factory() as reader:
         [lesson] = (await reader.execute(select(ModelLesson))).scalars().all()
     assert lesson.last_reason
+
+
+# --- the times of a turn, in the log ------------------------------------------------------------
+
+TURN_ENDED_LINE = re.compile(
+    r"^turn ended: reply=(?P<reply>[0-9a-f-]{36}) status=(?P<status>\S+) "
+    r"seconds=(?P<seconds>\d+\.\d{3}) prepared=(?P<prepared>\d+\.\d{3}) "
+    r"model_calls=(?P<model_calls>\d+) actions=(?P<actions>\d+) "
+    r"kept_aside=(?P<kept_aside>\d+) tools_declared=(?P<tools_declared>\d+)$"
+)
+
+
+def turn_ended_lines(caplog) -> list[dict[str, str]]:
+    found = []
+    for record in caplog.records:
+        if record.name == "domo_core.conversation.turn" and record.levelno == logging.INFO:
+            line = TURN_ENDED_LINE.match(record.getMessage())
+            if line is not None:
+                found.append(line.groupdict())
+    return found
+
+
+async def test_a_turn_logs_how_it_ended_and_how_long_it_was_prepared(
+    owner_chat: ChatPilot, chat_server: ChatServer, session_factory, caplog
+):
+    """One line per turn: the reply, how it ended, how long it took, how long before its first
+    call of the model, how many calls of the conversation's model, how many actions, how many
+    results set aside, and how many tools its last call declared. Exactly these keys."""
+    await add_tool(session_factory, "house", parameters=NO_PARAMETERS)
+    chat_server.sandbox = FakeSandbox(answers(done([{"id": f"switch.r{n}"} for n in range(2000)])))
+    owner_chat.use_model(
+        FakeChatModel(
+            tool_script=[
+                ToolCall("c1", "t_house", "{}"),
+                ToolCall("c2", "household_list", "{}"),
+                "All read.",
+            ]
+        )
+    )
+    caplog.set_level(logging.INFO, logger="domo_core")
+
+    reply = await owner_chat.say("Read the house.")
+
+    [line] = turn_ended_lines(caplog)
+    assert line | {"seconds": "", "prepared": ""} == {
+        "reply": str(reply.message_id),
+        "status": "complete",
+        "seconds": "",
+        "prepared": "",
+        "model_calls": "3",
+        "actions": "2",
+        "kept_aside": "1",
+        "tools_declared": str(len(CORE_NAMES) + 1),
+    }
+    assert 0 < float(line["prepared"]) < float(line["seconds"])
+
+
+async def test_no_line_holds_a_word_of_the_conversation(
+    owner_chat: ChatPilot, chat_server: ChatServer, session_factory, caplog
+):
+    """The person's message, the model's text, a tool's arguments and its result each hold a
+    word: no record of the core's loggers holds it, at any level."""
+    word = "PLUM-7713"
+    await add_tool(session_factory, "split")
+    chat_server.sandbox = FakeSandbox(answers(done(f"{word} each")))
+    arguments = {"what": f"the {word} lunch", "amount": 42.5, "people": 2}
+    owner_chat.use_model(
+        FakeChatModel(
+            tool_script=[ToolCall("c1", "t_split", json.dumps(arguments)), f"It is {word}."]
+        )
+    )
+    caplog.set_level(logging.DEBUG, logger="domo_core")
+
+    reply = await owner_chat.say(f"Split the {word} lunch.")
+
+    assert word in reply.text and word in json.dumps(reply.model_results)
+    ours = [record for record in caplog.records if record.name.startswith("domo_core")]
+    assert turn_ended_lines(caplog)
+    assert any(record.getMessage().startswith("model call: ") for record in ours)
+    for record in ours:
+        assert word not in record.getMessage(), record.name
+        assert word not in repr(record.args), record.name

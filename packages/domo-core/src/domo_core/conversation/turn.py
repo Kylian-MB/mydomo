@@ -80,6 +80,7 @@ count as told, and the news it read are taken away.
 
 import json
 import logging
+import time
 import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from contextlib import aclosing
@@ -182,6 +183,7 @@ from domo_core.llm.types import (
     Effort,
     ErrorKind,
     JsonObject,
+    Thinking,
     ToolCall,
     ToolDefinition,
 )
@@ -650,6 +652,10 @@ class Prepared:
     # The families of tools the turn's context calls for (``tools.families``): declared with the
     # core from its first call. ``tools`` stays every tool the person may use.
     needs: frozenset[str] = frozenset()
+    # When the turn began to be prepared (``time.perf_counter``, at the start of
+    # ``prepare_turn``): the log tells how long the turn took and how long before its first call
+    # of the model.
+    began: float = field(default_factory=time.perf_counter)
 
 
 # What a yes that was not enough lacked: a firm yes, or a proof.
@@ -829,6 +835,13 @@ class Turn:
         self._memories_written = False
         # How many results of the turn were set aside on the shelf (``_set_aside``).
         self._kept_aside = 0
+        # What the log tells of the turn once it is over (``_log_the_end``): how it ended, when
+        # its first call of the conversation's model was made, how many there were, and how many
+        # calls it handled.
+        self._came_to: str = "error"
+        self._first_call: float | None = None
+        self._model_calls = 0
+        self._actions = 0
         # The families of tools the turn declares besides the core (``_declared``), and the
         # names its last call declared.
         self._needs: frozenset[str] = prepared.needs
@@ -873,9 +886,41 @@ class Turn:
             # before it): it is over for them too.
             while self._also:
                 self._deps.wakes.spawn(_given_apart(self._also.pop(), Ended("partial")))
+            self._log_the_end()
             if not stopped:
                 self._answer_what_was_kept()
         return self._ended
+
+    def _log_the_end(self) -> None:
+        """One line per turn, however it ended (the measuring script reads these keys,
+        ``scripts/turn_bench``): the reply, how it ended, how long it took since it began to be
+        prepared, how long before the first call of the conversation's model (the whole turn
+        when none was made), how many such calls, how many calls of tools it handled, how many
+        results it set aside, and how many tools its last call declared. Never a word of the
+        conversation: an id, a status, times and counts."""
+        now = time.perf_counter()
+        first = now if self._first_call is None else self._first_call
+        logger.info(
+            "turn ended: reply=%s status=%s seconds=%.3f prepared=%.3f model_calls=%d actions=%d "
+            "kept_aside=%d tools_declared=%d",
+            self._p.reply_id,
+            self._came_to,
+            now - self._p.began,
+            first - self._p.began,
+            self._model_calls,
+            self._actions,
+            self._kept_aside,
+            len(self._declared_now),
+        )
+
+    def _thinking_of_a_call(self) -> Thinking | None:
+        """How much the call that is about to be made thinks (``ModelPicker.thinking_now``),
+        asked once per call of the conversation's model, right before it: the call is counted
+        here, and the first one timed."""
+        if self._first_call is None:
+            self._first_call = time.perf_counter()
+        self._model_calls += 1
+        return self._models.thinking_now()
 
     async def hear_also(self, requests: Sequence["TurnRequest"]) -> None:
         """Words of ``requests`` are answered by this turn's reply: whoever else they say hears
@@ -1125,6 +1170,7 @@ class Turn:
                     logger.error("The fixed sentence could not be sent (%s)", type(error).__name__)
         finally:
             self._acted = so_far.acted
+            self._came_to = so_far.status
             text = so_far.text()
             self._left_anything = self._any_action or bool(text.strip())
             # A turn that may stay silent, and did: nothing written, nothing done. An arrival
@@ -1198,7 +1244,7 @@ class Turn:
             between_rounds=self._read_what_was_kept,
             # How much each call thinks is his own setting, the first call like the others; an
             # answer that was all thinking is a lesson about the model.
-            thinking=self._models.thinking_now,
+            thinking=self._thinking_of_a_call,
             on_all_thinking=self._models.note_all_thinking,
         )
         # What waits behind a failed attempt the next round may make good (spec 6.7).
@@ -1217,6 +1263,7 @@ class Turn:
                             await self._let_out(listener, held.words(Words(piece)))
                     case ActionTaken(record=record, round=round_, closes_round=closes):
                         self._any_action = True
+                        self._actions += 1
                         if action_shown(record.action_type or "", record.status):
                             # What is never shown does not count: a turn that may stay silent
                             # and only kept a memory leaves no reply (the audit log keeps it).

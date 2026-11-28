@@ -89,6 +89,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time
 from functools import partial
 from itertools import takewhile
+from time import perf_counter
 from typing import TYPE_CHECKING, Final, Literal
 from zoneinfo import ZoneInfo
 
@@ -1053,6 +1054,8 @@ async def prepare_turn(
     probably speaks are all one person's."""
     if request.speaker.person_id != person.id:
         raise ValueError("A turn is the speaker's own")
+    # From here the turn is timed (``Prepared.began``): the log tells how long it was prepared.
+    began = perf_counter()
     async with deps.session_factory() as session:
         # The catalog of this turn, with the kinds Domo opened for his tools: read once, used
         # for the whole turn (never again mid-turn).
@@ -1086,6 +1089,7 @@ async def prepare_turn(
                 texts=texts,
                 arrival=arrival,
                 silent_ok=silent_ok,
+                began=began,
             )
         # The news for the person as the turn reads them, first: what it reads next is told them,
         # and a turn that speaks takes them away (``visits.clear_news``).
@@ -1588,6 +1592,7 @@ async def prepare_turn(
         news_seen=news_seen,
         thinking_carried=thinking_carried,
         needs=frozenset(needs),
+        began=began,
     )
     return Turn(deps, prepared)
 
@@ -1633,6 +1638,7 @@ async def _upkeep_turn(
     texts: Texts,
     arrival: ArrivalNote | None = None,
     silent_ok: bool = False,
+    began: float,
 ) -> Turn:
     """The upkeep turn of ``person``, who has no key Domo may use for them, on the general key
     ``general`` (see the module docstring), read in ``session``. It is never a conversation: the
@@ -1699,5 +1705,6 @@ async def _upkeep_turn(
         arrival=arrival is not None,
         # Its one tool is declared, whatever family it is in.
         needs=frozenset(FAMILIES),
+        began=began,
     )
     return Turn(deps, prepared)

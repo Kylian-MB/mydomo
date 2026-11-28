@@ -26,6 +26,7 @@ written.
 
 import json
 import logging
+import time
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
 from datetime import datetime
@@ -166,6 +167,9 @@ class MeteredModel:
         think: bool = True,
         thinking: Thinking | None = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
+        began = time.perf_counter()
+        first: float | None = None
+        cut = False
         if self._output_limit is not None:
             max_output_tokens = min(max_output_tokens, self._output_limit)
             if thinking is not None:
@@ -210,16 +214,21 @@ class MeteredModel:
             )
             async with aclosing(inner) as items:
                 async for item in items:
+                    if first is None:
+                        first = time.perf_counter() - began
                     if isinstance(item, ChatChunk):
                         output_chars += len(item.text)
                         answered = answered or bool(item.text)
                     elif isinstance(item, ToolCall):
                         output_chars += len(item.name) + len(item.arguments)
                         answered = True
-                    elif item.input_tokens or item.output_tokens:
-                        # Counts of 0 are a provider that counted nothing (an answer cut short
-                        # still says so): the call is then settled from the length of the texts.
-                        usage = _added(usage, item)
+                    else:
+                        cut = cut or item.cut_short
+                        if item.input_tokens or item.output_tokens:
+                            # Counts of 0 are a provider that counted nothing (an answer cut
+                            # short still says so): the call is then settled from the length of
+                            # the texts.
+                            usage = _added(usage, item)
                     yield item
         except Exception:
             failed = True
@@ -232,6 +241,44 @@ class MeteredModel:
                 output_chars=output_chars,
                 failed_before_any_answer=failed and not answered,
             )
+            self._log_the_call(
+                effort=None if thinking is None else thinking.effort,
+                seconds=time.perf_counter() - began,
+                first=first,
+                usage=usage,
+                cut=cut,
+            )
+
+    def _log_the_call(
+        self,
+        *,
+        effort: str | None,
+        seconds: float,
+        first: float | None,
+        usage: ChatUsage | None,
+        cut: bool,
+    ) -> None:
+        """One line per call that was reserved, whatever became of it: its times and what the
+        provider counted (the measuring script reads these keys, ``scripts/turn_bench``).
+        ``first`` is the time to the first item streamed (``none`` when nothing came):
+        the time to the first word. Never a word of the conversation: the task, the model's id
+        (its spaces replaced: one key, one value), a level, times and counts."""
+        counted = ChatUsage(0, 0) if usage is None else usage
+        logger.info(
+            "model call: task=%s model=%s effort=%s seconds=%.3f first=%s in=%d cache_read=%d "
+            "cache_write=%d out=%d thinking=%d cut=%s",
+            self._route.task,
+            "_".join(self._route.model_id.split()) or "unnamed",
+            "unsaid" if effort is None else effort,
+            seconds,
+            "none" if first is None else f"{first:.3f}",
+            counted.input_tokens,
+            counted.cache_read_tokens,
+            counted.cache_write_tokens,
+            counted.output_tokens,
+            counted.thinking_tokens,
+            cut,
+        )
 
     async def _reserve(self, max_usd: Decimal) -> UUID:
         """The reservation of a call, in a transaction of its own; ``ModelCallError`` when the
