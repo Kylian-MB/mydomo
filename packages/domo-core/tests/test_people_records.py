@@ -54,6 +54,17 @@ NOW = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
 WHY = "Paul says his friend Tom comes on Saturday"
 
 
+class Ticking:
+    """A live clock as in production (``web.deps.get_clock``): each reading is a little later."""
+
+    def __init__(self, start: datetime) -> None:
+        self._now = start
+
+    def __call__(self) -> datetime:
+        self._now += timedelta(microseconds=1)
+        return self._now
+
+
 def call(name: str, arguments: dict[str, Any]) -> ToolCall:
     return ToolCall("c", name, json.dumps(arguments))
 
@@ -589,10 +600,11 @@ async def test_in_the_child_s_own_turn_the_judge_reads_the_date_the_lift_rests_o
 
 
 async def test_his_own_lift_tells_the_owner_when_he_judges_so(session_factory, monkeypatch):
+    """On a clock that moves at each reading, as in production."""
     people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
     tom, adult = await _marked_tom_who_said_his_age(session_factory, people["Alex"])
     _judge(monkeypatch)
-    ctx, reply_id, notified = await _turn(session_factory, people["Dana"])
+    ctx, reply_id, notified = await _turn(session_factory, people["Dana"], clock=Ticking(LIVE))
     await handle_tool_call(mark("Tom is nineteen"), ctx=ctx, reply_id=reply_id)
     arguments = {
         "person": "Tom",

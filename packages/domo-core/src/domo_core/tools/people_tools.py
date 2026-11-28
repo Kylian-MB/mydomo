@@ -506,7 +506,9 @@ class RecordComplete:
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
-        changes = self._read(arguments, ctx.clock())
+        # One reading of the clock: the act is found again by its time (``tell_owner_of``).
+        now = ctx.clock()
+        changes = self._read(arguments, now)
         by = whose.by(arguments, ctx)
         async with ctx.session_factory() as session:
             person = await record_named(session, _name(arguments["person"], "person"), ctx)
@@ -515,9 +517,9 @@ class RecordComplete:
             gives_access = (
                 stays
                 and changes.stay_until is not None
-                and not records.only_shortens(person, changes.stay_until, ctx.clock())
+                and not records.only_shortens(person, changes.stay_until, now)
             )
-            runs = is_active(person, ctx.clock())
+            runs = is_active(person, now)
             # Someone passing by who now lives here is never noted silently: it changes whose
             # keys they use and whether they may agree for a child (the owner's answer of
             # 2026-11-27: judged and told, ``household_change_role`` with lives_here).
@@ -547,7 +549,7 @@ class RecordComplete:
                     by=by,
                     reason=whose.reason_of(arguments),
                     turn_of=whose.turn_of(arguments, ctx),
-                    now=ctx.clock(),
+                    now=now,
                 )
             except records.NotPossible as error:
                 raise _refused(error) from None
@@ -574,7 +576,7 @@ class RecordComplete:
                     session,
                     "completed",
                     knows=lambda one: whose.owner_knows(ctx, one),
-                    now=ctx.clock(),
+                    now=now,
                     person_id=person.id,
                 )
                 if whose.tells_the_owner(arguments, ctx.acting)

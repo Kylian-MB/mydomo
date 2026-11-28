@@ -151,8 +151,10 @@ async def tell_owner_of(
 ) -> UUID | None:
     """The act ``act`` written at ``now`` on what the ids name (the latest one) becomes owed to the
     owner and is told to him (``tell_owner``): for a gesture whose telling is the assistant's
-    judgement (``whose.tells_the_owner``). ``None`` when there is no such act, or nothing to tell
-    the core. Flushed."""
+    judgement (``whose.tells_the_owner``). ``now`` is the very time the act was written with: the
+    caller reads its clock once for the gesture and its telling (a live clock moves at each
+    reading), so that only the act just written is found, never an older one. ``None`` when there
+    is no such act, or nothing to tell the core. Flushed."""
     query = select(PersonAct).where(PersonAct.act == act, PersonAct.at == now)
     if person_id is not None:
         query = query.where(PersonAct.person_id == person_id)

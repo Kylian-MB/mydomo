@@ -748,3 +748,35 @@ async def test_deleting_a_carried_role_on_his_own_idea_is_judged_and_told(sessio
     facts = case.action["facts"]  # type: ignore[index]
     assert (facts["carried_by"], facts["carriers"], facts["they_lose"]) == (1, "Tom", "note.leave")
     assert set(notified) == {tom.id, people["Alex"].id}
+
+
+class Ticking:
+    """A live clock as in production (``web.deps.get_clock``): each reading is a little later."""
+
+    def __init__(self, start: datetime) -> None:
+        self._now = start
+
+    def __call__(self) -> datetime:
+        self._now += timedelta(microseconds=1)
+        return self._now
+
+
+async def test_his_own_role_change_and_deletion_are_told_on_a_live_clock(session_factory, judged):
+    """The owner is told of the assistant's own change and deletion of a role when he judged so,
+    on a clock that moves at each reading (as in production)."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    await made(session_factory, "nanny", allow=["note.leave"])
+    ctx, reply_id, notified = await _turn(session_factory, people["Dana"], clock=Ticking(LIVE))
+    changed = await run(
+        ctx,
+        reply_id,
+        mark(WHY),
+        call("role_change", role="nanny", allow=["device.list"], reason=WHY, tell_owner=True),
+    )
+    assert changed.status == "done", changed.model_result
+    assert notified == [people["Alex"].id]
+    deleted = await run(
+        ctx, reply_id, mark(WHY), call("role_delete", role="nanny", reason=WHY, tell_owner=True)
+    )
+    assert deleted.status == "done", deleted.model_result
+    assert notified == [people["Alex"].id, people["Alex"].id]

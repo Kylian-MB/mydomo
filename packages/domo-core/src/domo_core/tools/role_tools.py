@@ -371,6 +371,8 @@ class RoleChange:
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
+        # One reading of the clock: the act is found again by its time (``tell_owner_of``).
+        now = ctx.clock()
         named, name, allow, deny, forget = self._read(arguments)
         by = whose.by(arguments, ctx)
         by_owner = whose.by_the_owner(arguments, ctx)
@@ -388,7 +390,7 @@ class RoleChange:
                     by=by,
                     reason=whose.reason_of(arguments),
                     turn_of=whose.turn_of(arguments, ctx),
-                    now=ctx.clock(),
+                    now=now,
                     by_owner=by_owner,
                     lines=lines,
                 )
@@ -406,7 +408,7 @@ class RoleChange:
                     session,
                     "role_changed",
                     knows=lambda one: whose.owner_knows(ctx, one),
-                    now=ctx.clock(),
+                    now=now,
                     role_id=role.id,
                 )
                 if whose.tells_the_owner(arguments, ctx.acting)
@@ -485,6 +487,8 @@ class RoleDelete:
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
+        # One reading of the clock: the act is found again by its time (``tell_owner_of``).
+        now = ctx.clock()
         named = self._read(arguments)
         by = whose.by(arguments, ctx)
         async with ctx.session_factory() as session:
@@ -496,7 +500,7 @@ class RoleDelete:
                     by=by,
                     reason=whose.reason_of(arguments),
                     turn_of=whose.turn_of(arguments, ctx),
-                    now=ctx.clock(),
+                    now=now,
                     by_owner=whose.by_the_owner(arguments, ctx),
                 )
             except (made_roles.RoleInUse, made_roles.OwnersRule) as error:
@@ -507,7 +511,7 @@ class RoleDelete:
                     session,
                     "role_deleted",
                     knows=lambda one: whose.owner_knows(ctx, one),
-                    now=ctx.clock(),
+                    now=now,
                     role_id=role.id,
                 )
                 if whose.tells_the_owner(arguments, ctx.acting)
