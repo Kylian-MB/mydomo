@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from chat_support import WAIT_SECONDS, consume_sse, get_message, post_message, status_of
+from chat_support import WAIT_SECONDS, an_actor, consume_sse, get_message, post_message, status_of
 from domo_common.i18n import t
 from domo_core.chat.models import Message
 from domo_core.chat.store import ConversationStore
@@ -177,7 +177,7 @@ async def test_after_a_button_domo_is_woken_in_the_requesters_conversation(
     assert "Role: child" in system
     # (Of them, what a turn told of a request just decided declares: the core and the tools of
     # the requests.)
-    theirs = tools_for("child", TOOLS, DEFAULT_POLICY)
+    theirs = tools_for(an_actor("child"), TOOLS, DEFAULT_POLICY)
     assert {tool.name for tool in chat_server.calls[-1].tools} == {
         tool.name for tool in declared(theirs, opened=(), needs={"requests"})
     }

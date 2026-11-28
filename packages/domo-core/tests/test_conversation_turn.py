@@ -774,7 +774,7 @@ async def test_an_undeclared_tool_called_right_runs(
 ):
     """What is declared is never what he may do: a tool that is theirs to use and was not
     declared runs when he calls it by its name, judged and recorded as ever."""
-    await add_member("Dana", "adult")
+    await add_member("Dana", "adult", username="dana")
     model = owner_chat.use_model(
         FakeChatModel(
             tool_script=[

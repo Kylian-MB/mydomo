@@ -92,7 +92,7 @@ class Family:
 _FAMILIES: Final[tuple[Family, ...]] = (
     Family(
         HOUSEHOLD,
-        "people, roles, invitations, names, devices, successors",
+        "people, records, roles, access, names, devices, successors",
         frozenset(
             {
                 "profile_rename",
@@ -115,6 +115,32 @@ _FAMILIES: Final[tuple[Family, ...]] = (
                 "successors_set",
                 "successors_note_death",
                 "successors_undo_death",
+                # The people the assistant makes himself: records and what links them, the roles
+                # he makes, the access he promises, the owner's directives on people.
+                "invitation_link_show",
+                "invitation_send",
+                "record_open",
+                "record_complete",
+                "record_look",
+                "record_erase",
+                "record_forget",
+                "forget_me",
+                "records_merge",
+                "records_split",
+                "access_mistake",
+                "link_note",
+                "link_drop",
+                "role_create",
+                "role_change",
+                "role_delete",
+                "roles_look",
+                "access_promise",
+                "promise_keep",
+                "promise_drop",
+                "promises_look",
+                "directive_set",
+                "directive_lift",
+                "directives_look",
             }
         ),
     ),
@@ -371,12 +397,7 @@ class ToolsOpen:
         theirs = [
             tool.name
             for tool in tools_for(
-                ctx.actor.role,
-                ctx.registry,
-                ctx.policy,
-                person_id=ctx.person.id,
-                rights=rights,
-                on_his_own=ctx.on_his_own,
+                ctx.actor, ctx.registry, ctx.policy, rights=rights, on_his_own=ctx.on_his_own
             )
             if tool.name in family.tools
         ]
