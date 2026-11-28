@@ -930,3 +930,59 @@ async def test_the_limit_of_the_one_who_asked_binds_the_keeping_too(
     assert owners.status == "done", owners.model_result
     back = await person_now(session_factory, paul)
     assert (back.state, back.expires_at) == ("has_access", None)
+
+
+async def test_a_limit_on_days_stops_a_promise_with_no_end_at_its_keeping(
+    session_factory, monkeypatch, grant
+):
+    """Alex promised Sam a stay with no end. A limit the owner wrote on the days the assistant
+    gives when he keeps a promise ("60 days at most") reads a stay with no end as longer: it is
+    not kept."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    _judge(monkeypatch)
+    [sam] = (await known(session_factory, "Sam")).values()
+    promised = await promise_row(
+        session_factory, role="guest", no_end=True, asked_by=f"person:{people['Alex'].id}"
+    )
+    await grant(
+        "access.promise_keep",
+        for_domo=True,
+        access="allow",
+        limit='action.facts.days != null && action.facts.days > 60 ? "refuse" : "allow"',
+    )
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"], on_his_own=True)
+    refused = await run(
+        ctx,
+        reply_id,
+        mark(LATER),
+        call("promise_keep", promise=str(promised.id), person="Sam", last=True, reason=LATER),
+    )
+    assert refused.status == "refused", refused.model_result
+    assert refused.model_result["reason"] == "limit"
+    assert (await person_now(session_factory, sam)).state == "known"
+
+
+async def test_no_end_is_kept_on_a_promise_for_a_guest_only(session_factory, monkeypatch):
+    """Alex promises his cousin access as an adult "with no end": an adult stays for good
+    anyway, so the promise keeps no such word, and the look at what waits does not show one."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    _judge(monkeypatch)
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"], said="My cousin may come.")
+    made = await run(
+        ctx,
+        reply_id,
+        call(
+            "access_promise",
+            description="Alex's cousin",
+            role="adult",
+            standing="lives_here",
+            no_end=True,
+        ),
+    )
+    assert made.status == "done", made.model_result
+    seen = await run(ctx, reply_id, call("promises_look"))
+    [shown] = seen.model_result["promises"]
+    assert shown["no_end"] is False
+    async with session_factory() as reader:
+        row = await reader.get(AccessPromise, uuid.UUID(made.model_result["id"]))
+    assert row is not None and row.no_end is False
