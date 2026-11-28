@@ -31,7 +31,7 @@ from domo_core.accounts.sessions import active_at
 from domo_core.devices.service import forget_devices_of_those_who_left
 from domo_core.people.directives import end_expired
 from domo_core.people.forget import finish_the_forgotten
-from domo_core.people.made_roles import UNUSED, delete, unused
+from domo_core.people.made_roles import UNUSED, delete, lock_if_free, unused
 from domo_core.people.merge import purge
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import pause_rights_and_audit
@@ -91,12 +91,16 @@ def unused_roles_pass(session_factory: async_sessionmaker[AsyncSession]) -> Upke
     and no waiting promise nor open return link names, once they are ``UNUSED_ROLE_GRACE`` old
     (``people.made_roles.unused``), by the assistant, with the reason ``unused``, in a session of
     its own, committed. A role nobody carries any more is deleted at once, where its last bearer
-    leaves it (``people.records.leave_role``): this one is for a role never given."""
+    leaves it (``people.records.leave_role``); this pass is for a role never given, and for one
+    whose deletion was left at that moment (another act held it then). A role another act holds
+    now is left for the next pass, never waited for (``people.made_roles.LOCK_ORDER``: this pass
+    takes several roles); one wanted again by the time it is locked stays (``delete``)."""
 
     async def clean_up(now: datetime) -> None:
         async with session_factory() as session:
             for role in await unused(session, before=now - UNUSED_ROLE_GRACE, now=now):
-                await delete(session, role, by=DOMO_LABEL, reason=UNUSED, turn_of=None, now=now)
+                if await lock_if_free(session, role.id):
+                    await delete(session, role, by=DOMO_LABEL, reason=UNUSED, turn_of=None, now=now)
             await session.commit()
 
     return clean_up

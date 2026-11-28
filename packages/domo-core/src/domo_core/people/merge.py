@@ -559,6 +559,15 @@ async def merge(
     stands ``known`` (its state is in the trace: it gives nothing while it is merged), and is
     otherwise left as it was, so that it can be split again. ``owed_to_owner``: the owner must be
     told of it (the act says so). Flushed."""
+    # The two records first, in the order of their ids, then the links made for them
+    # (``made_roles.LOCK_ORDER``), as a link being used takes them.
+    await session.execute(
+        select(Person)
+        .where(Person.id.in_((kept.id, absorbed.id)))
+        .order_by(Person.id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
     await _a_record(session, kept, now)
     await _a_record(session, absorbed, now)
     if kept.id == absorbed.id:

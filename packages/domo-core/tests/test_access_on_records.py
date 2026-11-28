@@ -3,6 +3,7 @@ a role gives an access to someone only known, removing takes it away, bringing b
 and each may be the assistant's own act, traced with his reason. What the owner removes is a
 directive; what the assistant removed he may bring back; the owner's role is never given."""
 
+import asyncio
 import json
 import uuid
 from dataclasses import replace
@@ -18,18 +19,19 @@ from domo_core.conversation import execution as execution_module
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.household.models import Invitation
 from domo_core.household.service import (
+    InvitationUnavailable,
     Returning,
     accept_return,
     check_return,
     create_return_invitation,
 )
 from domo_core.llm.types import JsonObject, ToolCall
-from domo_core.people import made_roles, records
+from domo_core.people import directives, made_roles, records
 from domo_core.people.directives import under_directive
 from domo_core.people.models import MadeRole, OwnerDirective, PersonAct
 from domo_core.policy.models import PolicyRight
 from domo_core.tools.household_admin import OWNER_ROLE_NEVER_GIVEN
-from sqlalchemy import event, func, select, text
+from sqlalchemy import event, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 from test_concerned_person import _people, _requests, _turn, _yes
 from test_own_idea import LIVE, Judged, mark
@@ -801,9 +803,9 @@ async def test_using_a_return_link_holds_its_made_role_until_it_is_settled(sessi
 
 
 async def test_using_a_return_link_locks_the_role_before_the_person(session_factory):
-    """The one lock order for a made role and the records that carry it: the role first, then
-    the records (``made_roles.delete``). Using Sam's link, which names "Nanny" while his record
-    carries it too, takes the role's lock before his record's, never the other way round."""
+    """The one lock order (``made_roles.LOCK_ORDER``): the role first, then the records, then the
+    links. Using Sam's link, which names "Nanny" while his record carries it too, takes the
+    role's lock, then his record's, then the link's, each FOR NO KEY UPDATE."""
     people = await _people(session_factory, ("Alex", "owner"), grants=False)
     async with session_factory() as writer:
         nanny = await made_roles.create(
@@ -836,11 +838,17 @@ async def test_using_a_return_link_locks_the_role_before_the_person(session_fact
         finally:
             event.remove(engine, "before_cursor_execute", seen)
     tables = [
-        "roles" if "FROM roles" in lock else "persons" if "FROM persons" in lock else "other"
+        next((table for table in made_roles.LOCK_ORDER if f"FROM {table}" in lock), "other")
         for lock in locks
     ]
-    assert "roles" in tables and "persons" in tables
-    assert tables.index("roles") < tables.index("persons")
+    # The one lock order: the role, then the person, then the link.
+    assert set(made_roles.LOCK_ORDER) <= set(tables)
+    assert [tables.index(table) for table in made_roles.LOCK_ORDER] == sorted(
+        tables.index(table) for table in made_roles.LOCK_ORDER
+    )
+    # Never FOR UPDATE: a foreign key's check on one of these rows never waits for them.
+    ours = [lock for lock, table in zip(locks, tables, strict=True) if table != "other"]
+    assert all(" FOR NO KEY UPDATE" in lock for lock in ours), ours
 
 
 async def test_leaving_a_role_someone_else_holds_does_not_wait_for_it(session_factory):
@@ -871,3 +879,209 @@ async def test_leaving_a_role_someone_else_holds_does_not_wait_for_it(session_fa
         left = await reader.get(Person, people["Dana"].id)
     assert left is not None and left.made_role_id is None
     assert role is not None and role.deleted_at is None
+
+
+async def _waits_on_a_lock(session_factory: Any, task: "asyncio.Task[Any]") -> None:
+    """Until ``task`` waits for a row another session holds (or ends first)."""
+    for _ in range(400):
+        if task.done():
+            return
+        async with session_factory() as probe:
+            waiting = await probe.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE wait_event_type = 'Lock' AND datname = current_database()"
+                )
+            )
+        if waiting:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("nothing waited for a lock")
+
+
+async def test_giving_a_role_a_return_link_holds_does_not_wait_for_it(session_factory):
+    """While Sam's link that names "Nanny" is being used, another act gives Dana "Nanny" (her
+    record held, the role named by a foreign key): it does not wait for the link's use, which
+    holds "Nanny" the way a deletion does, so the two can never wait on each other."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    async with session_factory() as writer:
+        nanny = await made_roles.create(
+            writer, name="Nanny", base="adult", allow=(), deny=(), by="domo", reason="x", now=LIVE
+        )
+        await writer.commit()
+    sam = await _gone_with_a_link_naming(session_factory, people["Alex"], nanny)
+    async with session_factory() as reader:
+        link = await reader.scalar(select(Invitation).where(Invitation.person_id == sam.id))
+    assert link is not None
+    returning = Returning(
+        invitation_id=link.id, person_id=sam.id, username="sam", display_name="Sam"
+    )
+    async with session_factory() as using, session_factory() as giving:
+        await accept_return(using, returning, hash_password("a new password"), now=LIVE)
+        await giving.execute(text("SET LOCAL lock_timeout = '3s'"))
+        await giving.execute(
+            update(Person).where(Person.id == people["Dana"].id).values(made_role_id=nanny.id)
+        )
+        await giving.commit()
+        await using.commit()
+    assert (await _person(session_factory, sam)).made_role_id == nanny.id
+    assert (await _person(session_factory, people["Dana"])).made_role_id == nanny.id
+
+
+async def test_the_owner_withdrawing_someone_who_uses_his_link_at_that_moment(session_factory):
+    """Alex withdraws Sam while Sam uses his return link: the withdrawal holds Sam's record and
+    then cancels his links; the link's use takes his record before his link, so it only waits.
+    The withdrawal goes through, and the link then opens nothing."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    async with session_factory() as writer:
+        nanny = await made_roles.create(
+            writer, name="Nanny", base="adult", allow=(), deny=(), by="domo", reason="x", now=LIVE
+        )
+        await writer.commit()
+    sam = await _gone_with_a_link_naming(session_factory, people["Alex"], nanny)
+    async with session_factory() as reader:
+        link = await reader.scalar(select(Invitation).where(Invitation.person_id == sam.id))
+    assert link is not None
+    returning = Returning(
+        invitation_id=link.id, person_id=sam.id, username="sam", display_name="Sam"
+    )
+    password_hash = hash_password("a new password")
+
+    async def uses_it() -> None:
+        async with session_factory() as using:
+            await accept_return(using, returning, password_hash, now=LIVE)
+            await using.commit()
+
+    async with session_factory() as withdrawing:
+        # As the owner's tool holds the record it acts on.
+        held = await withdrawing.scalar(
+            select(Person).where(Person.id == sam.id).with_for_update(key_share=True)
+        )
+        assert held is not None
+        use = asyncio.create_task(uses_it())
+        await _waits_on_a_lock(session_factory, use)
+        await withdrawing.execute(text("SET LOCAL lock_timeout = '3s'"))
+        alex = await withdrawing.get(Person, people["Alex"].id)
+        assert alex is not None
+        await directives.set_directive(
+            withdrawing,
+            kind="withdraw",
+            person=held,
+            description=None,
+            except_words=None,
+            until=None,
+            owner=alex,
+            now=LIVE,
+        )
+        await withdrawing.commit()
+    with pytest.raises(InvitationUnavailable):
+        await use
+    async with session_factory() as reader:
+        cancelled = await reader.get(Invitation, link.id)
+    assert cancelled is not None and cancelled.cancelled_at is not None
+    assert cancelled.accepted_at is None
+    assert (await _person(session_factory, sam)).state == "withdrawn"
+
+
+async def test_a_record_given_another_role_while_its_deletion_waits_keeps_it(session_factory):
+    """Dana and Tom carry "Nanny". Another act holds Dana's record when "Nanny" is deleted: the
+    deletion waits for her. Meanwhile Dana is given "Cook" instead. Once it goes on, the
+    deletion takes "Nanny" back from Tom only: Dana keeps "Cook" and is not told of "Nanny"."""
+    people = await _people(
+        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "adult"), grants=False
+    )
+    async with session_factory() as writer:
+        nanny = await made_roles.create(
+            writer, name="Nanny", base="adult", allow=(), deny=(), by="domo", reason="x", now=LIVE
+        )
+        cook = await made_roles.create(
+            writer, name="Cook", base="adult", allow=(), deny=(), by="domo", reason="x", now=LIVE
+        )
+        await writer.execute(
+            update(Person)
+            .where(Person.id.in_((people["Dana"].id, people["Tom"].id)))
+            .values(made_role_id=nanny.id)
+        )
+        await writer.commit()
+
+    async def deletes_it() -> made_roles.Deleted:
+        async with session_factory() as deleting:
+            role = await deleting.get(MadeRole, nanny.id)
+            assert role is not None
+            done = await made_roles.delete(deleting, role, by="domo", reason="x", now=LIVE)
+            await deleting.commit()
+            return done
+
+    async with session_factory() as changing:
+        dana = await changing.scalar(
+            select(Person).where(Person.id == people["Dana"].id).with_for_update(key_share=True)
+        )
+        assert dana is not None
+        deletion = asyncio.create_task(deletes_it())
+        await _waits_on_a_lock(session_factory, deletion)
+        await records.leave_role(changing, dana, now=LIVE)
+        dana.made_role_id = cook.id
+        await changing.commit()
+    deleted = await deletion
+    assert deleted == made_roles.Deleted(carried=[people["Tom"].id], coming=[])
+    assert (await _person(session_factory, people["Dana"])).made_role_id == cook.id
+    assert (await _person(session_factory, people["Tom"])).made_role_id is None
+
+
+async def test_a_role_given_after_it_was_found_unused_is_not_deleted_as_unused(session_factory):
+    """The upkeep finds "Nanny" unused; before it deletes it, Dana is given "Nanny". Read again
+    under its lock, it is wanted: it stays, and Dana keeps it."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    async with session_factory() as writer:
+        nanny = await made_roles.create(
+            writer, name="Nanny", base="adult", allow=(), deny=(), by="domo", reason="x", now=LIVE
+        )
+        await writer.commit()
+    async with session_factory() as cleaning:
+        [found] = await made_roles.unused(cleaning, before=LIVE + timedelta(days=1), now=LIVE)
+        async with session_factory() as giving:
+            await giving.execute(
+                update(Person).where(Person.id == people["Dana"].id).values(made_role_id=nanny.id)
+            )
+            await giving.commit()
+        deleted = await made_roles.delete(
+            cleaning, found, by="domo", reason=made_roles.UNUSED, now=LIVE
+        )
+        await cleaning.commit()
+    assert deleted == made_roles.Deleted(carried=[], coming=[])
+    async with session_factory() as reader:
+        kept = await reader.get(MadeRole, nanny.id)
+    assert kept is not None and kept.deleted_at is None
+    assert (await _person(session_factory, people["Dana"])).made_role_id == nanny.id
+
+
+async def test_a_role_deleted_meanwhile_is_not_deleted_again_by_its_last_carrier(session_factory):
+    """Dana's act has "Nanny" read already when another act deletes it. Dana then leaves it: the
+    role is read again once locked, and it is not deleted a second time (one trace)."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    async with session_factory() as writer:
+        nanny = await made_roles.create(
+            writer, name="Nanny", base="adult", allow=(), deny=(), by="domo", reason="x", now=LIVE
+        )
+        dana = await writer.get(Person, people["Dana"].id)
+        assert dana is not None
+        dana.made_role_id = nanny.id
+        await writer.commit()
+    async with session_factory() as leaving:
+        her = await leaving.get(Person, people["Dana"].id)
+        stale = await leaving.get(MadeRole, nanny.id)
+        assert her is not None and stale is not None and stale.deleted_at is None
+        async with session_factory() as deleting:
+            role = await deleting.get(MadeRole, nanny.id)
+            assert role is not None
+            await made_roles.delete(deleting, role, by="domo", reason="x", now=LIVE)
+            await deleting.commit()
+        await records.leave_role(leaving, her, now=LIVE)
+        await leaving.commit()
+    async with session_factory() as reader:
+        traces = await reader.scalar(
+            select(func.count())
+            .select_from(PersonAct)
+            .where(PersonAct.act == "role_deleted", PersonAct.role_id == nanny.id)
+        )
+    assert traces == 1

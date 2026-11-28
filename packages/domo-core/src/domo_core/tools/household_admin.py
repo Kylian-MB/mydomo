@@ -636,7 +636,7 @@ async def _someone(session: AsyncSession, name: str, ctx: ToolContext, now: date
     locked = await session.execute(
         select(Person)
         .where(Person.id == person.id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     person = locked.scalar_one()
@@ -654,7 +654,7 @@ async def record_locked(session: AsyncSession, name: str, ctx: ToolContext) -> P
     locked = await session.execute(
         select(Person)
         .where(Person.id == person.id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     return locked.scalar_one()
@@ -1728,7 +1728,7 @@ class HouseholdLeave:
             locked = await session.execute(
                 select(Person)
                 .where(Person.id == ctx.actor.person_id)
-                .with_for_update()
+                .with_for_update(key_share=True)
                 .execution_options(populate_existing=True)
             )
             person = locked.scalar_one()
@@ -2422,7 +2422,7 @@ class HouseholdTransferOwnership:
             locked = await session.execute(
                 select(Person)
                 .where(Person.id == ctx.actor.person_id)
-                .with_for_update()
+                .with_for_update(key_share=True)
                 .execution_options(populate_existing=True)
             )
             requester = locked.scalar_one()

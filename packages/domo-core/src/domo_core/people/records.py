@@ -345,10 +345,11 @@ async def leave_role(session: AsyncSession, person: Person, *, now: datetime) ->
     role = await made_roles.by_id(session, old_id)
     if role is None or role.deleted_at is not None:
         return
-    # Lock order: a made role before the records that carry it (``made_roles.delete``). This
-    # record is held already, so the role is never waited for here: when another act holds it (a
-    # deletion under way, a return link being used), its deletion as unused is left to that act
-    # or to the upkeep (``household.upkeep.unused_roles_pass``).
+    # Lock order: a made role before the records (``made_roles.LOCK_ORDER``). This record is held
+    # already, so the role is never waited for here: when another act holds it (a deletion under
+    # way, a return link being used), its deletion as unused is left to that act or to the upkeep
+    # (``household.upkeep.unused_roles_pass``). Locked, it is read again: one deleted meanwhile is
+    # not deleted twice.
     if not await made_roles.lock_if_free(session, role.id):
         return
     if not await made_roles.is_wanted(session, role, now=now, besides=person.id):
@@ -637,6 +638,14 @@ async def erase(
     ``NotPossible("has_been_here")`` otherwise (that is forgetting, ``people.forget``), and
     ``NotPossible("under_directive")`` while the owner's withdrawal or refusal is in force for it
     (erasing would hide it). Flushed."""
+    # The record before the links that wait for it (``made_roles.LOCK_ORDER``), as a link being
+    # used takes them.
+    await session.execute(
+        select(Person)
+        .where(Person.id == person.id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
     _a_record(person)
     _needs_a_reason(by, reason)
     if await directives.under_directive(session, person.id, now) is not None:

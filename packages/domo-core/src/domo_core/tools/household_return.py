@@ -383,16 +383,17 @@ class HouseholdBringBack:
                 # The owner's own order gives back what the owner withdrew: the directive is
                 # lifted, and the link brings them back.
                 await directives.lift_all_on(session, person.id, owner=ctx.person, now=now)
-            # The link that waits is replaced: cancelled here, before the person is locked, as
-            # ``accept_return`` locks the link before the person; one that ended meanwhile (it was
-            # used, say) leaves nothing to replace, and the checks below say if the person is back.
+            # The person first, then the link that waits (``people.made_roles.LOCK_ORDER``, as
+            # ``accept_return`` takes them): it is replaced, cancelled here; one that ended
+            # meanwhile (it was used, say) leaves nothing to replace, and the checks below say if
+            # the person is back.
+            person = await self._locked(session, person)
             replaced = await open_return_invitation_of(session, person.id, now)
             if replaced is not None:
                 try:
                     await cancel_invitation(session, replaced, now)
                 except InvitationUnavailable:
                     replaced = None
-            person = await self._locked(session, person)
             facts, named = await self._checked(
                 session, person, call, arguments, ctx.acting, now, ctx.person.id
             )
@@ -554,7 +555,7 @@ class HouseholdBringBack:
         locked = await session.execute(
             select(Person)
             .where(Person.id == person.id)
-            .with_for_update()
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         )
         return locked.scalar_one()

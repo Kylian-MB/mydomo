@@ -14,13 +14,21 @@ Each change leaves its reason in ``person_acts`` and its line in the audit log
 asked for has no reason of its own (the role keeps ``ASKED`` in its ``reason`` column, which cannot
 be empty). A role nobody carries any more is deleted by ``people.records.leave_role``, or, never
 given, by ``unused`` after a few days. The functions here flush and do not commit: the caller does.
+
+The one lock order for the rows of ``roles``, ``persons`` and ``invitations`` (``LOCK_ORDER``), so
+that no two acts wait on each other: within a transaction, a made role first, then records (several
+in the order of their ids), then invitations. Each is locked ``FOR NO KEY UPDATE`` (never ``FOR
+UPDATE``): a foreign key's check on it (``FOR KEY SHARE``, taken when a record is given the role or
+an act names the record) never waits for it. A made role is waited for only by a transaction that
+holds no record yet (``delete``, ``household.service.accept_return``); one that holds a record
+takes a role with ``lock_if_free``, never waiting. A lock taken after a wait reads its rows again.
 """
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from types import MappingProxyType
-from typing import Literal
+from typing import Final, Literal
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, select
@@ -41,6 +49,8 @@ from domo_core.policy.roles import DOMO_LABEL, ROLES
 ASKED = "asked by a person"
 # The reason of the deletion of a role nobody carries any more.
 UNUSED = "unused"
+# The tables whose rows are locked in this order within a transaction (module docstring).
+LOCK_ORDER: Final = ("roles", "persons", "invitations")
 
 
 class AboveTheCeiling(Exception):
@@ -351,15 +361,17 @@ class Deleted:
 
 
 async def lock_if_free(session: AsyncSession, role_id: UUID) -> bool:
-    """Lock the made role ``role_id`` as ``delete`` does, when no other act holds it; ``False``
-    at once otherwise (never waited for: for a caller that already holds a record that carries
-    it, which ``delete`` would lock after the role)."""
+    """Lock the made role ``role_id`` as ``delete`` does, when no other act holds it, and read it
+    again (the session's object for it is as the database holds it now); ``False`` at once when
+    another act holds it (never waited for: for a caller that already holds a record, see
+    ``LOCK_ORDER``), or when it was deleted meanwhile."""
     held = await session.scalar(
-        select(MadeRole.id)
+        select(MadeRole)
         .where(MadeRole.id == role_id)
         .with_for_update(key_share=True, skip_locked=True)
+        .execution_options(populate_existing=True)
     )
-    return held is not None
+    return held is not None and held.deleted_at is None
 
 
 async def delete(
@@ -378,27 +390,44 @@ async def delete(
     back with the base, and is told the same way. ``RoleInUse`` while a promise of access that
     waits names it. Returns whom it reaches (``Deleted``). A role that
     holds a line the owner said is deleted only on his own request (``by_owner``; ``OwnersRule``
-    otherwise). Flushed."""
+    otherwise). A role another act deleted meanwhile is left as it is, and so is one deleted as
+    unused (``UNUSED``) that is wanted again (``is_wanted``): nobody is reached then. Flushed."""
     _needs_a_reason(by, reason)
+    # The role first, then the records it reaches (``LOCK_ORDER``): a return link being used at
+    # the same moment (``household.service.accept_return`` locks it too) is settled first, or
+    # after. Everything below is read after the lock, so after any wait for it.
+    locked = await session.scalar(
+        select(MadeRole)
+        .where(MadeRole.id == role.id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    if locked is None or locked.deleted_at is not None:
+        return Deleted(carried=[], coming=[])
+    role = locked
+    if reason == UNUSED and await is_wanted(session, role, now=now):
+        # Given, or named by a promise or a link, since it was found unused: it stays.
+        return Deleted(carried=[], coming=[])
     if not by_owner:
         his = await owners_lines(session, role.id)
         if his:
             raise OwnersRule(sorted(his))
     if await session.scalar(select(AccessPromise.id).where(_waiting(role.id)).limit(1)):
         raise RoleInUse(role.name)
-    # Locked before its carriers are read: a return link being used at the same moment
-    # (``household.service.accept_return`` locks it too) is settled first, or after. The one lock
-    # order: a made role before the records that carry it (a caller that holds a record first
-    # takes it with ``lock_if_free``, never waiting).
-    await session.execute(
-        select(MadeRole.id).where(MadeRole.id == role.id).with_for_update(key_share=True)
-    )
-    holders = list(await session.scalars(select(Person).where(carries(role.id))))
-    coming = list(
+    # Locked in the order of their ids, and their condition checked again once a lock waited:
+    # a record that left the role meanwhile (another role given) is neither touched nor told.
+    reached = list(
         await session.scalars(
-            select(Person.id).where(comes_back_with(role.id, now)).order_by(Person.created_at)
+            select(Person)
+            .where(carries(role.id) | comes_back_with(role.id, now))
+            .order_by(Person.id)
+            .with_for_update(key_share=True, of=Person)
+            .execution_options(populate_existing=True)
         )
     )
+    reached.sort(key=lambda person: (person.created_at, person.id))
+    holders = [person for person in reached if person.made_role_id == role.id]
+    coming = [person.id for person in reached if person.made_role_id != role.id]
     for holder in holders:
         holder.made_role_id = None
     role.deleted_at = now

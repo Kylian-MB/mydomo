@@ -119,7 +119,7 @@ async def _waiting(
         .limit(1)
     )
     if lock:
-        query = query.with_for_update().execution_options(populate_existing=True)
+        query = query.with_for_update(key_share=True).execution_options(populate_existing=True)
     invitation = (await session.execute(query)).scalar_one_or_none()
     if invitation is None or (
         invitation.kind == "record" and await has_an_account(session, record)
@@ -318,7 +318,7 @@ async def _unmade(
     locked = await session.execute(
         select(Invitation)
         .where(Invitation.id == invitation_id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     invitation = locked.scalar_one_or_none()

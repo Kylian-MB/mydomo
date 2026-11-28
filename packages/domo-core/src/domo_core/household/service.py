@@ -816,7 +816,7 @@ async def reveal_link(
     locked = await session.execute(
         select(Invitation)
         .where(Invitation.id == invitation_id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     invitation = locked.scalar_one_or_none()
@@ -941,7 +941,7 @@ async def give_link_again(
     locked = await session.execute(
         select(Invitation)
         .where(Invitation.id == invitation_id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     invitation = locked.scalar_one_or_none()
@@ -1041,15 +1041,26 @@ async def accept_invitation(
     by the one who invited, or the assistant). The keys they use are given
     (``_keys_of_the_invitee``).
 
-    The invitation's row is locked first and checked again: ``InvitationUnavailable`` when it was
+    The invitation's row is locked (after the record it is for, if any:
+    ``people.made_roles.LOCK_ORDER``) and checked again: ``InvitationUnavailable`` when it was
     used (or ended) since, when it is a return link, or when its record could not have an account
     now (``record_unavailable``); ``UsernameTaken`` when the username was taken since. Flushed,
     not committed: after an exception the caller rolls back.
     """
+    seen = await session.scalar(
+        select(Invitation)
+        .where(Invitation.id == joining.invitation_id)
+        .execution_options(populate_existing=True)
+    )
+    if seen is not None and seen.kind == "record" and seen.person_id is not None:
+        # The record before its invitation, as a withdrawal or an erasure of it takes them.
+        await session.execute(
+            select(Person.id).where(Person.id == seen.person_id).with_for_update(key_share=True)
+        )
     locked = await session.execute(
         select(Invitation)
         .where(Invitation.id == joining.invitation_id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     invitation = locked.scalar_one_or_none()
@@ -1166,7 +1177,7 @@ async def record_unavailable(
     the link. ``lock``: its row is locked for the change."""
     query = select(Person).where(Person.id == invitation.person_id)
     if lock:
-        query = query.with_for_update().execution_options(populate_existing=True)
+        query = query.with_for_update(key_share=True).execution_options(populate_existing=True)
     person = (await session.execute(query)).scalar_one_or_none()
     if person is None or person.merged_into_id is not None or person.forgotten_at is not None:
         return True
@@ -1274,7 +1285,7 @@ async def cancel_invitation(session: AsyncSession, invitation: Invitation, now: 
     locked = await session.execute(
         select(Invitation)
         .where(Invitation.id == invitation.id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     current = locked.scalar_one()
@@ -1607,7 +1618,8 @@ async def accept_return(
 ) -> Person:
     """Bring the person back as ``check_return`` found it good, with the hash of the new password.
 
-    The link's row and the person's are locked and checked again: ``InvitationUnavailable`` when
+    The person's row and the link's are locked (in that order, ``people.made_roles.LOCK_ORDER``)
+    and checked again: ``InvitationUnavailable`` when
     the link was used (or ended) since, or the person is in the household again (a link brings
     back someone who is away). Then the person is back at ``now``: ``disabled_at`` is emptied; the
     role, the made role it names (while it exists, on that role), the end of the stay
@@ -1621,10 +1633,48 @@ async def accept_return(
     ``rights.paused`` says whose and how many. The link is marked accepted. Their username and
     everything they wrote stay. Returns the person. Flushed, not committed: after an exception the
     caller rolls back."""
+    # (Not at the top: ``people.records`` reads this module.)
+    from domo_core.people import made_roles, records
+    from domo_core.people.models import MadeRole
+
+    # The one lock order (``made_roles.LOCK_ORDER``): the made role the link names, then the
+    # person, then the link, each ``FOR NO KEY UPDATE``. The link is read first without a lock,
+    # for the role it names (a link's role never changes), and checked again once locked.
+    seen = await session.scalar(
+        select(Invitation)
+        .where(Invitation.id == returning.invitation_id)
+        .execution_options(populate_existing=True)
+    )
+    if seen is None or seen.kind != "return" or seen.person_id != returning.person_id:
+        raise InvitationUnavailable
+    # The made role the link gives, locked until the commit as ``made_roles.delete`` locks it: a
+    # deletion at the same moment either sees them carry it (and takes it back, with news), or
+    # comes first.
+    named = (
+        None
+        if seen.made_role_id is None
+        else await session.scalar(
+            select(MadeRole)
+            .where(MadeRole.id == seen.made_role_id)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
+        )
+    )
+    found = await session.execute(
+        select(Person, Account)
+        .join(Account, Account.person_id == Person.id)
+        .where(Person.id == returning.person_id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    row = found.first()
+    if row is None:
+        raise InvitationUnavailable
+    person, account = row
     locked = await session.execute(
         select(Invitation)
         .where(Invitation.id == returning.invitation_id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     invitation = locked.scalar_one_or_none()
@@ -1635,34 +1685,6 @@ async def accept_return(
         or invitation.person_id != returning.person_id
     ):
         raise InvitationUnavailable
-    # (Not at the top: ``people.records`` reads this module.)
-    from domo_core.people import made_roles, records
-    from domo_core.people.models import MadeRole
-
-    # The made role the link gives, locked until the commit as ``made_roles.delete`` locks it: a
-    # deletion at the same moment either sees them carry it (and takes it back, with news), or
-    # comes first. Lock order: a made role before the records that carry it (as ``delete``).
-    named = (
-        None
-        if invitation.made_role_id is None
-        else await session.scalar(
-            select(MadeRole)
-            .where(MadeRole.id == invitation.made_role_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-    )
-    found = await session.execute(
-        select(Person, Account)
-        .join(Account, Account.person_id == Person.id)
-        .where(Person.id == returning.person_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    row = found.first()
-    if row is None:
-        raise InvitationUnavailable
-    person, account = row
     if person.role == "owner" or is_active(person, now):
         raise InvitationUnavailable
     # Whatever the age of the link: the owner's withdrawal or refusal gives nothing back.
@@ -1680,7 +1702,12 @@ async def accept_return(
     # gives none: the made role they carry comes back with them on the same terms; otherwise they
     # leave it.
     if invitation.made_role_id is not None:
-        fits = named is not None and named.deleted_at is None and named.base == invitation.role
+        fits = (
+            named is not None
+            and named.id == invitation.made_role_id
+            and named.deleted_at is None
+            and named.base == invitation.role
+        )
         if not fits or person.made_role_id != invitation.made_role_id:
             await records.leave_role(session, person, now=now)
         if fits:
@@ -1785,7 +1812,7 @@ async def transfer_ownership(
         select(Person)
         .where(Person.id.in_((old_owner.id, new_owner.id)))
         .order_by(Person.id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     people = {person.id: person for person in locked.scalars()}
