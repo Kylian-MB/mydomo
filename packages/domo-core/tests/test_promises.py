@@ -880,8 +880,8 @@ async def test_the_limit_of_the_one_who_asked_binds_the_keeping_too(
     """Dana may promise guests three days at most. She promises Sam two days, and Tom a stay with
     no days said; Alex promises Paul, a child passing by, a stay with no end. Later the assistant
     keeps them on his own. Sam's two days are within her limit. Tom, known without an account,
-    would stay with no end: beyond her limit, it is not kept on her words, and the judge is not
-    asked. Alex's own promise is his: Paul stays as long as he likes."""
+    would stay with no end: beyond her limit, the barrier refuses it on her words before any
+    judgement. Alex's own promise is his: Paul stays as long as he likes."""
     people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
     judged = _judge(monkeypatch)
     sam, tom = (await known(session_factory, "Sam", "Tom")).values()
@@ -921,9 +921,8 @@ async def test_the_limit_of_the_one_who_asked_binds_the_keeping_too(
     assert case.action["facts"]["asked_by"] == f"person:{people['Dana'].id}"  # type: ignore[index]
     assert (await person_now(session_factory, sam)).state == "has_access"
     stopped = await keeps("Tom")
-    assert stopped.status == "invalid", stopped.model_result
-    assert stopped.model_result["reason"] == "not_possible"
-    assert "Dana" in stopped.model_result["detail"]
+    assert stopped.status == "refused", stopped.model_result
+    assert stopped.model_result["reason"] == "limit"
     assert (await person_now(session_factory, tom)).state == "known"
     assert len([c for c in judged.cases if c.action["type"] == "access.promise_keep"]) == 1  # type: ignore[index]
     owners = await keeps("Paul")
@@ -986,3 +985,55 @@ async def test_no_end_is_kept_on_a_promise_for_a_guest_only(session_factory, mon
     async with session_factory() as reader:
         row = await reader.get(AccessPromise, uuid.UUID(made.model_result["id"]))
     assert row is not None and row.no_end is False
+
+
+async def test_beyond_what_dana_promised_alex_is_asked_at_the_keeping(
+    session_factory, monkeypatch, grant
+):
+    """Alex's rule on Dana: "ask me first beyond three days". Dana asked for a promise for Tom
+    with no days said; Tom has no account, so keeping it gives a stay with no end, more than
+    what was described when she asked: Alex is asked then, and nothing is given before his yes.
+    Her promise of two days for Sam is kept without asking anyone. A promise of no end for Paul
+    that Alex agreed to when it was made is kept without asking him again."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    _judge(monkeypatch)
+    sam, tom = (await known(session_factory, "Sam", "Tom")).values()
+    [paul] = (await known(session_factory, "Paul", is_child=True)).values()
+    await grant(
+        "access.promise",
+        person=people["Dana"],
+        access="allow",
+        limit=(
+            'action.facts.role == "guest" && action.facts.days != null && action.facts.days > 3'
+            ' ? "ask_owner" : "allow"'
+        ),
+    )
+    hers = f"person:{people['Dana'].id}"
+    for_tom = await promise_row(session_factory, role="guest", asked_by=hers)
+    for_sam = await promise_row(session_factory, role="guest", guest_days=2, asked_by=hers)
+    for_paul = await promise_row(session_factory, role="guest", no_end=True, asked_by=hers)
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"], on_his_own=True)
+
+    async def keeps(promised: AccessPromise, who: str) -> Any:
+        return await run(
+            ctx,
+            reply_id,
+            mark(LATER),
+            call("promise_keep", promise=str(promised.id), person=who, last=True, reason=LATER),
+        )
+
+    waits = await keeps(for_tom, "Tom")
+    assert waits.status != "done", waits.model_result
+    async with session_factory() as reader:
+        [asked] = list(await reader.scalars(select(Confirmation)))
+    assert asked.approver_kind == "owner"
+    assert (await person_now(session_factory, tom)).state == "known"
+    assert (await promise_now(session_factory, for_tom)).kept_at is None
+    two_days = await keeps(for_sam, "Sam")
+    assert two_days.status == "done", two_days.model_result
+    assert (await person_now(session_factory, sam)).state == "has_access"
+    agreed = await keeps(for_paul, "Paul")
+    assert agreed.status == "done", agreed.model_result
+    back = await person_now(session_factory, paul)
+    assert (back.state, back.expires_at) == ("has_access", None)
+    assert await count(session_factory, Confirmation) == 1

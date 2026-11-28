@@ -235,6 +235,7 @@ _FIVE_FIELDS: dict[str, Any] = {
                 "days": "number",
                 "no_end": "boolean",
                 "asked_by": "person",
+                "as_promised": "boolean",
                 "exception_of": "text",
                 "serves_the_speaker": "boolean",
             },
@@ -590,6 +591,7 @@ _CALLS: dict[str, Any] = {
             "no_end": False,
             # The owner asked for it.
             "asked_by": f"person:{s.owner.id}",
+            "as_promised": True,
             "exception_of": None,
             "serves_the_speaker": False,
         },

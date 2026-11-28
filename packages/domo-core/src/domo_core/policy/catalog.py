@@ -740,12 +740,14 @@ _FACTS: dict[str, dict[str, FactType]] = {
     # ``days`` as for a role given (``people.promises.stay_of``), ``no_end`` when the stay it gives
     # has no end, or an end the person had goes. ``asked_by`` is the person whose words the promise
     # carries out (who asked for it, or in whose turn the assistant made it; ``None``: his own, in
-    # a turn of his own): their own limit on promising binds the keeping too.
+    # a turn of his own): their own rules on promising bind the keeping too (``policy.decision``),
+    # beyond the stay promised then (``as_promised``: the stay is the one the promise named).
     "access.promise_keep": {
         "role": "role",
         "days": "number",
         "no_end": "boolean",
         "asked_by": "person",
+        "as_promised": "boolean",
     },
     "household.bring_back": {
         "person": "person",

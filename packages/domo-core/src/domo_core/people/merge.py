@@ -1082,6 +1082,14 @@ async def split(
         raise TraceGone
     if by == "domo" and not reason:
         raise ValueError("an act of the assistant has its reason")
+    # The two records first, in the order of their ids (``made_roles.LOCK_ORDER``), as a merge.
+    await session.execute(
+        select(Person)
+        .where(Person.id.in_((merged.kept_id, merged.absorbed_id)))
+        .order_by(Person.id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
     kept = await session.get(Person, merged.kept_id)
     absorbed = await session.get(Person, merged.absorbed_id)
     if kept is None or absorbed is None:
