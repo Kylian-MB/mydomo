@@ -731,11 +731,22 @@ _FACTS: dict[str, dict[str, FactType]] = {
         **_ON_A_RECORD,
     },
     "household.leave": {"current_role": "role"},
+    # A promise names the role and the stay it will give: a right or a limit on promising reads
+    # them as it does on inviting. ``days`` the days a guest is promised (``None``: none said),
+    # ``no_end`` a guest's stay promised with no end.
+    "access.promise": {"role": "role", "days": "number", "no_end": "boolean"},
     # A promise kept gives the role and the stay it names: a limit of the owner's reads them as it
     # does for a role given.
     # ``days`` as for a role given (``people.promises.stay_of``), ``no_end`` when the stay it gives
-    # has no end, or an end the person had goes.
-    "access.promise_keep": {"role": "role", "days": "number", "no_end": "boolean"},
+    # has no end, or an end the person had goes. ``asked_by`` is the person whose words the promise
+    # carries out (who asked for it, or in whose turn the assistant made it; ``None``: his own, in
+    # a turn of his own): their own limit on promising binds the keeping too.
+    "access.promise_keep": {
+        "role": "role",
+        "days": "number",
+        "no_end": "boolean",
+        "asked_by": "person",
+    },
     "household.bring_back": {
         "person": "person",
         "role": "role",

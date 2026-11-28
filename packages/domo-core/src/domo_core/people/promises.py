@@ -36,6 +36,7 @@ from domo_core.policy.roles import DOMO_LABEL
 __all__ = [
     "MAX_DESCRIPTION_LENGTH",
     "PromiseOver",
+    "asked_for_by",
     "close",
     "drop",
     "keep",
@@ -126,6 +127,21 @@ async def promise(
         now=now,
     )
     return row
+
+
+async def asked_for_by(session: AsyncSession, promised: AccessPromise) -> UUID | None:
+    """The person whose words ``promised`` carries out: the one who asked for it, or, for the
+    assistant's own promise, the person in whose turn he made it (``None``: a turn of his own).
+    Their own limit on promising holds the day it is kept, as on the day it was made. Reads
+    only."""
+    if promised.asked_by.startswith("person:"):
+        return UUID(promised.asked_by.removeprefix("person:"))
+    return await session.scalar(
+        select(PersonAct.turn_of)
+        .where(PersonAct.act == "promised", PersonAct.promise_id == promised.id)
+        .order_by(PersonAct.at, PersonAct.id)
+        .limit(1)
+    )
 
 
 async def waiting(session: AsyncSession) -> list[AccessPromise]:

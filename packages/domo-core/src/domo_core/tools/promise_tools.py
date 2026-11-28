@@ -21,11 +21,14 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import directives, made_roles, promises, records, whose
 from domo_core.people.models import AccessPromise
 from domo_core.policy.actions import DescribedAction
+from domo_core.policy.barrier import Refuse, given_for_an_idea
+from domo_core.policy.decision import decide_now
 from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.household_admin import person_named, record_locked, role_named
@@ -47,6 +50,10 @@ _WHY_NOT: Final = {
 }
 _UNDER_A_DIRECTIVE: Final = (
     "the owner withdrew or refused this person's access: only the owner gives it back"
+)
+_BEYOND_THE_ASKER: Final = (
+    "{name} asked for this promise, and the owner's own rule on what {name} may promise does not "
+    "let this stay through: only the owner gives more"
 )
 
 
@@ -154,13 +161,18 @@ class AccessPromiseTool:
         self, arguments: JsonObject, actor: Actor, ctx: ToolContext
     ) -> DescribedAction:
         whose.check(arguments, actor)
-        self._read(arguments)
+        _, _, days, no_end = self._read(arguments)
+        async with ctx.session_factory() as session:
+            role, _ = await role_named(session, arguments["role"])
+        # The role and the stay it promises: a right or a limit on promising reads them as on
+        # inviting (a stay with no end is longer than any limit on days: ``policy.facts``).
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
             target=None,
             effect="self_profile",
             destination="household",
+            facts={"role": role, "days": days, "no_end": no_end and role == "guest"},
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
@@ -202,6 +214,44 @@ async def _stay_facts(
         promised.role == "guest" or (person.expires_at is not None and person.expires_at > now)
     )
     return lasts, no_end
+
+
+async def _asker(session: AsyncSession, promised: AccessPromise) -> Person | None:
+    """The person whose words ``promised`` carries out (``promises.asked_for_by``), if any."""
+    asker_id = await promises.asked_for_by(session, promised)
+    return None if asker_id is None else await session.get(Person, asker_id)
+
+
+async def _beyond_the_asker(
+    session: AsyncSession,
+    ctx: ToolContext,
+    promised: AccessPromise,
+    asker: Person | None,
+    stay: tuple[int | None, bool],
+    now: datetime,
+) -> bool:
+    """Whether the owner's own rules on promising for ``asker`` (a deny, a limit) stop the stay
+    keeping ``promised`` gives now (``stay``: its days and whether it has no end), read as the
+    barrier reads their own promise, or the assistant's made in their turn: a right merely not
+    given counts as given (``barrier.given_for_an_idea``). A yes they would need is not asked
+    again: it was the day the promise was made. The owner's promise is his own."""
+    if asker is None or asker.role == "owner":
+        return False
+    actor = actor_of(asker)
+    days, no_end = stay if promised.role == "guest" else (None, False)
+    promising = DescribedAction(
+        connector="core",
+        action_type=AccessPromiseTool.action_type,
+        target=None,
+        effect="self_profile",
+        destination="household",
+        facts={"role": promised.role, "days": days, "no_end": no_end},
+    )
+    theirs = given_for_an_idea(
+        ctx.policy, actor.role, AccessPromiseTool.action_type, child=actor.child
+    )
+    decision = await decide_now(session, actor, promising, theirs, now, directives_read=True)
+    return isinstance(decision, Refuse)
 
 
 class PromiseKeep:
@@ -273,6 +323,12 @@ class PromiseKeep:
             promised = await _promise_named(session, promise_id)
             person = await record_named(session, name, ctx)
             lasts, no_end = await _stay_facts(session, promised, person, now)
+            asker = await _asker(session, promised)
+            if await _beyond_the_asker(session, ctx, promised, asker, (lasts, no_end), now):
+                assert asker is not None
+                raise InvalidArguments(
+                    "not_possible", _BEYOND_THE_ASKER.format(name=asker.display_name)
+                )
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
@@ -289,6 +345,9 @@ class PromiseKeep:
                 "role": promised.role,
                 "days": lasts,
                 "no_end": no_end,
+                # Whose words it carries out: the judge reads it, and their own limit on
+                # promising was read just above.
+                "asked_by": None if asker is None else f"person:{asker.id}",
             },
         )
 
@@ -312,6 +371,13 @@ class PromiseKeep:
                     status="failed",
                     model_result={"stay_changed": {"days": lasts, "no_end": no_end}},
                     card=_FAILED,
+                )
+            asker = await _asker(session, promised)
+            if await _beyond_the_asker(session, ctx, promised, asker, (lasts, no_end), now):
+                # Read again as it runs: the stay or the owner's rule changed since.
+                assert asker is not None
+                raise InvalidArguments(
+                    "not_possible", _BEYOND_THE_ASKER.format(name=asker.display_name)
                 )
             proposes = await records.may_propose_telling(session, person, by=by)
             try:

@@ -234,10 +234,13 @@ _FIVE_FIELDS: dict[str, Any] = {
                 "role": "role",
                 "days": "number",
                 "no_end": "boolean",
+                "asked_by": "person",
                 "exception_of": "text",
                 "serves_the_speaker": "boolean",
             },
         ),
+        # A promise names the role and the stay it will give, as an invitation does.
+        ("access.promise", {"role": "role", "days": "number", "no_end": "boolean"}),
         ("people.open", {"exception_of": "text"}),
         # The assistant lifting a child's mark: the date it rests on, and whose word it is.
         (
@@ -585,9 +588,16 @@ _CALLS: dict[str, Any] = {
             "role": "adult",
             "days": None,
             "no_end": False,
+            # The owner asked for it.
+            "asked_by": f"person:{s.owner.id}",
             "exception_of": None,
             "serves_the_speaker": False,
         },
+    ),
+    "access.promise": (
+        "access_promise",
+        {"description": "Alex's cousin", "role": "guest", "standing": "visiting", "no_end": True},
+        lambda s: {"role": "guest", "days": None, "no_end": True},
     ),
     "household.remove": (
         "household_remove",
