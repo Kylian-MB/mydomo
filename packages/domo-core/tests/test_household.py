@@ -348,6 +348,8 @@ async def test_an_invitation_is_described_as_a_change_of_the_household(session_f
             "no_end": False,
             "display_name": "Alex",
             "owner_first": False,
+            # Nobody of that name was forgotten.
+            "kept_rules_of_the_name": None,
             "exception_of": None,
             "serves_the_speaker": False,
         },
@@ -438,6 +440,8 @@ async def test_someone_with_an_account_made_a_guest_stays_thirty_days_then_loses
         "old_role": "child",
         "new_role": "guest",
         "guest_days": GUEST_DAYS_DEFAULT,
+        # The end it set is the owner's (``end_set_by``).
+        "as_owner": True,
     }
     assert (await live_child_client.get("/chat")).status_code == 200
     clock.advance(timedelta(days=GUEST_DAYS_DEFAULT, seconds=1))
@@ -488,6 +492,8 @@ async def test_a_guests_stay_is_extended_or_shortened_as_a_change_of_role(
         "person_id": str(guest_member.person.id),
         "name": "Robin",
         "guest_days": 5,
+        # The end it set is the owner's (``end_set_by``).
+        "as_owner": True,
     }
     # Shorter: "Robin leaves tomorrow".
     card = await owner_chat.confirm_last(
