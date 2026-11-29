@@ -102,3 +102,17 @@ async def test_a_request_that_does_not_exist_reads_as_one_that_is_not_yours(live
     answer = await live_adult_client.get(f"/confirmations/{uuid.uuid4()}")
     assert answer.status_code == 200
     assert 'data-outcome="not_yours"' in answer.text
+
+
+async def test_the_owner_s_card_of_a_yes_being_weighed_keeps_his_form(
+    child_chat, live_adult_client, live_owner_client
+):
+    card_id = await _waiting_note(child_chat)
+    child_chat.use_model(FakeChatModel(weighing=""))
+    await live_adult_client.post(f"/confirmations/{card_id}/approve")
+    theirs = (await live_adult_client.get(f"/confirmations/{card_id}")).text
+    assert 'hx-trigger="every 3s"' in theirs
+    his = (await live_owner_client.get(f"/confirmations/{card_id}")).text
+    assert STATUS.format("weighing") in his
+    assert 'data-action="confirm"' in his
+    assert "hx-trigger" not in his

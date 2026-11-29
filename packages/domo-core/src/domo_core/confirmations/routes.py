@@ -224,6 +224,9 @@ class ConfirmationCard:
     proof: ProofOffer | None = None
     head: str | None = None
     source: HeadSource | None = None
+    # How often the card asks for itself again while someone's yes is held: only for a viewer
+    # who has nothing to answer on it (a form being filled in is never taken away).
+    poll_seconds: int | None = None
 
     @property
     def head_parts(self) -> tuple[str | None, ...]:
@@ -634,7 +637,7 @@ def confirmation_card(
         ask=ask,
         asked=(
             _asked(c, viewer, texts, rights=rights, policy=policy, holed=holed)
-            if status == "pending"
+            if status == "pending" or can_decide
             else None
         ),
         can_decide=can_decide,
@@ -658,12 +661,30 @@ def confirmation_card(
         proof=proof if can_decide else None,
         head=shown_head,
         source=_head_source(c, words=words, words_before=words_before) if holed else None,
+        poll_seconds=_poll_seconds(c, status, can_decide, now),
     )
 
 
 def _weighed(record: ActionRecord | None) -> bool:
     """Whether ``record`` is that of a yes the assistant weighed (``confirmations.weighing``)."""
     return record is not None and record.card.get("reason") == "weighed"
+
+
+# How often a card whose yes is held asks for itself again, for a viewer who has nothing to answer
+# on it: often while it is being weighed, now and then once that weighing was lost (the upkeep
+# weighs it again: the one who waits sees what came of it without reloading).
+_WHILE_WEIGHED_SECONDS: Final = 3
+_ONCE_LOST_SECONDS: Final = 30
+
+
+def _poll_seconds(c: Confirmation, status: str, can_decide: bool, now: datetime) -> int | None:
+    """How often the card of ``c`` asks for itself again (``None``: never): only while a yes is
+    held on it, and only for a viewer who cannot answer it then (``can_decide``: their buttons, a
+    password being typed or a passkey's prompt are never reloaded away; their own answer ends
+    the weighing)."""
+    if status != "weighing" or can_decide:
+        return None
+    return _ONCE_LOST_SECONDS if lost(c, now) else _WHILE_WEIGHED_SECONDS
 
 
 def _head_source(c: Confirmation, *, words: str | None, words_before: str | None) -> HeadSource:
