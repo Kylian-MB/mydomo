@@ -421,7 +421,9 @@ def test_inviting_is_in_no_role():
         "serves_the_speaker": "boolean",
     }
     # A new invitation also says what an owner ruled for someone of that name who was forgotten.
-    assert dict(ACTION_FACTS["household.invite"]) == inviting | {"kept_rules_of_the_name": "text"}
+    assert dict(ACTION_FACTS["household.invite"]) == inviting | {
+        "owner_s_own_words_about_someone_of_this_name": "text"
+    }
     assert dict(ACTION_FACTS["household.invite_again"]) == inviting | {"given_by_domo": "boolean"}
 
 

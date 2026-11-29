@@ -539,8 +539,9 @@ GIVEN_BY_DOMO_FACT: Final = "given_by_domo"
 # reason, and the judge weighs it. On the types that give an access again.
 RETURNS_FACT: Final = "returns"
 # The fact that says what an owner ruled for someone of that name who asked to be forgotten
-# (``people.forget.kept_for_the_name``): the judge weighs whether it is the same person.
-KEPT_RULES_FACT: Final = "kept_rules_of_the_name"
+# (``people.forget.kept_for_the_name``): the judge weighs whether it is the same person. Its key
+# marks them as the owner's own words about someone: never hidden, never his rule to repeat.
+KEPT_RULES_FACT: Final = "owner_s_own_words_about_someone_of_this_name"
 # The words a rule of an owner was written with, when it is removed (``people.owners_rules``):
 # data, its writer's, for the judge to weigh what the rule says.
 RULE_WORDS_FACT: Final = "says"

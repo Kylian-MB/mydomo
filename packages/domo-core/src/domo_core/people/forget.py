@@ -76,6 +76,7 @@ __all__ = [
     "FINISH_AFTER",
     "FORGOTTEN_REASON",
     "KEEP_RECOGNITION_OF_THE_REFUSED",
+    "KEPT_WORDS_TOLD",
     "WHAT_FORGETTING_DOES",
     "empty_row",
     "finish",
@@ -91,6 +92,15 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+# What the assistant is told beside what an owner ruled for someone forgotten of a name
+# (``kept_for_the_name``), wherever he reads it: whose words they are, and that what he says of
+# them to another person is his judgement. Nothing in the code hides them or tells them.
+KEPT_WORDS_TOLD: Final = (
+    "These are the owner's own words about a person. What you say of them to anyone else is "
+    "your judgement: the owner's words about a person are not repeated to another person "
+    "unless you judge he would want it."
+)
 
 Fate = Literal["deleted", "emptied", "kept"]
 

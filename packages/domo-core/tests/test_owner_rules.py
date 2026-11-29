@@ -19,8 +19,10 @@ from domo_core.household.service import transfer_ownership
 from domo_core.llm.models import ProviderUser
 from domo_core.llm.types import ToolCall
 from domo_core.people import directives, made_roles, owners_rules
+from domo_core.people.forget import KEPT_WORDS_TOLD
 from domo_core.people.models import MadeRole, OwnerDirective, RoleAccess
 from domo_core.policy.actions import CUT_MARK, MAX_FACT_TEXT_LENGTH
+from domo_core.policy.catalog import KEPT_RULES_FACT
 from domo_core.policy.models import PolicyRight, PolicySetting
 from domo_core.policy.roles import domo_actor
 from domo_core.policy.settings import GUESTS_OWN_KEY, update_policy_setting
@@ -391,8 +393,15 @@ async def test_a_new_tom_invited_carries_the_rule_kept_for_that_name_to_the_judg
     done = await _run(ctx, reply_id, mark(REASON), invite)
     assert done.status == "done", done.model_result
     [case] = [c for c in judged.cases if c.action["type"] == "household.invite"]  # type: ignore[index]
-    assert "Tom never leaves notes" in case.action["facts"]["kept_rules_of_the_name"]  # type: ignore[index]
+    facts = case.action["facts"]  # type: ignore[index]
+    # Marked by its own key as the owner's own words about someone, never hidden.
+    assert KEPT_RULES_FACT == "owner_s_own_words_about_someone_of_this_name"
+    assert "Tom never leaves notes" in facts[KEPT_RULES_FACT]  # type: ignore[index]
     assert [row["rule"] for row in done.model_result["kept_rules"]] == [ref]
+    # The assistant is told that what he says of them to someone else is his judgement.
+    assert done.model_result["kept_rules_are"] == KEPT_WORDS_TOLD
+    assert "the owner's own words about a person" in KEPT_WORDS_TOLD
+    assert "unless you judge he would want it" in KEPT_WORDS_TOLD
 
 
 # Words an owner wrote at length: longer than any fact holds.
@@ -420,7 +429,7 @@ async def test_long_words_kept_for_a_forgotten_tom_never_stop_inviting_a_new_tom
     done = await _run(ctx, reply_id, mark(REASON), invite)
     assert done.status == "done", done.model_result
     [case] = [c for c in judged.cases if c.action["type"] == "household.invite"]  # type: ignore[index]
-    said = case.action["facts"]["kept_rules_of_the_name"]  # type: ignore[index]
+    said = case.action["facts"]["owner_s_own_words_about_someone_of_this_name"]  # type: ignore[index]
     assert len(said) == MAX_FACT_TEXT_LENGTH and said.endswith(CUT_MARK)  # type: ignore[arg-type]
     assert "Tom never leaves notes" in said  # type: ignore[operator]
 
@@ -783,7 +792,10 @@ async def test_what_alex_wrote_of_a_forgotten_tom_is_not_given_in_someone_else_s
     assert "kept_rules" not in done.model_result
     assert "Tom never leaves notes" not in json.dumps(done.model_result)
     [case] = [c for c in judged.cases if c.action["type"] == "household.invite"]  # type: ignore[index]
-    assert "Tom never leaves notes" in case.action["facts"]["kept_rules_of_the_name"]  # type: ignore[index]
+    assert (
+        "Tom never leaves notes"
+        in case.action["facts"]["owner_s_own_words_about_someone_of_this_name"]
+    )  # type: ignore[index]
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     again = await _run(
         ctx,
@@ -792,6 +804,8 @@ async def test_what_alex_wrote_of_a_forgotten_tom_is_not_given_in_someone_else_s
     )
     assert again.status == "done", again.model_result
     assert [row["rule"] for row in again.model_result["kept_rules"]] == [ref]
+    assert again.model_result["kept_rules_are"] == KEPT_WORDS_TOLD
+    assert "kept_rules_are" not in opened.model_result
 
 
 async def test_the_threshold_of_a_former_owner_s_limit_is_told_to_the_owner_of_now(

@@ -344,6 +344,8 @@ class RecordOpen:
             )
             if kept:
                 opened["kept_rules"] = list(kept)
+                # Whose words they are, and that telling them to anyone else is his judgement.
+                opened["kept_rules_are"] = forget.KEPT_WORDS_TOLD
             await session.commit()
         return ToolOutcome(status="done", model_result=opened, card=_CARD)
 

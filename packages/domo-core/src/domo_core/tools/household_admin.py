@@ -161,13 +161,13 @@ from domo_core.household.service import (
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import directives, made_roles, records, whose
 from domo_core.people.acts import note_act, tell_owner, tell_owner_of
-from domo_core.people.forget import kept_for_the_name
+from domo_core.people.forget import KEPT_WORDS_TOLD, kept_for_the_name
 from domo_core.people.models import MadeRole, PersonAct
 from domo_core.people.news import news_for
 from domo_core.people.owners_rules import Whose, is_the_owner_now
 from domo_core.policy.actions import DescribedAction, FactValue, Present, cut_to_a_fact
 from domo_core.policy.barrier import Allow
-from domo_core.policy.catalog import GIVEN_BY_DOMO_FACT
+from domo_core.policy.catalog import GIVEN_BY_DOMO_FACT, KEPT_RULES_FACT
 from domo_core.policy.decision import decide_now
 from domo_core.policy.rights import personal_right_summaries
 from domo_core.policy.roles import DOMO_LABEL, Actor, Role, as_role
@@ -925,7 +925,8 @@ class HouseholdInvite:
             "exception_of": whose.exception_of(arguments, actor),
             # Someone who does not exist yet is never the person who speaks; a record may be.
             "serves_the_speaker": speaker,
-            "kept_rules_of_the_name": kept_rules_text(kept),
+            # The owner's own words about someone, marked so by the fact's key.
+            KEPT_RULES_FACT: kept_rules_text(kept),
         }
         refused = self.fixed_refusal(actor, facts, {})
         if refused is not None:
@@ -1047,8 +1048,10 @@ class HouseholdInvite:
             # What an owner ruled for someone of that name who was forgotten: whether it is the
             # same person is the assistant's to judge (a merge into that record ties them). The
             # owner's turns and his own only: elsewhere even that a rule is kept stays private
-            # (the judge weighed it, ``kept_rules_of_the_name``).
+            # (the judge weighed it, ``KEPT_RULES_FACT``). Whose words they are, and that what
+            # he says of them to anyone else is his judgement.
             model_result["kept_rules"] = list(kept)
+            model_result["kept_rules_are"] = KEPT_WORDS_TOLD
         if token is None and holder != ctx.person.id:
             # His own invitation, whose link is not for the person of the turn: it waits for the
             # owner, who has it shown when he asks for it.

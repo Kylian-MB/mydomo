@@ -349,7 +349,7 @@ async def test_an_invitation_is_described_as_a_change_of_the_household(session_f
             "display_name": "Alex",
             "owner_first": False,
             # Nobody of that name was forgotten.
-            "kept_rules_of_the_name": None,
+            "owner_s_own_words_about_someone_of_this_name": None,
             "exception_of": None,
             "serves_the_speaker": False,
         },
