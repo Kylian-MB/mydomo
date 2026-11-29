@@ -1233,10 +1233,13 @@ async def test_a_claim_told_lost_while_its_verdict_comes_late_stays_stopped(sess
         assert len(await acts_of(reader, house.invitation_id, "joining_stopped")) == 1
 
 
-async def test_the_upkeep_ends_its_transaction_with_each_link(session_factory, clock, monkeypatch):
+@pytest.mark.parametrize("cancelled", [False, True], ids=["both stopped", "one cancelled"])
+async def test_the_upkeep_ends_its_transaction_with_each_link(
+    session_factory, clock, monkeypatch, cancelled
+):
     """Two links whose claims were lost: the upkeep tells of each in a transaction of its own, so
     that it never holds one link while it locks the next (``made_roles.LOCK_ORDER``: records
-    before invitations)."""
+    before invitations), and so when one of them was cancelled meanwhile and is passed over."""
     now = clock()
     events: list[str] = []
     async with session_factory() as writer:
@@ -1265,6 +1268,8 @@ async def test_the_upkeep_ends_its_transaction_with_each_link(session_factory, c
                 invitation_id=invitation_id,
                 now=now,
             )
+        if cancelled:
+            await cancel_invitation(writer, other, now)
         await writer.commit()
     locking = opening.lock_link
 

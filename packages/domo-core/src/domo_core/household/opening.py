@@ -531,11 +531,14 @@ async def tell_of_lost_weighings(session_factory: SessionFactory, now: datetime)
             if await _since(session, invitation_id, ("exception_weighed",), made_at) is None:
                 continue
             locked = await lock_link(session, invitation_id)
-            if locked is None or not is_open(locked, now):
-                continue
-            if not await stopping_directives(session, locked, now):
-                continue
-            owner = await tell_the_owner_nobody_new_came(session, locked, now)
+            owner = None
+            if (
+                locked is not None
+                and is_open(locked, now)
+                and await stopping_directives(session, locked, now)
+            ):
+                owner = await tell_the_owner_nobody_new_came(session, locked, now)
+            # Whatever came of it, what the link locked is let go before the next is locked.
             await session.commit()
             if owner is not None and owner not in told:
                 told.append(owner)
