@@ -519,7 +519,17 @@ class RecordComplete:
         changes = self._read(arguments, now)
         by = whose.by(arguments, ctx)
         async with ctx.session_factory() as session:
-            person = await record_named(session, _name(arguments["person"], "person"), ctx)
+            found = await record_named(session, _name(arguments["person"], "person"), ctx)
+            # Locked, and read again after any wait: what is weighed below (their end, whether
+            # their stay runs) is the record as no other act leaves it meanwhile.
+            person = (
+                await session.execute(
+                    select(Person)
+                    .where(Person.id == found.id)
+                    .with_for_update(key_share=True)
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one()
             stays = changes.stay_until is None or await records.stay_may_end(session, person)
             # A later end, or a stay that is over woken, gives an access: the judged gesture does.
             gives_access = (

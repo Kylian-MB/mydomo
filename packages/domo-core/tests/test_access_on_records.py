@@ -1226,3 +1226,39 @@ async def test_removing_a_former_owner_s_line_never_removes_the_one_the_owner_sa
     assert await _lines_of(session_factory, nanny) == [
         ("plan.set", "allow", True, people["Dana"].id)
     ]
+
+
+async def test_a_stay_shortened_while_another_act_removes_them_reads_them_again(session_factory):
+    """Tom, a guest, stays five more days. Alex removes him (his record held, not committed yet)
+    while the assistant shortens Tom's stay to three days: the shortening waits for Tom's record,
+    reads him again, finds his stay no longer runs, and changes nothing of it."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    tom = (
+        await _records(
+            session_factory, "Tom", state="has_access", expires_at=LIVE + timedelta(days=5)
+        )
+    )["Tom"]
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    until = (LIVE + timedelta(days=3)).date().isoformat()
+
+    async def shortens() -> Any:
+        return await _run(
+            ctx,
+            reply_id,
+            mark("Tom leaves earlier"),
+            _call("record_complete", person="Tom", stay_until=until, reason="Tom leaves earlier"),
+        )
+
+    async with session_factory() as removing:
+        held = await removing.scalar(
+            select(Person).where(Person.id == tom.id).with_for_update(key_share=True)
+        )
+        assert held is not None
+        shortening = asyncio.create_task(shortens())
+        await _waits_on_a_lock(session_factory, shortening)
+        held.state, held.disabled_at = "gone", LIVE
+        await removing.commit()
+    done = await shortening
+    assert done.status == "done", done.model_result
+    assert done.model_result.get("stay_not_changed") is True
+    assert (await _person(session_factory, tom)).expires_at == LIVE + timedelta(days=5)
