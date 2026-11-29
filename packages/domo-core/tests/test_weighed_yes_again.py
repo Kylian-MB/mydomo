@@ -401,3 +401,124 @@ async def test_the_one_who_said_yes_still_sees_the_card_once_passed_on(session_f
     assert (await _yes(session_factory, cid, people["Sam"], judge, tool))[0] == "approver_changed"
     card = await card_now(session_factory, cid, viewer=people["Sam"], texts=REFERENCE, now=LIVE)
     assert card is not None and card.status == "pending" and not card.can_decide
+
+
+# --- fix round 2 ---------------------------------------------------------------------------------
+
+
+async def test_a_card_reloads_itself_only_for_who_has_nothing_to_answer_on_it(session_factory):
+    people = await _people(session_factory, *HOUSE)
+    tool = _key_tool()
+    cid = await _paul_s_request(session_factory, people["Paul"], tool)
+    assert (await _yes(session_factory, cid, people["Dana"], Judge(None), tool))[0] == "weighing"
+    c = await _row(session_factory, cid)
+    async with session_factory() as reader:
+        settings = await load_policy_settings(reader)
+        rights = await load_rights(reader)
+
+    def card(viewer: Person, now: Any) -> Any:
+        return confirmation_card(
+            c,
+            viewer=viewer,
+            settings=settings,
+            texts=REFERENCE,
+            now=now,
+            rights=rights,
+            policy=DEFAULT_POLICY,
+        )
+
+    # The owner may answer it: his card never reloads under his form.
+    assert card(people["Alex"], LIVE).poll_seconds is None
+    assert card(people["Alex"], LATER).poll_seconds is None
+    # Paul, who waits, sees it come while it is weighed, and later still once it was lost.
+    assert card(people["Paul"], LIVE).poll_seconds == 3
+    assert card(people["Paul"], LATER).poll_seconds == 30
+    # Tom may answer once it was lost: no reload then.
+    assert card(people["Tom"], LIVE).poll_seconds == 3
+    assert card(people["Tom"], LATER).poll_seconds is None
+
+
+async def test_the_owner_s_card_says_what_his_yes_must_be_while_a_yes_is_weighed(
+    session_factory,
+):
+    people = await _people(session_factory, *HOUSE)
+    tool = _key_tool()
+    cid = await _paul_s_request(session_factory, people["Paul"], tool)
+    async with session_factory() as writer:
+        await writer.execute(
+            update(Confirmation)
+            .where(Confirmation.id == cid)
+            .values(ask="explicit_yes", asked_by="rule", ask_why=None)
+        )
+        await writer.commit()
+    assert (await _yes(session_factory, cid, people["Dana"], Judge(None), tool))[0] == "weighing"
+    c = await _row(session_factory, cid)
+    async with session_factory() as reader:
+        settings = await load_policy_settings(reader)
+        rights = await load_rights(reader)
+    card = confirmation_card(
+        c,
+        viewer=people["Alex"],
+        settings=settings,
+        texts=REFERENCE,
+        now=LIVE,
+        rights=rights,
+        policy=DEFAULT_POLICY,
+    )
+    assert card.can_decide
+    assert card.asked == REFERENCE("confirmation.asked.rule.explicit_yes.yours")
+
+
+async def test_a_run_replay_sent_to_the_owner_by_a_new_rule_keeps_the_change_apart(
+    session_factory, monkeypatch
+):
+    people = await _people(session_factory, *HOUSE)
+    cid, tool, outcome = await _dana_says_yes_but(session_factory, people, Judge(None), monkeypatch)
+    assert outcome == "weighing"
+    held = weighing.held_of(await _row(session_factory, cid))
+    assert held is not None
+    # Meanwhile Alex wants to answer Paul's new keys himself.
+    async with session_factory() as writer:
+        writer.add(
+            PolicyRight(
+                person_id=people["Paul"].id,
+                action_type="key.add",
+                access="allow",
+                approver="owner",
+                summary="Paul's keys wait for the owner.",
+                owner_words="I answer for his keys",
+                created_by=people["Alex"].id,
+            )
+        )
+        await writer.commit()
+    outcome = await _again(session_factory, held, people["Dana"], tool, FakeChatModel())
+    assert outcome == "approver_changed"
+    assert tool.runs == []
+    c = await _row(session_factory, cid)
+    assert (c.approver_kind, c.arguments, c.amended_arguments) == (
+        "owner",
+        {"label": "home"},
+        None,
+    )
+    assert c.weighing_change is None
+    async with session_factory() as reader:
+        assert await changers_of(reader, [c], {}) == {}
+
+
+async def test_another_adult_nobody_can_reach_is_no_other_adult(session_factory):
+    people = await _people(
+        session_factory,
+        ("Alex", "owner", {}),
+        ("Dana", "adult", {}),
+        ("Paul", "child", {"is_child": True}),
+    )
+    # Tom lives here but has no account: nobody can reach him for a yes.
+    async with session_factory() as writer:
+        writer.add(Person(display_name="Tom", role="adult"))
+        await writer.commit()
+    tool = _key_tool()
+    cid = await _paul_s_request(session_factory, people["Paul"], tool)
+    judge = Judge(FakeChatModel(weighing="adult: Another adult should agree."))
+    outcome, record = await _yes(session_factory, cid, people["Dana"], judge, tool)
+    assert outcome == "approver_changed"
+    assert record.card["approver"] == "owner"

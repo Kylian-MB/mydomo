@@ -255,6 +255,7 @@ from domo_core.learning.record import kept_reason, note_went_wrong, reason_code
 from domo_core.learning.undone import note_undoing
 from domo_core.llm.types import JsonObject
 from domo_core.memory.told import told
+from domo_core.people import reach
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Ask, Asked, as_ask, most_demanding
 from domo_core.policy.barrier import (
@@ -1782,9 +1783,10 @@ async def _another_adult(
     policy: PolicyTables,
 ) -> bool:
     """Whether someone other than ``current`` and the owner may give ``c`` an adult's yes now:
-    active, and an approver of that kind (``approves``)."""
+    someone who can answer (``people.reach.answering``: in the household and reachable), and an
+    approver of that kind (``approves``)."""
     found = await session.scalars(
-        select(Person).where(Person.id != current.id, Person.role != "owner")
+        select(Person).where(Person.id != current.id, Person.role != "owner", reach.answering(now))
     )
     return any(
         is_active(person, now)
@@ -1800,11 +1802,14 @@ async def _another_adult(
     )
 
 
-async def _apply_the_change(session: AsyncSession, c: Confirmation) -> None:
-    """The change a held "yes, but" asked (``Confirmation.weighing_change``), written onto ``c``
-    now that its weighing lets it run: what runs (``amended_arguments``), its action, the note
-    of the one who changed it, and for a chain its steps from where they change. Flushed."""
-    change = c.weighing_change
+async def _apply_the_change(
+    session: AsyncSession, c: Confirmation, change: Mapping[str, object] | None
+) -> None:
+    """The change a held "yes, but" asked (``Confirmation.weighing_change``, read before the hold
+    was let go), written onto ``c`` right before it runs, once every check of the replay let it:
+    what runs (``amended_arguments``), its action, the note of the one who changed it, and for a
+    chain its steps from where they change. Flushed. A replay that ends otherwise (sent to
+    someone else, asking more) never writes it: the request stays as it was."""
     if change is None:
         return
     arguments = change.get("arguments")
@@ -2006,9 +2011,9 @@ async def _decide(
         while_weighed = _while_weighed(c, current, now, this_yes=this_yes, approve=approve)
         if while_weighed is not None:
             return while_weighed
-        if this_yes:
-            # The "yes, but" weighed is written onto the request now, and runs.
-            await _apply_the_change(session, c)
+        # The "yes, but" weighed: judged again as it would run, written onto the request only
+        # right before it runs (``_apply_the_change``).
+        change = c.weighing_change if this_yes else None
         if approve:
             # A second lock on the same door: a yes that does not give what the request asks
             # changes nothing.
@@ -2041,8 +2046,13 @@ async def _decide(
             # A tool of Domo's (``t_<name>``, a launch that carries a yes): found as a turn finds
             # one it did not offer, whichever way the yes is given (words, a button, a proof).
             tool = await _made_tool(ctx_factory(requester, made_in), c.tool_name)
+        stored_action = change.get("action") if change is not None else c.action
         try:
-            action: DescribedAction | None = DescribedAction.from_json(c.action)
+            action: DescribedAction | None = (
+                DescribedAction.from_json(cast(JsonObject, stored_action))
+                if isinstance(stored_action, dict)
+                else None
+            )
         except ValueError:
             action = None
         if action is None or tool is None or tool.action_type != action.action_type:
@@ -2086,8 +2096,13 @@ async def _decide(
             # acts (``program_run``, the ``tool_*``), whose rights of now (a "no more" of the
             # owner's since) decide, and whose history and audit it is; the requester otherwise.
             actor = judged_actor_of(tool, ctx)
-        # What the card describes is what runs (R75).
-        arguments = effective_arguments(c)
+        # What the card describes is what runs (R75); the change weighed, when there is one.
+        changed_arguments = None if change is None else change.get("arguments")
+        arguments = (
+            dict(cast(JsonObject, changed_arguments))
+            if isinstance(changed_arguments, dict)
+            else effective_arguments(c)
+        )
         chain = c.chain_basis is not None
         if chain:
             # Each step of a chain is described again and judged in its turn, after the yes
@@ -2184,6 +2199,7 @@ async def _decide(
         )
         if held is not None:
             return held
+        await _apply_the_change(session, c, change)
         c.status = "executing"
         await _count_for_domo(session, c, actor, now_action)
         outcome, record = await _run_and_settle(
