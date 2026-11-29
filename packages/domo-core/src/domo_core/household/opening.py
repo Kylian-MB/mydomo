@@ -499,7 +499,9 @@ async def tell_of_lost_weighings(session_factory: SessionFactory, now: datetime)
     """The links whose judgement was claimed more than ``WEIGHING_HELD`` before ``now`` (since
     they were made, within their life) and never got a verdict (the core stopped during the
     call): each stays stopped, as before the question, and the owner is told once of each
-    (``_stopped``). The owners to wake once committed, each once. Commits."""
+    (``_stopped``), in a transaction of its own (a link's record and invitation are held only
+    while it is told: ``made_roles.LOCK_ORDER``). The owners to wake once committed, each once.
+    Commits."""
     claimed = aliased(PersonAct)
     verdict = aliased(PersonAct)
     async with session_factory() as session:
@@ -534,6 +536,7 @@ async def tell_of_lost_weighings(session_factory: SessionFactory, now: datetime)
             if not await stopping_directives(session, locked, now):
                 continue
             owner = await tell_the_owner_nobody_new_came(session, locked, now)
+            await session.commit()
             if owner is not None and owner not in told:
                 told.append(owner)
         await session.commit()

@@ -1231,3 +1231,59 @@ async def test_a_claim_told_lost_while_its_verdict_comes_late_stays_stopped(sess
     async with session_factory() as reader:
         assert await acts_of(reader, house.invitation_id, "exception_used") == []
         assert len(await acts_of(reader, house.invitation_id, "joining_stopped")) == 1
+
+
+async def test_the_upkeep_ends_its_transaction_with_each_link(session_factory, clock, monkeypatch):
+    """Two links whose claims were lost: the upkeep tells of each in a transaction of its own, so
+    that it never holds one link while it locks the next (``made_roles.LOCK_ORDER``: records
+    before invitations)."""
+    now = clock()
+    events: list[str] = []
+    async with session_factory() as writer:
+        house = await a_house(writer, now)
+        dana = await writer.get(Person, house.dana_id)
+        assert dana is not None
+        other, _ = await create_invitation(
+            writer,
+            display_name="Tom",
+            role="guest",
+            guest_days=3,
+            created_by=dana.id,
+            now=now - timedelta(days=1),
+        )
+        for invitation_id, person_id in (
+            (house.invitation_id, house.person_id),
+            (other.id, other.person_id),
+        ):
+            await note_act(
+                writer,
+                act="exception_weighed",
+                by="domo",
+                reason=None,
+                turn_of=None,
+                person_id=person_id,
+                invitation_id=invitation_id,
+                now=now,
+            )
+        await writer.commit()
+    locking = opening.lock_link
+
+    async def lock_link(session: Any, invitation_id: uuid.UUID) -> Any:
+        events.append("lock")
+        found = await locking(session, invitation_id)
+        if not getattr(session, "logged", False):
+            commit = session.commit
+
+            async def commit_logged() -> None:
+                events.append("commit")
+                await commit()
+
+            session.commit = commit_logged
+            session.logged = True
+        return found
+
+    monkeypatch.setattr(opening, "lock_link", lock_link)
+    later = now + opening.WEIGHING_HELD + timedelta(seconds=1)
+    await opening.tell_of_lost_weighings(session_factory, later)
+    # The last commit closes a transaction that holds nothing.
+    assert events == ["lock", "commit", "lock", "commit", "commit"]
