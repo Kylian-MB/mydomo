@@ -66,7 +66,7 @@ from domo_core.people.models import (
 )
 from domo_core.people.news import news_for
 from domo_core.policy.models import PolicyRight
-from domo_core.text import name_key
+from domo_core.text import first_name_key
 
 __all__ = [
     "FINISH_AFTER",
@@ -543,11 +543,13 @@ async def kept_for_the_name(
     """What an owner ruled for someone forgotten whose kept name reads as the same first name as
     ``name`` (``kept_after_forgetting``): facts for the assistant, or his judge, who weighs
     whether it is the same person. Never a refusal. Reads only."""
-    first = name_key(name).split(" ")[0]
+    first = first_name_key(name)
+    if not first:
+        return ()
     return tuple(
         row
         for row in await kept_after_forgetting(session, now)
-        if isinstance(row["name"], str) and name_key(row["name"]).split(" ")[0] == first
+        if isinstance(row["name"], str) and first_name_key(row["name"]) == first
     )
 
 

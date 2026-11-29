@@ -964,3 +964,28 @@ async def test_a_rule_that_only_restrains_is_kept_with_the_name_and_a_grant_goes
     rows = await forget.kept_for_the_name(session, "Tom", NOW)
     assert [(row["rule"], row["kind"]) for row in rows] == [(f"right:{held.id}", "condition")]
     assert await forget.owners_deny_kept(session, tom.id)
+
+
+async def test_a_kept_name_is_found_whatever_its_accents_case_and_punctuation(session, add_person):
+    """Alex refused "Théo," (as he wrote it); Théo is forgotten: "theo", "THEO" and "Théo Martin"
+    all find the refusal (it only feeds facts); "Theodore" does not."""
+    alex = await add_person("Alex", "owner")
+    theo = a_record("Théo")
+    session.add(theo)
+    await session.flush()
+    await set_directive(
+        session,
+        kind="refuse",
+        person=theo,
+        description="Théo, the one who shouted",
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    theo.display_name = "Théo,"
+    await session.flush()
+    await forget.forget(session, theo, by="domo", turn_of=None, now=NOW)
+    for name in ("theo", "THEO", "Théo Martin"):
+        assert len(await forget.kept_for_the_name(session, name, NOW)) == 1, name
+    assert await forget.kept_for_the_name(session, "Theodore", NOW) == ()

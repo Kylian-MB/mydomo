@@ -74,7 +74,7 @@ from domo_core.people.models import OwnerDirective, PersonAct, PersonLink
 from domo_core.policy.roles import DOMO_LABEL
 from domo_core.policy.subjects import owner_of_now
 from domo_core.prompts import exception_at_opening_prompt
-from domo_core.text import name_key
+from domo_core.text import first_name_key
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +200,9 @@ async def _refusals(session: AsyncSession, name: str, now: datetime) -> tuple[Js
     first name of ``name`` (a record forgotten is known by the name its directive kept, or, kept
     before it had one, its description): facts for the question, which judges whether it is the
     same person."""
-    first = name_key(name).split(" ")[0]
+    first = first_name_key(name)
+    if not first:
+        return ()
     found = await session.execute(
         select(OwnerDirective, Person.display_name)
         .join(Person, Person.id == OwnerDirective.person_id)
@@ -210,7 +212,7 @@ async def _refusals(session: AsyncSession, name: str, now: datetime) -> tuple[Js
     rows: list[JsonObject] = []
     for directive, named in found.all():
         known_as = named or directive.forgotten_name or directive.description or ""
-        if name_key(known_as).split(" ")[0] == first:
+        if first_name_key(known_as) == first:
             rows.append({"name": known_as, "kind": directive.kind, "said": directive.description})
     return tuple(rows)
 

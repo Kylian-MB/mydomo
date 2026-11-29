@@ -57,6 +57,22 @@ def name_key(name: str) -> str:
     return unicodedata.normalize("NFKC", " ".join(text.split()).casefold())
 
 
+def first_name_key(name: str) -> str:
+    """The first name of ``name`` as a loose match reads it: its key (``name_key``), without its
+    accents and with its punctuation taken as spaces, its first word ("Théo," reads "theo").
+    Empty when it has no letter or digit. Only for what feeds facts someone judges (who may be the
+    same person), never to tell people apart."""
+    plain = "".join(
+        char
+        for char in unicodedata.normalize("NFKD", name_key(name))
+        if not unicodedata.combining(char)
+    )
+    words = "".join(
+        " " if unicodedata.category(char).startswith(("P", "S")) else char for char in plain
+    ).split()
+    return words[0] if words else ""
+
+
 def cleaned_name(name: str) -> str:
     """``name`` as ``name_key`` reads it, with its case kept: the invisible characters dropped,
     the compatibility forms unified (NFKC), every run of white space one space, none around. What
