@@ -739,3 +739,43 @@ async def test_what_alex_wrote_of_a_forgotten_tom_is_not_given_in_someone_else_s
     )
     assert again.status == "done", again.model_result
     assert [row["rule"] for row in again.model_result["kept_rules"]] == [ref]
+
+
+async def test_the_threshold_of_a_former_owner_s_limit_is_told_to_the_owner_of_now(
+    session_factory,
+):
+    """Alex set "Tom, at most 20 dollars a month on the house's key, tell me at half". He gives
+    the house to Dana; Tom has spent 15: Dana, who can act on it, is told, and Alex no longer is.
+    A limit Alex set on his own key stays his to be told of."""
+    from domo_core.llm.catalog import shipped_catalog
+    from domo_core.llm.spending import limit_notes
+    from test_spending import add_limit, add_spent
+
+    people = await _house(session_factory)
+    alex, dana, tom = people["Alex"], people["Dana"], people["Tom"]
+    general = await add_key(session_factory, alex.id, general=True)
+    own = await add_key(session_factory, alex.id)
+    house_limit = await add_limit(
+        session_factory, general.id, amount="20", set_by=alex.id, person_id=tom.id, warn_at=50
+    )
+    own_limit = await add_limit(
+        session_factory, own.id, amount="20", set_by=alex.id, person_id=tom.id, warn_at=50
+    )
+    await add_spent(session_factory, general.id, "15", person_id=tom.id, at=LIVE)
+    await _hand_over(session_factory, alex, dana)
+
+    async def notes_of(person: Person) -> dict[uuid.UUID, int | None]:
+        async with session_factory() as session:
+            found = await limit_notes(
+                session,
+                person_id=person.id,
+                now=LIVE,
+                catalog=shipped_catalog(),
+                zone=None,
+                own_thresholds={},
+                mark=False,
+            )
+        return {note.limit_id: note.threshold_reached for note in found}
+
+    assert await notes_of(dana) == {house_limit: 50}
+    assert await notes_of(alex) == {own_limit: None}

@@ -90,6 +90,7 @@ __all__ = [
     "changed_hands_at",
     "closed_to_his_removal",
     "find",
+    "former_owners",
     "former_rules",
     "is_the_owner_now",
     "keep",
@@ -214,7 +215,7 @@ async def changed_hands_at(session: AsyncSession) -> datetime | None:
     )
 
 
-async def _former_owners(session: AsyncSession) -> set[UUID]:
+async def former_owners(session: AsyncSession) -> set[UUID]:
     """Who handed the house over, as the journal's hand-overs say."""
     found = await session.scalars(
         select(AuditEntry.details).where(AuditEntry.action == HANDED_OVER)
@@ -521,7 +522,7 @@ async def _all(session: AsyncSession, now: datetime) -> list[Rule]:
             await session.execute(select(FormerRuleKept.rule, FormerRuleKept.writer_id))
         ).all()
     }
-    owners = await _former_owners(session)
+    owners = await former_owners(session)
     if owner is not None:
         owners.add(owner)
     raws = [
