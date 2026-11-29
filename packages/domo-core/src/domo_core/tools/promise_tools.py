@@ -6,9 +6,12 @@ recognises them, drops it, and looks at what waits: ``access_promise``, ``promis
 noted with the role and where they stand (``people.promises``). Keeping it gives the access through
 ``people.records.give_access``, the single place that gives one, so the owner's directives and the
 child mark hold, and the judge weighs it (``promise_keep`` is shown and judged: it gives an access;
-the facts ``serves_the_speaker`` tells the judge when it goes to the person who speaks). Noting and
-dropping a promise give nothing: they are silent, and an idea of the assistant's still reaches them
-(``SILENT_YET_HIS_IDEA``), as does his look at what waits, in anyone's turn.
+the facts ``serves_the_speaker`` tells the judge when it goes to the person who speaks). Noting a
+promise is giving an access later: it is shown and judged, so the owner may limit what someone
+promises or have himself asked first, as for an invitation; when it waited for someone else's yes,
+the promise keeps whose (``agreed_as``), and keeping the very stay it named is not asked of them
+again. Dropping a promise gives nothing: it is silent, and an idea of the assistant's still reaches
+it (``SILENT_YET_HIS_IDEA``), as does his look at what waits, in anyone's turn.
 
 Whose act it is follows ``people.whose``: a call carries ``reason`` exactly when it is the
 assistant's own, and only the owner's own request is an order. What the tools give back is data for
@@ -30,6 +33,9 @@ from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.household_admin import person_named, record_locked, role_named
 from domo_core.tools.people_tools import record_named
+
+# Who may have said yes to a promise when it was made, for someone else's request.
+_AGREES: Final = frozenset({"adult", "owner"})
 
 # What a call leaves under the reply.
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
@@ -173,6 +179,7 @@ class AccessPromiseTool:
         by = whose.by(arguments, ctx)
         async with ctx.session_factory() as session:
             role, made = await role_named(session, arguments["role"])
+            agreed_as = await _agreed_as(session, ctx)
             try:
                 row = await promises.promise(
                     session,
@@ -182,6 +189,7 @@ class AccessPromiseTool:
                     standing=standing,  # type: ignore[arg-type]
                     guest_days=days,
                     no_end=no_end,
+                    agreed_as=agreed_as,
                     asked_by=by,
                     is_order=whose.is_an_order(arguments, ctx),
                     reason=whose.reason_of(arguments),
@@ -193,6 +201,15 @@ class AccessPromiseTool:
             noted: JsonObject = {"id": str(row.id), "is_order": row.is_order}
             await session.commit()
         return ToolOutcome(status="done", model_result=noted, card=_CARD)
+
+
+async def _agreed_as(session: AsyncSession, ctx: ToolContext) -> str | None:
+    """Whose yes the promise runs on, when it waited for someone else's (``ctx.approved_by``:
+    the owner's or an adult's, as their role is now); ``None`` when nobody else said yes."""
+    if ctx.approved_by is None or ctx.approved_by == ctx.person.id:
+        return None
+    agreed = await session.get(Person, ctx.approved_by)
+    return None if agreed is None or agreed.role not in _AGREES else agreed.role
 
 
 async def _stay_facts(
@@ -217,7 +234,8 @@ async def _asker(session: AsyncSession, promised: AccessPromise) -> Person | Non
 
 def _as_promised(promised: AccessPromise, lasts: int | None, no_end: bool) -> bool:
     """Whether keeping ``promised`` gives the stay it named when it was made (its days, or no
-    end, for a guest; anyone else stays for good, as it said): a yes given then covers it."""
+    end, for a guest; anyone else stays for good, as it said): a yes given then
+    (``AccessPromise.agreed_as``) covers it."""
     if promised.role != "guest":
         return True
     return (lasts, no_end) == (promised.guest_days, promised.no_end)
@@ -313,6 +331,9 @@ class PromiseKeep:
                 # barrier reads their own rules on promising too (``policy.decision``).
                 "asked_by": None if asker is None else f"person:{asker.id}",
                 "as_promised": _as_promised(promised, lasts, no_end),
+                # Whose yes it was made with, when it waited for someone else's: the very stay
+                # it named is not asked of them again.
+                "agreed_as": promised.agreed_as,
             },
         )
 

@@ -786,7 +786,7 @@
   "rights.example.role.delete": "{who} deletes a role the assistant made.",
   "rights.example.role.look": "{who} looks at the roles the assistant made.",
   "rights.example.access.promise": "{who} promises access to someone the assistant does not know yet: the role {role} ({days}; no end: {no_end}).",
-  "rights.example.access.promise_keep": "{who} keeps a promise of access for someone: the role {role} ({days}; no end: {no_end}; asked for by: {asked_by}; the stay promised: {as_promised}).",
+  "rights.example.access.promise_keep": "{who} keeps a promise of access for someone: the role {role} ({days}; no end: {no_end}; asked for by: {asked_by}; the stay promised: {as_promised}; agreed to when promised by: {agreed_as}).",
   "rights.example.access.promise_drop": "{who} drops a promise of access.",
   "rights.example.access.promises_look": "{who} looks at the promises of access.",
   "rights.example.household.send_link": "{who} sends someone a new link to join.",

@@ -166,8 +166,12 @@ async def test_a_promise_is_kept_the_day_the_person_is_recognised_without_asking
         assert (sam.state, sam.role, sam.standing) == ("has_access", "adult", "lives_here")
         row = await reader.get(AccessPromise, uuid.UUID(promise_id))
         assert row is not None and row.kept_at is not None and row.kept_person_id == sam.id
-    # The judge weighed it once (the assistant's own idea); the owner was asked nothing.
-    assert len(judged.cases) == 1
+    # The judge weighed the promise (it gives an access later) and its keeping once (the
+    # assistant's own idea); the owner was asked nothing.
+    assert [case.action["type"] for case in judged.cases] == [  # type: ignore[index]
+        "access.promise",
+        "access.promise_keep",
+    ]
     assert await count(session_factory, Confirmation) == 0
     [kept_act] = await acts_of(session_factory, "promise_kept")
     assert (kept_act.by, kept_act.reason, kept_act.person_id) == ("domo", LATER, sam.id)
@@ -1011,7 +1015,9 @@ async def test_beyond_what_dana_promised_alex_is_asked_at_the_keeping(
     hers = f"person:{people['Dana'].id}"
     for_tom = await promise_row(session_factory, role="guest", asked_by=hers)
     for_sam = await promise_row(session_factory, role="guest", guest_days=2, asked_by=hers)
-    for_paul = await promise_row(session_factory, role="guest", no_end=True, asked_by=hers)
+    for_paul = await promise_row(
+        session_factory, role="guest", no_end=True, asked_by=hers, agreed_as="owner"
+    )
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"], on_his_own=True)
 
     async def keeps(promised: AccessPromise, who: str) -> Any:
@@ -1037,3 +1043,171 @@ async def test_beyond_what_dana_promised_alex_is_asked_at_the_keeping(
     back = await person_now(session_factory, paul)
     assert (back.state, back.expires_at) == ("has_access", None)
     assert await count(session_factory, Confirmation) == 1
+
+
+async def test_the_same_stay_nobody_agreed_to_is_asked_at_the_keeping(
+    session_factory, monkeypatch, grant
+):
+    """Dana promised Paul a stay with no end before Alex wrote "ask me first beyond three days".
+    Nobody was asked when it was made: keeping the very stay she promised still asks Alex, and
+    nothing is given before his yes."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    _judge(monkeypatch)
+    [paul] = (await known(session_factory, "Paul")).values()
+    hers = f"person:{people['Dana'].id}"
+    for_paul = await promise_row(session_factory, role="guest", no_end=True, asked_by=hers)
+    await grant(
+        "access.promise",
+        person=people["Dana"],
+        access="allow",
+        limit=(
+            'action.facts.role == "guest" && action.facts.days != null && action.facts.days > 3'
+            ' ? "ask_owner" : "allow"'
+        ),
+    )
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"], on_his_own=True)
+    waits = await run(
+        ctx,
+        reply_id,
+        mark(LATER),
+        call("promise_keep", promise=str(for_paul.id), person="Paul", last=True, reason=LATER),
+    )
+    assert waits.status != "done", waits.model_result
+    async with session_factory() as reader:
+        [asked] = list(await reader.scalars(select(Confirmation)))
+    assert asked.approver_kind == "owner"
+    assert (await person_now(session_factory, paul)).state == "known"
+
+
+# --- the owner's rule on promising, said in words ------------------------------------------------
+
+
+class _WriterOnly:
+    """The models of a turn as the rights tools read them: the rights writer, and no other."""
+
+    def __init__(self, writer: Any) -> None:
+        self._writer = writer
+
+    async def model_for(self, task: str) -> Any:
+        return self._writer if task == "rights_writer" else None
+
+
+def _dana_asks_alex_beyond_three_days(dana: uuid.UUID) -> dict[str, Any]:
+    """The writer's draft of "Dana may promise guests access; ask me first beyond three days"."""
+
+    def promise(days: int | None, no_end: bool, expected: str) -> dict[str, Any]:
+        return {
+            "person_id": str(dana),
+            "role": None,
+            "action_type": "access.promise",
+            "facts": {"role": "guest", "days": days, "no_end": no_end},
+            "expected": expected,
+        }
+
+    return {
+        "changes": [
+            {
+                "person_id": str(dana),
+                "role": None,
+                "action_type": "access.promise",
+                "remove": False,
+                "access": "allow",
+                "approver": None,
+                "limit_expression": (
+                    'action.facts.role == "guest" && action.facts.days != null'
+                    ' && action.facts.days > 3 ? "ask_owner" : "allow"'
+                ),
+                "judge_question": None,
+                "summary": "Dana may promise guests access; beyond three days, Alex says yes.",
+            }
+        ],
+        "examples": [
+            promise(2, False, "domo_judges"),
+            promise(None, True, "asks_the_owner"),
+            promise(10, False, "asks_the_owner"),
+        ],
+    }
+
+
+async def test_alex_says_in_words_how_dana_may_promise_and_it_binds_making_and_keeping(
+    session_factory, monkeypatch
+):
+    """Alex says it in words: "Dana may promise guests access; ask me first beyond three days".
+    The rights writer drafts it and it is applied, as any rule of his. Dana's promise of a stay
+    with no end for Sam then waits for Alex's yes, and once he gave it, keeping that very stay
+    asks nobody again. Her promise for Tom says no days: Tom has no account, so keeping it gives
+    a stay with no end, beyond what she promised, and Alex is asked then."""
+    from domo_core.confirmations.service import decide_confirmation, requester_context
+    from domo_core.policy.catalog import DEFAULT_POLICY
+    from test_rights_writer import Writer, submit
+
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    _judge(monkeypatch)
+    sam, tom = (await known(session_factory, "Sam", "Tom")).values()
+    words = "Dana may promise guests access; ask me first beyond three days"
+    writer = Writer(submit(_dana_asks_alex_beyond_three_days(people["Dana"].id)))
+    alex, alex_reply, _ = await _turn(
+        session_factory, people["Alex"], said=words, models=_WriterOnly(writer)
+    )
+    drafted = await run(alex, alex_reply, call("rights_propose", request=words))
+    assert drafted.status == "done", drafted.model_result
+    applied = await run(alex, alex_reply, call("rights_apply", draft=drafted.model_result["draft"]))
+    assert applied.status == "done", applied.model_result
+
+    # At the making: beyond three days, the promise waits for Alex.
+    dana, dana_reply, _ = await _turn(session_factory, people["Dana"], said="Sam and Tom come.")
+    for_good = {"description": "Sam", "role": "guest", "standing": "visiting", "no_end": True}
+    waits = await run(dana, dana_reply, call("access_promise", **for_good))
+    assert waits.status == "waiting", waits.model_result
+    assert await count(session_factory, AccessPromise) == 0
+    async with session_factory() as reader:
+        [asked] = list(await reader.scalars(select(Confirmation)))
+    assert asked.approver_kind == "owner"
+    outcome, _ = await decide_confirmation(
+        session_factory=session_factory,
+        confirmation_id=asked.id,
+        decider=people["Alex"],
+        approve=True,
+        via="button",
+        reply_message_id=None,
+        ctx_factory=requester_context(alex),
+        registry=TOOLS,
+        policy=DEFAULT_POLICY,
+        now=LIVE,
+    )
+    assert outcome == "executed", outcome
+    async with session_factory() as reader:
+        [for_sam] = list(await reader.scalars(select(AccessPromise)))
+    for_tom = await run(
+        dana,
+        dana_reply,
+        call("access_promise", description="Tom", role="guest", standing="visiting"),
+    )
+    assert for_tom.status == "done", for_tom.model_result
+
+    # At the keeping, on the assistant's own idea.
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"], on_his_own=True)
+
+    async def keeps(promise_id: str, who: str) -> Any:
+        return await run(
+            ctx,
+            reply_id,
+            mark(LATER),
+            call("promise_keep", promise=promise_id, person=who, last=True, reason=LATER),
+        )
+
+    kept = await keeps(str(for_sam.id), "Sam")
+    assert kept.status == "done", kept.model_result
+    back = await person_now(session_factory, sam)
+    assert (back.state, back.expires_at) == ("has_access", None)
+    assert await count(session_factory, Confirmation) == 1
+    beyond = await keeps(for_tom.model_result["id"], "Tom")
+    assert beyond.status == "waiting", beyond.model_result
+    async with session_factory() as reader:
+        [keeping] = list(
+            await reader.scalars(
+                select(Confirmation).where(Confirmation.tool_name != "access_promise")
+            )
+        )
+    assert (keeping.tool_name, keeping.approver_kind) == ("promise_keep", "owner")
+    assert (await person_now(session_factory, tom)).state == "known"

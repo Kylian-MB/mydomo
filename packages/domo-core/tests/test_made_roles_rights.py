@@ -97,6 +97,8 @@ SHOWN_AND_JUDGED = (
     "household.remove",
     "household.bring_back",
     "household.send_link",
+    # Promising an access is giving it later: the owner may limit it or be asked first.
+    "access.promise",
     "access.promise_keep",
     "people.merge",
     # A split may give an access back.
@@ -119,7 +121,6 @@ SILENT_YET_HIS = (
     "people.link",
     "people.unlink",
     "people.mistake",
-    "access.promise",
     "access.promise_drop",
     # A former owner's rule kept as it is: a mark.
     "people.owner_rule_keep",

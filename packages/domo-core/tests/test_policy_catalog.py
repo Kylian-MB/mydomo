@@ -662,8 +662,7 @@ def test_domo_memory_and_plans_are_never_shown_whatever_came_of_them():  # spec 
             "people.unlink",
             "people.mistake",
             # Not role.delete: deleting a role people carry is judged (ruling 20); nor a split,
-            # which may give an access back.
-            "access.promise",
+            # which may give an access back; nor a promise, which gives an access later.
             "access.promise_drop",
             "people.look",
             "role.look",

@@ -177,6 +177,7 @@ class AccessPromise(Base):
         ),
         CheckConstraint("guest_days IS NULL OR guest_days > 0", name="guest_days_positive"),
         CheckConstraint("NOT (no_end AND guest_days IS NOT NULL)", name="days_or_no_end"),
+        CheckConstraint("agreed_as IN ('adult', 'owner')", name="agreed_as_values"),
         CheckConstraint(author_rule("asked_by"), name="asked_by_format"),
         CheckConstraint("char_length(reason) BETWEEN 1 AND 300", name="reason_length"),
         CheckConstraint(
@@ -194,6 +195,9 @@ class AccessPromise(Base):
     # A stay with no end, said so (never with ``guest_days``): kept, they stay as long as they
     # like. ``False``: the days, or with none the stay of a role given (``promises.stay_of``).
     no_end: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
+    # Whose yes it was made with, when it waited for someone else's (``adult``, ``owner``; empty:
+    # nobody's but its asker's): keeping the very stay it named is not asked of them again.
+    agreed_as: Mapped[str | None]
     asked_by: Mapped[str]
     is_order: Mapped[bool]
     reason: Mapped[str]

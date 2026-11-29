@@ -2377,8 +2377,9 @@ async def test_0077_puts_the_made_role_on_the_return_link_and_back_on_the_record
 
 
 async def test_0078_lets_a_promise_say_no_end_and_takes_it_back(scratch_database_url):
-    """``access_promises.no_end`` comes false on the rows that exist, never with days; going back
-    down brings the schema of 0077 back, the promise kept."""
+    """``access_promises.no_end`` comes false on the rows that exist, never with days, and
+    ``agreed_as`` empty (nobody was asked), only an adult's or the owner's; going back down brings
+    the schema of 0077 back, the promise kept."""
     config = alembic_config(scratch_database_url)
     await asyncio.to_thread(command.upgrade, config, "0077")
     before = await schema_of(scratch_database_url)
@@ -2396,10 +2397,16 @@ async def test_0078_lets_a_promise_say_no_end_and_takes_it_back(scratch_database
         after = await schema_of(scratch_database_url)
         columns = {(table, column) for table, column, *_ in after["columns"]}
         assert ("access_promises", "no_end") in columns
+        assert ("access_promises", "agreed_as") in columns
         async with engine.begin() as connection:
-            assert (await connection.execute(text("SELECT no_end FROM access_promises"))).all() == [
-                (False,)
-            ]
+            assert (
+                await connection.execute(text("SELECT no_end, agreed_as FROM access_promises"))
+            ).all() == [(False, None)]
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as connection:
+                await connection.execute(text("UPDATE access_promises SET agreed_as = 'child'"))
+        async with engine.begin() as connection:
+            await connection.execute(text("UPDATE access_promises SET agreed_as = 'owner'"))
         with pytest.raises(IntegrityError):
             async with engine.begin() as connection:
                 await connection.execute(text("UPDATE access_promises SET no_end = true"))

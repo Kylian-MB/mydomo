@@ -53,7 +53,9 @@ from domo_core.accounts.models import Person
 from domo_core.people.directives import refusal_for
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import (
+    Allow,
     Decision,
+    NeedsApproval,
     Refuse,
     decide,
     given_for_an_idea,
@@ -133,8 +135,10 @@ async def _their_side(
     assistant's in their turn: a right merely not given counts as given
     (``barrier.given_for_an_idea``), the owner's rules on them (a deny, an approver, a limit,
     "ask me first") count. ``None``: nobody's side to read (none asked, or the owner did: his
-    promise is his own), or the stay is the one promised (``as_promised``) and they are not
-    refused: the yes of then covers it."""
+    promise is his own), or the stay is the one promised (``as_promised``) and what their rules
+    ask now was given when it was made: nothing (it was allowed), or the yes of the one it asks,
+    given then (``agreed_as``: the owner's covers an adult's too). A yes nobody was asked for
+    then (a rule written since, say) is asked now."""
     if action.action_type != _KEEPS_A_PROMISE:
         return None
     label = action.facts.get("asked_by")
@@ -161,9 +165,20 @@ async def _their_side(
     decision = await decide_now(
         session, them, promising, theirs, now, rights=rights, directives_read=True, carried_out=True
     )
-    if action.facts.get("as_promised") is True and not isinstance(decision, Refuse):
+    if action.facts.get("as_promised") is True and _given_then(decision, action):
         return None
     return decision
+
+
+def _given_then(decision: Decision, action: DescribedAction) -> bool:
+    """Whether what ``decision`` asks of a promise kept was given when it was made (see
+    ``_their_side``): nothing to ask, or the yes of whom it asks (``agreed_as``)."""
+    if isinstance(decision, Allow):
+        return True
+    if not isinstance(decision, NeedsApproval):
+        return False
+    agreed = action.facts.get("agreed_as")
+    return agreed == "owner" or agreed == decision.approver
 
 
 async def decide_now(

@@ -755,8 +755,9 @@ _FACTS: dict[str, dict[str, FactType]] = {
     },
     "household.leave": {"current_role": "role"},
     # A promise names the role and the stay it will give: a right or a limit on promising reads
-    # them as it does on inviting. ``days`` the days a guest is promised (``None``: none said),
-    # ``no_end`` a guest's stay promised with no end.
+    # them as it does on inviting (it is judged and shown: the owner may limit it, or have himself
+    # asked first). ``days`` the days a guest is promised (``None``: none said), ``no_end`` a
+    # guest's stay promised with no end.
     "access.promise": {"role": "role", "days": "number", "no_end": "boolean"},
     # A promise kept gives the role and the stay it names: a limit of the owner's reads them as it
     # does for a role given.
@@ -764,13 +765,16 @@ _FACTS: dict[str, dict[str, FactType]] = {
     # has no end, or an end the person had goes. ``asked_by`` is the person whose words the promise
     # carries out (who asked for it, or in whose turn the assistant made it; ``None``: his own, in
     # a turn of his own): their own rules on promising bind the keeping too (``policy.decision``),
-    # beyond the stay promised then (``as_promised``: the stay is the one the promise named).
+    # beyond the stay promised then (``as_promised``: the stay is the one the promise named) and
+    # beyond whose yes it was made with (``agreed_as``: ``owner`` or ``adult``, the one who said
+    # yes to it when it was made; ``None``: nobody's but the asker's).
     "access.promise_keep": {
         "role": "role",
         "days": "number",
         "no_end": "boolean",
         "asked_by": "person",
         "as_promised": "boolean",
+        "agreed_as": "text",
     },
     "household.bring_back": {
         "person": "person",
@@ -1064,7 +1068,7 @@ CHANGES_NOTHING: frozenset[str] = frozenset(
 # invalid, failed). The action is still stored with its reply, and the model reads its result in
 # the turn.
 # Of the gestures on people, those that give nothing to anyone: a record opened, completed or
-# erased, a link made or undone, a mistake of access taken back, a promise noted or dropped. The
+# erased, a link made or undone, a mistake of access taken back, a promise dropped. The
 # code's own guards hold on them (the owner's directives, the child mark, the ceiling of the
 # roles; an end of stay is only ever moved earlier on a stay that runs,
 # ``people.records.only_shortens``: a later one gives an access, the judged gestures' part); they
@@ -1081,8 +1085,9 @@ _SILENT_PEOPLE_GESTURES: Final[frozenset[str]] = frozenset(
         # Not ``people.split``: a split may give an access back (``people.records.give_access``),
         # so it is judged and shown as a merge is. Not ``role.delete``: deleting a role people
         # carry changes what they may do, so it is judged and shown as a change of role is (the
-        # owner's answer of 2026-11-27).
-        "access.promise",
+        # owner's answer of 2026-11-27). Not ``access.promise``: promising an access is giving it
+        # later, so the owner may limit it or be asked first, as for an invitation; it is judged
+        # and shown.
         "access.promise_drop",
         # A former owner's rule kept as it is: a mark, the rule stays as it was.
         "people.owner_rule_keep",

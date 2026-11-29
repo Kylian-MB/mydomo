@@ -80,13 +80,15 @@ async def promise(
     turn_of: UUID | None,
     now: datetime,
     no_end: bool = False,
+    agreed_as: str | None = None,
 ) -> AccessPromise:
     """Note that access is promised to someone not known yet: ``description`` says who ("my
     partner and her children"), ``role`` (and ``made_role``, whose base it is) what they will have,
     ``standing`` where they stand, ``guest_days`` how long a guest stays (a guest only; when none,
     as for a role given: ``stay_of``), ``no_end`` a guest's stay with no end said so (never with
     days; kept for a guest only: anyone else stays for good anyway).
-    ``asked_by`` is who asked (``domo`` or ``person:<id>``),
+    ``agreed_as`` whose yes it was made with, when it waited for someone else's (``adult``,
+    ``owner``). ``asked_by`` is who asked (``domo`` or ``person:<id>``),
     ``is_order`` whether it is the owner's own order (the owner's request, in their turn: never the
     assistant's idea), ``reason`` the assistant's own (a person's has none). ``ValueError`` for a
     description that is empty or too long, a role that disagrees with its made role, a made role
@@ -111,6 +113,7 @@ async def promise(
         standing=standing,
         guest_days=guest_days,
         no_end=no_end and role == "guest",
+        agreed_as=agreed_as,
         asked_by=asked_by,
         is_order=is_order,
         reason=reason or made_roles.ASKED,

@@ -238,6 +238,7 @@ _FIVE_FIELDS: dict[str, Any] = {
                 "no_end": "boolean",
                 "asked_by": "person",
                 "as_promised": "boolean",
+                "agreed_as": "text",
                 "exception_of": "text",
                 "serves_the_speaker": "boolean",
             },
@@ -390,6 +391,9 @@ def test_a_fact_never_holds_a_free_text_of_any_length():
         ("agreement.keep", "tool"),
         ("agreement.keep", "operation"),
         ("agreement.keep", "per"),
+        # Whose yes a promise kept was made with, when it waited for someone else's: adult or
+        # owner.
+        ("access.promise_keep", "agreed_as"),
         # A program run by hand that carries a yes: the operation it is for, and whose yes
         # (self, adult or owner).
         ("program.run", "operation"),
@@ -609,6 +613,7 @@ _CALLS: dict[str, Any] = {
             # The owner asked for it.
             "asked_by": f"person:{s.owner.id}",
             "as_promised": True,
+            "agreed_as": None,
             "exception_of": None,
             "serves_the_speaker": False,
         },
@@ -872,10 +877,11 @@ def _the_kind_is_respected(kind: str, value: object, name: str = "") -> bool:
     match kind:
         case "text":
             # The exception of a directive is none for a call that is no exception, and so is a
-            # made role for a built-in role alone, and the rules kept for a name nobody forgotten
-            # had.
+            # made role for a built-in role alone, the rules kept for a name nobody forgotten
+            # had, and whose yes a promise was made with when nobody else's was asked.
             return isinstance(value, str) or (
-                name in ("exception_of", "made_role", "kept_rules_of_the_name") and value is None
+                name in ("exception_of", "made_role", "kept_rules_of_the_name", "agreed_as")
+                and value is None
             )
         case "number":
             return value is None or (isinstance(value, int) and not isinstance(value, bool))
