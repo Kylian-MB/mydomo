@@ -961,3 +961,94 @@ def test_the_block_is_absent_when_no_rule_waits_and_says_when_there_are_more() -
     assert "Rules an earlier owner of the house wrote" in told
     assert f"right:{MAX_FORMER_RULES_SHOWN}" not in told
     assert "owner_rules_look shows them all" in told
+
+
+# --- what the review asked to be tried (M8) ------------------------------------------------------
+
+
+async def test_no_one_but_the_owner_of_now_removes_or_keeps_a_rule_on_their_own_request(
+    session_factory, judged
+):
+    """Tom (a guest), Sam (a guest) and Alex, an adult since he gave the house to Dana, ask to
+    remove or keep one of Alex's old rules themselves: the barrier refuses each (the gesture is in
+    no role); nothing changes."""
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    for name in ("Tom", "Sam", "Alex"):
+        person = await _fresh(session_factory, people[name])
+        ctx, reply_id, _ = await _turn(session_factory, person)
+        for tool in ("owner_rule_remove", "owner_rule_keep"):
+            record = await _run(ctx, reply_id, _call(tool, rule=refs["right"]))
+            assert record.status == "refused", (name, tool, record.status, record.model_result)
+    async with session_factory() as reader:
+        rule = await owners_rules.find(reader, refs["right"], LIVE)
+    assert rule is not None and rule.whose == "former_owner" and not rule.kept
+
+
+async def test_alex_to_dana_and_back_to_alex(session_factory, judged):
+    """Alex gives the house to Dana, Dana keeps Alex's rule on Tom (hers now) and writes nothing
+    else, then gives it back: Alex's other rules are his again (out of the assistant's reach), and
+    the rule Dana made hers is a former owner's, Dana's, for the assistant to judge."""
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    dana = await _fresh(session_factory, people["Dana"])
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    kept = await _run(ctx, reply_id, _call("owner_rule_keep", rule=refs["right"]))
+    assert kept.status == "done", kept.model_result
+    hers = kept.model_result["rule"]
+    await _hand_over(session_factory, dana, await _fresh(session_factory, people["Alex"]))
+    async with session_factory() as reader:
+        former = await owners_rules.former_rules(reader, LIVE)
+        again = await owners_rules.find(reader, refs["directive"], LIVE)
+    assert [(rule.ref, rule.writer) for rule in former] == [(hers, dana.id)]
+    assert again is not None and again.whose == "owner"
+    alex = await _fresh(session_factory, people["Alex"])
+    ctx, _, _ = await _turn(session_factory, alex)
+    tool = owner_rule_tool("owner_rule_remove")
+    with pytest.raises(Exception) as refused:
+        await tool.describe({"rule": refs["directive"], "reason": REASON}, domo_actor(), ctx)
+    assert getattr(refused.value, "code", None) == "not_possible"
+    described = await tool.describe({"rule": hers, "reason": REASON}, domo_actor(), ctx)
+    assert described.facts["written_by"] == f"person:{dana.id}"
+
+
+async def test_the_barrier_still_holds_a_former_owner_s_deny_after_the_hand_over(
+    session_factory, judged
+):
+    """Alex wrote "Tom never leaves notes", then gave the house to Dana: Tom still cannot leave a
+    note, until someone removes the rule."""
+    people = await _house(session_factory)
+    await _alex_writes(session_factory, people)
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    tom = await _fresh(session_factory, people["Tom"])
+    ctx, reply_id, _ = await _turn(session_factory, tom)
+    record = await _run(ctx, reply_id, _call("note_leave", recipient="Dana", text="See you soon"))
+    assert record.status == "refused", (record.status, record.model_result)
+
+
+async def test_the_assistant_keeping_a_rule_in_dana_s_turn_is_his_mark_and_journaled(
+    session_factory, judged
+):
+    """In Dana's turn the assistant keeps Alex's withdrawal of Paul by his own judgement: a mark
+    of his (the journal says so), never judged (a keep is silent), and the rule no longer waits in
+    Dana's turns; it is still Alex's."""
+    from domo_core.audit.models import AuditEntry
+
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    dana = await _fresh(session_factory, people["Dana"])
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    keep = _call("owner_rule_keep", rule=refs["directive"], reason=REASON)
+    assert (await _run(ctx, reply_id, mark(REASON), keep)).status == "done"
+    assert not [c for c in judged.cases if c.action["type"] == "people.owner_rule_keep"]  # type: ignore[index]
+    async with session_factory() as reader:
+        waiting = await owners_rules.to_judge(reader, LIVE, limit=20)
+        line = await reader.scalar(
+            select(AuditEntry).where(AuditEntry.action == "people.former_rule_kept")
+        )
+    assert refs["directive"] not in {rule.ref for rule in waiting}
+    assert line is not None and line.actor == "domo"
+    assert line.details["now_the_owner_s"] is False
