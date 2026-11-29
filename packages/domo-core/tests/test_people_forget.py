@@ -1076,3 +1076,10 @@ async def test_the_owner_s_key_line_and_limit_on_them_stay_with_their_name(sessi
     assert shown[f"key_line:{ids[0]}"]["kind"] == "key_line"
     assert shown[f"spending_limit:{ids[2]}"]["name"] == "Tom"
     assert shown[f"spending_limit:{ids[2]}"]["amount"] == "5.0000"
+    # The judge of an invitation of a new Tom reads them in one fact, in plain words.
+    from domo_core.tools.household_admin import kept_rules_text
+
+    told = kept_rules_text(list(shown.values()))
+    assert told is not None
+    assert "Tom (key_line): may not use the openai_compatible key, general" in told
+    assert "Tom (spending_limit): at most 5.0000 EUR a month" in told

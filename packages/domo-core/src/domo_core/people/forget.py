@@ -546,7 +546,8 @@ async def kept_after_forgetting(session: AsyncSession, now: datetime) -> list[Js
     reference (``people.owners_rules``), what was said (a directive's description, a right's
     summary) and, for a right, the owner's own words; then each line of an owner's that keeps
     them off a key (``key_line``: which key) and each spending limit an owner set on them
-    (``spending_limit``: how much, in what, per what). The oldest first. Reads only."""
+    (``spending_limit``: how much, in what, per what), each with what it says in plain words
+    (``said``). The oldest first. Reads only."""
     rows: list[JsonObject] = []
     found = await session.execute(
         select(OwnerDirective)
@@ -593,14 +594,16 @@ async def kept_after_forgetting(session: AsyncSession, now: datetime) -> list[Js
         .order_by(ProviderUser.set_at, ProviderUser.id)
     )
     for line, kind, general in lines.all():
+        key = f"{kind} key" + (", general" if general else "")
         rows.append(
             {
                 "person": f"{_PERSON}{line.person_id}",
                 "name": line.forgotten_name,
                 "kind": "key_line",
                 "rule": f"key_line:{line.id}",
-                "key": f"{kind} key" + (", general" if general else ""),
+                "key": key,
                 "may_use_it": False,
+                "said": f"may not use the {key}",
             }
         )
     limits = await session.execute(
@@ -619,6 +622,7 @@ async def kept_after_forgetting(session: AsyncSession, now: datetime) -> list[Js
                 "amount": str(limit.amount),
                 "currency": limit.currency,
                 "period": limit.period,
+                "said": f"at most {limit.amount} {limit.currency} a {limit.period}",
             }
         )
     return rows
