@@ -333,10 +333,10 @@ def _child(person: Person | None) -> bool:
     return person is not None and is_child(person)
 
 
-async def _rights(session: AsyncSession, limit: int | None) -> list[_Raw]:
+async def _rights(session: AsyncSession, limit: int | None, not_by: UUID | None) -> list[_Raw]:
     found = await session.scalars(
         select(PolicyRight)
-        .where(PolicyRight.revoked_at.is_(None))
+        .where(PolicyRight.revoked_at.is_(None), PolicyRight.created_by.is_distinct_from(not_by))
         .order_by(PolicyRight.created_at, PolicyRight.id)
         .limit(limit)
     )
@@ -379,12 +379,17 @@ async def _rights(session: AsyncSession, limit: int | None) -> list[_Raw]:
     return rows
 
 
-async def _directives(session: AsyncSession, now: datetime, limit: int | None) -> list[_Raw]:
+async def _directives(
+    session: AsyncSession, now: datetime, limit: int | None, not_by: UUID | None
+) -> list[_Raw]:
     # Not at the top: ``people.directives`` reads the household, which reads this module.
     from domo_core.people.directives import directives_now
 
+    found = [
+        one for one in await directives_now(session, now) if not_by is None or one.set_by != not_by
+    ]
     rows: list[_Raw] = []
-    for directive in (await directives_now(session, now))[:limit]:
+    for directive in found[:limit]:
 
         def build(
             person: Person | None, directive: OwnerDirective = directive
@@ -417,7 +422,7 @@ async def _directives(session: AsyncSession, now: datetime, limit: int | None) -
     return rows
 
 
-async def _role_lines(session: AsyncSession, limit: int | None) -> list[_Raw]:
+async def _role_lines(session: AsyncSession, limit: int | None, not_by: UUID | None) -> list[_Raw]:
     found = await session.execute(
         select(RoleAccess, MadeRole.name, MadeRole.base)
         .join(MadeRole, MadeRole.id == RoleAccess.role_id)
@@ -425,6 +430,7 @@ async def _role_lines(session: AsyncSession, limit: int | None) -> list[_Raw]:
             MadeRole.deleted_at.is_(None),
             RoleAccess.by_owner.is_(True),
             RoleAccess.set_by.is_not(None),
+            RoleAccess.set_by.is_distinct_from(not_by),
         )
         .order_by(MadeRole.created_at, RoleAccess.action_type)
         .limit(limit)
@@ -457,7 +463,7 @@ async def _role_lines(session: AsyncSession, limit: int | None) -> list[_Raw]:
     return rows
 
 
-async def _key_lines(session: AsyncSession, limit: int | None) -> list[_Raw]:
+async def _key_lines(session: AsyncSession, limit: int | None, not_by: UUID | None) -> list[_Raw]:
     # The house's key alone: a line on someone's own key is its giver's choice, not a house rule.
     found = await session.execute(
         select(ProviderUser, Provider.kind)
@@ -466,6 +472,7 @@ async def _key_lines(session: AsyncSession, limit: int | None) -> list[_Raw]:
             ProviderUser.as_owner.is_(True),
             ProviderUser.scope == "person",
             Provider.is_general.is_(True),
+            ProviderUser.set_by.is_distinct_from(not_by),
         )
         .order_by(ProviderUser.set_at, ProviderUser.id)
         .limit(limit)
@@ -489,10 +496,13 @@ async def _key_lines(session: AsyncSession, limit: int | None) -> list[_Raw]:
     return rows
 
 
-async def _settings(session: AsyncSession, limit: int | None) -> list[_Raw]:
+async def _settings(session: AsyncSession, limit: int | None, not_by: UUID | None) -> list[_Raw]:
     found = await session.scalars(
         select(PolicySetting)
-        .where(PolicySetting.key.in_(sorted(OWNERS_SETTINGS)))
+        .where(
+            PolicySetting.key.in_(sorted(OWNERS_SETTINGS)),
+            PolicySetting.updated_by.is_distinct_from(not_by),
+        )
         .order_by(PolicySetting.key)
         .limit(limit)
     )
@@ -583,13 +593,16 @@ async def _all(session: AsyncSession, now: datetime, *, per_kind: int | None = N
     owners = await former_owners(session)
     if owner is not None:
         owners.add(owner)
+    # Bounded, each kind reads only the rules of others than the owner of now: his own (his
+    # again after a round trip of the house) never hide a former owner's.
+    not_by = None if per_kind is None else owner
     raws = [
-        *await _rights(session, limit),
-        *await _directives(session, now, limit),
-        *await _role_lines(session, limit),
-        *await _key_lines(session, limit),
-        *await _settings(session, limit),
-        *await _spending_limits(session, owners, limit),
+        *await _rights(session, limit, not_by),
+        *await _directives(session, now, limit, not_by),
+        *await _role_lines(session, limit, not_by),
+        *await _key_lines(session, limit, not_by),
+        *await _settings(session, limit, not_by),
+        *await _spending_limits(session, owners if not_by is None else owners - {not_by}, limit),
     ]
     people = await _people(
         session,

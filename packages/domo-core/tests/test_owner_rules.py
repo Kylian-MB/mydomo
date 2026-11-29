@@ -1262,3 +1262,40 @@ async def test_a_mark_kept_for_one_hand_over_is_not_kept_for_the_next(session_fa
     async with session_factory() as reader:
         kept = await owners_rules.find(reader, refs["directive"], LIVE)
     assert kept is not None and kept.kept
+
+
+async def test_the_block_finds_a_former_owner_s_rules_behind_many_of_the_owner_of_now(
+    session_factory,
+):
+    """Alex wrote thirty rules for the guests, gave the house to Dana, who wrote three of her own,
+    and gave it back: the rules the owner's turn is told of are Dana's, never hidden behind the
+    oldest of Alex's (his own again)."""
+    from domo_core.prompts import MAX_FORMER_RULES_SHOWN
+
+    people = await _house(session_factory)
+    alex, dana = people["Alex"], people["Dana"]
+
+    async def rights(writer: Person, kinds: range) -> list[str]:
+        made = [
+            PolicyRight(
+                role="guest",
+                action_type=f"note.kind_{n}",
+                access="deny",
+                summary=f"Guests never leave notes of kind {n}.",
+                owner_words="never",
+                created_by=writer.id,
+            )
+            for n in kinds
+        ]
+        async with session_factory() as session:
+            session.add_all(made)
+            await session.commit()
+        return [f"right:{right.id}" for right in made]
+
+    await rights(alex, range(30))
+    await _hand_over(session_factory, alex, dana)
+    hers = await rights(dana, range(30, 33))
+    await _hand_over(session_factory, await _fresh(session_factory, dana), alex)
+    async with session_factory() as reader:
+        found = await owners_rules.to_judge(reader, LIVE, limit=MAX_FORMER_RULES_SHOWN + 1)
+    assert sorted(rule.ref for rule in found) == sorted(hers)
