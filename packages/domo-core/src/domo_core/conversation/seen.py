@@ -269,6 +269,99 @@ def fitted(value: JsonValue, most: int) -> str:
     return shape if len(shape) <= most else shape[:most] + _CUT
 
 
+# The types that carry other calls: a chain's steps are calls of any tool (a note left or shown,
+# a memory kept, a launch), and a change of a request is given the changed call's arguments and
+# gives its result. What those calls' own types may not keep must not come back one level down.
+CHAIN_TYPES: Final = frozenset({"chain.run", "chain.continue"})
+AMEND: Final = "confirmation.amend"
+# The tools of the code that quote a program: what a dry run got and said, the error of a
+# launch, why a round was refused. Their line is the system's record (no label): nothing a
+# program said is kept on it.
+TOOL_CHECK: Final = "tool.check"
+TOOL_LOOK: Final = "tool.look"
+# What a step of a chain is told by: its place, its type, how it ended and the code of why.
+_STEP_KEYS: Final = ("step", "action_type", "status", "reason")
+# What an example of a check is told by: its place, whether it gave what was expected, how its
+# dry run ended when it did not end done.
+_EXAMPLE_KEYS: Final = ("example", "same", "status")
+# The keys of a look under which a program is quoted, at any depth.
+_QUOTES_A_PROGRAM: Final = frozenset({"error", "why"})
+
+
+def _only(item: JsonValue, keys: tuple[str, ...]) -> JsonValue:
+    """``item`` with nothing but ``keys``, its scalars only; ``{}`` for what is no object."""
+    if not isinstance(item, dict):
+        return {}
+    return {
+        key: item[key] for key in keys if key in item and not isinstance(item[key], dict | list)
+    }
+
+
+def _without(value: JsonValue, keys: frozenset[str], depth: int = 0) -> JsonValue:
+    """``value`` without ``keys``, at any depth."""
+    if depth > DEPTH:
+        return DEEPER
+    if isinstance(value, dict):
+        return {
+            name: _without(item, keys, depth + 1)
+            for name, item in value.items()
+            if name not in keys
+        }
+    if isinstance(value, list):
+        return [_without(item, keys, depth + 1) for item in value]
+    return value
+
+
+def given_to_the_code(action_type: str, arguments: JsonObject) -> JsonObject:
+    """What a call of ``action_type`` was on, before the reduction: its arguments without a yes
+    it carried. A chain is on its steps' tools, by name, never their arguments; a change of a
+    request is on the request, and names the arguments it changed, never their values nor the
+    note said with it; a program run by hand is on what it was given, not on its code."""
+    given: JsonObject = {name: item for name, item in arguments.items() if name != _YES_FOR}
+    if action_type == PROGRAM_RUN:
+        inner = given.get("arguments")
+        return inner if isinstance(inner, dict) else {}
+    if action_type in CHAIN_TYPES and "steps" in given:
+        steps = given["steps"]
+        names: list[JsonValue] = [
+            tool if isinstance(tool := step.get("tool"), str) else None
+            for step in (steps if isinstance(steps, list) else [])
+            if isinstance(step, dict)
+        ]
+        given["steps"] = names
+    if action_type == AMEND:
+        given.pop("note", None)
+        if "arguments" in given:
+            changed = given["arguments"]
+            given["arguments"] = sorted(changed) if isinstance(changed, dict) else []
+    return given
+
+
+def told_by_the_code(action_type: str, result: JsonObject) -> JsonValue:
+    """What a call of ``action_type`` gave, before the reduction: its result without its status.
+    A chain gives its own keys and, per step, its place, its type, how it ended and the code of
+    why, never what the step gave; a change of a request never gives the changed call's result;
+    a check gives whether each example was the same and how it ended, never what was got,
+    expected or said; a look gives no error of a launch and no reason of a refusal in words."""
+    gave: JsonObject = {name: item for name, item in result.items() if name != "status"}
+    if action_type in CHAIN_TYPES and "steps" in gave:
+        steps = gave["steps"]
+        gave["steps"] = [
+            _only(step, _STEP_KEYS) for step in (steps if isinstance(steps, list) else [])
+        ]
+    elif action_type == AMEND:
+        gave.pop("result", None)
+    elif action_type == TOOL_CHECK:
+        examples = gave.get("examples")
+        ordered: JsonObject = {name: item for name, item in gave.items() if name != "examples"}
+        if isinstance(examples, list):
+            ordered["examples"] = [_only(example, _EXAMPLE_KEYS) for example in examples]
+        return ordered
+    elif action_type == TOOL_LOOK:
+        return _without(gave, _QUOTES_A_PROGRAM)
+    return gave
+
+
 def _nothing(value: JsonValue) -> bool:
     """Whether ``value`` holds nothing to tell: no result, or an empty object or list."""
     return value is None or (isinstance(value, dict | list) and not value)
@@ -281,7 +374,12 @@ def seen_of(
     it carried) and what it gave (``gave``: its result, without its status), each reduced by the
     one reduction (``short_scalars``) and bounded (``fitted``: ``SEEN_ON_CHARS``,
     ``SEEN_GAVE_CHARS``), a part with nothing in it left empty; and whether what it gave is a
-    program's (``from_tool``: the line of the history labels it as the tool's data).
+    program's (``from_tool``: the line of the history labels it as the tool's data; a launch the
+    code refused, or found invalid, gave the code's own words and is not labelled).
+
+    The types that carry other calls or quote a program keep nothing of them
+    (``given_to_the_code``, ``told_by_the_code``): a chain, a change of a request, a check and a
+    look of one of his tools.
 
     ``None`` (nothing is kept) for his own mind (``NO_SEEN``), for every action on notes
     (``NOTE_WORDS``: their words never come back) and for a call whose name is no tool's.
@@ -292,13 +390,11 @@ def seen_of(
     program run by hand was on what it was given (its own ``arguments``), not on its code."""
     if not action_type or action_type in NO_SEEN or _is_about_a_note(action_type):
         return None
-    from_tool = _from_a_program(action_type)
-    given: JsonValue = {name: item for name, item in (arguments or {}).items() if name != _YES_FOR}
-    if action_type == PROGRAM_RUN:
-        inner = cast(dict[str, JsonValue], given).get("arguments")
-        given = inner if isinstance(inner, dict) else {}
-    gave: JsonValue = {name: item for name, item in result.items() if name != "status"}
-    if from_tool and "launch" in result:
+    # The label is for what a program gave: a launch the code refused gave the code's words.
+    from_tool = _from_a_program(action_type) and "launch" in result
+    given: JsonValue = given_to_the_code(action_type, arguments or {})
+    gave = told_by_the_code(action_type, result)
+    if from_tool:
         returned = result.get("result")
         ended = result["launch"]
         gave = returned if ended == "done" else {"launch": ended, "result": returned}
