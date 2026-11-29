@@ -70,6 +70,7 @@ from sqlalchemy import ColumnElement, delete, exists, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.accounts.models import Person
 from domo_core.channels.voice.models import (
     MAX_DIMENSIONS,
     REFERENCE_PREFIX,
@@ -374,7 +375,8 @@ def _nearest_other(
 ) -> _Other:
     """The nearest known other: the best degree, on any microphone and with no discount, of any
     known person but ``person_id``, read from base and recent prints only (a passing print may
-    hold a voice that is not its owner's: it names nobody)."""
+    hold a voice that is not its owner's: it names nobody). On a tie, the first in ``known``'s
+    order (``_known_prints``: never the owner over another)."""
     nearest = _Other()
     for other_id, rows in known.items():
         if other_id == person_id:
@@ -390,16 +392,19 @@ async def _known_prints(
 ) -> dict[UUID, list[VoicePrint]]:
     """The live prints of this model of every known person (no candidates), by person: a
     record merged into another's keeps its own (``people.merge`` leaves a voice on the record
-    merged into the owner's), so they name that record, never the one it was merged into."""
+    merged into the owner's), so they name that record, never the one it was merged into. In a
+    set order, the owner last, so that ``_nearest_other`` never names him on a tie."""
     query = (
         select(VoicePrint, VoiceRef.person_id)
         .join(VoiceRef, VoiceRef.id == VoicePrint.ref_id)
+        .join(Person, Person.id == VoiceRef.person_id)
         .where(
             VoiceRef.person_id.is_not(None),
             VoicePrint.model == model,
             VoicePrint.kind != "candidate",
             (VoicePrint.expires_at.is_(None)) | (VoicePrint.expires_at > now),
         )
+        .order_by(Person.role == "owner", VoiceRef.person_id, VoicePrint.id)
     )
     rows = await session.execute(query)
     found: dict[UUID, list[VoicePrint]] = defaultdict(list)

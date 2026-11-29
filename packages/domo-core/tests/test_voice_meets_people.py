@@ -19,7 +19,7 @@ from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import Allow, NeedsApproval
 from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.decision import decide_now
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from voice_support import ALEX, DANA, SAM, THRESHOLDS, TOM, learnt_voice, print_of, with_cosine
 
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
@@ -293,6 +293,26 @@ async def test_what_is_learnt_during_a_merge_stays_with_the_record_kept(session,
     for row in kept:
         assert list(row.vector) == pytest.approx(TOM, abs=1e-6)
         assert row.utterances == 5
+
+
+async def test_on_a_tie_the_owner_is_never_the_one_named(session, add_person):
+    """Two known voices exactly as near (twins: Alex's and Tom's prints alike): the nearest
+    other is named in a set order, and never the owner over another person."""
+    alex = await add_person("Alex", "owner")
+    tom, dana = a_record("Tom"), a_record("Dana")
+    session.add_all([tom, dana])
+    await session.flush()
+    # Whichever was learnt first, and whatever order the rows come back in.
+    await learnt_voice(session, tom, TOM, microphone=KITCHEN)
+    await learnt_voice(session, alex, TOM, microphone=KITCHEN)
+    assert (await _read(session, dana, TOM, NOW)).best_other == tom.id
+    # The rows of Tom's prints written again: they now come back after Alex's.
+    await session.execute(
+        update(VoicePrint)
+        .where(VoicePrint.ref_id.in_(select(VoiceRef.id).where(VoiceRef.person_id == tom.id)))
+        .values(utterances=VoicePrint.utterances + 1)
+    )
+    assert (await _read(session, dana, TOM, NOW)).best_other == tom.id
 
 
 async def _heard_at(session: Any, page: Person, vector: tuple[float, ...], at: datetime) -> Any:
