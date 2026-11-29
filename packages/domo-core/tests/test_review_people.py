@@ -81,6 +81,10 @@ GESTURES = {
     "household_change_role",
     "household_remove",
     "household_bring_back",
+    # A former owner's rules left in force by a hand-over: looking, keeping one, removing one.
+    "owner_rules_look",
+    "owner_rule_keep",
+    "owner_rule_remove",
 }
 
 
