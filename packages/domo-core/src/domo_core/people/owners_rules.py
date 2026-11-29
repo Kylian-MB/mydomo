@@ -128,9 +128,17 @@ OWNERS_SETTINGS: Final = frozenset(
     }
 )
 # The settings of the base (the owner's ruling of 2026-11-29): who spends on the house's key, what
-# a program may hold, the voice's safety, and the age a child becomes an adult at.
+# a program may hold, the voice's safety, whether what is heard may go outside the house (privacy),
+# and the age a child becomes an adult at.
 BASE_SETTINGS: Final = frozenset(
-    {GUESTS_OWN_KEY, TOOLS_BASE_KEY, VOICE_UNSURE_KEY, VOICE_GESTURE_KEY, ADULT_AGE_KEY}
+    {
+        GUESTS_OWN_KEY,
+        TOOLS_BASE_KEY,
+        VOICE_UNSURE_KEY,
+        VOICE_GESTURE_KEY,
+        HEAR_OUTSIDE_KEY,
+        ADULT_AGE_KEY,
+    }
 )
 # The action types a rule of the base bears on: what is closed to the assistant himself (secrets,
 # keys and accounts, spending limits, who may do what), the secrets, what a program tries, and
@@ -172,8 +180,9 @@ def closed_to_his_removal(kind: RuleKind, bearing: Bearing) -> bool:
     assistant never removes himself, whoever wrote it (the owner's ruling of 2026-11-29): a
     spending limit or a limit that reads what was spent, any line on the house's key, who spends
     on it, a secret; a proof or another person's yes asked first; a limit on the assistant himself
-    or on what a program does; the voice's safety; the age of adulthood, and what bears on a
-    child. Everything else of a former owner's he may remove by his judgement, judged."""
+    or on what a program does; the voice's safety; whether what is heard may go outside the house;
+    the age of adulthood, and what bears on a child. Everything else of a former owner's he may
+    remove by his judgement, judged."""
     if kind in _BASE_KINDS:
         return True
     if kind == "setting":

@@ -534,6 +534,7 @@ BASE_TABLE: list[tuple[str, Any, owners_rules.Bearing, bool]] = [
     ("size of programs", "setting", _b(setting="tools.base_mb"), False),
     ("voice when unsure", "setting", _b(setting="voice.ordinary_when_unsure"), False),
     ("voice after a gesture", "setting", _b(setting="voice.after_a_gesture"), False),
+    ("voice sent outside the house", "setting", _b(setting="speech.hear_outside"), False),
     ("age of adulthood", "setting", _b(setting="people.adult_age"), False),
     ("right on a child", "right", _b(action_type="note.leave", access="deny", child=True), False),
     ("directive on a child", "directive", _b(access="withdraw", child=True), False),

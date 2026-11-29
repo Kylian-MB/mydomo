@@ -16,7 +16,8 @@ judged as any gesture of his, the judge being told whose rule it was, when the h
 hands, what it says, whom it is about and whether it binds the one whose turn it is (the facts).
 A rule of the owner of now is never the assistant's to lift, nor is a rule of
 the base, whoever wrote it (``owners_rules.closed_to_his_removal``: spending, keys and secrets, a
-proof or another person's yes, a limit on him or on programs, the voice's safety, a child): he
+proof or another person's yes, a limit on him or on programs, the voice's safety, whether what is
+heard leaves the house, a child): he
 looks, keeps it or goes over it with the owner, who alone removes it. Whether the owner
 is told is the assistant's judgement (``tell_owner``). What the tools give back is data for the
 assistant: he writes every text himself.
@@ -50,7 +51,8 @@ _NOT_FOUND: Final = "no rule an owner wrote is in force under this reference: se
 _THE_OWNERS: Final = "this rule is the household owner's: only his own request changes it"
 _THE_BASE: Final = (
     "this rule guards what only the household's owner decides (spending, keys or secrets, a "
-    "proof or someone else's yes, a limit on you or on programs, the voice's safety, a child): "
+    "proof or someone else's yes, a limit on you or on programs, the voice's safety, whether what "
+    "is heard leaves the house, a child): "
     "it stays until the household's owner removes it or keeps it as his own; you may go over it "
     "with him"
 )
