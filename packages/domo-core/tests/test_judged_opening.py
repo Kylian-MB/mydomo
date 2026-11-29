@@ -1198,3 +1198,36 @@ async def test_the_page_waits_for_its_texts_only_what_the_question_left(
     assert (await client.get(f"/invite/{house.token}")).status_code == 200
     [within] = waits
     assert isinstance(within, float) and within <= 0.6
+
+
+async def test_a_claim_told_lost_while_its_verdict_comes_late_stays_stopped(session_factory, clock):
+    """Sam's page waits long for its verdict; the upkeep meanwhile finds the claim lost, keeps
+    the link stopped and tells Alex. The verdict "covered" comes after: nobody is let in, and Alex
+    was told one thing only."""
+    now = clock()
+    async with session_factory() as writer:
+        house = await a_house(writer, now)
+    held = HeldModel()
+    told: list[uuid.UUID] = []
+
+    async def model_of(_owner: uuid.UUID) -> Any:
+        return held
+
+    async def open_page() -> bool:
+        async with session_factory() as page:
+            invitation = await page.get(Invitation, house.invitation_id)
+            assert invitation is not None
+            return await opening.at_the_page(
+                page, invitation, now, model_of=model_of, notify=told.append
+            )
+
+    weighing = asyncio.create_task(open_page())
+    await held.started.wait()
+    later = now + opening.WEIGHING_HELD + timedelta(seconds=1)
+    assert await opening.tell_of_lost_weighings(session_factory, later) == [house.alex_id]
+    held.release.set()
+    assert not await weighing
+    assert told == []
+    async with session_factory() as reader:
+        assert await acts_of(reader, house.invitation_id, "exception_used") == []
+        assert len(await acts_of(reader, house.invitation_id, "joining_stopped")) == 1

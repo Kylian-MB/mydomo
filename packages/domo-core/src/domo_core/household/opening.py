@@ -357,7 +357,9 @@ async def _let_in(
     """The verdict "covered", under the lock of the link: whether the link may be used now, and
     the owner's id when his news were kept. It is let in only when it is still open and what
     stops it is exactly the owner's words weighed, as he said them then (a word said again or a
-    new one meanwhile was not weighed: the link stays stopped). Then an act ``exception_used`` of
+    new one meanwhile was not weighed: the link stays stopped), and when the claim was not told
+    lost meanwhile (``joining_stopped``, by the upkeep or another tab, while the verdict was on its
+    way: the owner was told it stays stopped, and it does). Then an act ``exception_used`` of
     each, the last one owed and told to the owner (``tell_owner_of``). Flushed."""
     locked = await lock_link(session, invitation_id)
     if locked is None or not is_open(locked, now):
@@ -366,6 +368,9 @@ async def _let_in(
     if not stopping:
         # Nothing stops it any more (the owner lifted his word): nothing to tell.
         return True, None
+    made_at = await link_made_at(session, locked)
+    if await _since(session, locked.id, ("joining_stopped",), made_at) is not None:
+        return False, None
     if any(claimed.weighed.get(d.id) != d.set_at for d in stopping):
         return False, None
     await note_exceptions(
