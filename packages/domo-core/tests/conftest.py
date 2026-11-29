@@ -209,17 +209,18 @@ def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # How long the core's reads and records of a moment may take in the tests (``STALL_SECONDS``),
-# instead of their ten or fifteen seconds: a shared build machine stalls longer than that at
+# instead of their five to fifteen seconds: a shared build machine stalls longer than that at
 # times, which fails a call or loses a record, rightly, in a test that is not about time.
 STALL_SECONDS = 120.0
-# Each bound, as ``(module, name)``: the reads the barrier makes around a call and the records of
-# an action (``conversation.execution``), a chain's checks and records of its steps
-# (``confirmations.chain``), the request for the rest of a chain that ran at once
-# (``tools.chain``), what came of a request (``confirmations.service``), the end of a turn
-# (``conversation.turn``), taking back a wake's reply (``conversation.starts``), the steps of the
-# rights writer (``tools.rights_tools``) and what a model call cost (``llm.metered``).
+# Each bound, as ``(module, name)``: the reads the barrier makes around a call, what is read for
+# the judge's case and the records of an action (``conversation.execution``), a chain's checks
+# and records of its steps (``confirmations.chain``), the request for the rest of a chain that
+# ran at once (``tools.chain``), what came of a request (``confirmations.service``), the end of a
+# turn (``conversation.turn``), taking back a wake's reply (``conversation.starts``), the steps
+# of the rights writer (``tools.rights_tools``) and what a model call cost (``llm.metered``).
 STALL_BOUNDS: tuple[tuple[str, str], ...] = (
     ("domo_core.conversation.execution", "_CHECK_SECONDS"),
+    ("domo_core.conversation.execution", "_REMEMBERED_SECONDS"),
     ("domo_core.conversation.execution", "_STORE_SECONDS"),
     ("domo_core.confirmations.chain", "_CHECK_SECONDS"),
     ("domo_core.confirmations.chain", "_STORE_SECONDS"),

@@ -898,3 +898,23 @@ async def test_a_word_of_his_own_from_a_known_source_is_weighed_not_refused(
     await page.hears("Anything new?")
     assert WORD in calls_of(h)[0].system
     assert REFUSED not in tool_results(h)
+
+
+# --- a machine that stalls -----------------------------------------------------------------------
+
+
+async def test_a_moment_the_machine_stalls_on_is_still_waited_for(house):
+    # The hosted build machine stops for more than ten seconds at times: a moment of speech that
+    # takes that long is handled all the same, and the test that waits for it holds.
+    h = house()
+    page = h.page(MIC)
+    hear = h.service.transcribe
+
+    async def stalled(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(10.5)
+        return await hear(*args, **kwargs)
+
+    h.service.transcribe = stalled  # type: ignore[method-assign]
+    await page.hears("Who lives here?")
+    assert page.session.handled == 1
+    assert await h.said() == ["Who lives here?"]
