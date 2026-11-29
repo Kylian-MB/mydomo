@@ -44,6 +44,7 @@ from domo_core.prompts import (
     ToolWake,
     build_system_prompt,
     build_upkeep_prompt,
+    exception_at_opening_prompt,
     text_checker_prompt,
     text_writer_prompt,
     tool_wake_heading,
@@ -78,6 +79,10 @@ from tests.fakes.fake_llm.app import (
     MODEL_COMMAND,
     NO_SUBMISSION,
     NOTES_MARKER,
+    OPENING_COVERED,
+    OPENING_FIRST_LINE,
+    OPENING_MARKER,
+    OPENING_NOT_COVERED,
     PLAN_MARKER,
     PLAN_PREFIX,
     RECALLED_MARKER,
@@ -2066,3 +2071,42 @@ def test_a_wake_that_is_no_trouble_is_answered_as_before(fake):
     for content, tools in ((SET_ASIDE, []), ({"result": 1}, KEY_ADD_OFFERED)):
         payload = woken_for(content, stream=False, tools=tools)
         assert answered(fake, payload) == (f"Fake reply: {TOOL_MARKER}", []), content
+
+
+def test_the_core_s_question_at_an_opening_starts_with_the_fake_s_first_line():
+    assert exception_at_opening_prompt().startswith(OPENING_FIRST_LINE)
+
+
+def _opening_case(*, words: str | None, links: list[dict[str, Any]]) -> str:
+    return json.dumps(
+        {
+            "owner_rules": [{"said": None, "except": words}],
+            "invitation": {"name": "Sam", "role": "guest"},
+            "record": None,
+            "links": links,
+            "owner_refusals": [],
+        }
+    )
+
+
+SISTER = [{"from": "Sam", "relation": "sister of", "to": "Dana", "said_by": None, "stands": True}]
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    ("case", "word"),
+    [
+        (_opening_case(words=f"except {OPENING_MARKER}", links=SISTER), OPENING_COVERED),
+        (_opening_case(words=f"except {OPENING_MARKER}", links=[]), OPENING_NOT_COVERED),
+        (_opening_case(words="only my children", links=SISTER), OPENING_NOT_COVERED),
+        (_opening_case(words=None, links=SISTER), OPENING_NOT_COVERED),
+        ("not JSON", OPENING_NOT_COVERED),
+    ],
+)
+def test_the_question_at_an_opening_is_covered_only_for_the_marker_and_a_link(
+    fake, stream, case, word
+):
+    payload = asking(
+        "fake-sonnet", case, stream=stream, system=exception_at_opening_prompt(), tools=[]
+    )
+    assert answered(fake, payload) == (word, [])

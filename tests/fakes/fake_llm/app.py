@@ -57,6 +57,12 @@ injected. It answers ``POST /v1/chat/completions``, streamed (server-sent events
 * A call of the reviewer of a tool (its system prompt starts with the line
   ``TOOL_REVIEW_FIRST_LINE``, the first line of the core's ``prompts/tool_review.md``) gets
   ``REVIEW_FINE``: it finds nothing wrong. It never calls a tool.
+* A call of the question asked when a link the owner's "nobody new" stops is opened (its system
+  prompt's first line is ``OPENING_FIRST_LINE``, the first line of the core's
+  ``prompts/exception_at_opening.md``) reads the JSON case it is sent: ``OPENING_COVERED``
+  when an ``except`` of its ``owner_rules`` holds ``OPENING_MARKER`` and the case keeps a link
+  of the person (``links``: what the house wrote of who they are), else ``OPENING_NOT_COVERED``
+  (a case it cannot read included). It never calls a tool.
 * A call of an arrival turn (the person just came back: the last user message ends with
   ``ARRIVAL_MARKER``, the core's ``conversation.prepare.ARRIVAL_MARKER``, after the person's last
   message when it got no answer) gets nothing at all (an empty reply, no text and no call): Domo
@@ -236,6 +242,13 @@ SUBMIT_TOOL_NAME: Final = "submit"
 GIVE_UP_TOOL_NAME: Final = "give_up"
 NO_SUBMISSION: Final = '{"reason": "Fake toolmaker: nothing to submit"}'
 REVIEW_FINE: Final = "fine: fake reviewer"
+OPENING_FIRST_LINE: Final = (
+    "You weigh one exception of the owner of a household. The owner said that nobody new may "
+    "join the house now, except what his own words let through."
+)
+OPENING_MARKER: Final = "the family"
+OPENING_COVERED: Final = "covered"
+OPENING_NOT_COVERED: Final = "not_covered"
 # What follows the status of the result of a launch of one of Domo's tools, of a list of his
 # tools, and of a look at one with its figures (``tool_look`` with ``figures``).
 MADE_RESULT_SEPARATOR: Final = "; result: "
@@ -455,6 +468,32 @@ def is_tool_review_call(request: dict[str, Any]) -> bool:
     line is exactly ``TOOL_REVIEW_FIRST_LINE``."""
     lines = system_prompt(request).splitlines()
     return bool(lines) and lines[0] == TOOL_REVIEW_FIRST_LINE
+
+
+def is_opening_call(request: dict[str, Any]) -> bool:
+    """Whether the request is the question of a link's opening: its system prompt starts with
+    ``OPENING_FIRST_LINE``."""
+    return system_prompt(request).startswith(OPENING_FIRST_LINE)
+
+
+def opening_answer(user_message: str) -> str:
+    """``OPENING_COVERED`` when the case holds an exception with ``OPENING_MARKER`` and a link of
+    the person, else ``OPENING_NOT_COVERED`` (see the module's docstring)."""
+    try:
+        case = json.loads(user_message)
+    except ValueError:
+        return OPENING_NOT_COVERED
+    if not isinstance(case, dict):
+        return OPENING_NOT_COVERED
+    rules = case.get("owner_rules")
+    words = (
+        [rule.get("except") for rule in rules if isinstance(rule, dict)]
+        if isinstance(rules, list)
+        else []
+    )
+    marked = any(isinstance(word, str) and OPENING_MARKER in word for word in words)
+    linked = isinstance(case.get("links"), list) and bool(case["links"])
+    return OPENING_COVERED if marked and linked else OPENING_NOT_COVERED
 
 
 def is_judge_call(request: dict[str, Any]) -> bool:
@@ -993,6 +1032,8 @@ def answer_for(
         return Answer(call=toolmaking_call(user_message))
     if is_tool_review_call(request):
         return Answer(REVIEW_FINE)
+    if is_opening_call(request):
+        return Answer(opening_answer(user_message))
     if said.endswith(ARRIVAL_MARKER):
         # The person just came back: Domo says nothing, or who left them notes.
         return arrival_answer(request, marked=marked)
