@@ -1024,7 +1024,7 @@ async def _his_gesture(
     sentence of a voice the house was not sure was theirs (``ToolContext.told_unsure``), the
     person a gesture that changes something was born of is someone the code is not sure of for
     that call (``Actor.standing`` ``unsure``): it is judged as the same words said live would be
-    (``barrier`` rule 6), never as their sure word. A look (``catalog.CHANGES_NOTHING``) stays
+    (``barrier`` rule 6), never as their sure word. A look (``catalog.PEOPLE_READ_ACTIONS``) stays
     his own reading of his records, never weighed."""
     arguments = _arguments_of(call.arguments)
     reason = None if arguments is None else reason_of(arguments)
@@ -1035,7 +1035,7 @@ async def _his_gesture(
     # The call's own context: the review's is never changed for a call, so no other call could
     # ever see this one's mark.
     actor = ctx.actor
-    changes = tool.action_type not in catalog.CHANGES_NOTHING
+    changes = tool.action_type not in catalog.PEOPLE_READ_ACTIONS
     if ctx.told_unsure and actor.standing == "sure" and changes:
         actor = replace(actor, standing="unsure")
     own = replace(
