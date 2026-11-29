@@ -300,6 +300,8 @@ _FIVE_FIELDS: dict[str, Any] = {
             {
                 "person": "person",
                 "person_role": "role",
+                # Their record's child mark, whatever the role (``voice_tools``).
+                "child": "boolean",
                 "is_self": "boolean",
                 "invited_them": "boolean",
             },
