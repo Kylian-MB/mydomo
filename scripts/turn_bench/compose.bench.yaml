@@ -1,0 +1,43 @@
+# For the measuring script only (scripts/turn_bench/run.py): a second compose file, added to the
+# compose.yaml of the checkout that is measured. Never use it to run a real instance.
+#
+# The product is built from the checkout as it is (its compose.yaml is the first file, and the
+# project directory): nothing of it is changed here. A result set aside is kept the ten minutes
+# of an installation. The script gives, through the environment:
+#   BENCH_FAKE_DEVICE      the directory of the fake device of this branch (tests/fakes/fake_device)
+#   FAKE_DEVICE_TOKEN      the token the fake house accepts (new for each run)
+#   FAKE_DEVICE_DELAY_MS   how long each answer of the house waits (400)
+#
+# One service is added: a house system (the fake device), on the egress network, the way out of
+# the gatekeeper, as a device on another machine of the house. It publishes no port.
+#
+# The core, the sandbox and the gatekeeper are asked for the times of their own steps
+# (DOMO_LOG_TIMINGS: one DEBUG line per launch, per request out, per run; names of steps and
+# milliseconds, nothing else). A product that knows no such setting ignores it.
+
+services:
+  core:
+    environment:
+      DOMO_LOG_TIMINGS: "1"
+  sandbox:
+    environment:
+      DOMO_LOG_TIMINGS: "1"
+  gatekeeper:
+    environment:
+      DOMO_LOG_TIMINGS: "1"
+  device:
+    build:
+      context: ${BENCH_FAKE_DEVICE:?set BENCH_FAKE_DEVICE to the directory of the fake device}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    user: "10001:10001"
+    restart: unless-stopped
+    environment:
+      FAKE_DEVICE_TOKEN: ${FAKE_DEVICE_TOKEN:?set FAKE_DEVICE_TOKEN}
+      FAKE_DEVICE_DELAY_MS: ${FAKE_DEVICE_DELAY_MS:-400}
+      TZ: ${TZ:-UTC}
+    networks:
+      - egress

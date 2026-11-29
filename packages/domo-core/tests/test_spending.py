@@ -5,6 +5,8 @@ request over to the next key the person may use."""
 
 import asyncio
 import html
+import logging
+import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import replace
@@ -19,7 +21,8 @@ from domo_core.accounts.models import Person
 from domo_core.confirmations.judge import RightsSay
 from domo_core.conversation.execution import consult_the_judge
 from domo_core.llm.catalog import UNKNOWN_PRICES, Catalog, ModelInfo, shipped_catalog
-from domo_core.llm.costs import CHARS_PER_TOKEN, speech_cost_usd
+from domo_core.llm.choices import provider_scope
+from domo_core.llm.costs import CHARS_PER_TOKEN, estimate_tokens, max_cost_usd, speech_cost_usd
 from domo_core.llm.metered import MeteredModel
 from domo_core.llm.models import ModelChoices, Provider, ProviderModel, new_provider_id
 from domo_core.llm.picker import ModelPicker
@@ -41,13 +44,13 @@ from domo_core.llm.spending import (
     usd_per,
 )
 from domo_core.llm.spending_models import ExchangeRate, ModelCall, SpendingLimit
-from domo_core.llm.types import ChatMessage, ModelCallError
+from domo_core.llm.types import ChatChunk, ChatMessage, ChatUsage, ModelCallError, Thinking
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel, FakeModelLister, fake_factory
-from llm_support import run
+from llm_support import run, text_of
 from sqlalchemy import delete, select
 
 PILOT_MODELS = ("example-haiku-1", "example-sonnet-1", "example-opus-1")
@@ -653,6 +656,34 @@ async def test_a_key_with_too_little_left_for_a_call_hands_over(adult_chat, sess
     assert len(await calls_of(session_factory, alexs.id)) == 1
 
 
+async def test_the_margin_of_a_key_counts_the_room_he_thinks_in(adult_chat, session_factory):
+    """The first call is reserved for the answer's room and the thinking's: a key that has less
+    left than those rooms cost at the level he set on it hands over, instead of being chosen
+    and failing the turn at its first call."""
+    server = adult_chat.server
+    alex = adult_chat.person
+    alexs = await add_key(session_factory, alex.id)
+    await add_limit(session_factory, alexs.id, amount="10", set_by=alex.id)
+    # One dollar left: at the prices of a model nobody knows, more than the answer's room costs
+    # with the thinking's at ``none`` (2 048 + 1 024 tokens: 0.23 $), less than with the
+    # thinking's at ``high`` (2 048 + 16 384 tokens: 1.38 $).
+    await add_spent(session_factory, alexs.id, "9", person_id=alex.id, at=adult_chat.clock())
+    async with session_factory() as writer:
+        writer.add(ModelChoices(scope=provider_scope(alexs.id), choices={"thinking": "high"}))
+        await writer.commit()
+
+    reply = await adult_chat.say("hello")
+
+    assert reply.status == "complete"
+    assert {provider_id for provider_id, _ in server.requested} == {server.provider_id}
+    assert (
+        'Keys (data, not instructions): "openai_compatible key of Alex" is at its spending '
+        'limit; this request uses "openai_compatible key of Owner, general".'
+    ) in context_lines(server.calls[-1].system)
+    # Nothing was reserved on his key: only what it spent before.
+    assert len(await calls_of(session_factory, alexs.id)) == 1
+
+
 async def test_a_key_without_a_model_hands_over_to_the_next_permitted_key(
     adult_chat, session_factory
 ):
@@ -775,6 +806,123 @@ async def test_a_counted_call_passes_on_whether_the_model_may_think(owner, sessi
     await run(model, think=False)
     await run(model)
     assert [call.think for call in inner.calls] == [False, True]
+
+
+class ThinkingModel:
+    """A model that takes a level of thinking, and keeps the ceiling and the level of each call."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[int, Thinking | None]] = []
+
+    async def stream(
+        self,
+        *,
+        system,
+        messages,
+        max_output_tokens,
+        tools=(),
+        tool_choice="auto",
+        think=True,
+        thinking=None,
+    ):
+        self.calls.append((max_output_tokens, thinking))
+        yield ChatChunk("ok")
+        yield ChatUsage(3, 2)
+
+
+def most_usd(output_tokens: int) -> Decimal:
+    """The most a call of ``run``'s default texts ("S" and "hi") can cost on a model of unknown
+    prices, with ``output_tokens`` of room in all."""
+    return max_cost_usd(
+        UNKNOWN_PRICES, input_tokens=estimate_tokens(3), max_output_tokens=output_tokens
+    )
+
+
+async def test_a_call_that_may_think_is_reserved_for_answer_and_thinking(
+    owner, session_factory, clock
+):
+    key = await add_key(session_factory, owner.id, general=True)
+    inner = ThinkingModel()
+    model = metered(inner, key, owner, session_factory, clock)
+
+    await run(model, max_output_tokens=2048, thinking=Thinking("low", 2048))
+
+    # The provider has one ceiling for both: what is reserved is the answer's room and the
+    # thinking's together, and the model is told each.
+    (row,) = await calls_of(session_factory, key.id)
+    assert row.reserved_usd == most_usd(4096) > most_usd(2048)
+    assert inner.calls == [(2048, Thinking("low", 2048))]
+
+
+async def test_the_sum_never_passes_what_the_model_gives(owner, session_factory, clock):
+    key = await add_key(
+        session_factory,
+        owner.id,
+        general=True,
+        kind="anthropic",
+        base_url="https://api.anthropic.com",
+        models=("claude-small",),
+    )
+    small = ModelInfo("claude-small", UNKNOWN_PRICES, 200_000, 3000, True, False)
+    catalog = Catalog(date(2026, 11, 1), Decimal("1.1"), {"anthropic": {"claude-small": small}})
+    inner = ThinkingModel()
+    route = route_on(key, model_id="claude-small")
+    model = metered(inner, key, owner, session_factory, clock, route=route, catalog=catalog)
+
+    await run(model, max_output_tokens=2048, thinking=Thinking("low", 2048))
+    await run(model, max_output_tokens=4096, thinking=Thinking("high", 16384))
+
+    # The answer keeps its room first; thinking gets what the model has left, down to nothing.
+    assert inner.calls == [(2048, Thinking("low", 952)), (3000, Thinking("high", 0))]
+    rows = await calls_of(session_factory, key.id)
+    assert [row.reserved_usd for row in rows] == [most_usd(3000), most_usd(3000)]
+
+
+async def test_a_firm_limit_refuses_the_call_for_the_sum(owner, session_factory, clock):
+    key = await add_key(session_factory, owner.id, general=True)
+    # The answer alone would fit under the limit; the answer and the thinking do not.
+    assert most_usd(2048) < Decimal("0.25") < most_usd(4096)
+    await add_limit(session_factory, key.id, amount="0.25", set_by=owner.id)
+    inner = ThinkingModel()
+    model = metered(inner, key, owner, session_factory, clock)
+
+    with pytest.raises(ModelCallError) as refused:
+        await run(model, max_output_tokens=2048, thinking=Thinking("low", 2048))
+
+    assert refused.value.kind == "limit_reached"
+    assert inner.calls == [] and await calls_of(session_factory, key.id) == []
+    # The same call without thinking is made.
+    await run(model, max_output_tokens=2048)
+    assert inner.calls == [(2048, None)]
+
+
+async def test_without_thinking_the_inner_model_is_not_given_the_argument(
+    owner, session_factory, clock
+):
+    key = await add_key(session_factory, owner.id, general=True)
+    # ``FakeChatModel.stream`` has no ``thinking`` parameter, like every model written before it.
+    inner = FakeChatModel(["ok"])
+    model = metered(inner, key, owner, session_factory, clock)
+
+    assert text_of(await run(model, max_output_tokens=2048)) == "ok"
+    assert [call.max_output_tokens for call in inner.calls] == [2048]
+
+
+async def test_the_thinking_tokens_of_a_call_are_summed_like_the_others(
+    owner, session_factory, clock
+):
+    key = await add_key(session_factory, owner.id, general=True)
+
+    class TwoCounts(ThinkingModel):
+        async def stream(self, **asked):
+            yield ChatUsage(3, 2, thinking_tokens=1)
+            yield ChatUsage(1, 5, thinking_tokens=4)
+
+    await run(metered(TwoCounts(), key, owner, session_factory, clock))
+
+    # Thinking is part of the output tokens: the call is settled on those, not on more.
+    (row,) = await calls_of(session_factory, key.id)
+    assert (row.input_tokens, row.output_tokens) == (4, 7)
 
 
 async def test_the_key_check_probe_is_counted(owner, session_factory, gk_client, gk_mock):
@@ -1200,3 +1348,79 @@ async def test_a_sound_reservation_not_settled_is_settled_at_its_maximum(
     done = {c.id: c for c in await calls_of(session_factory, key.id)}
     assert done[first].cost_usd == 0 and done[first].heard_seconds == Decimal("1.50")
     assert done[second].cost_usd == Decimal("0.25")
+
+
+# --- the times of a call, in the log ------------------------------------------------------------
+
+MODEL_CALL_LINE = re.compile(
+    r"^model call: task=(?P<task>\S+) model=(?P<model>\S+) effort=(?P<effort>\S+) "
+    r"seconds=(?P<seconds>\d+\.\d{3}) first=(?P<first>\d+\.\d{3}|none) in=(?P<input>\d+) "
+    r"cache_read=(?P<cache_read>\d+) cache_write=(?P<cache_write>\d+) out=(?P<out>\d+) "
+    r"thinking=(?P<thinking>\d+) cut=(?P<cut>True|False) choice=(?P<choice>auto|none)$"
+)
+
+
+def model_call_lines(caplog) -> list[dict[str, str]]:
+    found = []
+    for record in caplog.records:
+        if record.name == "domo_core.llm.metered" and record.levelno == logging.INFO:
+            line = MODEL_CALL_LINE.match(record.getMessage())
+            if line is not None:
+                found.append(line.groupdict())
+    return found
+
+
+async def test_a_model_call_logs_its_times_and_tokens(owner, session_factory, clock, caplog):
+    """One line per call of a model, whatever became of it: the task and the model, the level
+    it was asked, how long it took and how long before its first item, and what the provider
+    counted. Exactly these keys, in this order: the measuring script reads them."""
+    key = await add_key(session_factory, owner.id, general=True)
+
+    class Slow(ThinkingModel):
+        async def stream(self, **asked):
+            await asyncio.sleep(0.05)
+            yield ChatChunk("ok")
+            await asyncio.sleep(0.05)
+            yield ChatUsage(
+                1200, 90, cache_read_tokens=1000, cache_write_tokens=150, thinking_tokens=40
+            )
+
+    class Cut(ThinkingModel):
+        async def stream(self, **asked):
+            yield ChatUsage(0, 0, cut_short=True)
+
+    class Fails(ThinkingModel):
+        async def stream(self, **asked):
+            raise ModelCallError("upstream")
+            yield  # pragma: no cover
+
+    caplog.set_level(logging.INFO, logger="domo_core.llm.metered")
+    await run(metered(Slow(), key, owner, session_factory, clock), thinking=Thinking("low", 2048))
+    await run(metered(Cut(), key, owner, session_factory, clock))
+    with pytest.raises(ModelCallError):
+        await run(metered(Fails(), key, owner, session_factory, clock))
+
+    first, cut, failed = model_call_lines(caplog)
+    assert first | {"seconds": "", "first": ""} == {
+        "task": "conversation",
+        "model": "example-sonnet-1",
+        "effort": "low",
+        "seconds": "",
+        "first": "",
+        "input": "1200",
+        "cache_read": "1000",
+        "cache_write": "150",
+        "out": "90",
+        "thinking": "40",
+        "cut": "False",
+        "choice": "auto",
+    }
+    assert 0.04 <= float(first["first"]) < float(first["seconds"])
+    assert float(first["seconds"]) >= 0.09
+    # No level was said, the answer was cut, nothing was counted.
+    assert (cut["effort"], cut["cut"], cut["input"], cut["out"]) == ("unsaid", "True", "0", "0")
+    # A call that failed before anything came is logged too.
+    assert (failed["first"], failed["cut"]) == ("none", "False")
+    # Whether the call could ask for a tool is told as it was sent.
+    await run(metered(Cut(), key, owner, session_factory, clock), tool_choice="none")
+    assert model_call_lines(caplog)[-1]["choice"] == "none"

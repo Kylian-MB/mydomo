@@ -1,5 +1,7 @@
 import asyncio
+import logging
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -249,10 +251,24 @@ class FakeAccount:
         self.ipc = False
         self.ipc_stays = False
         self.steps: list[str] = []
+        # Whether the kernel is certain the account holds no process (``account_is_empty``),
+        # and whether the kill ends what is alive.
+        self.empty = False
+        self.kill_works = False
+        # Whether the run's own process was dead and waited for when that was asked.
+        self.child_was_gone: list[bool] = []
+        self.child: asyncio.subprocess.Process | None = None
 
     async def kill_account(self, uid: int) -> None:
         self.killed.append(uid)
         self.steps.append("kill")
+        if self.kill_works:
+            self.alive = False
+
+    def is_empty(self, uid: int) -> bool:
+        child = self.child
+        self.child_was_gone.append(child is not None and child.returncode is not None)
+        return self.empty and not self.alive
 
     def has_processes(self, uid: int) -> bool:
         return self.alive
@@ -275,6 +291,14 @@ def account(monkeypatch: pytest.MonkeyPatch) -> FakeAccount:
     monkeypatch.setattr(runner.limits, "account_has_processes", fake.has_processes)
     monkeypatch.setattr(runner.limits, "clear_ipc", fake.clear_ipc)
     monkeypatch.setattr(runner.limits, "account_has_ipc", fake.has_ipc)
+    monkeypatch.setattr(runner.limits, "account_is_empty", fake.is_empty, raising=False)
+    real_kill = runner._kill
+
+    def kill(process: asyncio.subprocess.Process) -> None:
+        fake.child = process
+        real_kill(process)
+
+    monkeypatch.setattr(runner, "_kill", kill)
     monkeypatch.setattr(runner, "_account_options", lambda uid: {})
     monkeypatch.setattr(runner, "_REAP_SECONDS", 0.3)
     monkeypatch.setattr(runner, "_taken_accounts", set())
@@ -293,6 +317,165 @@ async def test_the_account_is_cleared_after_a_normal_answer_too(account: FakeAcc
     assert (result.status, result.output) == ("done", 1)
     assert account.killed == [20123]
     assert runner._taken_accounts == set()
+
+
+ONE = "def run(entry):\n    return 1\n"
+
+
+async def test_an_account_that_is_certainly_empty_starts_no_helper(account: FakeAccount):
+    """The usual end: the program answered and left nothing. The kernel finds no process of
+    the account and the account holds no IPC object: no helper process is started, and the
+    account is freed on the same two checks as ever."""
+    account.empty = True
+    result = await run(RunRequest(code=ONE, entry={}, max_seconds=10))
+    assert (result.status, result.output) == ("done", 1)
+    assert account.steps == []
+    assert runner._taken_accounts == set()
+    # Asked once the run's own process was dead and waited for: a dead process not yet waited
+    # for would still count as one of the account.
+    assert account.child_was_gone == [True]
+
+
+async def test_a_run_that_leaves_a_process_behind_is_still_killed_and_confirmed(
+    account: FakeAccount,
+):
+    """A process of the account still there (a child that left the group): the account is not
+    empty, everything of it is killed as before, and it is freed only once nothing lives."""
+    account.alive, account.kill_works = True, True
+    account.empty = True  # what it would be once they are gone: not while one lives
+    result = await run(RunRequest(code=ONE, entry={}, max_seconds=10))
+    assert (result.status, result.output) == ("done", 1)
+    assert account.steps == ["kill"]
+    assert runner._taken_accounts == set()
+
+
+async def test_a_process_left_behind_that_cannot_be_killed_keeps_the_account_out_of_use(
+    account: FakeAccount,
+):
+    account.alive, account.empty = True, True
+    result = await run(RunRequest(code=ONE, entry={}, max_seconds=10))
+    assert result.status == "killed"
+    assert "kill" in account.steps and "clear_ipc 20123" not in account.steps
+    assert runner._taken_accounts == {20123}
+
+
+async def test_a_run_that_leaves_an_object_behind_is_still_cleared_with_no_process_to_kill(
+    account: FakeAccount,
+):
+    """No process, but something left in the IPC namespace: it is removed, and confirmed."""
+    account.empty, account.ipc = True, True
+    result = await run(RunRequest(code=ONE, entry={}, max_seconds=10))
+    assert (result.status, result.output) == ("done", 1)
+    assert account.steps == ["clear_ipc 20123"]
+    assert runner._taken_accounts == set()
+    # One that cannot be removed keeps the account out of use, as before.
+    account.steps.clear()
+    account.ipc = account.ipc_stays = True
+    result = await run(RunRequest(code=ONE, entry={}, max_seconds=10))
+    assert result.status == "killed"
+    assert account.steps == ["clear_ipc 20123"]
+    assert runner._taken_accounts == {20123}
+
+
+async def test_the_times_of_a_run_are_told_at_debug_with_names_and_numbers_only(
+    account: FakeAccount, caplog: pytest.LogCaptureFixture
+):
+    """One line per run on the timing logger, at DEBUG: the account's number, the steps of its
+    start and its end, their milliseconds. Nothing of the code, its entry or its answer."""
+    account.empty = True
+    secret = "s3cret-entry-value"
+    with caplog.at_level(logging.DEBUG, logger="domo_sandbox.timing"):
+        await run(RunRequest(code=ONE, entry={"arguments": {"k": secret}}, max_seconds=10))
+    [record] = [r for r in caplog.records if r.name == "domo_sandbox.timing"]
+    assert record.levelno == logging.DEBUG
+    line = record.getMessage()
+    assert re.fullmatch(r"timed: what=run id=20123(?: [a-z_]+_ms=\d+\.\d)+", line)
+    steps = [part.split("_ms=")[0] for part in line.split()[3:]]
+    assert steps == ["spawn", "lived", "halted", "child", "kill", "ipc", "reaped"]
+    assert secret not in line
+
+
+async def test_a_helper_left_alive_under_the_account_keeps_it_out_of_use(
+    account: FakeAccount, monkeypatch: pytest.MonkeyPatch
+):
+    """The helper that clears what an account left runs as that account: one that did not end
+    in its time is a process of the account. The account is looked at once more after it, and
+    is not freed while anything of it lives."""
+    account.empty, account.ipc = True, True
+    real_clear = account.clear_ipc
+
+    async def clear_and_stay(uid: int) -> None:
+        await real_clear(uid)
+        account.alive = True
+
+    monkeypatch.setattr(runner.limits, "clear_ipc", clear_and_stay)
+    result = await run(RunRequest(code=ONE, entry={}, max_seconds=10))
+    assert result.status == "killed"
+    assert runner._taken_accounts == {20123}
+
+
+class Kernel:
+    """Stands in for what the kernel and ``/proc`` say of an account."""
+
+    def __init__(self, says: object, scan_sees_one: bool = False) -> None:
+        self.says = says
+        self.scan_sees_one = scan_sees_one
+        self.asked: list[tuple[int, int]] = []
+
+    def getpriority(self, which: int, who: int) -> int:
+        self.asked.append((which, who))
+        if isinstance(self.says, BaseException):
+            raise self.says
+        assert isinstance(self.says, int)
+        return self.says
+
+
+@pytest.mark.parametrize(
+    ("says", "scan_sees_one", "empty"),
+    [
+        # The kernel finds no process of the account, and the scan of /proc agrees.
+        (ProcessLookupError(), False, True),
+        # The scan still sees one: not certain.
+        (ProcessLookupError(), True, False),
+        # A process was found (its priority, whatever it is): not empty.
+        (0, False, False),
+        (-1, False, False),
+        # Asking failed otherwise: not certain.
+        (PermissionError(), False, False),
+        (OSError(), False, False),
+    ],
+)
+def test_an_account_is_empty_only_when_the_kernel_finds_no_process_of_it(
+    monkeypatch: pytest.MonkeyPatch, says: object, scan_sees_one: bool, empty: bool
+):
+    limits = runner.limits
+    kernel = Kernel(says, scan_sees_one)
+    monkeypatch.setattr(limits.sys, "platform", "linux")
+    monkeypatch.setattr(limits.os, "getpriority", kernel.getpriority, raising=False)
+    monkeypatch.setattr(limits.os, "PRIO_USER", 2, raising=False)
+    monkeypatch.setattr(limits, "account_has_processes", lambda uid: kernel.scan_sees_one)
+    assert limits.account_is_empty(20123) is empty
+    assert kernel.asked == [(2, 20123)]
+
+
+def test_an_account_is_never_taken_for_empty_where_the_kernel_cannot_be_asked(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    limits = runner.limits
+    kernel = Kernel(ProcessLookupError())
+    monkeypatch.setattr(limits, "account_has_processes", lambda uid: False)
+    monkeypatch.setattr(limits.os, "getpriority", kernel.getpriority, raising=False)
+    monkeypatch.setattr(limits.os, "PRIO_USER", 2, raising=False)
+    # Not on a system without accounts for the runs.
+    monkeypatch.setattr(limits.sys, "platform", "win32")
+    assert limits.account_is_empty(20123) is False
+    monkeypatch.setattr(limits.sys, "platform", "linux")
+    # The launcher's own account (0 asks the kernel about the caller itself) is never asked.
+    assert limits.account_is_empty(0) is False
+    assert kernel.asked == []
+    # A system without the call.
+    monkeypatch.delattr(limits.os, "getpriority")
+    assert limits.account_is_empty(20123) is False
 
 
 async def test_an_account_that_keeps_a_process_is_not_freed_and_the_run_is_killed(
@@ -335,7 +518,9 @@ async def test_a_run_stopped_while_it_is_ended_keeps_its_account_out_of_use(
     reached = asyncio.Event()
     processes: list[asyncio.subprocess.Process] = []
 
-    async def end_that_is_stopped(process: asyncio.subprocess.Process, uid: int | None) -> bool:
+    async def end_that_is_stopped(
+        process: asyncio.subprocess.Process, uid: int | None, steps: object = None
+    ) -> bool:
         processes.append(process)
         reached.set()
         await asyncio.sleep(3600)
@@ -499,3 +684,49 @@ async def test_a_child_that_leaves_the_group_does_not_outlive_the_run():
     result = await run(RunRequest(code=code, entry={}, max_seconds=1))
     assert result.status == "timeout"
     assert runner._taken_accounts == set()
+
+
+# --- the run's own process is waited for by its death, not by its pipes ---------------------------
+
+# Writes a megabyte nobody reads to the end (the line is longer than any the launcher takes).
+FLOOD = (
+    "import os\n\n"
+    "def run(entry):\n"
+    "    os.write(3, b'x' * 1_000_000)\n"
+    "    while True:\n"
+    "        pass\n"
+)
+# Leaves a process that holds the run's pipe for a few seconds, then loops.
+HOLDER = (
+    "import subprocess, sys\n\n"
+    "def run(entry):\n"
+    "    subprocess.Popen(\n"
+    "        [sys.executable, '-I', '-S', '-c', 'import time; time.sleep(4)'], stdout=3\n"
+    "    )\n"
+    "    while True:\n"
+    "        pass\n"
+)
+
+
+def child_ms(caplog: pytest.LogCaptureFixture) -> float:
+    """How long the end of the one run timed waited for its own process."""
+    [line] = [r.getMessage() for r in caplog.records if r.name == "domo_sandbox.timing"]
+    found = re.search(r" child_ms=(\d+\.\d)", line)
+    assert found is not None, line
+    return float(found[1])
+
+
+@pytest.mark.parametrize("code", [FLOOD, HOLDER], ids=["unread output", "pipe held by a child"])
+async def test_the_end_does_not_wait_a_second_on_a_pipe_that_stays_open(
+    account: FakeAccount, caplog: pytest.LogCaptureFixture, code: str
+):
+    """The run's process is dead as soon as it is killed, whatever its pipe holds or whoever
+    still holds it: the wait before its account is looked at is for its death alone, never the
+    whole second (what the pipe keeps is the drain's matter, after)."""
+    assert runner._CHILD_GONE_SECONDS == 1.0
+    with caplog.at_level(logging.DEBUG, logger="domo_sandbox.timing"):
+        result = await run(RunRequest(code=code, entry={}, max_seconds=1))
+    assert result.status in {"timeout", "too_big", "error"}
+    assert child_ms(caplog) < 500
+    # Dead and waited for when its account was looked at.
+    assert account.child_was_gone[0] is True

@@ -62,7 +62,10 @@ THRESHOLDS = PrintThresholds(print_low=0.25, same_voice=0.50, print_high=0.75)
 VOICE = (1.0, 0.0, 0.0, 0.0)
 # A second of sound, 16 kHz, 16 bits.
 SECOND = 32_000
-WAIT = 10.0
+# How long a test waits for what it awaits (a moment of speech handled to its end, the wakes over)
+# before it fails: as long as the core's own bounds in the tests (``conftest.STALL_SECONDS``),
+# since a shared build machine stalls for more than ten seconds at times.
+WAIT = 120.0
 
 
 def sound(seconds: float = 2.0) -> bytes:
@@ -154,6 +157,7 @@ class FakeAttention:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         [message] = messages
         moment = json.loads(cast(Any, message).content)
@@ -183,6 +187,7 @@ class FakeWhose:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         [message] = messages
         self.asked.append(json.loads(cast(Any, message).content))
@@ -217,6 +222,7 @@ class HouseModel:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         if system.startswith(attention_prompt()):
             model = self.attention

@@ -8,6 +8,20 @@ places in the request. It answers, on ``FAKE_DEVICE_PORT`` (8000), in JSON:
 * ``GET /things``: the list of its things (``lamp``); ``GET /state/<thing>`` a thing's state;
   ``POST /state/<thing>`` with ``{"state": ...}`` sets it. Without exactly
   ``Bearer <FAKE_DEVICE_TOKEN>``: 401.
+* A whole house, for the tests of a request on many devices (token needed, as for ``/things``):
+  ``GET /house/states`` gives a JSON list of 1 800 things, ``{"id": "<kind>.<name>", "state":
+  "on"|"off", "changed": "<when>"}``, that weighs what the listing of a real house does (between
+  120 000 and 136 000 bytes): 64 of kind ``switch``, twelve of them with a plain name
+  (``switch.living_room``, ``switch.office``...) and the others ``switch.r<4 digits>``; the rest
+  ``sensor.r<4 digits>``. ``GET /house/states?kind=switch`` gives the things of one kind alone (a
+  few kilobytes). ``POST /house/act`` with ``{"ids": [...], "state": "on"|"off"}`` sets them and
+  answers the things named as they are after (404 when one does not exist, and nothing is set).
+  ``GET /house/changed`` gives the ids whose state changed since the last reset, in the order
+  they first changed: what a pass really did. ``POST /house/reset`` puts the house back (every
+  switch on, nothing changed); with ``?off=<id>`` (several times for several things) those
+  things start off (404 when one does not exist, and nothing is reset). Each answer of the
+  house waits ``FAKE_DEVICE_DELAY_MS`` milliseconds first (0 by default), as a house system
+  that takes its time.
 * ``GET /echo``: what it received in ``Authorization`` and ``Via`` (the header as it came and in
   base64), in the body and in an ``X-Echo-Authorization`` header: what a device that echoes its
   token would give back. No token needed.
@@ -23,6 +37,7 @@ import json
 import os
 import threading
 import time
+from collections.abc import Mapping, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -32,6 +47,73 @@ CHUNK = b"x" * 65536
 
 _states = {"lamp": "off"}
 _lock = threading.Lock()
+
+# The house: how many things, how many of them switches, and the switches with a plain name.
+HOUSE_THINGS = 1800
+HOUSE_SWITCHES = 64
+PLAIN_SWITCHES = (
+    "living_room",
+    "office",
+    "kitchen",
+    "dining_room",
+    "hall",
+    "bedroom",
+    "small_bedroom",
+    "bathroom",
+    "laundry",
+    "terrace",
+    "garden_path",
+    "toilet",
+)
+STATES = ("on", "off")
+# When every thing is said to have changed last, after a reset.
+_AT_RESET = "2026-11-27T21:14:03Z"
+
+
+def delay_seconds(environment: Mapping[str, str]) -> float:
+    """How long each answer of the house waits (``FAKE_DEVICE_DELAY_MS``, in milliseconds; 0
+    when it is not set or cannot be read)."""
+    try:
+        return max(0.0, float(environment.get("FAKE_DEVICE_DELAY_MS", "0")) / 1000)
+    except ValueError:
+        return 0.0
+
+
+DELAY_SECONDS = delay_seconds(os.environ)
+
+# The things of the house, by id, in their order; and the ids that changed since the last reset.
+_house: dict[str, dict[str, str]] = {}
+_changed: list[str] = []
+
+
+def _house_ids() -> list[str]:
+    ids = [f"switch.{name}" for name in PLAIN_SWITCHES]
+    ids += [f"switch.r{n:04d}" for n in range(HOUSE_SWITCHES - len(PLAIN_SWITCHES))]
+    ids += [f"sensor.r{n:04d}" for n in range(HOUSE_THINGS - HOUSE_SWITCHES)]
+    return ids
+
+
+def reset_house(off: Sequence[str] = ()) -> bool:
+    """The house as a pass finds it: every switch on, one sensor in ten on, nothing changed; the
+    things of ``off`` start off. ``False``, and nothing is reset, when one of them does not
+    exist."""
+    ids = _house_ids()
+    if any(name not in ids for name in off):
+        return False
+    with _lock:
+        _house.clear()
+        for place, name in enumerate(ids):
+            on = (name.startswith("switch.") or place % 10 == 0) and name not in off
+            _house[name] = {"id": name, "state": "on" if on else "off", "changed": _AT_RESET}
+        _changed.clear()
+    return True
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+reset_house()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -83,6 +165,20 @@ class Handler(BaseHTTPRequestHandler):
             self._endless()
         elif not self._authorized():
             self._send(401, {"error": "unauthorized"})
+        elif url.path == "/house/states":
+            time.sleep(DELAY_SECONDS)
+            kinds = query.get("kind")
+            with _lock:
+                things = [
+                    dict(thing)
+                    for thing in _house.values()
+                    if kinds is None or thing["id"].partition(".")[0] in kinds
+                ]
+            self._send(200, things)
+        elif url.path == "/house/changed":
+            time.sleep(DELAY_SECONDS)
+            with _lock:
+                self._send(200, list(_changed))
         elif url.path == "/things":
             with _lock:
                 self._send(200, {"things": sorted(_states)})
@@ -104,6 +200,17 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._send(401, {"error": "unauthorized"})
             return
+        if url.path == "/house/reset":
+            time.sleep(DELAY_SECONDS)
+            if reset_house(parse_qs(url.query).get("off", [])):
+                self._send(200, {"reset": True})
+            else:
+                self._send(404, {"error": "no such thing"})
+            return
+        if url.path == "/house/act":
+            time.sleep(DELAY_SECONDS)
+            self._act(raw)
+            return
         if thing is None:
             self._send(404, {"error": "not found"})
             return
@@ -115,6 +222,36 @@ class Handler(BaseHTTPRequestHandler):
         with _lock:
             _states[thing] = state
         self._send(200, {"thing": thing, "state": state})
+
+    def _act(self, raw: bytes) -> None:
+        """Set the things named to the state asked, and answer them as they are after. Nothing
+        is set when the request cannot be read or names a thing that does not exist."""
+        try:
+            asked = json.loads(raw or b"{}")
+            ids, state = asked["ids"], asked["state"]
+        except (ValueError, KeyError, TypeError):
+            ids, state = None, None
+        if (
+            not isinstance(ids, list)
+            or not ids
+            or not all(isinstance(name, str) for name in ids)
+            or state not in STATES
+        ):
+            self._send(400, {"error": 'an act is {"ids": [...], "state": "on"|"off"}'})
+            return
+        with _lock:
+            if any(name not in _house for name in ids):
+                self._send(404, {"error": "no such thing"})
+                return
+            for name in ids:
+                thing = _house[name]
+                if thing["state"] != state:
+                    thing["state"] = state
+                    thing["changed"] = _now()
+                    if name not in _changed:
+                        _changed.append(name)
+            after = [dict(_house[name]) for name in ids]
+        self._send(200, after)
 
     def _endless(self) -> None:
         self.send_response(200)

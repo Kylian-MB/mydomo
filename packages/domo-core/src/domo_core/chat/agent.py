@@ -32,6 +32,17 @@ One answer may make ``max_calls_per_answer`` calls (8 by default). The calls bey
 handed over with ``over_limit=True``: the handler records them as refused without running them,
 and the model gets a result for each of them all the same (a provider wants one per call).
 
+Calls that run together
+-----------------------
+
+The calls of an answer are handled one after the other, in the order the model wrote them. With
+``together`` (the caller's: which calls may run at the same time, the launches of the assistant's
+own tools in ``conversation.turn``), consecutive calls it says yes to, among those the answer may
+make, are handled at once, ``together_at_once`` at a time; any other call is handled alone, in its
+place, once every call before it ended. Whatever ran together, the ``ActionTaken`` events and the
+results the model gets are in the order of the calls, given once the calls that ran together have
+all ended: one that failed leaves the others done, each with its own result.
+
 A round whose every call could not be acted on (``invalid``: a name that is no tool's, or
 arguments that are not a JSON object or that the tool rejected as such: the reasons
 ``unknown_tool`` and ``invalid``) is a mistake the code sees: ``models.retry_up()`` is asked, and
@@ -77,6 +88,7 @@ from domo_core.llm.types import (
     HistoryItem,
     JsonObject,
     ModelCallError,
+    Thinking,
     ToolCall,
     ToolChoice,
     ToolDefinition,
@@ -91,14 +103,31 @@ _RELEASE_SECONDS = 5.0
 _ROUND_SEPARATOR = "\n\n"
 # How many calls of one answer are run, by default (the others are recorded as refused).
 MAX_CALLS_PER_ANSWER = 8
+# How many calls of one answer run at the same time, among those that may run together
+# (``run_turn``'s ``together``), when the caller does not say (``together_at_once``). A turn
+# says: the places of the sandbox, the assistant's setting ``places``
+# (``madetools.settings``), whose start this figure repeats. A wave is never wider than the
+# places: a launch over them has not begun (the time a turn waits for it before handing it
+# over does not run, and under a stop it never starts), instead of queueing in the sandbox
+# with its handler already running.
+TOGETHER_AT_ONCE: Final = 4
 
 # An answer that stopped at the token limit before it said anything is asked again with more
 # room: this many times at most, each time with this many times the tokens (the account of the
 # call keeps the model's own limit and the spending limits).
 MAX_MORE_ROOM = 2
 MORE_ROOM_FACTOR = 4
+# When the caller gave the call a level of thinking (``run_turn``'s ``thinking``), such an answer
+# was all thinking: it is asked again once only, at the same level, with this many times the
+# answer's room and this many times the thinking's (the owner's trial of 2026-11-27 lost 22 s then
+# 98 s to two such retries).
+MAX_MORE_THINKING_ROOM = 1
+MORE_ANSWER_FACTOR = 2
+MORE_THINKING_FACTOR = 4
 # Why a call could not be acted on when the model made a mistake of form: a name that is no
-# tool's, or arguments that cannot be read (``conversation.execution.invalid_record``).
+# tool's, or arguments that cannot be read (``conversation.execution.invalid_record``). A call
+# with wrong arguments to a tool that was not declared to it (``not_open``, ``conversation.turn``)
+# is no mistake of the model: it was never shown the tool's parameters.
 _MISFIRES: Final = frozenset({"unknown_tool", "invalid"})
 
 # The line of the code that comes first in the person's turn added between two rounds, before what
@@ -198,6 +227,44 @@ def _misfired(record: ActionRecord) -> bool:
     return record.status == "invalid" and record.model_result.get("reason") in _MISFIRES
 
 
+async def _handled_together(
+    handle_tool_call: ToolCallHandler, calls: Sequence[ToolCall], at_once: int
+) -> list[ActionRecord]:
+    """Handle ``calls`` at the same time, ``at_once`` at a time, and give their records
+    in the order of the calls, once all ended. A handler reports every outcome as a record; should
+    one raise all the same (a bug), the others go to their end and keep their own results, and
+    that call alone is given the ordinary record of a failure (``_failed_in_a_run``): what the
+    others did is never lost with it. Only the kind of the error is logged.
+
+    Under a stop (the caller is cancelled) the calls in flight go to their end when their handler
+    holds them (``conversation.turn.Turn._handle``), those that wait for a place never start,
+    and nothing is given: the caller notes each call as it ends."""
+    records: list[ActionRecord | None] = [None] * len(calls)
+    places = anyio.CapacityLimiter(at_once)
+
+    async def handle(position: int, call: ToolCall) -> None:
+        async with places:
+            try:
+                records[position] = await handle_tool_call(call)
+            except Exception as error:
+                logger.error(
+                    "A call handled with others failed unexpectedly (%s)", type(error).__name__
+                )
+                records[position] = _failed_in_a_run(call)
+
+    async with anyio.create_task_group() as group:
+        for position, call in enumerate(calls):
+            group.start_soon(handle, position, call)
+    return [record for record in records if record is not None]
+
+
+def _failed_in_a_run(call: ToolCall) -> ActionRecord:
+    """The record of a call whose handler raised while it ran with others: a failure, as the
+    model and the people are told any failure (the card every failed action has)."""
+    card: JsonObject = {"key": "action.card.failed", "params": {}}
+    return ActionRecord(call.name, None, "failed", None, {"status": "failed"}, card)
+
+
 def _added(total: ChatUsage | None, usage: ChatUsage) -> ChatUsage:
     if total is None:
         return usage
@@ -218,20 +285,51 @@ async def run_turn(
     system_prompt_without_tools: str | None = None,
     max_calls_per_answer: int = MAX_CALLS_PER_ANSWER,
     between_rounds: Callable[[], Awaitable[Sequence[str]]] | None = None,
+    thinking: Callable[[], Thinking | None] | None = None,
+    on_all_thinking: Callable[[], None] | None = None,
+    tools_now: Callable[[], Sequence[ToolDefinition]] | None = None,
+    together: Callable[[ToolCall], bool] | None = None,
+    together_at_once: int = TOGETHER_AT_ONCE,
 ) -> AsyncGenerator[TurnEvent]:
     """Ask the model of ``models`` to continue ``history`` and stream what it says and does as
     events (the model is asked for again before each round).
 
     The last event is always a ``TurnDone`` or a ``TurnFailed``. Failures of the model
     (``ModelCallError``) become a ``TurnFailed``; anything else is a bug and propagates, and so
-    does what ``handle_tool_call`` raises (it is expected to report every outcome as a record).
-    ``tools`` need a ``handle_tool_call`` (``ValueError`` otherwise). A caller that may stop early
-    wraps the generator in ``contextlib.aclosing``.
+    does what ``handle_tool_call`` raises for a call handled alone (it is expected to report every
+    outcome as a record); for a call handled with others, that call alone is told failed
+    (``_handled_together``). ``tools`` need a ``handle_tool_call`` (``ValueError`` otherwise). A
+    caller that may stop early wraps the generator in ``contextlib.aclosing``.
 
     ``between_rounds`` is asked, after each round of calls and before the model is asked again,
     for what the person wrote meanwhile: their texts, oldest first, are added to the conversation
     as one message of theirs, after ``KEPT_MARKER`` (nothing when there are none).
+
+    ``thinking`` is asked, once the model of a call is known, how much that call thinks and in
+    how much room (``llm.picker.ModelPicker.thinking_now``): the call is given it, and is told
+    nothing about thinking when there is no ``thinking`` or it gives ``None`` (the model's own
+    default then). An answer cut at the limit with nothing said and no call is asked again: when
+    its call was given a level and really thought (the provider counted thinking tokens for it),
+    once, at the same level, with ``MORE_ANSWER_FACTOR`` times the answer's room and
+    ``MORE_THINKING_FACTOR`` times the thinking's, after ``on_all_thinking()`` (a lesson about the
+    model); when it was given no level, or counted no thinking (a long answer or a call was
+    being written: no lesson), ``MAX_MORE_ROOM`` times with ``MORE_ROOM_FACTOR`` times the room,
+    the thinking's room as it was. The room it got stays for the rest of the turn.
+
+    ``tools_now`` is asked before each call of the model for the tools that call declares (a
+    family of tools opened during the turn is declared from the next call on); without it, and
+    once the turn fell back to no tools at all, ``tools`` are declared in every call. What is
+    declared is never what may be called: ``handle_tool_call`` decides that.
+
+    ``together`` says of a call whether it may run at the same time as its neighbours: a run of
+    consecutive calls it says yes to (among the first ``max_calls_per_answer``) is handled at
+    once, ``together_at_once`` at a time (one at least: ``ValueError`` otherwise; a call over
+    that number begins only when one of those before it ended), and its events and results are
+    given in the order of the calls once the run is over; every other call is handled alone, in
+    its place. Without it, every call is handled alone.
     """
+    if together_at_once < 1:
+        raise ValueError("together_at_once is one at least")
     if tools and handle_tool_call is None:
         raise ValueError("Tools need a handle_tool_call")
     if max_tool_rounds < 0:
@@ -243,9 +341,15 @@ async def run_turn(
     retried_without_tools = False
     rounds = 0
     more_room = 0
+    more_thinking_room = 0
+    # How many times the thinking's room of a call is multiplied (an answer that was all
+    # thinking).
+    thinking_factor = 1
     received: list[str] = []
     usage: ChatUsage | None = None
     while True:
+        if tools_now is not None and not retried_without_tools:
+            offered = tuple(tools_now())
         may_call = bool(offered) and rounds < max_tool_rounds
         tool_choice: ToolChoice = "none" if offered and not may_call else "auto"
         prompt = system_prompt
@@ -256,13 +360,31 @@ async def run_turn(
         except ModelCallError as error:
             yield TurnFailed(error.kind, "".join(received))
             return
-        stream = model.stream(
-            system=prompt,
-            messages=list(messages),
-            max_output_tokens=max_output_tokens,
-            tools=offered,
-            tool_choice=tool_choice,
+        level = None if thinking is None else thinking()
+        if level is not None and thinking_factor != 1:
+            level = Thinking(level.effort, level.room * thinking_factor)
+        # A level is passed on only when the call has one: a model that knows no such argument
+        # is called as before.
+        stream = (
+            model.stream(
+                system=prompt,
+                messages=list(messages),
+                max_output_tokens=max_output_tokens,
+                tools=offered,
+                tool_choice=tool_choice,
+            )
+            if level is None
+            else model.stream(
+                system=prompt,
+                messages=list(messages),
+                max_output_tokens=max_output_tokens,
+                tools=offered,
+                tool_choice=tool_choice,
+                thinking=level,
+            )
         )
+        # What the provider counted for this call alone (the turn's sum keeps no thinking).
+        thought = 0
         spoke_before = bool(received)
         text: list[str] = []
         calls: list[ToolCall] = []
@@ -282,6 +404,7 @@ async def run_turn(
                     calls.append(item)
                 else:
                     cut_short = cut_short or item.cut_short
+                    thought += item.thinking_tokens
                     usage = _added(usage, item)
         except ModelCallError as error:
             failure = error.kind
@@ -307,7 +430,31 @@ async def run_turn(
         if cut_short and not calls:
             # The answer stopped at the token limit: a call it was writing is lost. Nothing said
             # yet: the same round again, with more room. Otherwise the turn ends, and says so.
-            if not text and more_room < MAX_MORE_ROOM:
+            if (
+                not text
+                and level is not None
+                and thought > 0
+                and more_thinking_room < MAX_MORE_THINKING_ROOM
+            ):
+                # The call had a level and thought (the provider counted it): the answer was
+                # all thinking. Once more, at the same level, with more of both rooms.
+                more_thinking_room += 1
+                max_output_tokens *= MORE_ANSWER_FACTOR
+                thinking_factor *= MORE_THINKING_FACTOR
+                if on_all_thinking is not None:
+                    on_all_thinking()
+                logger.warning(
+                    "The answer stopped at the token limit before it said anything (level %s, "
+                    "%d tokens of thinking counted): asked again once with more room (%d tokens "
+                    "for the answer, %d for the thinking)",
+                    level.effort,
+                    thought,
+                    max_output_tokens,
+                    level.room * MORE_THINKING_FACTOR,
+                )
+                continue
+            if not text and (level is None or thought == 0) and more_room < MAX_MORE_ROOM:
+                # No level, or no thinking counted: an answer or a call was being written.
                 more_room += 1
                 max_output_tokens *= MORE_ROOM_FACTOR
                 logger.info(
@@ -329,15 +476,30 @@ async def run_turn(
             return
         results: list[ToolResult] = []
         records: list[ActionRecord] = []
-        for position, call in enumerate(calls):
-            if position < max_calls_per_answer:
-                record = await handle_tool_call(call)
+        position = 0
+        while position < len(calls):
+            # The calls from here that run together: a run of one is a call handled alone.
+            end = position + 1
+            last = min(len(calls), max_calls_per_answer)
+            if together is not None and position < last and together(calls[position]):
+                while end < last and together(calls[end]):
+                    end += 1
+            if end - position > 1:
+                # Nothing is given while they run: the events and the results come after, in the
+                # order of the calls.
+                handled = await _handled_together(
+                    handle_tool_call, calls[position:end], together_at_once
+                )
+            elif position < max_calls_per_answer:
+                handled = [await handle_tool_call(calls[position])]
             else:
-                record = await handle_tool_call(call, over_limit=True)
-            records.append(record)
-            yield ActionTaken(record, round=rounds + 1, closes_round=position == len(calls) - 1)
-            content = json.dumps(record.model_result, ensure_ascii=False)
-            results.append(ToolResult(call.id, call.name, content))
+                handled = [await handle_tool_call(calls[position], over_limit=True)]
+            for call, record in zip(calls[position:end], handled, strict=True):
+                records.append(record)
+                yield ActionTaken(record, round=rounds + 1, closes_round=len(records) == len(calls))
+                content = json.dumps(record.model_result, ensure_ascii=False)
+                results.append(ToolResult(call.id, call.name, content))
+            position = end
         messages.append(AssistantToolCalls("".join(text), tuple(calls)))
         messages.extend(results)
         rounds += 1

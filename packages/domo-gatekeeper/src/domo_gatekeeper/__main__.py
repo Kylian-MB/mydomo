@@ -17,11 +17,12 @@ import signal
 import sys
 import threading
 from collections.abc import Callable, Generator, Sequence
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 import httpx
 import uvicorn
 from domo_common.startup import describe_settings_error, pin_loggers_at_warning
+from domo_common.timing import show_timings
 from fastapi import FastAPI
 from pydantic import ValidationError
 
@@ -65,17 +66,35 @@ def configure_logging() -> None:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     pin_http_loggers()
+    # The times of a request's steps, only when the environment asks (the measuring script).
+    show_timings("domo_gatekeeper")
+
+
+# How long an idle connection to a provider is kept, in seconds. httpx's own five seconds are
+# shorter than the silence between two requests of a person: the first call of each turn opened
+# a connection, and TLS, again.
+PROVIDER_KEEPALIVE_SECONDS: Final = 90.0
 
 
 def create_http_client() -> httpx.AsyncClient:
-    """The client the relay calls providers with.
+    """The client the relay calls providers with: one for the life of the process.
 
     Long streamed completions need a long read timeout; the other timeouts keep a dead provider
     from holding the gatekeeper. No redirects (they would carry the injected key along) and
     nothing from the environment: no proxy, no ``.netrc`` credentials, no extra CA bundle.
+
+    An idle connection is kept ``PROVIDER_KEEPALIVE_SECONDS`` (the pool is no larger than
+    httpx's own). A connection holds no key: the key is read from the vault and set in a header
+    for each request, as before, and a kept connection is used again only for the same scheme,
+    host and port, its certificate checked when it was opened.
     """
     return httpx.AsyncClient(
         timeout=httpx.Timeout(connect=10.0, read=300.0, write=60.0, pool=10.0),
+        limits=httpx.Limits(
+            max_connections=100,
+            max_keepalive_connections=20,
+            keepalive_expiry=PROVIDER_KEEPALIVE_SECONDS,
+        ),
         follow_redirects=False,
         trust_env=False,
     )

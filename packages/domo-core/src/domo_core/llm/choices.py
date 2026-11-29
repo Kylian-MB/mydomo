@@ -8,7 +8,10 @@ it). For each kind of task he may choose a level (``TaskChoice.level``) or one m
 (``warn_at_percent``), how much of his memory a turn gives him (``memory_core_chars``,
 ``memory_recall_chars``: 0 gives nothing) and how long a conversation is quiet before he goes back
 over it (``review_after_minutes``: 0 never, the household's alone), and where the trust of
-someone he has no fact about starts (``trust_start_percent``: 0 to 100, the household's alone).
+someone he has no fact about starts (``trust_start_percent``: 0 to 100, the household's alone),
+and how much he thinks before each step of a request (``thinking``, a level of
+``llm.types.EFFORTS``: his own setting, which starts at ``START_THINKING`` and which nothing in
+the code caps; a key's sits on the household's like a lever).
 
 What a row holds is read as data: an unknown key is ignored and a value of the wrong kind is
 dropped, as if it were not there. The levels chosen never lower the minimum of a protected task:
@@ -35,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.llm.levels import LEVELS, Level
 from domo_core.llm.models import ModelChoices, Provider
 from domo_core.llm.tasks import TASKS, TaskKind
-from domo_core.llm.types import JsonObject
+from domo_core.llm.types import EFFORTS, Effort, JsonObject
 
 HOUSEHOLD_SCOPE: Final = "household"
 # The least the levers may say (the most is the house's: ``CoreSettings.max_history_chars`` and
@@ -57,6 +60,9 @@ MAX_REVIEW_AFTER_MINUTES: Final = 7 * 24 * 60
 # 6.2), until he chooses otherwise: the benefit of the doubt. 0 to 100.
 START_TRUST_PERCENT: Final = 70
 MAX_TRUST_PERCENT: Final = 100
+# Where how much he thinks before a step starts, until he chooses otherwise (the owner,
+# 2026-11-28: « Sans réflexion »). A start, never a cap: what he sets is what each call asks.
+START_THINKING: Final[Effort] = "none"
 WRITE_NOW_VALUES: Final = ("requests", "done")
 ARRIVAL_VALUES: Final = ("every_visit", "when_new", "never")
 DEFAULT_WRITE_NOW: Final[tuple[str, ...]] = ("requests",)
@@ -105,6 +111,13 @@ class Choices:
     # Where the trust of someone with no fact starts, in percent (``None``: not chosen, the start
     # applies). The household's: a key has no say in it.
     trust_start_percent: int | None = None
+    # How much he thinks before each step of a request (``None``: not chosen, the start applies).
+    thinking: Effort | None = None
+
+    @property
+    def thinking_level(self) -> Effort:
+        """How much he thinks before a step: the choice, else the start."""
+        return START_THINKING if self.thinking is None else self.thinking
 
     @property
     def memory_core_size(self) -> int:
@@ -186,6 +199,14 @@ def _trust_percent(value: object) -> int | None:
     return value if value <= MAX_TRUST_PERCENT else None
 
 
+def _thinking(value: object) -> Effort | None:
+    """A level of thinking of the list, or ``None`` (an unknown value is no choice)."""
+    for effort in EFFORTS:
+        if effort == value:
+            return effort
+    return None
+
+
 def _write_now(value: object) -> tuple[str, ...]:
     """The moments chosen (those known, in the order of ``WRITE_NOW_VALUES``, each once); the
     default when the value is no list or holds an unknown moment. An empty list is a choice."""
@@ -232,6 +253,7 @@ def choices_from_json(data: JsonObject) -> Choices:
         memory_recall_chars=_memory_size(data.get("memory_recall_chars")),
         review_after_minutes=_review_minutes(data.get("review_after_minutes")),
         trust_start_percent=_trust_percent(data.get("trust_start_percent")),
+        thinking=_thinking(data.get("thinking")),
     )
 
 
@@ -258,6 +280,8 @@ def choices_as_json(choices: Choices) -> JsonObject:
     ):
         if value is not None:
             data[name] = value
+    if choices.thinking is not None:
+        data["thinking"] = choices.thinking
     if choices.write_now != DEFAULT_WRITE_NOW:
         data["write_now"] = list(choices.write_now)
     if choices.arrival != DEFAULT_ARRIVAL:
@@ -296,6 +320,7 @@ def merged(household: Choices, key: Choices | None) -> Choices:
         warn_at_percent=_either(key.warn_at_percent, household.warn_at_percent),
         memory_core_chars=_either(key.memory_core_chars, household.memory_core_chars),
         memory_recall_chars=_either(key.memory_recall_chars, household.memory_recall_chars),
+        thinking=_either(key.thinking, household.thinking),
         # How Domo writes, when he goes back over a conversation and where the trust of someone
         # starts are the house's: a key has no say in them.
         write_now=household.write_now,

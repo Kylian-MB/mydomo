@@ -19,6 +19,7 @@ from chat_support import ChatPilot
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
+from domo_core.chat.store import ConversationStore
 from domo_core.conversation.execution import execute_allowed
 from domo_core.conversation.speaker import Clue, Speaker
 from domo_core.db import SessionFactory
@@ -813,7 +814,11 @@ async def test_a_trust_rule_that_refuses_is_no_mistake_of_the_model(
     asked = [model_id for _, model_id in server.requested[first:]]
     assert len(asked) >= 2 and set(asked) == {asked[0]}
     assert await lessons(session_factory) == []
-    # An outcome that is none: the model's mistake of form.
+    # An outcome that is none: the model's mistake of form, for a tool that was declared to it
+    # (its family is open in the conversation).
+    async with session_factory() as session:
+        conversation = await ConversationStore(session).active_conversation(owner_chat.person.id)
+    server.app.state.shelves.recent(conversation.id).open_family("rules", server.clock())
     first = len(server.requested)
     wrong = {"person": "Sam", "outcome": "liar", "how": "reported", "about": "Alex says so."}
     reply = await owner_chat.say_with_tool("trust_note", wrong)

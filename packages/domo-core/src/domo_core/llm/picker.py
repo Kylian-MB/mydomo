@@ -50,16 +50,43 @@ would not take. Nor does it pass a firm limit: each call is still reserved (``me
 choices themselves are read again at each call, so a change Domo makes during the turn
 (``models_choose``) holds from its next call on, never under the level stepped up to.
 
+How much he thinks, at each call
+--------------------------------
+
+The level of thinking of a main call is his own (the owner, 2026-11-28: « Il décide lui-même »):
+``thinking_now`` gives the highest of his setting on the key
+(``llm.choices.Choices.thinking_level``, read again with each main route, so a change he makes
+mid-turn holds from his next call), of what
+the conversation carried from a raise he made lately (``thinking_carried``) and of what he raised
+in this turn (``think_more``, the tool of that name: one level up, ``MAX_THINK_UPS`` at most), with
+the room of that level (``llm.types.THINKING_ROOM``). The first call follows the same rule as the
+others: the code caps nothing he chose; its floor is only that the room is bounded.
+
+Whether a level may change between two calls of one turn depends on the kind of key
+(``MID_TURN_RAISE``; a kind that is not named there: ``always``). ``always``: a change holds from
+his next step. ``when_thinking``: only in a turn whose first call was above ``none``. ``never``:
+the turn keeps the level of its first call. Where it cannot change, nothing new is sent (so
+nothing leaves the provider's cache), and ``think_more`` says the raise is for his next request.
+Tried on a real model of Anthropic's on 2026-11-28 (two models): a raise within a turn works from
+``none`` and from a level; from ``none`` the whole conversation is read again once outside the
+cache, from a level nothing is. The other kinds were not tried.
+
+``note_all_thinking`` is told by ``chat.agent.run_turn`` that the last main call was cut at its
+limit with nothing said: a lesson about its model (``llm.lessons.ALL_THINKING``), written at the
+next call like ``retry_up``'s.
+
 ``note_failure`` records at once that the last call of a kind of task the turn made did it badly
 (a yes judge whose answer is no verdict: ``confirmations.judge``); ``route_of`` tells which model
 that was (``models_choose``, when Domo notes a failure himself).
 """
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Final, Protocol
+from types import MappingProxyType
+from typing import Final, Literal, Protocol
 from uuid import UUID
 
 import anyio
@@ -67,23 +94,62 @@ import anyio
 from domo_core.db import SessionFactory
 from domo_core.llm.catalog import Catalog
 from domo_core.llm.catalog_store import current_catalog
-from domo_core.llm.choices import NO_CHOICES
+from domo_core.llm.choices import NO_CHOICES, START_THINKING, load_choices
 from domo_core.llm.factory import ModelFactory
-from domo_core.llm.lessons import INVALID_TOOL_CALL, record_failure
+from domo_core.llm.lessons import ALL_THINKING, INVALID_TOOL_CALL, record_failure
 from domo_core.llm.levels import LEVELS, Level, level_rank
 from domo_core.llm.metered import MeteredModel
 from domo_core.llm.models import Provider
 from domo_core.llm.router import Route, choose_route, wanted_level
 from domo_core.llm.tasks import TaskKind
-from domo_core.llm.types import ChatModel, ModelCallError
+from domo_core.llm.types import (
+    EFFORTS,
+    THINKING_ROOM,
+    ChatModel,
+    Effort,
+    ModelCallError,
+    Thinking,
+    effort_rank,
+)
 
 logger = logging.getLogger(__name__)
 
 # How many times a turn may go up a level: on Domo's judgement, and for a new try.
 MAX_STEP_UPS: Final = 2
 MAX_RETRIES_UP: Final = 2
+# How many times he may raise his own thinking in a turn (``think_more``).
+MAX_THINK_UPS: Final = 2
+# Whether a level of thinking may change between two calls of one turn, by kind of key (see the
+# module docstring). Anthropic: tried on a real model on 2026-11-28. A kind that is not named was
+# not tried: ``always``, as its documentation reads.
+RaiseRule = Literal["always", "when_thinking", "never"]
+MID_TURN_RAISE: Final[Mapping[str, RaiseRule]] = MappingProxyType({"anthropic": "always"})
 # How long writing lessons may take: they are never worth holding a call for.
 _LESSON_SECONDS: Final = 5.0
+
+HoldsFrom = Literal["your next step", "your next request"]
+
+
+@dataclass(frozen=True)
+class Raised:
+    """What a raise of his thinking came to (``ModelPicker.think_more``): the level asked from now
+    on, from when it holds, and whether the conversation is read again once outside the
+    provider's cache for it (``True``: the last call did not think and the next one does;
+    ``False``: nothing is read again; ``None``: not known, the kind of key was not tried, or the
+    raise is for his next request)."""
+
+    level: Effort
+    holds_from: HoldsFrom
+    reads_again: bool | None = None
+
+
+def _highest(*efforts: Effort | None) -> Effort:
+    """The highest of some levels of thinking (``none`` when none is given)."""
+    highest: Effort = EFFORTS[0]
+    for effort in efforts:
+        if effort is not None and effort_rank(effort) > effort_rank(highest):
+            highest = effort
+    return highest
 
 
 def _higher(first: Level | None, second: Level | None) -> Level | None:
@@ -125,6 +191,7 @@ class ModelPicker:
         notify: Callable[[UUID], None] | None = None,
         tool_id: UUID | None = None,
         build_id: UUID | None = None,
+        thinking_carried: Effort | None = None,
     ) -> None:
         self._session_factory = session_factory
         # The tool and the build its calls are made for, when it builds one (``MeteredModel``).
@@ -151,7 +218,16 @@ class ModelPicker:
         # The route each kind of task took last.
         self._routes: dict[TaskKind, Route] = {}
         self._conversation_route: Route | None = None
-        # The lessons to write at the next call (``retry_up``).
+        # How much he thinks: his setting on the key as the last main route read it, what the
+        # conversation carried from a raise made lately, what he raised in this turn and how
+        # many times, and the level of the turn's first main call (``None`` before it).
+        self._thinking_set: Effort = START_THINKING
+        self._thinking_carried: Effort | None = thinking_carried
+        self._thinking_raised: Effort | None = None
+        self._think_ups = 0
+        self._thinking_began: Effort | None = None
+        self._thinking_last: Effort | None = None
+        # The lessons to write at the next call (``retry_up``, ``note_all_thinking``).
         self._lessons_due: list[tuple[Route, str]] = []
         # The models given, each counting its calls.
         self._given: list[MeteredModel] = []
@@ -170,6 +246,62 @@ class ModelPicker:
     def step_ups(self) -> int:
         """How many steps up Domo took in this turn (``step_up``)."""
         return self._step_ups
+
+    @property
+    def think_ups(self) -> int:
+        """How many times he raised his thinking in this turn (``think_more``)."""
+        return self._think_ups
+
+    def _thinking_wanted(self) -> Effort:
+        """The level he wants now: the highest of his setting, of what was carried and of what he
+        raised in this turn."""
+        return _highest(self._thinking_set, self._thinking_carried, self._thinking_raised)
+
+    def _thinking_may_change(self) -> bool:
+        """Whether the next main call may ask another level than the turn's first one
+        (``MID_TURN_RAISE``); always, before that first call."""
+        began = self._thinking_began
+        if began is None:
+            return True
+        rule = MID_TURN_RAISE.get(self._provider.kind, "always")
+        return rule == "always" or (rule == "when_thinking" and began != "none")
+
+    def thinking_now(self) -> Thinking:
+        """How much the main call being made thinks, with its room: the level he wants (his
+        setting, what was carried, what he raised), the first call like the others; on a key
+        whose level cannot change mid-turn, the level of the turn's first call."""
+        level = self._thinking_wanted()
+        if self._thinking_began is not None and not self._thinking_may_change():
+            level = self._thinking_began
+        return Thinking(level, THINKING_ROOM[level])
+
+    def think_more(self) -> Raised | None:
+        """He judges the request deserves more thinking: one level up, from his next step where
+        the key lets a level change mid-turn, else from his next request (the caller carries it:
+        ``conversation.shelf.Recent``). ``None`` (nothing changes) at the highest level or once
+        the turn took ``MAX_THINK_UPS`` raises."""
+        if self._think_ups >= MAX_THINK_UPS:
+            return None
+        rank = effort_rank(self._thinking_wanted())
+        if rank + 1 >= len(EFFORTS):
+            return None
+        level = EFFORTS[rank + 1]
+        self._thinking_raised = level
+        self._think_ups += 1
+        if not self._thinking_may_change():
+            return Raised(level, "your next request")
+        # What it costs beside the thinking itself, where it was tried on a real model (the
+        # kinds ``MID_TURN_RAISE`` names): switching thinking on reads the conversation again.
+        last = self._thinking_last
+        tried = self._provider.kind in MID_TURN_RAISE and last is not None
+        return Raised(level, "your next step", (last == "none") if tried else None)
+
+    def note_all_thinking(self) -> None:
+        """The last main call was cut at its limit with nothing said (``chat.agent.run_turn``):
+        a lesson about its model, written at the next call."""
+        route = self._conversation_route
+        if route is not None:
+            self._lessons_due.append((route, ALL_THINKING))
 
     def route_of(self, task: TaskKind) -> Route | None:
         """The route of the last call of ``task`` the turn made (``None`` when it made none)."""
@@ -212,6 +344,9 @@ class ModelPicker:
                 min_context=self._min_context if main else 0,
                 at_least=_higher(self._floor if main else None, at_least),
             )
+            if main and route is not None:
+                # His setting on the key, read again like his other choices.
+                self._thinking_set = (await load_choices(session, provider.id)).thinking_level
             return None if route is None else (route, catalog)
 
     async def model_for(self, task: TaskKind, *, at_least: Level | None = None) -> ChatModel | None:
@@ -231,6 +366,10 @@ class ModelPicker:
             self._conversation_route = route
             # Where a step up starts from: the model taken (no level counts as small).
             self._at = LEVELS[level_rank(route.level)]
+            if self._thinking_began is None:
+                self._thinking_began = self._thinking_wanted()
+            # The level this call is asked (``thinking_now``, read right after by the turn).
+            self._thinking_last = self.thinking_now().effort
         model = MeteredModel(
             self._model_factory(route.provider, route.model_id),
             route=route,

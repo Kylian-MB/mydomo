@@ -10,21 +10,28 @@ The turns are tried through the chat pilots on a live server; ``launch`` itself 
 with the sessions of the test database."""
 
 import asyncio
+import contextlib
 import json
+import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from chat_support import ChatPilot, ChatServer
+from chat_support import ChatPilot, ChatServer, ToolCallingModel
+from conversation_support import Collecting, request_of, said
 from domo_common.sandbox_api import RunRequest, RunResult
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
+from domo_core.channels.page import routes as page_routes
 from domo_core.channels.turns import app_turn_deps
+from domo_core.chat.models import MessageAction
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.service import decide_confirmation
-from domo_core.conversation.prepare import made_tool_deps
+from domo_core.conversation import execution
+from domo_core.conversation.prepare import made_tool_deps, prepare_turn
+from domo_core.conversation.speaker import Clue, Speaker
 from domo_core.conversation.starts import Wakes
 from domo_core.household.service import disable
 from domo_core.llm.types import ToolCall
@@ -1199,3 +1206,397 @@ async def test_a_tool_opened_on_his_own_names_nobody(
     [opened] = await builds(session_factory)
     # The house's, not the owner's: nobody opened it in their turn.
     assert opened.opened_by is None
+
+
+# --- launches of one answer that run together (ruling R3) ----------------------------------------
+
+
+class SeveralCalls(ToolCallingModel):
+    """The model of a turn whose first answer makes every one of ``calls`` at once; every later
+    one answers "ok" (the other calls as ``ToolCallingModel`` answers them)."""
+
+    def __init__(self, *calls: ToolCall) -> None:
+        super().__init__(calls[0])
+        self._all = calls
+        self._answered = False
+
+    async def stream(self, **given: Any):
+        first = bool(given.get("tools")) and given.get("tool_choice", "auto") == "auto"
+        async for item in super().stream(**given):
+            if item is self._all[0] and first and not self._answered:
+                self._answered = True
+                for call in self._all:
+                    yield call
+            else:
+                yield item
+
+
+class RunsSeen:
+    """A sandbox's program that notes how many runs go on at the same time (``most``) and gives
+    back the ``what`` of its arguments. With ``wait_for``, a run waits (three seconds at most)
+    until that many go on at once; without, each lasts a moment."""
+
+    def __init__(self, wait_for: int | None = None) -> None:
+        self.running = 0
+        self.most = 0
+        self._wait_for = wait_for
+        self._all_here = asyncio.Event()
+
+    async def __call__(self, request: RunRequest, ask: FakeAsk) -> Any:
+        self.running += 1
+        self.most = max(self.most, self.running)
+        try:
+            if self._wait_for is None:
+                await asyncio.sleep(0.2)
+            else:
+                if self.running >= self._wait_for:
+                    self._all_here.set()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._all_here.wait(), 3)
+        finally:
+            self.running -= 1
+        arguments = request.entry["arguments"]
+        assert isinstance(arguments, dict)
+        return arguments.get("what")
+
+
+def bill(what: str) -> str:
+    return json.dumps({"what": what, "amount": 10, "people": 2})
+
+
+async def test_two_launches_of_one_answer_are_each_judged_as_their_own_actor_and_recorded(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, monkeypatch
+):
+    """Two launches made in one answer run at the same time; each has its own row, its own
+    audit entry and its own result, in the order of the calls, and who each was judged as is
+    its own (a copy of the context: never written on the turn's, never mixed)."""
+    seen = RunsSeen(wait_for=2)
+    chat_server.sandbox = FakeSandbox(program=seen)
+    await add_tool(session_factory, "split")
+    await add_tool(session_factory, "tally")
+    ran: list[tuple[str, ToolContext, Actor | None, Actor | None]] = []
+    real = execution.execute_allowed
+
+    async def noted(tool, tool_name, action_type, arguments, ctx):
+        before = ctx.judged_as
+        record = await real(tool, tool_name, action_type, arguments, ctx)
+        ran.append((tool_name, ctx, before, ctx.judged_as))
+        return record
+
+    monkeypatch.setattr(execution, "execute_allowed", noted)
+    adult_chat.use_model(
+        SeveralCalls(ToolCall("c1", "t_split", bill("one")), ToolCall("c2", "t_tally", bill("two")))
+    )
+    reply = await adult_chat.say("split both")
+
+    assert seen.most == 2
+    # What the model reads: one result per call, in the order it wrote them.
+    assert [(r["status"], r["result"], r["from"]["program"]) for r in reply.model_results] == [
+        ("done", "one", "split"),
+        ("done", "two", "tally"),
+    ]
+    # Both rows are stored (in the order the launches ended), both launches audited as theirs.
+    assert sorted(action["tool"] for action in reply.actions) == ["t_split", "t_tally"]
+    assert {action["status"] for action in reply.actions} == {"done"}
+    launched = await audit_of(session_factory, LAUNCHED)
+    assert sorted(entry.details["tool"] for entry in launched) == ["split", "tally"]
+    assert {entry.actor for entry in launched} == {f"person:{adult_chat.person.id}"}
+    decided = await decisions_on(session_factory, "made.split")
+    assert len(decided) == 1 and len(await decisions_on(session_factory, "made.tally")) == 1
+    # Each ran on a context of its own, judged as the person from its start to its end.
+    assert sorted(name for name, *_ in ran) == ["t_split", "t_tally"]
+    (_, first, *_), (_, second, *_) = ran
+    assert first is not second
+    for _, _, before, after in ran:
+        assert before is not None and before == after
+        assert (before.person_id, before.subject) == (adult_chat.person.id, "person")
+    # No judge was asked: a launch is silent.
+    assert not [call for call in chat_server.calls if is_judge_call(call.system)]
+
+
+async def test_under_an_unsure_voice_launches_stay_in_order(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, monkeypatch
+):
+    """When the code is not sure of who speaks, the launches of an answer run one after the
+    other, as every other call."""
+
+    def doubted(person_id: uuid.UUID, now: datetime, signed_in_at: datetime | None = None):
+        clues = (
+            Clue("session", "for", "strong", "code", now - timedelta(hours=2)),
+            Clue("voice", "against", "weak", "code", now, degree=0.45),
+        )
+        return Speaker(person_id, "page", clues=clues)
+
+    monkeypatch.setattr(page_routes, "page_speaker", doubted)
+    seen = RunsSeen()
+    chat_server.sandbox = FakeSandbox(program=seen)
+    await add_tool(session_factory, "split")
+    await add_tool(session_factory, "tally")
+    adult_chat.use_model(
+        SeveralCalls(ToolCall("c1", "t_split", bill("one")), ToolCall("c2", "t_tally", bill("two")))
+    )
+    reply = await adult_chat.say("split both")
+
+    assert [r["status"] for r in reply.model_results] == ["done", "done"]
+    assert [action["tool"] for action in reply.actions] == ["t_split", "t_tally"]
+    assert seen.most == 1
+
+
+async def test_a_launch_that_carries_a_yes_stays_in_order(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    """A call that carries a yes (``yes_for``) is never run with others: it is handled alone,
+    in its place, and so cuts the launches around it into what comes before and what comes
+    after."""
+    seen = RunsSeen()
+    chat_server.sandbox = FakeSandbox(program=seen)
+    await add_tool(session_factory, "split")
+    await add_tool(session_factory, "tally")
+    adult_chat.use_model(
+        SeveralCalls(
+            ToolCall("c1", "t_split", bill("one")),
+            ToolCall("c2", "t_tally", json.dumps({"yes_for": str(uuid.uuid4())})),
+            ToolCall("c3", "t_split", bill("three")),
+        )
+    )
+    reply = await adult_chat.say("split, the yes, split")
+
+    assert [r["status"] for r in reply.model_results] == ["done", "invalid", "done"]
+    assert [r.get("result") for r in reply.model_results] == ["one", None, "three"]
+    assert [action["tool"] for action in reply.actions] == ["t_split", "t_tally", "t_split"]
+    assert seen.most == 1
+
+
+async def test_launches_side_by_side_run_together_and_a_tool_of_the_code_between_them_waits(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    """Two launches side by side overlap; a tool of the code between launches is handled in
+    its place, and its card is shown as before."""
+    seen = RunsSeen(wait_for=2)
+    chat_server.sandbox = FakeSandbox(program=seen)
+    await add_tool(session_factory, "split")
+    await add_tool(session_factory, "tally")
+    adult_chat.use_model(
+        SeveralCalls(
+            ToolCall("c1", "t_split", bill("one")),
+            ToolCall("c2", "t_tally", bill("two")),
+            ToolCall("c3", "household_list", "{}"),
+        )
+    )
+    reply = await adult_chat.say("split both, then list")
+
+    assert seen.most == 2
+    assert [r["status"] for r in reply.model_results] == ["done", "done", "done"]
+    assert [r.get("result") for r in reply.model_results[:2]] == ["one", "two"]
+    assert reply.actions[-1] == {"tool": "household_list", "status": "done"}
+    assert sorted(action["tool"] for action in reply.actions[:2]) == ["t_split", "t_tally"]
+
+
+async def test_launches_under_the_owners_limit_by_count_are_counted_one_by_one(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, grant
+):
+    """A limit by count the owner wrote on one of his tools reads the launches already recorded:
+    launches of that tool never run together, so each is counted before the next is decided
+    (two a day, three in one answer: done, done, refused). A tool with no limit beside it still
+    runs together."""
+    seen = RunsSeen()
+    chat_server.sandbox = FakeSandbox(program=seen)
+    await add_tool(session_factory, "split")
+    await add_tool(session_factory, "tally")
+    await grant(
+        "made.split",
+        person=adult_chat.person,
+        limit='history.day < 2 ? "allow" : "refuse"',
+        summary="Two uses a day.",
+    )
+    adult_chat.use_model(
+        SeveralCalls(*(ToolCall(f"c{n}", "t_split", bill(f"n{n}")) for n in range(3)))
+    )
+    reply = await adult_chat.say("split three")
+
+    assert [r["status"] for r in reply.model_results] == ["done", "done", "refused"]
+    assert reply.model_results[2]["reason"] == "limit"
+    assert [action["status"] for action in reply.actions] == ["done", "done", "refused"]
+    assert seen.most == 1
+
+    together = RunsSeen(wait_for=2)
+    chat_server.sandbox = FakeSandbox(program=together)
+    adult_chat.use_model(
+        SeveralCalls(ToolCall("d1", "t_tally", bill("one")), ToolCall("d2", "t_tally", bill("two")))
+    )
+    free = await adult_chat.say("tally both")
+    assert [r["status"] for r in free.model_results] == ["done", "done"]
+    assert together.most == 2
+
+
+async def test_launches_that_end_under_a_stop_are_still_the_turns_actions(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, caplog
+):
+    """The core stops while two launches of one answer run together: both go to their end,
+    are stored, and the turn counts them as its actions (its log line, and that it did
+    something), though no event can be given for them any more."""
+    both_run = asyncio.Event()
+    release = asyncio.Event()
+    running = 0
+
+    async def program(request: RunRequest, ask: FakeAsk) -> Any:
+        nonlocal running
+        running += 1
+        if running == 2:
+            both_run.set()
+        await asyncio.wait_for(release.wait(), 10)
+        return "ok"
+
+    chat_server.sandbox = FakeSandbox(program=program)
+    await add_tool(session_factory, "split")
+    await add_tool(session_factory, "tally")
+    adult_chat.use_model(
+        SeveralCalls(ToolCall("c1", "t_split", bill("one")), ToolCall("c2", "t_tally", bill("two")))
+    )
+    deps = app_turn_deps(chat_server.app)
+    person = adult_chat.person
+    reply = await said(session_factory, person, "split both")
+    turn = await prepare_turn(
+        deps, person=person, reply=reply, request=request_of(person, chat_server.clock())
+    )
+    with caplog.at_level(logging.INFO, logger="domo_core.conversation.turn"):
+        task = asyncio.create_task(turn.run(Collecting()))
+        await asyncio.wait_for(both_run.wait(), 10)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    [line] = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("turn ended: ")
+    ]
+    assert " actions=2 " in line
+    async with session_factory() as reader:
+        stored_actions = (
+            await reader.execute(
+                select(MessageAction.tool_name, MessageAction.status).where(
+                    MessageAction.message_id == reply.id
+                )
+            )
+        ).all()
+    assert sorted(tuple(row) for row in stored_actions) == [
+        ("t_split", "done"),
+        ("t_tally", "done"),
+    ]
+
+
+# --- a wave of launches is as wide as the sandbox's places ----------------------------------------
+
+
+async def test_a_wave_of_launches_is_as_wide_as_the_sandbox_s_places(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    """How many launches of one answer run at once is the setting ``places`` (how many
+    programs the sandbox runs at once), read when the turn is prepared: four as it starts, and
+    as many as he set."""
+    await add_tool(session_factory, "tally")
+    calls = [ToolCall(f"c{n}", "t_tally", bill(f"n{n}")) for n in range(6)]
+
+    seen = RunsSeen()
+    chat_server.sandbox = FakeSandbox(program=seen)
+    adult_chat.use_model(SeveralCalls(*calls))
+    reply = await adult_chat.say("tally six")
+    assert [r["status"] for r in reply.model_results] == ["done"] * 6
+    assert seen.most == SETTINGS["places"].start == 4
+
+    async with session_factory() as writer:
+        await set_house(writer, {"places": 2})
+        await writer.commit()
+    fewer = RunsSeen()
+    chat_server.sandbox = FakeSandbox(program=fewer)
+    adult_chat.use_model(SeveralCalls(*calls))
+    reply = await adult_chat.say("tally six again")
+    assert [r["status"] for r in reply.model_results] == ["done"] * 6
+    assert fewer.most == 2
+
+    # Never more than an answer may make calls, whatever the places.
+    async with session_factory() as writer:
+        await set_house(writer, {"places": 50})
+        await writer.commit()
+    more = RunsSeen(wait_for=6)
+    chat_server.sandbox = FakeSandbox(program=more)
+    adult_chat.use_model(SeveralCalls(*calls))
+    await adult_chat.say("tally six once more")
+    assert more.most == 6
+
+
+async def test_the_hand_over_clock_of_the_fifth_launch_starts_when_it_begins(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, monkeypatch
+):
+    """Six launches, four places: the fifth and the sixth begin when a place is free, so the
+    time a turn waits for a launch before it hands it over counts from then. Each of the six
+    takes less than that time: none is handed over, though the last two end later than it
+    after the answer was read."""
+    monkeypatch.setattr(handover, "HAND_OVER_SECONDS", 0.8)
+    places = asyncio.Semaphore(4)
+
+    async def program(request: RunRequest, ask: FakeAsk) -> Any:
+        # A sandbox of four places: a run over them waits for one, as the launcher queues it.
+        async with places:
+            await asyncio.sleep(0.5)
+        return "ok"
+
+    chat_server.sandbox = FakeSandbox(program=program)
+    await add_tool(session_factory, "tally")
+    adult_chat.use_model(
+        SeveralCalls(*(ToolCall(f"c{n}", "t_tally", bill(f"n{n}")) for n in range(6)))
+    )
+    reply = await adult_chat.say("tally six")
+
+    assert [(r["status"], r.get("launch")) for r in reply.model_results] == [("done", "done")] * 6
+
+
+async def test_a_stop_during_the_first_wave_leaves_the_launches_that_waited_unstarted(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    """Six launches of one answer, four places, and the turn is stopped while the first four
+    run: those four go to their end and are stored; the fifth and the sixth never start."""
+    four_run = asyncio.Event()
+    release = asyncio.Event()
+    begun: list[object] = []
+
+    async def program(request: RunRequest, ask: FakeAsk) -> Any:
+        arguments = request.entry["arguments"]
+        assert isinstance(arguments, dict)
+        begun.append(arguments.get("what"))
+        if len(begun) == 4:
+            four_run.set()
+        await asyncio.wait_for(release.wait(), 10)
+        return "ok"
+
+    chat_server.sandbox = FakeSandbox(program=program)
+    await add_tool(session_factory, "tally")
+    adult_chat.use_model(
+        SeveralCalls(*(ToolCall(f"c{n}", "t_tally", bill(f"n{n}")) for n in range(6)))
+    )
+    deps = app_turn_deps(chat_server.app)
+    person = adult_chat.person
+    reply = await said(session_factory, person, "tally six")
+    turn = await prepare_turn(
+        deps, person=person, reply=reply, request=request_of(person, chat_server.clock())
+    )
+    task = asyncio.create_task(turn.run(Collecting()))
+    await asyncio.wait_for(four_run.wait(), 10)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.2)
+
+    assert len(begun) == 4
+    async with session_factory() as reader:
+        stored_actions = (
+            await reader.execute(
+                select(MessageAction.status).where(MessageAction.message_id == reply.id)
+            )
+        ).all()
+    assert [row[0] for row in stored_actions] == ["done"] * 4

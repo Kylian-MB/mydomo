@@ -242,6 +242,11 @@ services:
       # Seconds between two rounds of the core's upkeep (a chain paused until someone joins
       # resumes at most that long after): a minute; the end-to-end tests make it shorter.
       DOMO_UPKEEP_SECONDS: ${DOMO_UPKEEP_SECONDS:-60}
+      # What one of the assistant's tools gives back above this many tokens is kept aside instead
+      # of being sent whole to the model, and for how many minutes it stays there to be read
+      # back by pieces.
+      DOMO_RESULT_TOKENS: ${DOMO_RESULT_TOKENS:-4000}
+      DOMO_SHELF_MINUTES: ${DOMO_SHELF_MINUTES:-10}
       # Where the sandbox's launcher listens (the volume below, shared with it alone).
       DOMO_SANDBOX_SOCKET: /run/domo/sandbox/launcher.sock
       # The house's speech service, declared as a key without a secret once there is an owner.

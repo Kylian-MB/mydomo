@@ -38,6 +38,7 @@ import anyio
 import anyio.to_thread
 import httpx
 from domo_common.gatekeeper_api import HeaderLocation, ProviderRoute
+from domo_common.timing import Steps, timing_logger
 
 from domo_gatekeeper.errors import (
     BindingMismatchError,
@@ -192,6 +193,10 @@ def header_value(ref: str, template: str, value: str) -> str:
     return header
 
 
+# The times of the steps (``domo_common.timing``): names of steps and milliseconds alone.
+_timing = timing_logger("domo_gatekeeper")
+
+
 def _prepare(
     vault: Vault, ref: str | None, host: str, port: int
 ) -> tuple[dict[str, str], list[str]]:
@@ -319,13 +324,21 @@ async def relay(
         # Judged on the URL httpx will request, not on what the route says.
         require_secure_transport(route.secret_ref, url.scheme, url.host)
     outgoing = _outgoing_headers(headers)
+    # What is the gatekeeper's own before the provider answers: the vault read, then the time
+    # to the first line of the answer (a connection opened or kept shows there).
+    steps = Steps(_timing, "relay")
     # The vault does blocking I/O (SQLite, AES): keep it off the event loop.
     injected, secrets = await anyio.to_thread.run_sync(
         partial(_prepare, vault, route.secret_ref, url.host, url.port or default_port(url.scheme))
     )
+    steps.done("vault")
     outgoing.update(injected)
     request = client.build_request(method, url, headers=outgoing, content=body or None)
-    response = await _send(client, request)
+    try:
+        response = await _send(client, request)
+    finally:
+        steps.done("answered")
+        steps.log()
     try:
         if not _is_decoded(response):
             raise UpstreamError("The provider used a content encoding that cannot be scrubbed.")

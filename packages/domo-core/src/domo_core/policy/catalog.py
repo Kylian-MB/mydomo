@@ -68,7 +68,9 @@ is every member's, and changes nothing.
 
 Domo's own choices of models (``models.choose``, spec 4.6) are every member's to ask for, and a
 step up to a stronger model for the rest of a request (``models.step_up``) everyone's, the guest's
-too: both change nothing in the household (the judge is not asked). The level of a model
+too: both change nothing in the household (the judge is not asked). Thinking more for the rest of
+a request (``models.think_more``) is everyone's too, a silent act of his that changes nothing. The
+level of a model
 (``models.set_level``) is the owner's word: it decides which models may judge a yes, so it is the
 owner's alone, and judged.
 
@@ -213,6 +215,15 @@ _KNOWN: Final[tuple[str, ...]] = (
     "models.step_up",
     "models.set_level",
     "models.refresh",
+    # Thinking more for a request is his own judgement, like the step up: nothing changes in the
+    # household.
+    "models.think_more",
+    # Looking in a result that was kept aside (``conversation.shelf``): a read of what a turn of
+    # the same person already got, whoever they are.
+    "shelf.look",
+    # Opening a family of tools (``tools.families``) changes what a turn declares to the model,
+    # never what anyone may do.
+    "tools.open",
     "confirmation.remind",
     "confirmation.expire",
     "confirmation.require_explicit",
@@ -582,6 +593,8 @@ _EVERYONES_ACTIONS: Final = (
     | VOICE_ACTIONS
     | {MANNER_NOTE}
     | {"confirmation.own_idea", ASKING_AGREED}
+    | {"models.think_more"}
+    | {"shelf.look", "tools.open"}
     # What the assistant knows of a person, and forgetting it, asked by that person (the tools
     # limit a person to themselves).
     | {"people.look", "people.forget_me"}
@@ -927,6 +940,9 @@ CHANGES_NOTHING: frozenset[str] = frozenset(
         "people.directives_look",
         "models.choose",
         "models.step_up",
+        "models.think_more",
+        "shelf.look",
+        "tools.open",
         "models.refresh",
         "spending.show",
         "texts.find",
@@ -987,6 +1003,8 @@ SILENT_ACTIONS: Final[frozenset[str]] = (
     | SILENT_OUTWARD_ACTIONS
     | {PROGRAM_OUT, ASKING_AGREED, "house.name_domo"}
     | {"voice.stop_listening", MANNER_NOTE}
+    | {"models.think_more"}
+    | {"shelf.look", "tools.open"}
 )
 
 
@@ -1269,8 +1287,9 @@ _IRREVERSIBLE: Final = frozenset(
         "voice.unlearn",
     }
 )
-# What costs among the code's types: a step up to a stronger model for the rest of a request.
-_COSTS: Final = frozenset({"models.step_up"})
+# What costs among the code's types: a step up to a stronger model for the rest of a request,
+# and more thinking for it.
+_COSTS: Final = frozenset({"models.step_up", "models.think_more"})
 
 # The risks of each type of the code; an open kind carries its own (``risks_of``).
 CODE_RISKS: Mapping[str, Risks] = MappingProxyType(
@@ -1468,6 +1487,8 @@ NOT_WEAKLY: Final[frozenset[str]] = (
     # memory deleted, rewritten or searched, what is private to the person, what weighs on how
     # others are trusted, and another person's things;
     | {"memory.forget", "memory.change", "memory.search"}
+    # what was kept aside of a result: it may hold anything a program gave the person;
+    | {"shelf.look"}
     | TRUST_ACTIONS
     | DELIVERY_ACTIONS
     | _RECEIVED_NOTE_ACTIONS
@@ -1521,6 +1542,8 @@ WEAKLY_FINE: Final[frozenset[str]] = frozenset(
         # Of the voice: stopping to listen, and Domo's own note on how someone speaks.
         "voice.stop_listening",
         MANNER_NOTE,
+        # What a turn declares to the model, never what anyone may do.
+        "tools.open",
     }
 )
 

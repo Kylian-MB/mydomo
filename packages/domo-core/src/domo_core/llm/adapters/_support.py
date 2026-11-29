@@ -1,5 +1,5 @@
-"""What the adapters have in common: the HTTP client of the SDKs, the meaning of a status and the
-small rules of tool calling."""
+"""What the adapters have in common: the HTTP client of the SDKs, the meaning of a status, what
+a call says about thinking and the small rules of tool calling."""
 
 import itertools
 import json
@@ -15,7 +15,7 @@ from domo_core.gatekeeper_client import (
     READ_TIMEOUT_S,
     WRITE_TIMEOUT_S,
 )
-from domo_core.llm.types import ErrorKind, JsonObject, ToolCall
+from domo_core.llm.types import ErrorKind, JsonObject, Thinking, ToolCall
 
 logger = logging.getLogger("domo_core.llm")
 
@@ -58,6 +58,90 @@ def kind_for_status(status: int) -> ErrorKind:
     if status in (400, 404, 422):
         return "bad_request"
     return "upstream"
+
+
+def asked_thinking(think: bool, thinking: Thinking | None) -> Thinking | None:
+    """What a call says about thinking (``ChatModel.stream``): its level when it gives one; no
+    thinking and no room for a call asked not to think; ``None`` for a call that says nothing,
+    which is sent nothing about thinking."""
+    if thinking is not None:
+        return thinking
+    return None if think else Thinking("none", 0)
+
+
+def refuses_a_setting(status: int) -> bool:
+    """Whether a refusal with this HTTP status can be about a setting the request carried: 400,
+    404 or 422, what a provider or a home server answers to a request it reads as wrong. Not
+    the key, the rate, a body that is too large, a timeout, nor a server error: sending the
+    request again with less would change nothing."""
+    return kind_for_status(status) == "bad_request"
+
+
+class Learning[Key, Way]:
+    """What one call does with what is known of its model about thinking, and what it adds.
+
+    ``known`` holds, by ``key`` (the model and the kind of call), the way to ask that model;
+    ``settled`` the keys whose way went through at least once. A call starts from the known
+    way, else from ``first``, and steps down each time the provider refuses (``step``):
+
+    - while nothing went through yet for the key, the place reached is kept at once, so that
+      a call cancelled in the middle of its steps (a judgement that has two seconds) leaves
+      the next one where it was, and not at the top again; it is settled when a request goes
+      through (``went_through``), and taken back when the request that says nothing is
+      refused too (``nothing_left``: the refusal was about something else);
+    - once a way went through for the key, a call that is refused steps down for itself only:
+      what one call meets (a proxy, a model being loaded, something in its own conversation)
+      is not made the model's rule. The same holds for a call that ``learns`` nothing, and
+      from ``alone()`` on.
+
+    Each step is logged as a warning, with the model and the number of the step and nothing
+    of the request or of the provider's words."""
+
+    def __init__(
+        self,
+        known: dict[Key, Way],
+        settled: set[Key],
+        key: Key,
+        first: Way,
+        *,
+        model: str,
+        learns: bool = True,
+    ) -> None:
+        self._known = known
+        self._settled = settled
+        self._key = key
+        self._model = model
+        self._writes = learns and key not in settled
+        self._steps = 0
+        self.way: Way = known.get(key, first)
+
+    def alone(self) -> None:
+        """From now on this call changes nothing of what is known."""
+        self._writes = False
+
+    def step(self, after: Way) -> None:
+        """The provider refused ``way``: go on with ``after``."""
+        self.way = after
+        self._steps += 1
+        if self._writes:
+            self._known[self._key] = after
+        logger.warning(
+            "The model %s refused what it was sent about thinking: step %d down%s",
+            self._model,
+            self._steps,
+            "" if self._writes else " (for this call only)",
+        )
+
+    def went_through(self) -> None:
+        """A request went through with ``way``."""
+        if self._writes:
+            self._known[self._key] = self.way
+            self._settled.add(self._key)
+
+    def nothing_left(self) -> None:
+        """The request that says nothing was refused too: nothing was learnt."""
+        if self._writes:
+            self._known.pop(self._key, None)
 
 
 def log_failure(kind: ErrorKind, error: Exception) -> None:

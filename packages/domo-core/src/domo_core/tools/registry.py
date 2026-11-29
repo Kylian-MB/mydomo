@@ -28,6 +28,7 @@ from domo_core.tools.context import InternalTool, InvalidArguments, tools_for
 from domo_core.tools.delivery_tools import DeliveryLook
 from domo_core.tools.devices import DeviceEntrust, DeviceList, DeviceRemove
 from domo_core.tools.directive_tools import DirectiveLift, DirectiveSet, DirectivesLook
+from domo_core.tools.families import ToolsOpen
 from domo_core.tools.house_name import HouseName
 from domo_core.tools.household_admin import (
     HouseholdCancelInvitation,
@@ -66,6 +67,7 @@ from domo_core.tools.model_tools import (
     ModelsRefresh,
     ModelsSetLevel,
     ModelsStepUp,
+    ThinkMore,
 )
 from domo_core.tools.nickname_tools import NicknameForget, NicknameKeep
 from domo_core.tools.notes import (
@@ -106,6 +108,7 @@ from domo_core.tools.promise_tools import (
 )
 from domo_core.tools.rights_tools import RightsApply, RightsPropose
 from domo_core.tools.role_tools import RoleChange, RoleCreate, RoleDelete, RolesLook
+from domo_core.tools.shelf_tools import ShelfLook
 from domo_core.tools.spending_tools import KeyAdmin, SpendingShow
 from domo_core.tools.successors import (
     SuccessorsNoteDeath,
@@ -198,6 +201,7 @@ _TOOLS: tuple[InternalTool, ...] = (
     KeysHouse(),
     ModelsChoose(),
     ModelsStepUp(),
+    ThinkMore(),
     ModelsSetLevel(),
     ModelsRefresh(),
     TextsFind(),
@@ -242,6 +246,10 @@ _TOOLS: tuple[InternalTool, ...] = (
     MadeToolBack(),
     MadeToolCheck(),
     ProgramRun(),
+    # What a tool of his or a program gave back that was too big to read whole.
+    ShelfLook(),
+    # The families of tools a turn is not declared from its start, opened by need.
+    ToolsOpen(),
     AgreementKeep(),
     AgreementDrop(),
     AddressOpen(),

@@ -69,6 +69,7 @@ from domo_common.gatekeeper_api import (
     OutResponse,
     Zone,
 )
+from domo_common.timing import Steps, timing_logger
 
 from domo_gatekeeper.errors import OutRefused
 from domo_gatekeeper.providers import binding_allows, default_port
@@ -305,6 +306,10 @@ async def _close(closing: Callable[[], Any]) -> None:
         await closing()
 
 
+# The times of the steps (``domo_common.timing``): names of steps and milliseconds alone.
+_timing = timing_logger("domo_gatekeeper")
+
+
 class ProgramRelay:
     """Sends the requests of programs (``send``), with what the gatekeeper knows of where it runs
     (``reach``), its resolver (``lookup``) and the sessions of the accounts.
@@ -329,12 +334,17 @@ class ProgramRelay:
         self._zone_of: ZoneOf = zone_of or partial(_reach_zone, reach)
 
     async def send(self, request: OutRequest) -> OutResponse:
-        """Send ``request`` and return its answer; ``OutRefused`` with its code otherwise."""
+        """Send ``request`` and return its answer; ``OutRefused`` with its code otherwise. The
+        times of its steps go on one DEBUG line (the name looked up and judged, the vault read,
+        the use marked, the request sent, its answer read): never where it went nor with what."""
+        steps = Steps(_timing, "lookup" if request.resolve_only else "out")
         try:
             with anyio.fail_after(request.seconds):
-                return await self._send(request)
+                return await self._send(request, steps)
         except TimeoutError:
             pass
+        finally:
+            steps.log()
         raise OutRefused("too_slow")
 
     # --- Rules 1 and 2 ----------------------------------------------------------------------------
@@ -467,14 +477,16 @@ class ProgramRelay:
         finally:
             await _close(client.aclose)
 
-    async def _send(self, request: OutRequest) -> OutResponse:
+    async def _send(self, request: OutRequest, steps: Steps) -> OutResponse:
         self._sessions.forget_idle(request.session_idle_seconds)
         given = _program_headers(request.headers)
         program_body = _program_body(request.body_b64)
         url = _parse(request.url)
         if url is None:
             raise OutRefused("bad_request")
+        steps.skip()
         target = await self._judge(url, request.open)
+        steps.done("resolved")
         if request.expect_zone is not None and target.zone != request.expect_zone:
             # The core judged another zone: on this very lookup, which the connection is pinned
             # to, the name leads elsewhere (rule 2).
@@ -491,6 +503,7 @@ class ProgramRelay:
             account, secrets = found
         else:
             secrets = await anyio.to_thread.run_sync(self._vault.values)
+        steps.done("vault")
 
         placed = {
             location.name
@@ -508,11 +521,15 @@ class ProgramRelay:
         if account is not None:
             exchange, placed_values = self._with_account(account, exchange)
             secrets = [*secrets, *placed_values]
+            steps.skip()
             await anyio.to_thread.run_sync(self._vault.mark_used, account.ref)
+            steps.done("used")
 
         hops = 0
         while True:
+            steps.skip()
             async with self._sent(exchange) as response:
+                steps.done("sent")
                 if account is not None and hops == 0:
                     # Only the answer to the request that carried the account feeds its session:
                     # a hop carried neither the account nor its cookies.
@@ -521,9 +538,12 @@ class ProgramRelay:
                     )
                 location = response.headers.get("location")
                 if response.status_code not in _REDIRECTS or location is None:
-                    return await self._answer(
-                        response, exchange, request, target.zone, hops, secrets, account
-                    )
+                    try:
+                        return await self._answer(
+                            response, exchange, request, target.zone, hops, secrets, account
+                        )
+                    finally:
+                        steps.done("answered")
             if hops == MAX_HOPS:
                 raise OutRefused("bad_redirect")
             hops += 1

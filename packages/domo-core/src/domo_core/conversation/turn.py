@@ -78,7 +78,9 @@ was given count as told when Domo could not say so himself, the news told once o
 count as told, and the news it read are taken away.
 """
 
+import json
 import logging
+import time
 import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from contextlib import aclosing
@@ -93,6 +95,7 @@ from sqlalchemy.exc import IntegrityError
 from domo_core.accounts.models import Person
 from domo_core.audit.log import append_audit
 from domo_core.chat.agent import (
+    TOGETHER_AT_ONCE,
     ActionRecord,
     ActionStatus,
     ActionTaken,
@@ -164,6 +167,7 @@ from domo_core.conversation.execution import (
     store_action,
 )
 from domo_core.conversation.once import said_once
+from domo_core.conversation.shelf import set_aside
 from domo_core.conversation.speaker import joined_by
 from domo_core.conversation.visits import clear_news
 from domo_core.db import SessionFactory
@@ -177,18 +181,22 @@ from domo_core.llm.tasks import TaskKind
 from domo_core.llm.types import (
     ChatMessage,
     ChatUsage,
+    Effort,
     ErrorKind,
     JsonObject,
+    Thinking,
     ToolCall,
     ToolDefinition,
 )
+from domo_core.madetools.models import OFFERED_PREFIX
+from domo_core.madetools.offered import YES_FOR
 from domo_core.memory.embedder import Embedder
 from domo_core.memory.search import embed_missing
 from domo_core.memory.service import mark_served
 from domo_core.people.directives import for_others
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Ask, most_demanding
-from domo_core.policy.catalog import is_silent
+from domo_core.policy.catalog import PROGRAM_RUN, is_silent
 from domo_core.policy.catalog import shown as action_shown
 from domo_core.policy.decision import doubted
 from domo_core.policy.rights import load_rights
@@ -214,6 +222,7 @@ from domo_core.prompts import (
     OwnershipNote,
     PendingRequest,
     PlanLine,
+    ShelfLine,
     SpendingNote,
     Today,
     ToolAside,
@@ -226,7 +235,8 @@ from domo_core.prompts import (
 )
 from domo_core.text import PlainStream
 from domo_core.texts.view import REFERENCE, Texts
-from domo_core.tools.context import ToolContext, tools_for, tools_kept_from
+from domo_core.tools.context import OutsideSource, ToolContext, tools_for, tools_kept_from
+from domo_core.tools.families import REQUESTS, declared, family_of, open_family
 from domo_core.tools.notes import mark_told
 from domo_core.trust.service import Trust
 
@@ -235,6 +245,15 @@ if TYPE_CHECKING:
     from domo_core.conversation.prepare import TurnDeps, TurnRequest
 
 logger = logging.getLogger(__name__)
+
+# What a call with wrong arguments to a tool that was not declared is told, with the tool's
+# parameters (``Turn._shown_if_not_open``): not one of the model's mistakes of form
+# (``chat.agent``).
+NOT_OPEN: Final = "not_open"
+NOT_OPEN_DETAIL: Final = (
+    "this tool was not shown to you: here are its parameters; if its detail is about how you "
+    "called it, call it again"
+)
 
 # How a reply is stored once its turn is over.
 ReplyStatus = Literal["complete", "error", "partial"]
@@ -471,7 +490,8 @@ class Prompt:
     for a turn they woke him for (``conversation.tool_wakes.tool_wake_turn``). ``building`` are the
     builds of tools they opened that are in progress (``madetools.offered.being_built_for``).
     ``speaking`` is who probably speaks, when the code is not sure of it
-    (``prompts.speaking_line``), ``None`` when it is."""
+    (``prompts.speaking_line``), ``None`` when it is. ``shelf`` are the results kept aside in
+    the conversation that can still be looked in (``conversation.shelf``), the oldest first."""
 
     display_name: str
     role: Role
@@ -518,6 +538,7 @@ class Prompt:
     agreements: tuple[AgreementLine, ...] = ()
     expiring: AboutToExpire | None = None
     speaking: str | None = None
+    shelf: tuple[ShelfLine, ...] = ()
 
     def build(
         self,
@@ -582,6 +603,7 @@ class Prompt:
             agreements=self.agreements,
             expiring=self.expiring,
             speaking=self.speaking,
+            shelf=self.shelf,
         )
 
 
@@ -649,6 +671,26 @@ class Prepared:
     arrival: bool = False
     unmarked: News | None = None
     news_seen: datetime | None = None
+    # A raise of his thinking made lately in the conversation that could not hold at once: this
+    # turn starts at least there (``conversation.shelf.Recent.take_thinking``).
+    thinking_carried: Effort | None = None
+    # The families of tools the turn's context calls for (``tools.families``): declared with the
+    # core from its first call. ``tools`` stays every tool the person may use.
+    needs: frozenset[str] = frozenset()
+    # The names of his own tools whose launches of one answer may run together (``_together``):
+    # those no limit applies to for this person, as the rights read when the turn was prepared
+    # (``prepare.launched_together``). A limit by count reads the launches already recorded, so
+    # a tool under a limit is launched one call after the other, each counted before the next
+    # is decided. A right changed during the turn is read one turn late for this alone: each
+    # launch is still decided on the rights of its own moment.
+    together: frozenset[str] = frozenset()
+    # How many of them run at the same time: the sandbox's places as the turn was prepared
+    # (``prepare.wave_of``). A launch over that number has not begun while it waits.
+    together_at_once: int = TOGETHER_AT_ONCE
+    # When the turn began to be prepared (``time.perf_counter``, at the start of
+    # ``prepare_turn``): the log tells how long the turn took and how long before its first call
+    # of the model.
+    began: float = field(default_factory=time.perf_counter)
 
 
 # What a yes that was not enough lacked: a firm yes, or a proof.
@@ -822,10 +864,25 @@ class Turn:
         # Whether anything of the turn is left once it ran: words kept in its reply, or an action
         # record of any kind, a silent one included (``left_anything``).
         self._any_action = False
+        # Whether an action that is shown ended in the turn (``_count``).
+        self._shown_action = False
         self._left_anything = False
         # Whether a call of the turn kept or changed a memory: its vector is computed once the turn
         # is over (``_after_memories``).
         self._memories_written = False
+        # How many results of the turn were set aside on the shelf (``_set_aside``).
+        self._kept_aside = 0
+        # What the log tells of the turn once it is over (``_log_the_end``): how it ended, when
+        # its first call of the conversation's model was made, how many there were, and how many
+        # calls it handled.
+        self._came_to: str = "error"
+        self._first_call: float | None = None
+        self._model_calls = 0
+        self._actions = 0
+        # The families of tools the turn declares besides the core (``_declared``), and the
+        # names its last call declared.
+        self._needs: frozenset[str] = prepared.needs
+        self._declared_now: frozenset[str] = frozenset()
         # The models of the turn, on its key, each call counted, the main calls of the kind
         # ``main_task``. The size of the request of the main calls is told to it once the text
         # they are sent is built (``_write``).
@@ -839,6 +896,7 @@ class Turn:
             catalog=prepared.catalog,
             # Someone's first call on a key another gave is news for the giver.
             notify=prepared.tool_context.notify,
+            thinking_carried=prepared.thinking_carried,
         )
 
     async def run(self, listener: Listener) -> TurnEnd:
@@ -865,6 +923,7 @@ class Turn:
             # before it): it is over for them too.
             while self._also:
                 self._deps.wakes.spawn(_given_apart(self._also.pop(), Ended("partial")))
+            self._log_the_end()
             if self._ctx.forgotten_in_turn:
                 self._after_forgetting()
             elif not stopped:
@@ -887,6 +946,37 @@ class Turn:
                 self._ctx.clock(),
             )
         )
+
+    def _log_the_end(self) -> None:
+        """One line per turn, however it ended (the measuring script reads these keys,
+        ``scripts/turn_bench``): the reply, how it ended, how long it took since it began to be
+        prepared, how long before the first call of the conversation's model (the whole turn
+        when none was made), how many such calls, how many calls of tools it handled, how many
+        results it set aside, and how many tools its last call declared. Never a word of the
+        conversation: an id, a status, times and counts."""
+        now = time.perf_counter()
+        first = now if self._first_call is None else self._first_call
+        logger.info(
+            "turn ended: reply=%s status=%s seconds=%.3f prepared=%.3f model_calls=%d actions=%d "
+            "kept_aside=%d tools_declared=%d",
+            self._p.reply_id,
+            self._came_to,
+            now - self._p.began,
+            first - self._p.began,
+            self._model_calls,
+            self._actions,
+            self._kept_aside,
+            len(self._declared_now),
+        )
+
+    def _thinking_of_a_call(self) -> Thinking | None:
+        """How much the call that is about to be made thinks (``ModelPicker.thinking_now``),
+        asked once per call of the conversation's model, right before it: the call is counted
+        here, and the first one timed."""
+        if self._first_call is None:
+            self._first_call = time.perf_counter()
+        self._model_calls += 1
+        return self._models.thinking_now()
 
     async def hear_also(self, requests: Sequence["TurnRequest"]) -> None:
         """Words of ``requests`` are answered by this turn's reply: whoever else they say hears
@@ -1135,7 +1225,10 @@ class Turn:
                 except Exception as error:
                     logger.error("The fixed sentence could not be sent (%s)", type(error).__name__)
         finally:
+            # An action that ended under a stop was never given as an event (``_count``).
+            so_far.acted = so_far.acted or self._shown_action
             self._acted = so_far.acted
+            self._came_to = so_far.status
             text = so_far.text()
             self._left_anything = self._any_action or bool(text.strip())
             # A turn that may stay silent, and did: nothing written, nothing done. An arrival
@@ -1186,18 +1279,32 @@ class Turn:
         self._models.min_context = estimate_tokens(
             len(system) + sum(len(message.content) for message in self._p.history)
         )
+        if read.decided:
+            # A request was just decided: what he may do about it comes with it.
+            self._needs = self._needs | {REQUESTS}
         turn = run_turn(
             models=self._models,
             system_prompt=system,
             history=self._p.history,
             max_output_tokens=self._p.max_output_tokens,
-            tools=self._p.tools,
+            # A core of tools and the families the turn needs or he opened lately; every tool
+            # the person may use stays callable (``_handle`` asks the whole registry).
+            tools=self._declared(),
+            # Read again before each call: a family he opens holds from his next step.
+            tools_now=self._declared,
+            # Launches of his own tools made in one answer run at the same time.
+            together=self._together,
+            together_at_once=self._p.together_at_once,
             handle_tool_call=self._handle if self._p.tools else None,
             system_prompt_without_tools=self._p.prompt.build(
                 pending, to_approve=others, can_act=False, decided=read.decided
             ),
             # What the person writes meanwhile, read between two rounds (spec 11.3).
             between_rounds=self._read_what_was_kept,
+            # How much each call thinks is his own setting, the first call like the others; an
+            # answer that was all thinking is a lesson about the model.
+            thinking=self._thinking_of_a_call,
+            on_all_thinking=self._models.note_all_thinking,
         )
         # What waits behind a failed attempt the next round may make good (spec 6.7).
         held = HeldBack()
@@ -1214,15 +1321,9 @@ class Turn:
                             so_far.received.append(piece)
                             await self._let_out(listener, held.words(Words(piece)))
                     case ActionTaken(record=record, round=round_, closes_round=closes):
-                        self._any_action = True
+                        # What the action counts for was noted when its call ended (``_handle``).
                         if action_shown(record.action_type or "", record.status):
-                            # What is never shown does not count: a turn that may stay silent
-                            # and only kept a memory leaves no reply (the audit log keeps it).
                             so_far.acted = True
-                            if record.status in ("done", "waiting"):
-                                self._took_effect = True
-                        if record.status == "done" and record.action_type in _WRITES_MEMORY:
-                            self._memories_written = True
                         if closes:
                             so_far.new_round = True
                         given = held.action(record, round=round_, closes_round=closes)
@@ -1236,6 +1337,37 @@ class Turn:
         await self._let_out(listener, held.end())
         # What the turn learned and has not written yet (it never raises).
         await self._models.write_lessons()
+
+    def _together(self, call: ToolCall) -> bool:
+        """Whether ``call`` may run at the same time as its neighbours of the same answer
+        (``chat.agent.run_turn``): a launch of one of his own tools (ruling R3) that no limit
+        applies to (``Prepared.together``: a limit counts the launches recorded before it), when
+        the code is sure of who speaks and the call carries no yes (``yes_for``: it is the ask
+        of a stop, and waits). Every other call, every launch of a tool under a limit and every
+        launch under a voice the code is not sure of, is handled alone, in the order written.
+        Each launch is still read, decided and recorded on its own
+        (``conversation.execution.handle_tool_call``)."""
+        if call.name not in self._p.together or not self._ctx.actor.trusted:
+            return False
+        try:
+            arguments = json.loads(call.arguments)
+        except ValueError:
+            # Arguments nobody can read: handled alone, where it is told so.
+            return False
+        return isinstance(arguments, dict) and YES_FOR not in arguments
+
+    def _declared(self) -> list[ToolDefinition]:
+        """What a call of the turn declares among the tools the person may use
+        (``tools.families.declared``): the core, the families the turn's context needs and those
+        opened lately in the conversation."""
+        recent = self._ctx.recent
+        opened = {
+            *(() if recent is None else recent.opened(self._ctx.clock())),
+            *self._ctx.opened_here,
+        }
+        now = declared(self._p.tools, opened=opened, needs=self._needs)
+        self._declared_now = frozenset(tool.name for tool in now)
+        return now
 
     async def _as_they_are_now(self) -> None:
         """Read the person again once their words decided a request (``read_the_person_again``:
@@ -1932,11 +2064,101 @@ class Turn:
         person's card (``_mind_the_reader``)."""
         self._mind_the_reader()
         with anyio.CancelScope(shield=True):
-            return await handle_tool_call(
+            record = await handle_tool_call(
                 call, ctx=self._ctx, reply_id=self._p.reply_id, over_limit=over_limit
             )
+            if record.confirmation_id is not None:
+                # A request was made, or is the one the call was about: what he may do about
+                # it (remind, let lapse, change) is declared from his next step.
+                self._needs = self._needs | {REQUESTS}
+            self._count(record)
+            return self._set_aside(self._shown_if_not_open(call, record))
         # A shield without a deadline that nobody cancels never stops what it holds.
         raise AssertionError("unreachable")
+
+    def _count(self, record: ActionRecord) -> None:
+        """Note what a call that ended counts for in the turn, as soon as it ended and not when
+        its event is given: launches that run together and end while the core stops are never
+        given as events (nothing is given under a stop), and they are the turn's actions all
+        the same."""
+        self._any_action = True
+        self._actions += 1
+        if action_shown(record.action_type or "", record.status):
+            # What is never shown does not count: a turn that may stay silent and only kept a
+            # memory leaves no reply (the audit log keeps it).
+            self._shown_action = True
+            if record.status in ("done", "waiting"):
+                self._took_effect = True
+        if record.status == "done" and record.action_type in _WRITES_MEMORY:
+            self._memories_written = True
+
+    def _shown_if_not_open(self, call: ToolCall, record: ActionRecord) -> ActionRecord:
+        """``record``, or, when the model called with wrong arguments a tool of the turn that
+        was not declared to it: the same refusal with the tool's parameters, under a reason that
+        is no mistake of the model (``not_open``: it was never shown them), and the tool's family
+        opened, so that the next call declares it. What the tool said of the call is kept as it
+        is. A right call to such a tool simply ran. A tool the rights keep from the person
+        answers as it always did: it is not theirs to call again."""
+        tool = self._ctx.registry.get(call.name)
+        if (
+            tool is None
+            or call.name in self._declared_now
+            or all(call.name != theirs.name for theirs in self._p.tools)
+            or record.status != "invalid"
+            or record.model_result.get("reason") != "invalid"
+        ):
+            return record
+        family = family_of(call.name)
+        if family is not None:
+            open_family(self._ctx, family)
+        # What the tool itself said of the call stays (``detail``: a tool refuses a rule of its
+        # own under the same reason as arguments it cannot read, and its words are the answer).
+        result: JsonObject = {
+            "detail": NOT_OPEN_DETAIL,
+            **record.model_result,
+            "reason": NOT_OPEN,
+            "not_shown": NOT_OPEN_DETAIL,
+            "parameters": tool.definition.parameters,
+        }
+        return replace(record, model_result=result)
+
+    def _set_aside(self, record: ActionRecord) -> ActionRecord:
+        """``record`` as the model is given it: what a tool he made or a program run by hand
+        gave back above the bound (``CoreSettings.result_tokens``) is kept on the conversation's
+        shelf, with the kind and the source its launch told of its text, and the model reads its
+        shape and an id (``conversation.shelf.set_aside``). The action was stored before, whole
+        and untouched."""
+        by_hand = record.action_type == PROGRAM_RUN
+        kept = set_aside(
+            record,
+            self._ctx.shelf,
+            most_tokens=self._deps.settings.result_tokens,
+            now=self._ctx.clock(),
+            person_id=self._ctx.person.id,
+            kind="program" if by_hand else "tool",
+            source=self._source_of(record, by_hand=by_hand),
+        )
+        if kept is not record:
+            self._kept_aside += 1
+        return kept
+
+    def _source_of(self, record: ActionRecord, *, by_hand: bool) -> OutsideSource | None:
+        """Which program the launch behind ``record`` said its text is from, among the sources
+        the turn was marked with (``ToolContext.raise_outside_text``): the run of a program run
+        by hand, the tool of that name; ``None`` when the launch named none."""
+        run = record.model_result.get("run")
+        name = record.tool_name.removeprefix(OFFERED_PREFIX)
+        for source in reversed(self._ctx.outside.sources):
+            if (
+                by_hand
+                and source.kind == "program"
+                and source.run is not None
+                and source.run == run
+            ):
+                return source
+            if not by_hand and source.kind == "tool" and source.name == name:
+                return source
+        return None
 
     async def _settle(
         self,

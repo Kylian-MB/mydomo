@@ -142,7 +142,8 @@ def test_the_risks_of_the_code_are_these_and_no_other():
     }
     for action_type, risks in CODE_RISKS.items():
         expected = Risks(
-            costs=action_type == "models.step_up", irreversible=action_type in irreversible
+            costs=action_type in ("models.step_up", "models.think_more"),
+            irreversible=action_type in irreversible,
         )
         assert risks == expected, action_type
     assert Risks() == NO_RISK

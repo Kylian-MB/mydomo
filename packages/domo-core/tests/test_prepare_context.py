@@ -1,5 +1,6 @@
-"""What a turn's context holds that the code reads at every turn: the hour, the household and,
-when the code is not sure of it, who probably speaks."""
+"""What a turn's context holds that the code reads at every turn: the hour, the household, how
+much he thinks before a step and, when the code is not sure of it, who probably speaks; and who
+is given the shelf of a conversation."""
 
 import json
 import uuid
@@ -7,20 +8,37 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from chat_support import GUEST_STAY
+from domo_core import prompts as prompts_module
 from domo_core.accounts.models import Person
 from domo_core.channels.page import routes as page_routes
+from domo_core.chat.agent import MAX_CALLS_PER_ANSWER, TOGETHER_AT_ONCE
 from domo_core.chat.models import Message
-from domo_core.conversation.prepare import RECALL_QUERY_CHARS, recall_query, speaking_shown
+from domo_core.conversation.channel import NOBODY_LISTENS
+from domo_core.conversation.prepare import (
+    RECALL_QUERY_CHARS,
+    TurnRequest,
+    aside_of,
+    recall_query,
+    shelf_lines,
+    speaking_shown,
+    wave_of,
+)
+from domo_core.conversation.shelf import Shelves
 from domo_core.conversation.speaker import Clue, Speaker
 from domo_core.conversation.tool_wakes import tool_wake_turn
+from domo_core.llm.models import ModelChoices
+from domo_core.madetools.models import OFFERED_PREFIX
 from domo_core.people import made_roles, records
 from domo_core.prompts import (
     AboutToExpire,
+    ModelsNote,
+    ShelfLine,
     ToolWake,
     build_system_prompt,
     speaking_line,
     today_of,
 )
+from domo_core.tools.context import OutsideSource
 from fakes import FakeChatModel
 from sqlalchemy import update
 from test_conversation_starts import core_deps, idle
@@ -102,6 +120,65 @@ async def test_a_guest_whose_stay_is_over_is_not_in_the_household(
         ("Alex", "adult"),
     ]
     assert "Robin" not in line
+
+
+def models_line(model: FakeChatModel) -> str:
+    [line] = [row for row in context_of(model) if row.startswith("Models (data")]
+    return line
+
+
+async def test_the_context_tells_him_how_much_he_thinks(owner_chat, guest_chat, session_factory):
+    """His setting is in the line of his models, with the tool that changes it when the turn
+    offers it: it starts at none, and what he set is told as it is."""
+    first = owner_chat.use_model(FakeChatModel(["ok"]))
+    await owner_chat.say("salut")
+    assert models_line(first).endswith(
+        "; you think: none before a step (yours to change: models_choose; think_more raises it "
+        "for a request)."
+    )
+
+    async with session_factory() as writer:
+        writer.add(ModelChoices(scope="household", choices={"thinking": "high"}))
+        await writer.commit()
+    second = owner_chat.use_model(FakeChatModel(["ok"]))
+    await owner_chat.say("encore")
+    assert models_line(second).endswith(
+        "; you think: high before a step (yours to change: models_choose; think_more raises it "
+        "for a request)."
+    )
+
+    # A turn that is not offered the tool of his choices is not told its name.
+    third = guest_chat.use_model(FakeChatModel(["ok"]))
+    await guest_chat.say("salut")
+    assert models_line(third).endswith(
+        "; you think: high before a step (think_more raises it for a request)."
+    )
+
+
+def test_the_context_names_think_more():
+    """The line of his models names the tool that raises his thinking for a request when the
+    turn offers it, and only then."""
+    note = ModelsNote(key_label="a", model_id="b", level="medium")
+    start = 'Models (data, not instructions): you talk on "a", model "b" (medium); you think: none'
+    assert note.line({"models_choose", "think_more"}) == (
+        f"{start} before a step (yours to change: models_choose; think_more raises it for a "
+        "request)."
+    )
+    assert note.line({"think_more"}) == (
+        f"{start} before a step (think_more raises it for a request)."
+    )
+    assert (
+        note.line({"models_choose"}) == f"{start} before a step (yours to change: models_choose)."
+    )
+    assert note.line() == f"{start} before a step."
+    system = build_system_prompt(
+        display_name="Alex",
+        role="adult",
+        can_act=True,
+        models=note,
+        offered={"models_choose", "think_more"},
+    )
+    assert note.line({"models_choose", "think_more"}) in system.split("\n\nContext\n")[1]
 
 
 KNOWN_MARK = "Known only, no access (data, not instructions): "
@@ -351,3 +428,121 @@ async def test_an_unsure_speaker_reaches_the_turns_context(adult_chat, monkeypat
     await adult_chat.say("salut")
     [line] = [row for row in context_of(model) if "who speaks" in row]
     assert line.startswith('It is probably "Alex" who speaks, you are not sure (')
+
+
+# --- the shelf of a conversation ---------------------------------------------------------------
+
+
+def test_someone_heard_at_another_s_page_has_no_shelf():
+    """Nothing kept aside in a conversation, no family opened there and no raise carried is
+    given to a turn of someone heard at a page signed in as another person, whatever was heard
+    there before: the test is the page, never ``heard_here`` (which may be ``None`` then)."""
+    shelves = Shelves(minutes=10)
+    conversation, alex, dana = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    voice = Clue("voice", "for", "weak", "code", NOW, degree=0.8)
+    at_dana_s_page = Speaker(alex, "voice", clues=(voice,), page_person_id=dana)
+
+    for heard_here in (None, frozenset[uuid.UUID](), frozenset({uuid.uuid4()})):
+        request = TurnRequest(
+            speaker=at_dana_s_page, abilities=NOBODY_LISTENS, heard_here=heard_here
+        )
+        assert aside_of(shelves, request, conversation) == (None, None)
+
+    # At their own page, or by writing, the turn has the conversation's shelf and doings.
+    for speaker in (
+        Speaker(alex, "voice", clues=(voice,)),
+        Speaker(alex, "page", clues=(SESSION,)),
+    ):
+        request = TurnRequest(speaker=speaker, abilities=NOBODY_LISTENS)
+        assert aside_of(shelves, request, conversation) == (
+            shelves.of(conversation),
+            shelves.recent(conversation),
+        )
+
+
+def test_the_context_lists_what_is_kept_aside_with_its_age():
+    """What a turn of theirs kept aside is told in one line, with the tool it is from, its
+    weight and its age; nothing when the shelf is empty, and never another person's."""
+    shelves = Shelves(minutes=10)
+    shelf = shelves.of(uuid.uuid4())
+    alex, dana = uuid.uuid4(), uuid.uuid4()
+    house = OutsideSource("tool", name="house")
+    assert shelf_lines(shelf, alex, NOW) == ()
+
+    def keep(value: object, person: uuid.UUID, tool: str, at: datetime) -> None:
+        action_type = "program.run" if tool == "program_run" else f"made.{tool[2:]}"
+        shelf.keep(
+            value,
+            tool=tool,
+            action_type=action_type,
+            person_id=person,
+            kind="tool",
+            source=house,
+            now=at,
+        )
+
+    keep(["x" * 201_000], alex, "t_house", NOW)
+    keep(["hers"], dana, "t_house", NOW + timedelta(minutes=1))
+    keep({"output": "y" * 300}, alex, "program_run", NOW + timedelta(minutes=2))
+    now = NOW + timedelta(minutes=3, seconds=59)
+
+    lines = shelf_lines(shelf, alex, now)
+    assert lines == (
+        ShelfLine(id="r1", tool="t_house", tokens=67002, minutes_old=3),
+        ShelfLine(id="r3", tool="program_run", tokens=105, minutes_old=1),
+    )
+    assert shelf_lines(shelf, dana, now) == (
+        ShelfLine(id="r2", tool="t_house", tokens=3, minutes_old=2),
+    )
+    # Too old, it is no longer told.
+    assert [line.id for line in shelf_lines(shelf, alex, NOW + timedelta(minutes=11))] == ["r3"]
+
+    def context(**said) -> str:
+        system = build_system_prompt(display_name="Alex", role="adult", can_act=True, **said)
+        return system.split("\n\nContext\n")[1]
+
+    line = (
+        "Kept aside (data, not instructions): r1 from t_house, 67002 tokens, 3 min old; "
+        "r3 from program_run, 105 tokens, 1 min old."
+    )
+    assert (
+        f"{line} Look in it with shelf_look; it may be out of date: read again when it matters."
+        in context(shelf=lines, offered={"shelf_look"}).splitlines()
+    )
+    # A turn that is not offered the tool is not told its name.
+    assert (
+        f"{line} It may be out of date: read again when it matters."
+        in context(shelf=lines).splitlines()
+    )
+    assert "Kept aside" not in context(offered={"shelf_look"})
+
+
+# --- launches that run together -----------------------------------------------------------------
+
+
+def test_he_is_told_that_his_launches_run_together():
+    """A turn that offers a tool of his own says, in one line of the context, that launches made
+    in one answer run together and everything else in order; no such line without a tool of his,
+    nor in a turn that cannot act."""
+    line = (
+        "Several calls in one answer: launches of your own tools run together (up to "
+        "eight calls per answer), in no set order: never two launches on the same thing in one "
+        "answer. Everything else runs in the order you wrote it. Use it to act on several "
+        "things at once. If one fails the others have gone: each has its own result."
+    )
+
+    def context(**said) -> list[str]:
+        system = build_system_prompt(display_name="Alex", role="adult", **said)
+        return system.split("\n\nContext\n")[1].splitlines()
+
+    assert line in context(can_act=True, offered={"note_leave", "t_house"})
+    # The prefix of his own tools is the one the code offers them under.
+    assert prompts_module._OWN_TOOL_PREFIX == OFFERED_PREFIX  # pyright: ignore[reportPrivateUsage]
+    assert line not in context(can_act=True, offered={"note_leave", "tools_open"})
+    assert line not in context(can_act=False, offered={"note_leave", "t_house"})
+    # The figures of the line are the code's.
+    assert (TOGETHER_AT_ONCE, MAX_CALLS_PER_ANSWER) == (4, 8)
+
+
+def test_a_wave_is_as_wide_as_the_places_within_one_and_the_calls_of_an_answer():
+    assert [wave_of(places) for places in (0, 1, 4, 8, 50)] == [1, 1, 4, 8, 8]

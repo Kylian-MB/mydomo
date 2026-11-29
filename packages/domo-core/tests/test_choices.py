@@ -6,7 +6,8 @@ How many characters of his core and of his recall a turn gives him: a whole numb
 household's. How many minutes without a message before he goes back over a conversation: 0
 (never) to ``MAX_REVIEW_AFTER_MINUTES``, 30 when nothing is chosen, the household's alone. Where
 the trust of someone Domo does not know starts (trust per person, task 1): 0 to 100, 70 when
-nothing is chosen, the household's alone.
+nothing is chosen, the household's alone. How much he thinks before a step (``thinking``): a
+level of the list, ``none`` when nothing is chosen, a key's choice on top of the household's.
 """
 
 import pytest
@@ -17,6 +18,7 @@ from domo_core.llm.choices import (
     START_MEMORY_CORE_CHARS,
     START_MEMORY_RECALL_CHARS,
     START_REVIEW_AFTER_MINUTES,
+    START_THINKING,
     START_TRUST_PERCENT,
     Choices,
     choices_as_json,
@@ -111,3 +113,28 @@ def test_the_trust_start_is_the_households_alone():
     assert merged(household, Choices(trust_start_percent=90)).trust_start == 60
     assert merged(Choices(), Choices(trust_start_percent=90)).trust_start == 70
     assert merged(household, None).trust_start == 60
+
+
+def test_thinking_is_read_written_and_merged_like_a_lever():
+    assert START_THINKING == "none"
+    assert (NO_CHOICES.thinking, NO_CHOICES.thinking_level) == (None, "none")
+    assert choices_as_json(NO_CHOICES) == {"tasks": {}}
+    for level in ("none", "low", "medium", "high"):
+        chosen = choices_from_json({"thinking": level})
+        assert (chosen.thinking, chosen.thinking_level) == (level, level)
+        assert choices_as_json(chosen) == {"tasks": {}, "thinking": level}
+        assert choices_from_json(choices_as_json(chosen)) == chosen
+    # A key's choice sits on the household's; what the key left unset keeps the household's.
+    household = Choices(thinking="low")
+    assert merged(household, Choices(thinking="high")).thinking_level == "high"
+    assert merged(household, Choices(thinking="none")).thinking_level == "none"
+    assert merged(household, Choices()).thinking_level == "low"
+    assert merged(household, None).thinking_level == "low"
+    assert merged(Choices(), Choices(thinking="medium")).thinking_level == "medium"
+
+
+@pytest.mark.parametrize("value", ["max", "", "NONE", 1, True, None, ["low"]])
+def test_an_unknown_level_is_no_choice(value):
+    chosen = choices_from_json({"thinking": value})
+    assert (chosen.thinking, chosen.thinking_level) == (None, "none")
+    assert choices_as_json(chosen) == {"tasks": {}}

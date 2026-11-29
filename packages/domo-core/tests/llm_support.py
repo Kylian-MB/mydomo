@@ -28,6 +28,7 @@ from domo_core.llm.types import (
     ChatModel,
     ChatUsage,
     HistoryItem,
+    Thinking,
     ToolCall,
     ToolChoice,
     ToolDefinition,
@@ -54,8 +55,11 @@ async def run(
     tools: Sequence[ToolDefinition] = (),
     tool_choice: ToolChoice = "auto",
     think: bool = True,
+    thinking: Thinking | None = None,
 ) -> list[ChatChunk | ToolCall | ChatUsage]:
-    """Everything ``model`` streams for one call (the stream is closed at the end)."""
+    """Everything ``model`` streams for one call (the stream is closed at the end). A level of
+    thinking is passed on only when one is given, as the callers of a model do."""
+    level: dict[str, Any] = {} if thinking is None else {"thinking": thinking}
     async with aclosing(
         model.stream(
             system=system,
@@ -64,6 +68,7 @@ async def run(
             tools=tools,
             tool_choice=tool_choice,
             think=think,
+            **level,
         )
     ) as events:
         return [event async for event in events]
@@ -132,9 +137,13 @@ def openai_sse(
     tool_calls: Sequence[ScriptedToolCall] = (),
     finish_reason: str | None = None,
     cached_tokens: int | None = None,
+    cache_write_tokens: int | None = None,
+    reasoning_tokens: int | None = None,
 ) -> bytes:
     """A chat completion stream: the role, one chunk per text, the tool calls (a chunk with the
     id and the name, then one per piece of arguments), the finish, the usage, [DONE].
+    ``cached_tokens`` and ``cache_write_tokens`` are the details of the prompt tokens, and
+    ``reasoning_tokens`` the detail of the completion tokens, when the server gives them.
 
     ``usage_in_every_chunk`` imitates servers that repeat the counts in each chunk instead of
     sending them once, at the end. ``finish_reason`` replaces the usual one ("tool_calls" after
@@ -189,8 +198,22 @@ def openai_sse(
                         "completion_tokens": usage[1],
                         "total_tokens": usage[0] + usage[1],
                         **(
-                            {"prompt_tokens_details": {"cached_tokens": cached_tokens}}
-                            if cached_tokens is not None
+                            {
+                                "prompt_tokens_details": {
+                                    "cached_tokens": cached_tokens or 0,
+                                    **(
+                                        {"cache_write_tokens": cache_write_tokens}
+                                        if cache_write_tokens is not None
+                                        else {}
+                                    ),
+                                }
+                            }
+                            if cached_tokens is not None or cache_write_tokens is not None
+                            else {}
+                        ),
+                        **(
+                            {"completion_tokens_details": {"reasoning_tokens": reasoning_tokens}}
+                            if reasoning_tokens is not None
                             else {}
                         ),
                     },
@@ -210,13 +233,15 @@ def anthropic_sse(
     stop_reason: str | None = None,
     thinking: Sequence[str] = (),
     cache: tuple[int, int] | None = None,
+    thinking_tokens: int | None = None,
 ) -> bytes:
     """A messages stream: message_start (input tokens), one text delta per text, a tool_use block
     per tool call (its arguments in input_json_delta pieces), message_delta (output tokens),
     message_stop. ``extra_events`` adds a ping and a delta that is not text. A stream of tool
     calls only (no ``texts``) has no text block. ``stop_reason`` replaces the usual one
     ("tool_use" after calls, "end_turn" otherwise), e.g. "max_tokens". ``thinking`` are the pieces
-    of a thinking block, sent first (with its signature), that are not part of the answer."""
+    of a thinking block, sent first (with its signature), that are not part of the answer;
+    ``thinking_tokens`` is how many of the output tokens the provider says were thinking."""
     input_tokens, output_tokens = usage if usage is not None else (0, 0)
     with_text_block = bool(texts) or not tool_calls
     events: list[tuple[str | None, object]] = [
@@ -358,7 +383,14 @@ def anthropic_sse(
                     "stop_reason": stop_reason or ("tool_use" if tool_calls else "end_turn"),
                     "stop_sequence": None,
                 },
-                "usage": {"output_tokens": output_tokens},
+                "usage": {
+                    "output_tokens": output_tokens,
+                    **(
+                        {"output_tokens_details": {"thinking_tokens": thinking_tokens}}
+                        if thinking_tokens is not None
+                        else {}
+                    ),
+                },
             },
         )
     )
@@ -373,10 +405,15 @@ def google_sse(
     thoughts: Sequence[str] = (),
     tool_calls: Sequence[ScriptedToolCall] = (),
     cached_tokens: int | None = None,
+    finish_reason: str = "STOP",
+    thoughts_tokens: int | None = None,
 ) -> bytes:
     """A streamGenerateContent stream: one chunk per text, then one chunk with a functionCall part
     per tool call (Google sends the arguments whole); the counts ride on the last one.
-    ``thoughts`` are thinking summaries, sent first, that are not part of the answer."""
+    ``thoughts`` are thinking summaries, sent first, that are not part of the answer, and
+    ``thoughts_tokens`` the tokens the provider counts for the thinking. ``finish_reason``
+    replaces the usual one, e.g. "MAX_TOKENS" for an answer cut by the token limit; an answer
+    with no text and no call still ends with a chunk that says why it stopped."""
 
     def chunk(parts: list[dict[str, Any]], *, last: bool = False) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -384,7 +421,9 @@ def google_sse(
             "modelVersion": "test-model",
         }
         if last:
-            body["candidates"][0]["finishReason"] = "STOP"
+            body["candidates"][0]["finishReason"] = finish_reason
+            if not parts:
+                del body["candidates"][0]["content"]
             if usage is not None:
                 body["usageMetadata"] = {
                     "promptTokenCount": usage[0],
@@ -393,6 +432,11 @@ def google_sse(
                     **(
                         {"cachedContentTokenCount": cached_tokens}
                         if cached_tokens is not None
+                        else {}
+                    ),
+                    **(
+                        {"thoughtsTokenCount": thoughts_tokens}
+                        if thoughts_tokens is not None
                         else {}
                     ),
                 }
@@ -417,6 +461,8 @@ def google_sse(
                 part["thoughtSignature"] = call.thought_signature
             parts.append(part)
         events.append((None, chunk(parts, last=True)))
+    elif not texts:
+        events.append((None, chunk([], last=True)))
     return _sse(events)
 
 
@@ -649,13 +695,17 @@ class Httpx2Wire(Wire):
     def reply_probe(self, probe: StreamProbe) -> None:
         self._script = lambda: httpx2.Response(200, headers=SSE_HEADERS, stream=_Httpx2Body(probe))
 
-    def reply_in_turn(self, *answers: tuple[int, bytes]) -> None:
+    def reply_in_turn(self, *answers: tuple[int, bytes] | BaseException) -> None:
         """Answer the first request with ``answers[0]`` (a status and a body: JSON for an error,
         a stream of events for 200), the second with ``answers[1]``, and so on (the last one
-        again for the requests after them)."""
+        again for the requests after them). An answer that is an exception is raised instead:
+        ``asyncio.CancelledError()`` is a call cancelled while it waits for the answer."""
 
         def script() -> httpx2.Response:
-            status, body = answers[min(len(self.requests), len(answers)) - 1]
+            answer = answers[min(len(self.requests), len(answers)) - 1]
+            if isinstance(answer, BaseException):
+                raise answer
+            status, body = answer
             headers = SSE_HEADERS if status == 200 else JSON_HEADERS
             return httpx2.Response(status, headers=dict(headers), content=body)
 
@@ -711,6 +761,19 @@ class HttpxWire(Wire):
 
     def reply_probe(self, probe: StreamProbe) -> None:
         self._script = lambda: httpx.Response(200, headers=SSE_HEADERS, stream=_HttpxBody(probe))
+
+    def reply_in_turn(self, *answers: tuple[int, bytes] | BaseException) -> None:
+        """As ``Httpx2Wire.reply_in_turn``: one answer per request, the last one again after."""
+
+        def script() -> httpx.Response:
+            answer = answers[min(len(self.requests), len(answers)) - 1]
+            if isinstance(answer, BaseException):
+                raise answer
+            status, body = answer
+            headers = SSE_HEADERS if status == 200 else JSON_HEADERS
+            return httpx.Response(status, headers=dict(headers), content=body)
+
+        self._script = script
 
     def reply_each(self, bodies: Sequence[bytes]) -> None:
         def script() -> httpx.Response:

@@ -86,6 +86,13 @@ injected. It answers ``POST /v1/chat/completions``, streamed (server-sent events
   general key, to give one: its system prompt starts with ``UPKEEP_FIRST_SENTENCE``, the first
   sentence of the core's ``prompts/upkeep.md``) gets ``Fake upkeep`` (``UPKEEP_REPLY``), whatever
   the person wrote. It never calls a tool.
+* A last user message that starts with ``#steps `` (``STEPS_PREFIX``) followed by a JSON list is
+  a script, for the tests of a turn of several steps: each call of the conversation's model
+  plays its next step, counted from the answers already made since that message. A step is
+  ``{"calls": [{"name": ..., "arguments": ...}, ...]}`` (one answer that makes all of them: the
+  arguments are an object, or a text passed on as it is) or ``{"say": "<text>"}``. A step of
+  calls when no tool may be called gets ``STEPS_MAY_NOT_CALL``; past its last step the script
+  gets ``STEPS_DONE``. A script that cannot be read is an ordinary message.
 * A request that offers tools and whose last user message is ``/by_hand_then_build <json>``
   (``BY_HAND_COMMAND``, on its last line: Domo does a request by hand and builds himself the tool
   for next time, in the same turn), where the JSON is ``{"run": <the arguments of
@@ -164,6 +171,14 @@ everything else the same:
 one and a medium one, for the core's table of levels), with the same check of the key as the
 answers above (401 if it is wrong), under either address. With ``FAKE_LLM_NO_MODELS=1`` in its
 environment it answers 404, like a server that gives no list of its models.
+
+``GET /seen`` (``SEEN_PATH``, no key needed: it holds sizes and ids of the code, never a word)
+gives, per request of the conversation received since the last ``DELETE /seen`` (every call but
+those of the reader, the judge, the writers, the checker, the toolmaker and its reviewer), in
+order: ``{"chars": <the size of the request>, "tools": <how many it declared>,
+"biggest_message": <the size of its biggest message>, "kept_aside": [<the ids of the results it
+holds that were kept aside>], "kept_told": [<the ids its context says are kept aside>], "script":
+<whether its last user message is a script of steps>}``.
 
 ``GET /health`` answers 200 (the container's health check). Anything else is a 404.
 
@@ -328,6 +343,18 @@ ARGUMENT_PIECE_LENGTH: Final = 8
 REPLY_PREFIX: Final = "Fake reply: "
 # The message that makes the fake reply with the key it received.
 ECHO_KEY_MESSAGE: Final = "echo-key"
+# What starts a script of steps, and what the fake says when a step may not call, and past the
+# last step.
+STEPS_PREFIX: Final = "#steps "
+STEPS_MAY_NOT_CALL: Final = "Fake steps: no tool may be called"
+STEPS_DONE: Final = "Fake steps: done"
+# Where the fake tells the sizes of what it was sent; the key of a result that was kept aside
+# (the core's ``conversation.shelf.set_aside``) and the heading of the context line that tells
+# what is kept aside (the core's prompts, ``_SHELF_HEADING``), both tied by
+# tests/fakes/test_fake_llm.py.
+SEEN_PATH: Final = "/seen"
+KEPT_KEY: Final = "kept_aside"
+KEPT_HEADING: Final = "Kept aside (data, not instructions): "
 COMPLETIONS_PATH: Final = "/v1/chat/completions"
 MODELS_PATH: Final = "/v1/models"
 # The models the fake lists; a name that is asked for in a completion is answered whatever it is.
@@ -363,10 +390,17 @@ class Call:
 
 @dataclass(frozen=True)
 class Answer:
-    """What the fake answers: words, or a call of a tool (then ``text`` is empty)."""
+    """What the fake answers: words, or a call of a tool (then ``text`` is empty), with the
+    other calls of the same answer after it (``more``: a step of a script)."""
 
     text: str = ""
     call: Call | None = None
+    more: tuple[Call, ...] = ()
+
+    @property
+    def calls(self) -> tuple[Call, ...]:
+        """Every call of the answer, in order."""
+        return () if self.call is None else (self.call, *self.more)
 
 
 def message_text(content: Any) -> str:
@@ -600,6 +634,118 @@ def tool_command(user_message: str) -> Call | None:
     if match is None:
         return None
     return Call(match.group(1), (match.group(2) or "").strip() or "{}")
+
+
+def _step_of(given: Any) -> Answer | None:
+    """One step of a script as the answer it makes; ``None`` when it is no step."""
+    if not isinstance(given, dict):
+        return None
+    said = given.get("say")
+    if set(given) == {"say"} and isinstance(said, str):
+        return Answer(said)
+    asked = given.get("calls")
+    if set(given) != {"calls"} or not isinstance(asked, list) or not asked:
+        return None
+    calls: list[Call] = []
+    for call in asked:
+        if not isinstance(call, dict) or not isinstance(call.get("name"), str):
+            return None
+        arguments = call.get("arguments", {})
+        text = arguments if isinstance(arguments, str) else json.dumps(arguments)
+        calls.append(Call(call["name"], text))
+    return Answer(call=calls[0], more=tuple(calls[1:]))
+
+
+def steps_script(user_message: str) -> list[Answer] | None:
+    """The script ``STEPS_PREFIX`` starts in ``user_message``: the answer of each step, in
+    order; ``None`` when the message is no script or one of its steps cannot be read."""
+    if not user_message.startswith(STEPS_PREFIX):
+        return None
+    try:
+        given = json.loads(user_message.removeprefix(STEPS_PREFIX))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(given, list) or not given:
+        return None
+    steps = [_step_of(step) for step in given]
+    return None if any(step is None for step in steps) else [s for s in steps if s is not None]
+
+
+def answers_since_the_person(request: dict[str, Any]) -> int:
+    """How many answers the model made since the last ``user`` message."""
+    count = 0
+    for message in reversed(_messages(request)):
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") == "user":
+            break
+        if message.get("role") == "assistant":
+            count += 1
+    return count
+
+
+def steps_answer(request: dict[str, Any], steps: list[Answer]) -> Answer:
+    """The answer of a script at the point the turn is at: its next step."""
+    played = answers_since_the_person(request)
+    if played >= len(steps):
+        return Answer(STEPS_DONE)
+    step = steps[played]
+    if step.call is not None and not offers_tools(request):
+        return Answer(STEPS_MAY_NOT_CALL)
+    return step
+
+
+_KEPT_ID = re.compile(r"(?:^|; )(r\d+) from ")
+
+
+def kept_ids_told(line: str) -> list[str]:
+    """The ids of the results a context line (one that starts with ``KEPT_HEADING``) says are
+    kept aside, in order."""
+    listed = line.removeprefix(KEPT_HEADING).split(". ", 1)[0]
+    return _KEPT_ID.findall(listed)
+
+
+def is_conversation_call(request: dict[str, Any]) -> bool:
+    """Whether the call is the conversation's: none of the calls made apart from it."""
+    return not (
+        is_classifier_call(request)
+        or is_judge_call(request)
+        or is_writer_call(request)
+        or is_text_writer_call(request)
+        or is_text_checker_call(request)
+        or is_toolmaking_call(request)
+        or is_tool_review_call(request)
+    )
+
+
+def sizes_of(request: dict[str, Any], chars: int) -> dict[str, Any]:
+    """What ``SEEN_PATH`` tells of a request of ``chars`` characters: sizes, and the ids of
+    what was kept aside (those of the results it holds, those its context tells of). Never a
+    word of it."""
+    tools = request.get("tools")
+    biggest = 0
+    kept: list[str] = []
+    for message in _messages(request):
+        if not isinstance(message, dict):
+            continue
+        text = message_text(message.get("content"))
+        biggest = max(biggest, len(text))
+        if message.get("role") == "tool":
+            aside = _json_object(text).get(KEPT_KEY)
+            if isinstance(aside, dict) and re.fullmatch(r"r\d{1,9}", str(aside.get("id"))):
+                kept.append(str(aside["id"]))
+    told: list[str] = []
+    for line in system_prompt(request).splitlines():
+        if line.startswith(KEPT_HEADING):
+            told.extend(kept_ids_told(line))
+    return {
+        "chars": chars,
+        "tools": len(tools) if isinstance(tools, list) else 0,
+        "biggest_message": biggest,
+        "kept_aside": kept,
+        "kept_told": told,
+        "script": steps_script(last_user_message(request) or "") is not None,
+    }
 
 
 def by_hand_script(user_message: str) -> dict[str, Any] | None:
@@ -1006,6 +1152,10 @@ def answer_for(
             return trouble_answer(request, *trouble)
     if is_upkeep_call(request):
         return Answer(UPKEEP_REPLY)
+    steps = steps_script(said)
+    if steps is not None:
+        # Before the rule of a tool's result: the script says what follows each result.
+        return steps_answer(request, steps)
     script = by_hand_script(said)
     if script is not None and offers_tools(request):
         return by_hand_answer(request, script)
@@ -1055,6 +1205,10 @@ class Handler(BaseHTTPRequestHandler):
     expected_key: ClassVar[str] = ""
     # Whether the fake gives no list of its models (404 on ``MODELS_PATH``).
     no_models: ClassVar[bool] = False
+    # What ``SEEN_PATH`` tells: the sizes of the requests of the conversation, shared by the
+    # handlers of one server (``make_server`` gives each server its own).
+    seen: ClassVar[list[dict[str, Any]]] = []
+    seen_lock: ClassVar[threading.Lock] = threading.Lock()
     # Keep-alive needs the length of every answer: the stream is chunked.
     protocol_version = "HTTP/1.1"
     server_version = "FakeLLM/1"
@@ -1116,6 +1270,9 @@ class Handler(BaseHTTPRequestHandler):
         path, _ = self._route()
         if path == HEALTH_PATH:
             self._send_json(200, {"status": "ok"})
+        elif path == SEEN_PATH:
+            with self.seen_lock:
+                self._send_json(200, list(self.seen))
         elif path == MODELS_PATH and not self.no_models:
             if not self._key_is_right():
                 self._send_error(
@@ -1129,6 +1286,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"object": "list", "data": data})
         else:
             self._send_error(404, "not_found", "No such page.")
+
+    def do_DELETE(self) -> None:
+        path, _ = self._route()
+        self._read_body()
+        if path != SEEN_PATH:
+            self._send_error(404, "not_found", "No such page.")
+            return
+        with self.seen_lock:
+            self.seen.clear()
+        self._send_json(200, {"seen": 0})
 
     def do_POST(self) -> None:
         path, marked = self._route()
@@ -1162,6 +1329,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send_error(400, "missing_user_message", "The request has no user message.")
             return
 
+        if is_conversation_call(request):
+            with self.seen_lock:
+                self.seen.append(sizes_of(request, len(body.decode("utf-8", "replace"))))
         model = requested_model(request)
         answer = answer_for(request, user_message, received_key, marked=marked)
         prompt_tokens = sum(
@@ -1170,7 +1340,8 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(message, dict)
         )
         completion_tokens = max(
-            1, count_words(answer.call.arguments if answer.call else answer.text)
+            1,
+            count_words(" ".join(call.arguments for call in answer.calls) or answer.text),
         )
         usage = {
             "prompt_tokens": prompt_tokens,
@@ -1178,18 +1349,24 @@ class Handler(BaseHTTPRequestHandler):
             "total_tokens": prompt_tokens + completion_tokens,
         }
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
-        call_id = f"call_{uuid.uuid4().hex[:24]}"
+        call_ids = [f"call_{uuid.uuid4().hex[:24]}" for _ in answer.calls]
         created = int(time.time())
         if request.get("stream") is True:
             pause = SLOW_PIECE_SECONDS if is_slow(user_message) else 0.0
-            self._stream(completion_id, created, model, answer, call_id, usage, pause=pause)
+            self._stream(completion_id, created, model, answer, call_ids, usage, pause=pause)
             return
         message: dict[str, Any] = {"role": "assistant", "content": answer.text}
         finish_reason = "stop"
         if answer.call is not None:
-            function = {"name": answer.call.name, "arguments": answer.call.arguments}
-            call = {"id": call_id, "type": "function", "function": function}
-            message = {"role": "assistant", "content": None, "tool_calls": [call]}
+            calls = [
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments},
+                }
+                for call_id, call in zip(call_ids, answer.calls, strict=True)
+            ]
+            message = {"role": "assistant", "content": None, "tool_calls": calls}
             finish_reason = "tool_calls"
         self._send_json(
             200,
@@ -1219,15 +1396,16 @@ class Handler(BaseHTTPRequestHandler):
         created: int,
         model: str,
         answer: Answer,
-        call_id: str,
+        call_ids: list[str],
         usage: dict[str, int],
         *,
         pause: float = 0.0,
     ) -> None:
         """The answer as OpenAI streams it: a chunk with the role, then one per word of the
         reply (each after ``pause`` seconds), or, for a call, the call's id and name with the role
-        and one chunk per piece of its arguments; a chunk with the finish reason, a last one with
-        the token counts (and no choice), then ``[DONE]``."""
+        and one chunk per piece of its arguments (the other calls of the same answer after it,
+        each with its index, its id and its name first); a chunk with the finish reason, a last
+        one with the token counts (and no choice), then ``[DONE]``."""
 
         def chunk(choices: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
             return {
@@ -1256,11 +1434,15 @@ class Handler(BaseHTTPRequestHandler):
                 delta({"content": piece})
             finish_reason = "stop"
         else:
-            function = {"name": answer.call.name, "arguments": ""}
-            start = {"index": 0, "id": call_id, "type": "function", "function": function}
-            delta({"role": "assistant", "content": None, "tool_calls": [start]})
-            for piece in argument_pieces(answer.call.arguments):
-                delta({"tool_calls": [{"index": 0, "function": {"arguments": piece}}]})
+            for index, (call_id, call) in enumerate(zip(call_ids, answer.calls, strict=True)):
+                function = {"name": call.name, "arguments": ""}
+                start = {"index": index, "id": call_id, "type": "function", "function": function}
+                if index == 0:
+                    delta({"role": "assistant", "content": None, "tool_calls": [start]})
+                else:
+                    delta({"tool_calls": [start]})
+                for piece in argument_pieces(call.arguments):
+                    delta({"tool_calls": [{"index": index, "function": {"arguments": piece}}]})
             finish_reason = "tool_calls"
         self._write_event(chunk([{"index": 0, "delta": {}, "finish_reason": finish_reason}]))
         self._write_event(chunk([], usage=usage))
@@ -1295,7 +1477,14 @@ def make_server(
     if not expected_key:
         raise ValueError(f"{KEY_VARIABLE} is not set: the fake model needs the key to expect")
     handler = type(
-        "ConfiguredHandler", (Handler,), {"expected_key": expected_key, "no_models": no_models}
+        "ConfiguredHandler",
+        (Handler,),
+        {
+            "expected_key": expected_key,
+            "no_models": no_models,
+            "seen": [],
+            "seen_lock": threading.Lock(),
+        },
     )
     return Server((host, port), handler)
 

@@ -127,11 +127,17 @@ MODEL_TOOLS = [
 GUEST_KEY_TOOLS = ["model_rekey", "key_add", "key_remove", "key_limit", "spending_show"]
 # The rules of the house on the keys: the owner's by default.
 HOUSE_KEY_TOOLS = ["keys_house"]
-# The tools of Domo's own choices of models: his choices, a step up for the rest of a request,
-# the owner's word on the level of a model, and the catalog read again.
-CHOICE_TOOLS = ["models_choose", "models_step_up", "models_set_level", "models_refresh"]
-# What every member has of them (a guest has the step up only).
-MEMBER_CHOICE_TOOLS = ["models_choose", "models_step_up", "models_refresh"]
+# The tools of Domo's own choices of models: his choices, a step up and more thinking for the
+# rest of a request, the owner's word on the level of a model, and the catalog read again.
+CHOICE_TOOLS = [
+    "models_choose",
+    "models_step_up",
+    "think_more",
+    "models_set_level",
+    "models_refresh",
+]
+# What every member has of them (a guest has the step up and the thinking only).
+MEMBER_CHOICE_TOOLS = ["models_choose", "models_step_up", "think_more", "models_refresh"]
 # The tools of the texts people read (spec 4.7): each person's own (a guest's too), someone
 # else's (nobody's by default), the version of a language (the owner's by default), and Domo's
 # choices on writing (the members').
@@ -196,6 +202,11 @@ MADE_TOOLS = [
     "tool_check",
     # A program run by hand (2026-11-18, spec 5.4): Domo's own act, in anyone's turn.
     "program_run",
+    # What a tool of his or a program gave back that was kept aside: looked in by whoever's turn
+    # kept it.
+    "shelf_look",
+    # The families of tools a turn is not declared from its start, opened by need.
+    "tools_open",
     # The agreements that last (2026-11-18): everyone's, a guest's too, for themselves.
     "agreement_keep",
     "agreement_drop",
@@ -308,6 +319,7 @@ def test_every_tool_is_an_action_of_the_catalog():
         "keys.house",
         "models.choose",
         "models.step_up",
+        "models.think_more",
         "models.set_level",
         "models.refresh",
         "texts.find",
@@ -352,6 +364,8 @@ def test_every_tool_is_an_action_of_the_catalog():
         "tool.back",
         "tool.check",
         "program.run",
+        "shelf.look",
+        "tools.open",
         "agreement.keep",
         "agreement.drop",
         "net.open",
@@ -646,6 +660,7 @@ def test_the_registry_cannot_be_changed():
                 "forget_me",
                 *GUEST_KEY_TOOLS,
                 "models_step_up",
+                "think_more",
                 *OWN_TEXT_TOOLS,
                 *OWN_DEVICE_TOOLS,
                 *MEMORY_TOOLS,
@@ -764,6 +779,7 @@ def test_a_right_of_a_role_shows_or_hides_a_tool_to_the_whole_role():
         "forget_me",
         *GUEST_KEY_TOOLS,
         "models_step_up",
+        "think_more",
         *OWN_TEXT_TOOLS,
         *OWN_DEVICE_TOOLS,
         *MEMORY_TOOLS,

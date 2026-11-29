@@ -105,6 +105,7 @@ class Answers:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         self.messages.append(list(messages))
         answer = self._answers.pop(0)

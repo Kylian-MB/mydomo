@@ -3,6 +3,7 @@ database, no web: the calls are handled by a function of the test); and what the
 the core's tools would make Domo say to the person who reads him."""
 
 import ast
+import asyncio
 import json
 import logging
 import re
@@ -10,9 +11,12 @@ from collections.abc import AsyncGenerator, Iterator, Sequence
 from pathlib import Path
 from typing import cast
 
+import anyio
 import domo_core
 import pytest
 from domo_core.chat.agent import (
+    MAX_CALLS_PER_ANSWER,
+    TOGETHER_AT_ONCE,
     ActionRecord,
     ActionTaken,
     TextDelta,
@@ -107,6 +111,7 @@ class RoundsModel:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         self.calls.append((list(messages), tuple(tools), tool_choice))
         items = self._rounds[min(len(self.calls), len(self._rounds)) - 1]
@@ -494,6 +499,340 @@ def test_what_is_shown_once_is_not_in_the_repr_of_an_action():
     )
     assert "ABCD-EFGH-JKLM" not in repr(record)
     assert record.card_once is not None
+
+
+# --- the tools of each call (``tools_now``) -----------------------------------------------------
+
+
+async def test_the_tools_of_each_call_are_read_before_it():
+    """What a call declares is asked before it: a family opened during the turn is declared
+    from the next call on. What may be called is the handler's to say, not the list's."""
+    more = ToolDefinition(name="note_leave", description="Leave a note.", parameters={})
+    lists = [TOOLS, TOOLS, (*TOOLS, more)]
+    asked: list[int] = []
+
+    def tools_now() -> Sequence[ToolDefinition]:
+        asked.append(len(asked))
+        return lists[min(len(asked), len(lists)) - 1]
+
+    first, second = TOOLS[0].name, more.name
+    model = RoundsModel([ToolCall("c1", first, "{}")], [ToolCall("c2", second, "{}")], ["Done."])
+    handler = Handler()
+    events = await collect(model, handle_tool_call=handler, tools_now=tools_now)
+
+    assert isinstance(events[-1], TurnDone)
+    assert [len(tools) for _, tools, _ in model.calls] == [len(TOOLS), len(TOOLS), len(TOOLS) + 1]
+    assert model.calls[2][1][-1] == more
+    assert asked == [0, 1, 2]
+    # The second call named a tool its request did not declare: handled like any other.
+    assert [call.name for call in handler.calls] == [first, second]
+
+
+async def test_a_turn_that_fell_back_to_no_tools_is_not_declared_any_again():
+    asked: list[int] = []
+
+    def tools_now() -> Sequence[ToolDefinition]:
+        asked.append(1)
+        return TOOLS
+
+    model = FakeChatModel(["Hello"], refuse_tools=True)
+    events = await collect(model, tools_now=tools_now)
+
+    done = events[-1]
+    assert isinstance(done, TurnDone) and done.without_tools
+    assert [bool(call.tools) for call in model.calls] == [True, False]
+    assert asked == [1]
+
+
+async def test_a_call_to_a_tool_that_was_not_shown_is_no_mistake_of_the_model():
+    """A round whose only call got ``not_open`` (wrong arguments to a tool that was not declared:
+    it is given the parameters) does not make the next round a new try one level up."""
+
+    class Counting(FixedModels):
+        retried = 0
+
+        def retry_up(self) -> bool:
+            self.retried += 1
+            return False
+
+    def not_open(call: ToolCall, *, over_limit: bool = False):
+        async def handled() -> ActionRecord:
+            result = {"status": "invalid", "reason": "not_open", "parameters": {}}
+            return ActionRecord(call.name, "notes.leave", "invalid", None, result, {})
+
+        return handled()
+
+    model = RoundsModel([ToolCall("c1", "note_leave", "{}")], ["Done."])
+    models = Counting(model)
+    await collect(model, models=models, handle_tool_call=not_open)
+    assert models.retried == 0
+
+    def invalid(call: ToolCall, *, over_limit: bool = False):
+        async def handled() -> ActionRecord:
+            result = {"status": "invalid", "reason": "invalid"}
+            return ActionRecord(call.name, "notes.leave", "invalid", None, result, {})
+
+        return handled()
+
+    again = RoundsModel([ToolCall("c1", "note_leave", "{}")], ["Done."])
+    models = Counting(again)
+    await collect(again, models=models, handle_tool_call=invalid)
+    assert models.retried == 1
+
+
+# --- calls of one answer that run together (``together``) ---------------------------------------
+
+
+def his_own(call: ToolCall) -> bool:
+    return call.name.startswith("t_")
+
+
+class Timed:
+    """Handles calls and notes when each one starts and ends. A launch (``t_...``) waits until
+    ``opens_at`` of them run at the same time, when that is given; ``fails`` names the calls
+    whose record is a failure."""
+
+    def __init__(self, *, opens_at: int | None = None, fails: Sequence[str] = ()) -> None:
+        self.log: list[tuple[str, str]] = []
+        self.gate = anyio.Event()
+        self.over_limit: list[str] = []
+        self.running = 0
+        self.most = 0
+        self._opens_at = opens_at
+        self._fails = fails
+
+    async def __call__(self, call: ToolCall, *, over_limit: bool = False) -> ActionRecord:
+        if over_limit:
+            self.over_limit.append(call.id)
+            return record_for(call, refused="too_many")
+        self.log.append(("start", call.id))
+        self.running += 1
+        self.most = max(self.most, self.running)
+        if self._opens_at is not None and call.name.startswith("t_"):
+            if self.running >= self._opens_at:
+                self.gate.set()
+            with anyio.fail_after(5):
+                await self.gate.wait()
+        else:
+            await anyio.sleep(0)
+        self.running -= 1
+        self.log.append(("end", call.id))
+        if call.id in self._fails:
+            failed = {"status": "failed", "id": call.id}
+            return ActionRecord(call.name, f"test.{call.name}", "failed", None, failed, {})
+        return record_for(call, id=call.id)
+
+    def started_before_any_ended(self) -> list[str]:
+        ends = [index for index, (what, _) in enumerate(self.log) if what == "end"]
+        return [call for what, call in self.log[: ends[0]] if what == "start"]
+
+
+def results_of(model: RoundsModel) -> list[tuple[str, object]]:
+    history = model.calls[1][0]
+    return [
+        (item.call_id, json.loads(item.content).get("id"))
+        for item in history
+        if isinstance(item, ToolResult)
+    ]
+
+
+async def test_calls_marked_together_overlap_and_their_results_keep_the_order():
+    """Three launches of one answer: all three start before any ends (each waits until the
+    three run), and the events and the results are in the order the model wrote the calls."""
+    calls = [ToolCall(f"c{i}", f"t_{name}", "{}") for i, name in enumerate("abc")]
+    model = RoundsModel(calls, ["Done."])
+    handler = Timed(opens_at=3)
+    events = await collect(model, handle_tool_call=handler, together=his_own)
+
+    assert sorted(handler.started_before_any_ended()) == ["c0", "c1", "c2"]
+    taken = [(e.record.tool_name, e.closes_round) for e in events if isinstance(e, ActionTaken)]
+    assert taken == [("t_a", False), ("t_b", False), ("t_c", True)]
+    assert results_of(model) == [("c0", "c0"), ("c1", "c1"), ("c2", "c2")]
+    assert isinstance(events[-1], TurnDone)
+
+
+async def test_without_together_the_calls_are_handled_one_after_the_other():
+    calls = [ToolCall(f"c{i}", f"t_{name}", "{}") for i, name in enumerate("ab")]
+    handler = Timed()
+    await collect(RoundsModel(calls, ["Done."]), handle_tool_call=handler)
+    assert handler.log == [("start", "c0"), ("end", "c0"), ("start", "c1"), ("end", "c1")]
+
+
+async def test_a_call_that_is_not_together_waits_for_the_ones_before_it():
+    """``t_a``, ``t_b``, ``note_leave``, ``t_c``: the two launches run together, the note
+    starts once both ended, and the last launch after the note."""
+    calls = [
+        ToolCall("c0", "t_a", "{}"),
+        ToolCall("c1", "t_b", "{}"),
+        ToolCall("c2", "note_leave", "{}"),
+        ToolCall("c3", "t_c", "{}"),
+    ]
+    model = RoundsModel(calls, ["Done."])
+    handler = Timed(opens_at=2)
+    events = await collect(model, handle_tool_call=handler, together=his_own)
+
+    log = handler.log
+    assert sorted(log[:2]) == [("start", "c0"), ("start", "c1")]
+    assert sorted(log[2:4]) == [("end", "c0"), ("end", "c1")]
+    assert log[4:6] == [("start", "c2"), ("end", "c2")]
+    assert log[6][1] == "c3"
+    assert [e.record.tool_name for e in events if isinstance(e, ActionTaken)] == [
+        "t_a",
+        "t_b",
+        "note_leave",
+        "t_c",
+    ]
+    assert [call_id for call_id, _ in results_of(model)] == ["c0", "c1", "c2", "c3"]
+
+
+async def test_four_at_most_run_at_a_time_unless_the_caller_says_how_many():
+    """A wave is as wide as the caller says (the sandbox's places, in a turn), four when it
+    says nothing: a call over that number has not begun while it waits."""
+    assert (TOGETHER_AT_ONCE, MAX_CALLS_PER_ANSWER) == (4, 8)
+    calls = [ToolCall(f"c{i}", f"t_n{i}", "{}") for i in range(8)]
+    model = RoundsModel(calls, ["Done."])
+    handler = Timed(opens_at=4)
+    await collect(model, handle_tool_call=handler, together=his_own)
+
+    assert handler.most == 4
+    assert [call_id for call_id, _ in results_of(model)] == [f"c{i}" for i in range(8)]
+
+    for told, most in ((2, 2), (6, 6), (8, 8)):
+        wide = Timed(opens_at=most)
+        await collect(
+            RoundsModel(calls, ["Done."]),
+            handle_tool_call=wide,
+            together=his_own,
+            together_at_once=told,
+        )
+        assert wide.most == most
+    with pytest.raises(ValueError):
+        await collect(RoundsModel(calls, ["Done."]), together=his_own, together_at_once=0)
+
+
+async def test_a_call_over_the_wave_begins_only_when_one_of_the_wave_ended():
+    """Six launches, four at once: the fifth begins after the first of the four ended, never
+    while it waits (what a handler counts from its start, the wait for a hand-over, does not
+    run meanwhile)."""
+    calls = [ToolCall(f"c{i}", f"t_n{i}", "{}") for i in range(6)]
+    handler = Timed(opens_at=4)
+    await collect(RoundsModel(calls, ["Done."]), handle_tool_call=handler, together=his_own)
+
+    assert sorted(handler.started_before_any_ended()) == ["c0", "c1", "c2", "c3"]
+    first_end = handler.log.index(next(entry for entry in handler.log if entry[0] == "end"))
+    assert handler.log.index(("start", "c4")) > first_end
+    assert handler.log.index(("start", "c5")) > first_end
+
+
+async def test_under_a_stop_the_calls_that_had_not_begun_never_start():
+    """Six launches, four at once, and the caller is cancelled during the first wave: the four
+    in flight go to their end when their handler holds them, the two that waited never
+    start."""
+    started: list[str] = []
+    ended: list[str] = []
+    four_run = anyio.Event()
+    release = anyio.Event()
+
+    async def held(call: ToolCall, *, over_limit: bool = False) -> ActionRecord:
+        started.append(call.id)
+        if len(started) == 4:
+            four_run.set()
+        # As a turn holds a call in flight (``conversation.turn.Turn._handle``).
+        with anyio.CancelScope(shield=True):
+            await release.wait()
+        ended.append(call.id)
+        return record_for(call, id=call.id)
+
+    calls = [ToolCall(f"c{i}", f"t_n{i}", "{}") for i in range(6)]
+    model = RoundsModel(calls, ["Done."])
+    task = asyncio.create_task(collect(model, handle_tool_call=held, together=his_own))
+    with anyio.fail_after(5):
+        await four_run.wait()
+    task.cancel()
+    await asyncio.sleep(0.05)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.05)
+
+    assert sorted(started) == ["c0", "c1", "c2", "c3"]
+    assert sorted(ended) == ["c0", "c1", "c2", "c3"]
+
+
+async def test_the_ninth_call_is_still_refused():
+    """Nine launches in one answer: eight run (together), the ninth is handed over as beyond
+    the limit, after them, and every call has its result in order."""
+    calls = [ToolCall(f"c{i}", f"t_n{i}", "{}") for i in range(9)]
+    model = RoundsModel(calls, ["Done."])
+    handler = Timed(opens_at=4)
+    events = await collect(model, handle_tool_call=handler, together=his_own)
+
+    assert len([what for what, _ in handler.log if what == "end"]) == 8
+    assert handler.over_limit == ["c8"]
+    history = model.calls[1][0]
+    assert [item.call_id for item in history if isinstance(item, ToolResult)] == [
+        f"c{i}" for i in range(9)
+    ]
+    assert json.loads(history[-1].content)["refused"] == "too_many"
+    assert len([e for e in events if isinstance(e, ActionTaken)]) == 9
+
+
+async def test_one_failure_leaves_the_others_done():
+    calls = [ToolCall(f"c{i}", f"t_{name}", "{}") for i, name in enumerate("abc")]
+    model = RoundsModel(calls, ["Done."])
+    handler = Timed(opens_at=3, fails=["c1"])
+    events = await collect(model, handle_tool_call=handler, together=his_own)
+
+    statuses = [e.record.status for e in events if isinstance(e, ActionTaken)]
+    assert statuses == ["done", "failed", "done"]
+    history = model.calls[1][0]
+    said = [json.loads(item.content) for item in history if isinstance(item, ToolResult)]
+    assert [(result["status"], result["id"]) for result in said] == [
+        ("done", "c0"),
+        ("failed", "c1"),
+        ("done", "c2"),
+    ]
+
+
+async def test_a_handler_that_raises_fails_its_own_call_and_the_others_keep_their_results():
+    """A handler reports every outcome as a record; should one raise all the same (a bug) while
+    it runs with others, the others go to their end and each keeps its own result, and that call
+    alone is told failed: nothing the others did is lost with it."""
+
+    async def handler(call: ToolCall, *, over_limit: bool = False) -> ActionRecord:
+        if call.id == "c1":
+            raise RuntimeError("bug")
+        await anyio.sleep(0.01)
+        return record_for(call, id=call.id)
+
+    calls = [ToolCall(f"c{i}", f"t_{name}", "{}") for i, name in enumerate("abc")]
+    model = RoundsModel(calls, ["Done."])
+    events = await collect(model, handle_tool_call=handler, together=his_own)
+
+    taken = [e.record for e in events if isinstance(e, ActionTaken)]
+    assert [(record.tool_name, record.status) for record in taken] == [
+        ("t_a", "done"),
+        ("t_b", "failed"),
+        ("t_c", "done"),
+    ]
+    assert taken[1].model_result == {"status": "failed"}
+    assert taken[1].card == {"key": "action.card.failed", "params": {}}
+    history = model.calls[1][0]
+    said = [json.loads(item.content) for item in history if isinstance(item, ToolResult)]
+    assert [result.get("id") for result in said] == ["c0", None, "c2"]
+    assert isinstance(events[-1], TurnDone)
+
+
+async def test_a_handler_that_raises_alone_still_fails_the_turn():
+    async def handler(call: ToolCall, *, over_limit: bool = False) -> ActionRecord:
+        raise RuntimeError("bug")
+
+    with pytest.raises(RuntimeError, match="bug"):
+        await collect(
+            RoundsModel([ToolCall("c0", "t_a", "{}")], ["Done."]),
+            handle_tool_call=handler,
+            together=his_own,
+        )
 
 
 # --- what the people tools tell the assistant (Task 25) ---------------------------------------

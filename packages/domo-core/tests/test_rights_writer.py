@@ -1143,6 +1143,7 @@ class Writer:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         self.calls.append(
             FakeCall(system, list(messages), tuple(tools), max_output_tokens, tool_choice)

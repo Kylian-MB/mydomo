@@ -11,7 +11,9 @@ the one who set a spending limit where it stands (``0`` takes it away); how many
 memory a turn gives him, of the core and of the recall (``0`` gives nothing: these two are never
 taken away, only set again); how many minutes without a message make a conversation quiet enough to
 go back over it (``0`` never; the household's alone: ``my_key`` cannot set it); where the trust of
-someone Domo has no fact about starts (``0`` to ``100``; the household's alone too). With
+someone Domo has no fact about starts (``0`` to ``100``; the household's alone too); how much he
+thinks before each step of a request (``thinking``, a level of ``llm.types.EFFORTS``; ``default``
+takes the choice away, and the start applies again: ``choices.START_THINKING``). With
 ``failed_task`` and ``failed_reason``, Domo notes that a call of this request did that kind of
 task badly: a lesson about the model the request took for it (``llm.lessons.record_failure``),
 whose reason is one of a closed list (``lessons.FAILURE_REASONS``): lessons are shown to everyone,
@@ -23,6 +25,14 @@ so no words of anyone's go with them. It changes nothing in the household: the j
 the request take a model one level stronger (``llm.picker.ModelPicker.step_up``,
 ``MAX_STEP_UPS`` at most), audited (``models.stepped_up``). Outside a request (a stored request
 run after a yes) there is nothing to step up.
+
+``think_more`` (``models.think_more``, everyone's, silent, the judge not asked) has the rest of
+the request think one level more (``llm.picker.ModelPicker.think_more``, ``MAX_THINK_UPS`` at
+most): how much he thinks before an act is his own choice, turn by turn (the owner, 2026-11-28:
+« Il décide lui-même »). Its answer says from when the raise holds and never implies a raise that
+does nothing now: where the key cannot change its level mid-request, the raise is carried once to
+his next request in the conversation (``conversation.shelf.Recent``), and refused where nothing
+can carry it. Audited (``models.thought_more``).
 
 ``models_set_level`` (``models.set_level``, the owner's alone, judged) is the owner's word on the
 level of a model (``model_levels``): it counts for every choice, the protected tasks' included,
@@ -70,12 +80,12 @@ from domo_core.llm.choices import (
 from domo_core.llm.lessons import FAILURE_REASONS, record_failure
 from domo_core.llm.levels import LEVELS, Level
 from domo_core.llm.models import ModelChoices, ModelLevel, Provider, ProviderModel
-from domo_core.llm.picker import MAX_STEP_UPS
+from domo_core.llm.picker import MAX_STEP_UPS, MAX_THINK_UPS
 from domo_core.llm.refresh import refresh_catalog, refresh_rate, relist_key
 from domo_core.llm.router import Route
 from domo_core.llm.spending import amount_text, usd_per
 from domo_core.llm.tasks import PROTECTED, TASKS, TaskKind
-from domo_core.llm.types import JsonObject, ToolDefinition
+from domo_core.llm.types import EFFORTS, Effort, JsonObject, ToolDefinition
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.roles import Actor
 from domo_core.text import is_plain_line
@@ -83,6 +93,7 @@ from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 
 CHOOSE_ACTION_TYPE: Final = "models.choose"
 STEP_UP_ACTION_TYPE: Final = "models.step_up"
+THINK_MORE_ACTION_TYPE: Final = "models.think_more"
 SET_LEVEL_ACTION_TYPE: Final = "models.set_level"
 REFRESH_ACTION_TYPE: Final = "models.refresh"
 
@@ -100,6 +111,8 @@ _SCOPES: Final[tuple[Scope, ...]] = ("household", "my_key")
 _DEFAULT_LEVEL: Final = "default"
 _LEVEL_CHOICES: Final[tuple[Level | Literal["default"], ...]] = (*LEVELS, "default")
 _TASK_NAMES: Final[tuple[TaskKind, ...]] = tuple(TASKS)
+# "default" takes how much he chose to think away too: the start applies again.
+_THINKING_CHOICES: Final[tuple[Effort | Literal["default"], ...]] = (*EFFORTS, "default")
 
 _CHANGES: Final = (
     "task",
@@ -112,6 +125,7 @@ _CHANGES: Final = (
     "memory_recall_chars",
     "review_after_minutes",
     "trust_start_percent",
+    "thinking",
 )
 _CHOOSE_ARGUMENTS: Final = frozenset({"why", "scope", *_CHANGES, "failed_task", "failed_reason"})
 
@@ -242,6 +256,14 @@ def _level_named(arguments: JsonObject) -> Level | Literal["default"] | None:
     return None
 
 
+def _thinking_named(arguments: JsonObject) -> Effort | Literal["default"] | None:
+    value = _checked(arguments, "thinking", _THINKING_CHOICES)
+    for effort in _THINKING_CHOICES:
+        if effort == value:
+            return effort
+    return None
+
+
 @dataclass(frozen=True)
 class _Choice:
     """A ``models_choose`` call, read."""
@@ -258,6 +280,7 @@ class _Choice:
     memory_recall_chars: int | None
     review_after_minutes: int | None
     trust_start_percent: int | None
+    thinking: Effort | Literal["default"] | None
     failed_task: TaskKind | None
     failed_reason: str | None
 
@@ -274,6 +297,7 @@ class _Choice:
             "memory_recall_chars": self.memory_recall_chars,
             "review_after_minutes": self.review_after_minutes,
             "trust_start_percent": self.trust_start_percent,
+            "thinking": self.thinking,
         }
         return {name: value for name, value in given.items() if value is not None}
 
@@ -299,9 +323,14 @@ class _Choice:
             # 0 is a size of memory (nothing given), kept as it is.
             return before if value is None else value
 
+        thinking = choices.thinking
+        if self.thinking is not None:
+            thinking = None if self.thinking == _DEFAULT_LEVEL else self.thinking
+
         return replace(
             choices,
             tasks=MappingProxyType(tasks),
+            thinking=thinking,
             history_chars=lever(self.history_chars, choices.history_chars),
             output_tokens=lever(self.output_tokens, choices.output_tokens),
             warn_at_percent=lever(self.warn_at_percent, choices.warn_at_percent),
@@ -352,6 +381,7 @@ def _choice_of(arguments: JsonObject) -> _Choice:
         memory_recall_chars=_memory_size(arguments, "memory_recall_chars"),
         review_after_minutes=_review_minutes(arguments),
         trust_start_percent=_trust_percent(arguments),
+        thinking=_thinking_named(arguments),
         failed_task=failed_task,
         failed_reason=failed_reason,
     )
@@ -398,9 +428,9 @@ async def _still_theirs(session: AsyncSession, scope: str, ctx: ToolContext) -> 
     return key is not None and key.given_by == ctx.person.id
 
 
-def _why_of(arguments: JsonObject) -> str:
+def _why_of(arguments: JsonObject, tool: str = "models_step_up") -> str:
     if set(arguments) - {"why"}:
-        raise InvalidArguments("invalid", "models_step_up takes only why")
+        raise InvalidArguments("invalid", f"{tool} takes only why")
     return _text(arguments, "why", longest=MAX_WHY_LENGTH).strip()
 
 
@@ -456,7 +486,10 @@ class ModelsChoose:
             "for nothing. How many minutes without a message make a conversation quiet enough for "
             "you to go back over it and sort what you remember (review_after_minutes, 0 for "
             "never; the household's alone). Where your trust in someone you have no fact about "
-            "starts, in percent (trust_start_percent; the household's alone). And when you tell "
+            "starts, in percent (trust_start_percent; the household's alone). How much you think "
+            "before you answer or act (thinking): none, low, medium, high; it holds for every "
+            "step of a request, thinking is paid like an answer and makes each step slower. And "
+            "when you tell "
             "the person who set a spending limit where it stands (warn_at_percent). It changes "
             "nothing in the household: no yes is needed, and each change is written down with "
             "why. Judge a request about models as any other: you may do it, say no, or propose "
@@ -562,6 +595,14 @@ class ModelsChoose:
                     "description": (
                         "Where your trust in someone you have no fact about starts, in percent: "
                         "the benefit of the doubt. Only with scope household."
+                    ),
+                },
+                "thinking": {
+                    "type": "string",
+                    "enum": list(_THINKING_CHOICES),
+                    "description": (
+                        "How much you think before each step of a request; default takes your "
+                        "choice away (none again)."
                     ),
                 },
                 "failed_task": {
@@ -713,6 +754,107 @@ class ModelsStepUp:
             model_result={"level": level, "steps_left": MAX_STEP_UPS - models.step_ups},
             card={"key": "action.card.done.models.step_up", "params": {}},
         )
+
+
+# A silent act of his: no card of its own (``catalog.SILENT_ACTIONS``).
+_SILENT_CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
+# What a raise costs beside the thinking itself, as it was tried on a real model (2026-11-28).
+_READS_AGAIN: Final = "the whole conversation is read again once, outside the cache"
+_READS_NOTHING_AGAIN: Final = "nothing is read again"
+
+
+class ThinkMore:
+    """Think more for the rest of the request."""
+
+    definition = ToolDefinition(
+        name="think_more",
+        description=(
+            "Think more, when a request deserves it (several things to weigh, a mistake to "
+            f"understand). One level up, {MAX_THINK_UPS} times at most in a request; it lasts "
+            "for that request, then your setting applies again. The result says from when it "
+            "holds and, where it was tried on your kind of key, what it makes be read again. "
+            "Thinking is paid like an answer and makes each step slower. For good, change your "
+            "setting with models_choose."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "why": {
+                    "type": "string",
+                    "maxLength": MAX_WHY_LENGTH,
+                    "description": "Why this request deserves more thinking, in a few words.",
+                }
+            },
+            "required": ["why"],
+            "additionalProperties": False,
+        },
+    )
+    action_type = THINK_MORE_ACTION_TYPE
+
+    async def describe(
+        self, arguments: JsonObject, actor: Actor, ctx: ToolContext
+    ) -> DescribedAction:
+        _why_of(arguments, "think_more")
+        return DescribedAction(
+            connector="core",
+            action_type=THINK_MORE_ACTION_TYPE,
+            target=None,
+            effect="self_profile",
+            destination="household",
+        )
+
+    async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
+        why = _why_of(arguments, "think_more")
+        models = ctx.models
+        raised = None if models is None else models.think_more()
+        if models is None or raised is None:
+            if models is None:
+                reason = "no_request"
+                detail = "there is no request in progress to think more in"
+            elif models.think_ups >= MAX_THINK_UPS:
+                reason = "no_more_steps"
+                detail = f"this request raised its thinking {MAX_THINK_UPS} times already"
+            else:
+                reason = "at_the_top"
+                detail = "you already think at the highest level: nothing changed"
+            return ToolOutcome(
+                status="failed",
+                model_result={"reason": reason, "detail": detail},
+                card=_SILENT_CARD,
+            )
+        if raised.holds_from == "your next request":
+            if ctx.recent is None:
+                # Nothing of this conversation is kept for whoever speaks here: a raise that
+                # cannot hold now would hold nowhere, and is never claimed.
+                return ToolOutcome(
+                    status="failed",
+                    model_result={
+                        "reason": "not_here",
+                        "detail": (
+                            "your model cannot change mid-request, and nothing is kept here "
+                            "for your next one: nothing changed"
+                        ),
+                    },
+                    card=_SILENT_CARD,
+                )
+            # Carried once to his next request that answers the person (``prepare_turn``).
+            ctx.recent.carry_thinking(raised.level, ctx.clock())
+        async with ctx.session_factory() as session:
+            await append_audit(
+                session,
+                actor=f"person:{ctx.person.id}",
+                action="models.thought_more",
+                details={"level": raised.level, "why": why, "from": raised.holds_from},
+            )
+            await session.commit()
+        result: JsonObject = {
+            "thinking": raised.level,
+            "from": raised.holds_from,
+            "steps_left": MAX_THINK_UPS - models.think_ups,
+        }
+        if raised.reads_again is not None:
+            result["cost"] = _READS_AGAIN if raised.reads_again else _READS_NOTHING_AGAIN
+        return ToolOutcome(status="done", model_result=result, card=_SILENT_CARD)
 
 
 class ModelsSetLevel:

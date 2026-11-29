@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     # of the texts reads the keys, whose tools import this one.
     from domo_core.chat.agent import ActionRecord
     from domo_core.confirmations.service import AmendOutcome, DecideOutcome
+    from domo_core.conversation.shelf import Recent, Shelf
     from domo_core.madetools.launch import LaunchDeps
     from domo_core.policy.decision import ChainBasis
     from domo_core.texts.scheduler import TextWriting
@@ -362,6 +363,9 @@ class ToolContext:
     as (``judged_actor_of``: Domo for an idea of his), set by whoever runs it and set back after
     (``None`` otherwise): a tool that records who acted reads it (``acting``).
 
+    ``shelf`` is where the results too big to read whole are kept aside in this conversation, and
+    ``recent`` what the conversation did lately (``conversation.shelf``): both ``None`` outside a
+    turn and in a turn of someone heard at a page signed in as another person.
     ``record_listeners`` are the channels told of a merge, a split, an erasure or a forgetting
     once the tool that made it committed (``people.hooks``): the application's, in a turn, a
     review and a request run after a yes; nobody, where none is given.
@@ -417,6 +421,15 @@ class ToolContext:
     own_idea: OwnIdea | None = None
     turn_reason: str | None = None
     judged_as: Actor | None = None
+    # What was kept aside in the conversation and what it did lately (``conversation.shelf``);
+    # ``None`` outside a turn, and for someone heard at a page signed in as another person. Never
+    # in a representation of the context: a result may hold anything a program gave back.
+    shelf: "Shelf | None" = field(default=None, repr=False)
+    recent: "Recent | None" = field(default=None, repr=False)
+    # The families of tools opened during this turn (``tools.families``), shared by every copy
+    # of the context: they are declared from the turn's next call, also where nothing of the
+    # conversation is kept (``recent`` is ``None``).
+    opened_here: set[str] = field(default_factory=lambda: set[str](), repr=False)
     in_review: bool = False
     record_listeners: RecordListeners = field(default_factory=RecordListeners, repr=False)
     # Never in a representation of the context (a log, an error): someone's own words.

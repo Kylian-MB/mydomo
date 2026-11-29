@@ -133,6 +133,7 @@ class HeldWriter:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         if is_text_writer_call(system):
             await self._gate.wait()

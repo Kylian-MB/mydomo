@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import uvicorn
+from domo_common.timing import show_timings
 
 from domo_sandbox import limits
 from domo_sandbox.launcher import create_app
@@ -122,6 +123,8 @@ def _confined_or_told() -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    # The times of a run's steps, only when the environment asks for them (the measuring script).
+    show_timings("domo_sandbox")
     _confined_or_told()
     path = Path(os.environ.get("DOMO_SANDBOX_SOCKET", DEFAULT_SOCKET))
     asyncio.run(_start(path, _slots(), _core_gid()))

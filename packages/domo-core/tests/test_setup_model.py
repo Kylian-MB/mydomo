@@ -604,6 +604,7 @@ class _ConcurrentFinish(FakeChatModel):
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         await self._session.execute(text("UPDATE setup_state SET model_configured_at = now()"))
         async for event in super().stream(

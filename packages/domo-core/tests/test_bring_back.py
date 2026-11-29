@@ -279,7 +279,8 @@ async def test_a_taken_name_needs_a_new_display_name(
         "household_bring_back", {"person": "Robin", "role": "guest"}
     )
     result = reply.model_results[-1]
-    assert result["reason"] == "invalid" and "name" in result["detail"]
+    # (The tool was not declared in this plain turn: its refusal comes with its parameters.)
+    assert result["reason"] == "not_open" and "name" in result["detail"]
     assert reply.pending_confirmation_id is None
 
     reply = await owner_chat.say_with_tool(
@@ -307,7 +308,9 @@ async def test_the_name_of_a_waiting_link_cannot_be_taken_by_someone_else(owner_
     taken = await owner_chat.say_with_tool(
         "household_invite", {"display_name": "alex", "role": "adult"}
     )
-    assert taken.model_results[-1]["reason"] == "invalid"
+    # (Not declared in this plain turn: its refusal comes with its parameters.)
+    assert taken.model_results[-1]["reason"] == "not_open"
+    assert taken.actions[-1]["reason"] == "invalid"
 
 
 async def test_a_new_return_link_replaces_the_one_that_waits_with_one_yes(
