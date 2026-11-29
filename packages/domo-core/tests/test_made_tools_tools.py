@@ -2013,3 +2013,44 @@ async def test_someone_who_may_not_launch_it_sees_neither(session_factory: Sessi
     seen = await run("tool_look", ctx, name="chores")
     assert set(seen) == {"name", "description", "state", "aside_reason"}
     assert not ctx.outside_text
+
+
+# --- a look brings nothing of a dry run (piece B, Task 3) ---------------------------------------
+
+
+async def test_a_look_shows_nothing_of_a_dry_run_s_result(session_factory: SessionFactory):
+    _, sam, *_ = await household(session_factory)
+    tool_id = await add_tool(session_factory, "tally")
+    differs = [{"path": "total", "got": "number", "expected": "number", "got_value": 7}]
+    async with session_factory() as writer:
+        tool = await writer.get(MadeTool, tool_id)
+        assert tool is not None and tool.current_version_id is not None
+        version = await writer.get(MadeToolVersion, tool.current_version_id)
+        assert version is not None
+        version.checks = {
+            "passed": False,
+            "checks": {"dry_runs": "fail"},
+            "dry_runs": [
+                {"example": 1, "status": "done", "matched": False, "differs": differs},
+                {"example": 2, "status": "done", "matched": True},
+            ],
+        }
+        await writer.commit()
+    ctx = context(sam, session_factory)
+    seen = await run("tool_look", ctx, name="tally", figures=True)
+    assert seen["in_force"]["checks"]["summary"]["dry_runs"] == [
+        {"example": 1, "status": "done", "matched": False},
+        {"example": 2, "status": "done", "matched": True},
+    ]
+    assert "differs" not in json.dumps(seen) and "got_value" not in json.dumps(seen)
+    assert not ctx.outside_text
+    # A change in progress refused on its dry runs: the check and how it ended, not what it gave.
+    run_refused = {"example": 1, "status": "done", "matched": False, "differs": differs}
+    refused = {**DRY_RUNS_REFUSED, "dry_runs": [run_refused]}
+    await changing(session_factory, tool_id, refused, refused_in_a_row=1)
+    seen = await run("tool_look", ctx, name="tally")
+    assert seen["change_in_progress"]["last_refusal"] == {
+        "check": "dry_runs",
+        "why": "example 1 ended done, its result is not the expected one",
+    }
+    assert "differs" not in json.dumps(seen) and not ctx.outside_text

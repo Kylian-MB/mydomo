@@ -16,11 +16,13 @@ from domo_core.db import SessionFactory
 from domo_core.llm.types import ChatMessage, ChatModel
 from domo_core.madetools.build_writes import UNSETTLED
 from domo_core.madetools.checks import (
+    DIFFERS_MOST,
     NO_SUBMISSION,
     CheckDeps,
     CheckReport,
     DryRun,
     check,
+    differences,
     read_review,
     refusal_in_a_line,
     refusal_of,
@@ -740,9 +742,17 @@ async def test_a_dry_run_whose_result_differs_from_the_expected_one_fails():
     report = await checked(deps)
     assert not report.passed
     assert report.dry_runs == [DryRun(1, "done", False), DryRun(2, "done", False)]
-    assert report.for_model()["dry_runs"] == [
-        {"example": 1, "status": "done", "matched": False},
-        {"example": 2, "status": "done", "matched": False},
+    # The writer is told where each differs from what was expected, never what it gave.
+    told = report.for_model()["dry_runs"]
+    assert [(run["example"], run["status"], run["matched"]) for run in told] == [
+        (1, "done", False),
+        (2, "done", False),
+    ]
+    assert [
+        [(d["path"], d["got_value"], d["expected_value"]) for d in run["differs"]] for run in told
+    ] == [
+        [("sum", 0, 3)],
+        [("sum", 0, 10)],
     ]
     # The review costs the most: it is not asked.
     assert reviewer.asked == [] and report.review == "not_run"
@@ -1185,3 +1195,160 @@ def test_what_is_no_refusal_gives_no_line():
     # A version that waits for its checks, and one its build's end refused unchecked.
     assert refusal_in_a_line({"pending": {"name": "add"}}) is None
     assert refusal_in_a_line({"passed": False, "not_checked": "its build ended"}) is None
+
+
+# --- where a dry run differs from what was expected (piece B, Task 3) ---------------------------
+
+KEPT_NOTE = "Dana wrote that the cellar key is under the third flowerpot by the back door"
+
+
+def giving(*outputs: Any) -> FakeSandbox:
+    """A sandbox whose dry runs give ``outputs``, one after the other."""
+    left = list(outputs)
+    return FakeSandbox(lambda request: RunResult(status="done", output=left.pop(0), seconds=0.1))
+
+
+async def test_a_dry_run_that_did_not_match_tells_the_writer_where_it_differs():
+    expected = {"after": [], "dry_run": True}
+    deps, _, _ = deps_of(giving({"after": []}))
+    report = await checked(deps, examples=[{"entry": {"a": 1, "b": 2}, "expected": expected}])
+    assert not report.passed
+    assert report.for_model()["dry_runs"] == [
+        {
+            "example": 1,
+            "status": "done",
+            "matched": False,
+            "differs": [
+                {"path": "dry_run", "got": "missing", "expected": "boolean", "expected_value": True}
+            ],
+        }
+    ]
+
+
+def test_the_difference_names_paths_kinds_and_short_values():
+    got: Any = {"after": [{"id": "r07", "state": "off", "name": "Desk"}], "count": "1", "more": 1}
+    expected: Any = {"after": [{"id": "r07", "state": "on"}, {"id": "r08"}], "count": 1}
+    assert differences(got, expected) == [
+        {
+            "path": "after[0].state",
+            "got": "text(3)",
+            "expected": "text(2)",
+            "got_value": "off",
+            "expected_value": "on",
+        },
+        {"path": "after[0].name", "got": "text(4)", "expected": "missing", "got_value": "Desk"},
+        {"path": "after[1]", "got": "missing", "expected": "object(1 keys)"},
+        {
+            "path": "count",
+            "got": "text(1)",
+            "expected": "number",
+            "got_value": "1",
+            "expected_value": 1,
+        },
+        {"path": "more", "got": "number", "expected": "missing", "got_value": 1},
+    ]
+    assert differences({"sum": 3}, {"sum": 3}) == []
+    # At the top, and between kinds: the kinds alone.
+    assert differences([1, 2], {"a": None}) == [
+        {"path": "(the result)", "got": "list(2)", "expected": "object(1 keys)"}
+    ]
+    assert differences(True, None) == [
+        {
+            "path": "(the result)",
+            "got": "boolean",
+            "expected": "null",
+            "got_value": True,
+            "expected_value": None,
+        }
+    ]
+
+
+def test_a_long_text_read_from_the_base_is_told_by_its_length_only():
+    got: Any = {"notes": [KEPT_NOTE], "last": KEPT_NOTE}
+    told = differences(got, {"notes": ["nothing kept"], "last": None})
+    assert told == [
+        {
+            "path": "notes[0]",
+            "got": f"text({len(KEPT_NOTE)})",
+            "expected": "text(12)",
+            "expected_value": "nothing kept",
+        },
+        {
+            "path": "last",
+            "got": f"text({len(KEPT_NOTE)})",
+            "expected": "null",
+            "expected_value": None,
+        },
+    ]
+    assert "flowerpot" not in json.dumps(told)
+
+
+def test_a_value_under_a_key_named_as_a_secret_is_never_in_the_difference():
+    got: Any = {"door_code": "4821", "session": {"id": "s1"}, "name": TOKEN, "tokens": ["a"]}
+    expected: Any = {"door_code": "0000", "session": None, "name": "Desk", "tokens": ["b"]}
+    told = differences(got, expected)
+    assert told == [
+        {"path": "door_code", "got": "text(4)", "expected": "text(4)"},
+        {"path": "session", "got": "object(1 keys)", "expected": "null"},
+        # The shape of a secret under any other key: that side alone is not told.
+        {"path": "name", "got": "text(24)", "expected": "text(4)", "expected_value": "Desk"},
+        {
+            "path": "tokens[0]",
+            "got": "text(1)",
+            "expected": "text(1)",
+            "got_value": "a",
+            "expected_value": "b",
+        },
+    ]
+    assert "4821" not in json.dumps(told) and TOKEN not in json.dumps(told)
+
+
+def test_twenty_paths_at_most():
+    got: Any = {"rows": [{"n": n, "state": "off"} for n in range(40)]}
+    expected: Any = {"rows": [{"n": n, "state": "on"} for n in range(40)]}
+    told = differences(got, expected)
+    assert len(told) == DIFFERS_MOST == 20
+    assert [line["path"] for line in told[:2]] == ["rows[0].state", "rows[1].state"]
+
+
+async def test_a_matched_or_failed_run_tells_no_difference():
+    def run(request: RunRequest) -> RunResult:
+        arguments: Any = request.entry["arguments"]
+        if arguments["a"] == 5:
+            return RunResult(status="error", error="ValueError: no", seconds=0.1)
+        return RunResult(status="done", output={"sum": 3}, seconds=0.1)
+
+    deps, _, _ = deps_of(FakeSandbox(run))
+    report = await checked(deps)
+    assert report.for_model()["dry_runs"] == [
+        {"example": 1, "status": "done", "matched": True},
+        {"example": 2, "status": "error", "matched": False, "error": "ValueError: no"},
+    ]
+
+
+async def test_the_audit_still_holds_counts_only():
+    deps, _, _ = deps_of(giving({"sum": 0, "note": KEPT_NOTE}, {"sum": 10}))
+    report = await checked(deps)
+    audited = report.audited()
+    assert audited["dry_runs_made"] == 2 and audited["dry_runs_passed"] == 1
+    assert all(isinstance(value, str | int) for value in audited.values())
+    assert "differs" not in json.dumps(audited) and "flowerpot" not in json.dumps(audited)
+
+
+async def test_what_is_stored_with_the_version_holds_no_result():
+    deps, _, _ = deps_of(giving({"sum": 0, "notes": [KEPT_NOTE, {"by": "Dana"}]}, {"sum": 10}))
+    report = await checked(deps)
+    # What Domo reads with tool_check is on the run; what is kept with the version is not it.
+    assert report.dry_runs is not None and report.dry_runs[0].got is not None
+    kept = report.for_model()
+    assert "got" not in kept["dry_runs"][0] and "flowerpot" not in json.dumps(kept)
+    assert kept["dry_runs"][0]["differs"] == [
+        {
+            "path": "sum",
+            "got": "number",
+            "expected": "number",
+            "got_value": 0,
+            "expected_value": 3,
+        },
+        {"path": "notes", "got": "list(2)", "expected": "missing"},
+    ]

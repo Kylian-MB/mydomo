@@ -2033,3 +2033,42 @@ async def test_after_a_rewrite_the_writer_is_not_sent_the_old_report(
     # What is refused after the rewrite is told as before.
     assert second["last_report"]["imports"] == ["line 1: import os is not allowed"]
     assert (await build_of(chat_server, build_id)).state == "ready"
+
+
+# --- where a dry run differed (piece B, Task 3) -------------------------------------------------
+
+
+async def test_the_next_round_is_sent_where_the_last_dry_run_differed(
+    chat_server: ChatServer, alex: Person
+):
+    kept = "what the household keeps in the tools' base, read by the dry run"
+
+    def off_by_one(request: RunRequest) -> RunResult:
+        if "# fixed" in request.code:
+            return summing(request)
+        return RunResult(status="done", output={"sum": 4, "read": kept}, seconds=0.1)
+
+    chat_server.sandbox = FakeSandbox(off_by_one)
+    maker = use(chat_server, Maker(submit(), submit(CODE + "# fixed\n")))
+    build_id = await opened(chat_server, alex)
+    await run_the_pass(chat_server)
+    assert (await build_of(chat_server, build_id)).state == "ready"
+    differs = [
+        {
+            "path": "sum",
+            "got": "number",
+            "expected": "number",
+            "got_value": 4,
+            "expected_value": 3,
+        },
+        {"path": "read", "got": f"text({len(kept)})", "expected": "missing"},
+    ]
+    # The writer reads where its result differed, never the result; the version keeps the same.
+    [run] = maker.told(1)["last_report"]["dry_runs"]
+    assert run == {"example": 1, "status": "done", "matched": False, "differs": differs}
+    refused, passed = await versions_of(chat_server, build_id)
+    assert refused.checks["dry_runs"][0]["differs"] == differs
+    assert "differs" not in passed.checks["dry_runs"][0]
+    for told in (maker.making[1].messages[0], refused.checks):
+        assert "tools' base" not in str(told)
+    assert "differs: the path, the kind of each side" in toolmaking_prompt()

@@ -32,6 +32,13 @@ the first that fails ending them (the most costly come last; the report keeps wh
    ``alert: <reason>``; anything else is an alert. No model, a call that fails or takes too long:
    ``unavailable``.
 
+A dry run reads the tools' base for real, so what it returned may hold what the household
+keeps there: the model that writes the tool is never given it, and it is never kept. A dry run
+that ended ``done`` without the expected result tells where the two differ instead
+(``differences``: the paths, the kind of each side, and a value only when it is a short scalar
+under the one reduction of ``conversation.seen.short_scalars``), ``DIFFERS_MOST`` paths at most:
+that is what the next round reads and what is kept with the version.
+
 A sandbox that does not answer during 3 or 4 (``SandboxUnavailable``), or a review
 ``unavailable``, is no answer at all: the report ``waits`` and nothing of it is kept (the build
 keeps the submission and checks it again later). ``CheckReport.for_model`` is what the model
@@ -60,6 +67,7 @@ from domo_common.gatekeeper_api import OpenAddress
 from domo_common.sandbox_api import ANSWER_CEILING_BYTES, JsonObject, RunRequest, ScanFinding
 from pydantic import JsonValue
 
+from domo_core.conversation.seen import NOT_KEPT, SCALAR_CHARS, short_scalars
 from domo_core.llm.levels import Level
 from domo_core.llm.tasks import TaskKind
 from domo_core.llm.types import ChatChunk, ChatMessage, ChatModel, ModelCallError
@@ -85,6 +93,13 @@ REVIEW_OUTPUT_TOKENS: Final = 4000
 
 type Review = Literal["fine", "alert", "unavailable", "not_run"]
 type Result = Literal["pass", "fail", "not_run"]
+
+# How many paths the difference of a dry run tells at most.
+DIFFERS_MOST: Final = 20
+# How the whole result is named in a path, when the two differ at the top.
+_TOP: Final = "(the result)"
+# What a side that is not there is told as.
+_MISSING: Final = "missing"
 
 # What the line of a refusal keeps at most.
 MAX_REFUSAL: Final = 300
@@ -130,7 +145,8 @@ class DryRun:
     ``bad_output`` when what it gave back is not what a tool may), whether its result was the
     expected one, the last line of its error when it stopped on one, and the result it gave
     (``got``: ``None`` unless it ended ``done``; Domo reads it with ``tool_check``, the model that
-    writes a tool never)."""
+    writes a tool never), and, when it ended ``done`` without the expected result, where the two
+    differ (``differs``, ``differences``: what the model that writes is told instead)."""
 
     example: int
     status: str
@@ -138,10 +154,103 @@ class DryRun:
     error: str | None = None
     # What it gave, for Domo: not part of what the run was (it compares by its form alone).
     got: JsonValue = field(default=None, compare=False)
+    # Where what it gave differs from what was expected, reduced: never the result itself.
+    differs: list[JsonObject] | None = field(default=None, compare=False)
 
     @property
     def passed(self) -> bool:
         return self.status == "done" and self.matched
+
+
+def _kind(value: object) -> str:
+    """The kind of one side of a difference: never its content."""
+    if isinstance(value, dict):
+        return f"object({len(cast(dict[str, object], value))} keys)"
+    if isinstance(value, list):
+        return f"list({len(cast(list[object], value))})"
+    if isinstance(value, str):
+        return f"text({len(value)})"
+    if isinstance(value, bool):
+        return "boolean"
+    if value is None:
+        return "null"
+    return "number"
+
+
+def _short_value(value: JsonValue, key: str | None) -> tuple[bool, JsonValue]:
+    """Whether ``value`` (under ``key``) is a scalar the one reduction keeps
+    (``conversation.seen.short_scalars``: short, under no key named as a secret, with no shape of
+    a secret), and what it keeps of it."""
+    if isinstance(value, dict | list):
+        return False, None
+    kept = short_scalars(value, key=key)
+    if kept == NOT_KEPT and value != NOT_KEPT:
+        return False, None
+    if isinstance(value, str) and kept != value and kept == f"text({len(value)})":
+        return False, None
+    return True, kept
+
+
+def _step(path: str, name: str) -> str:
+    """The path of the key ``name`` under ``path`` (a key is cut like any kept text)."""
+    name = "".join(ch for ch in name if ch.isprintable())[:SCALAR_CHARS]
+    return f"{path}.{name}" if path else name
+
+
+def _object(value: object) -> dict[str, JsonValue] | None:
+    return cast(dict[str, JsonValue], value) if isinstance(value, dict) else None
+
+
+def _items(value: object) -> list[JsonValue] | None:
+    return cast(list[JsonValue], value) if isinstance(value, list) else None
+
+
+def differences(got: JsonValue, expected: JsonValue) -> list[JsonObject]:
+    """Where ``got`` (what a dry run returned) differs from ``expected``, ``DIFFERS_MOST`` paths at
+    most, in the order of ``expected``: for each, its ``path`` (``after[0].state``), the kind of
+    each side (``got``, ``expected``: ``object(n keys)``, ``list(n)``, ``text(n)``, ``number``,
+    ``boolean``, ``null``, or ``missing``), and the side's value (``got_value``,
+    ``expected_value``) only when it is a short scalar the one reduction keeps. Nothing else of
+    ``got`` is in it: a long text read from the base is told by its length."""
+    found: list[JsonObject] = []
+    # Read without recursion: what is still to compare, the last first.
+    todo: list[tuple[str, str | None, object, object]] = [("", None, got, expected)]
+    absent = object()
+    while todo and len(found) < DIFFERS_MOST:
+        path, key, mine, theirs = todo.pop()
+        ours, others = _object(mine), _object(theirs)
+        if ours is not None and others is not None:
+            names = [*others, *(name for name in ours if name not in others)]
+            todo.extend(
+                (_step(path, name), name, ours.get(name, absent), others.get(name, absent))
+                for name in reversed(names)
+            )
+            continue
+        items, wanted = _items(mine), _items(theirs)
+        if items is not None and wanted is not None:
+            todo.extend(
+                (
+                    f"{path}[{place}]",
+                    key,
+                    items[place] if place < len(items) else absent,
+                    wanted[place] if place < len(wanted) else absent,
+                )
+                for place in reversed(range(max(len(items), len(wanted))))
+            )
+            continue
+        if mine is not absent and theirs is not absent and same_json(mine, theirs):
+            continue
+        told: JsonObject = {"path": path or _TOP}
+        for side, value in (("got", mine), ("expected", theirs)):
+            if value is absent:
+                told[side] = _MISSING
+                continue
+            told[side] = _kind(value)
+            short, kept = _short_value(cast(JsonValue, value), key)
+            if short:
+                told[f"{side}_value"] = kept
+        found.append(told)
+    return found
 
 
 def _blocking(finding: ScanFinding) -> bool:
@@ -200,7 +309,8 @@ class CheckReport:
     def for_model(self) -> JsonObject:
         """What the model that wrote the code reads of the checks: which failed and why, the
         findings of the analyser that fail (their test and line), each dry run's status and
-        whether its result matched, the reviewer's reason; never more."""
+        whether its result matched, where one that ended without matching differs from what was
+        expected (``differs``: never what it returned), the reviewer's reason; never more."""
         told: JsonObject = {"passed": self.passed, "checks": dict(self.results())}
         if self.parameters:
             told["parameters"] = list(self.parameters)
@@ -222,6 +332,8 @@ class CheckReport:
                 }
                 if run.error is not None:
                     shown["error"] = run.error
+                if run.differs is not None:
+                    shown["differs"] = list[JsonValue](run.differs)
                 runs.append(shown)
             told["dry_runs"] = runs
         if self.review in ("fine", "alert"):
@@ -436,7 +548,14 @@ async def _dry_run(
         result = result_of(ran.output, settings["result_bytes"])
     except NotAResult as wrong:
         return DryRun(place, _BAD_OUTPUT, False, str(wrong))
-    return DryRun(place, "done", same_json(result, expected), got=result)
+    matched = same_json(result, expected)
+    return DryRun(
+        place,
+        "done",
+        matched,
+        got=result,
+        differs=None if matched else differences(result, expected),
+    )
 
 
 async def dry_runs(

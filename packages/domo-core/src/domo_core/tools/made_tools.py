@@ -930,7 +930,7 @@ class MadeToolLook:
                 (number for number, made in enumerate(versions, 1) if made.id == version.id), None
             )
             in_force["made_at"] = as_local(version.created_at, zone)
-            in_force["checks"] = {"version": version.state, "summary": dict(version.checks)}
+            in_force["checks"] = {"version": version.state, "summary": _summary(version.checks)}
         result["in_force"] = in_force
         result["change_in_progress"], quoted = await _change_in_progress(session, tool, zone)
         coded = version
@@ -1121,6 +1121,22 @@ class _Look:
     code: bool
     figures: bool
     version: int | None
+
+
+def _summary(checks: Mapping[str, object]) -> JsonObject:
+    """What a look shows of the checks a version kept: all of it but where a dry run differed
+    from what was expected (``differs``, written for the model that writes a tool): a look brings
+    nothing of what a program returned; ``tool_check`` does, with its mark."""
+    shown = cast(JsonObject, dict(checks))
+    runs = shown.get("dry_runs")
+    if isinstance(runs, list):
+        shown["dry_runs"] = [
+            {key: value for key, value in run.items() if key != "differs"}
+            if isinstance(run, dict)
+            else run
+            for run in cast(list[JsonValue], runs)
+        ]
+    return shown
 
 
 def _checks_in_a_word(version: MadeToolVersion) -> JsonObject:
