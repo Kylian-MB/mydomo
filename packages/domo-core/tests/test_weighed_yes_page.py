@@ -9,6 +9,7 @@ owner's model of the server (``ChatServer.model``) answers the weighing.
 The chat pilots talk with Domo on a live server (see ``chat_support.py``).
 """
 
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -95,3 +96,9 @@ async def test_a_yes_declined_says_why_to_the_adult_and_on_the_child_s_card(
     theirs = (await child_chat.client.get(f"/confirmations/{card_id}")).text
     assert STATUS.format("refused") in theirs
     assert "This note is not one to send now." in theirs
+
+
+async def test_a_request_that_does_not_exist_reads_as_one_that_is_not_yours(live_adult_client):
+    answer = await live_adult_client.get(f"/confirmations/{uuid.uuid4()}")
+    assert answer.status_code == 200
+    assert 'data-outcome="not_yours"' in answer.text

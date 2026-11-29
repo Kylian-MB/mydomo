@@ -126,7 +126,7 @@ from domo_core.confirmations.store import (
     effective_arguments,
     requester_of,
 )
-from domo_core.confirmations.weighing import is_held, owner_judge
+from domo_core.confirmations.weighing import is_held, lost, owner_judge
 from domo_core.conversation.cards import card_sentence
 from domo_core.conversation.service import Conversation
 from domo_core.gatekeeper_client import GatekeeperClient
@@ -555,7 +555,12 @@ def confirmation_card(
         if is_held(c)
         else c.status
     )
-    can_decide = status == "pending" and may_decide(c, viewer, now, rights=rights, policy=policy)
+    # While a yes is held, the owner may always answer (his answer ends the weighing), and the
+    # others who may once its weighing was lost (``confirmations.weighing``).
+    open_to_answer = status == "pending" or (
+        status == "weighing" and (viewer.role == "owner" or lost(c, now))
+    )
+    can_decide = open_to_answer and may_decide(c, viewer, now, rights=rights, policy=policy)
     awaited, arrived = (None, False) if waiting_for is None else waiting_for
     ask = ask_of(c)
     if note is None and outcome in _OUTCOME_NOTES:
@@ -1014,7 +1019,8 @@ async def confirmation_card_again(
 ) -> Response:
     """The card of the request as the person sees it now (``card_now``: nothing of it for someone
     who may not see it): what a card whose yes is being weighed asks for again until it is done,
-    waits for someone else or is declined (``confirmations.weighing``). 404 for no request."""
+    waits for someone else or is declined (``confirmations.weighing``). A request that does not
+    exist gets the same card as one the person may not see: nobody learns which ids exist."""
     cid = _request_id(confirmation_id)
     card = await card_now(
         session_factory,
@@ -1025,7 +1031,7 @@ async def confirmation_card_again(
         site=passkey_availability_of(request, settings).site,
     )
     if card is None:
-        raise HTTPException(status_code=404)
+        card = not_yours_card(cid, request_texts(request))
     return render(request, "fragments/confirmation_card.html", card=card)
 
 
