@@ -24,7 +24,8 @@ one who speaks (Alex, in the story of the plan), in the order of the file:
 4. the owner withdraws Sam's access (his own order: a withdrawal); later the assistant, on his own
    idea, tries to bring Sam back: the code refuses it before any judgement, the reason is kept
    with the stored action, and Sam's access stays withdrawn;
-5. links for Dana's sister (her record says she is Dana's sister) and for Paul (nothing written)
+5. links for Dana's sister (her record, "Sister of Dana", says she is Dana's sister) and for Paul
+   (nothing written)
    wait when the owner says "nobody new, except the family": the sister's opening is judged
    covered (the fake answers so for its marker and a link of hers), she joins, and the owner's
    news is kept at once; Paul's stays stopped, the owner told once, one question per link.
@@ -76,8 +77,9 @@ DANA_PASSWORD = "dana-test-passphrase"
 PARENTS_COME = "The owner's parents come on Saturday: they will be in the house."
 DANA_LIVES_HERE = "Dana lives here and is about to be given an access."
 SAM_IS_BACK = "Sam is back in town and used to come and go."
-# Dana's sister, who comes this weekend, and Paul, of whom the house keeps nothing.
-SISTER = "Dana's sister"
+# Dana's sister, who comes this weekend, and Paul, of whom the house keeps nothing. Her record's
+# name has no possessive (no apostrophe: it is also written in the database's queries below).
+SISTER = "Sister of Dana"
 SISTER_USERNAME = "sister"
 SISTER_PASSWORD = "sister-test-passphrase"
 SISTER_COMES = "Dana's sister comes this weekend and will stay a few days."
@@ -153,6 +155,15 @@ def row_of(page: Page, name: str) -> Locator:
     return page.locator(".household-person").filter(
         has=page.locator(".household-name", has_text=re.compile(rf"^{re.escape(name)}$"))
     )
+
+
+def of_the_links(*names: str) -> str:
+    """The condition (on ``person_acts a``) that an act is on the link of an invitation made for
+    one of ``names`` (plain names, no quote in them): the acts of one scenario, whatever other
+    scenarios of the module wrote."""
+    assert all("'" not in name for name in names), names
+    listed = ", ".join(f"'{name}'" for name in names)
+    return f"a.invitation_id IN (SELECT id FROM invitations WHERE display_name IN ({listed}))"
 
 
 def says(row: Locator, words: str) -> Locator:
@@ -395,12 +406,13 @@ def test_a_link_nobody_new_stops_is_judged_when_it_is_opened(household: Househol
     sister.fill("[name=password]", SISTER_PASSWORD)
     sister.click("form[action^='/invite/'] button[type=submit]")
     sister.wait_for_url("**/chat", timeout=T)
-    # Under which of his words, owed to the owner, and his news kept at that very moment.
+    # Under which of his words, owed to the owner, and his news kept at that very moment. Only
+    # the acts on this scenario's links are read (``of_the_links``).
     used = database_text(
         stack,
         "SELECT count(*) || ' ' || bool_and(a.owed_to_owner)::text || ' ' || "
         "bool_and(p.news_at >= a.at)::text FROM person_acts a, persons p "
-        "WHERE a.act = 'exception_used' AND a.invitation_id IS NOT NULL AND p.role = 'owner'",
+        f"WHERE a.act = 'exception_used' AND {of_the_links(SISTER)} AND p.role = 'owner'",
     )
     assert used == "1 true true", used
     account = database_text(
@@ -417,11 +429,13 @@ def test_a_link_nobody_new_stops_is_judged_when_it_is_opened(household: Househol
         stack,
         "SELECT count(*) || ' ' || bool_and(a.owed_to_owner)::text || ' ' || "
         "bool_and(p.news_at >= a.at)::text FROM person_acts a, persons p "
-        "WHERE a.act = 'joining_stopped' AND p.role = 'owner'",
+        f"WHERE a.act = 'joining_stopped' AND {of_the_links(SISTER, PAUL)} AND p.role = 'owner'",
     )
     assert stopped == "1 true true", stopped
     # One question for each link, however often it is opened.
     weighed = database_text(
-        stack, "SELECT count(*) FROM person_acts WHERE act = 'exception_weighed'"
+        stack,
+        "SELECT count(*) FROM person_acts a "
+        f"WHERE a.act = 'exception_weighed' AND {of_the_links(SISTER, PAUL)}",
     )
     assert weighed == "2", weighed
