@@ -2140,7 +2140,13 @@ async def test_five_rounds_with_nothing_submitted_wake_him_with_no_submission(
         "no_submission",
         5,
     )
-    assert (trouble.reason, trouble.error) == (NOTHING_SUBMITTED, None)
+    # Said of the writer, never to the assistant who reads it: the note of the round is written
+    # for the writing model, in the second person.
+    assert (trouble.reason, trouble.error) == (
+        "the writer called neither submit nor give_up: nothing was submitted",
+        None,
+    )
+    assert NOTHING_SUBMITTED.startswith("you called")
 
 
 async def test_a_fifth_round_that_could_not_be_settled_wakes_him_with_unsettled(

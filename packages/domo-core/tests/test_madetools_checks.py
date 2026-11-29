@@ -35,6 +35,7 @@ from domo_core.madetools.models import MadeTool
 from domo_core.madetools.risks import read_operations
 from domo_core.madetools.settings import starts
 from domo_core.policy.catalog import DEFAULT_POLICY
+from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel, FakeRefused, FakeSandbox
 
 PARAMETERS: dict[str, Any] = {
@@ -1391,9 +1392,17 @@ def test_the_writer_is_asked_for_the_state_after_several_things_and_a_filter():
         '("read_back": false)',
         "Its listing takes filters (a kind, a state, words of a name, ids)",
         "it keeps the names and any room or label the system gives",
-        'return the same shape with "dry_run": true',
+        # What a dry run of an act returns is named, key by key, and an example wins over it:
+        # the examples are written by the assistant, who is told the same (below).
+        'In a dry run nothing is sent nor read back: return {"dry_run": true, "asked": <the '
+        "arguments it was given>}",
+        "when an example's expected says otherwise, expected is what counts",
     ):
         assert said in prompt, said
+    # The one who writes the examples is told what a dry run of an act gives, in the same words.
+    for name in ("tool_build", "tool_change"):
+        examples = TOOLS[name].definition.parameters["properties"]["examples"]["description"]
+        assert 'expected is {"dry_run": true, "asked": <the entry>}' in examples, name
     # It comes with what a tool declares, before how it asks the core.
     assert (
         prompt.index("The operations.")
@@ -1405,7 +1414,8 @@ def test_the_writer_is_asked_for_the_state_after_several_things_and_a_filter():
 def test_the_reviewer_alerts_on_a_bare_ok_and_on_one_thing_per_call():
     prompt = review_prompt()
     for said in (
-        "an operation that acts on things returns less than what it did",
+        "an operation that acts on things (devices of the house, items of a service) returns "
+        "less than what it did",
         "no state read back after the act (or no plain word that it could not be read)",
         "the names the system gives dropped",
         "a thing the system does not know reported as done",

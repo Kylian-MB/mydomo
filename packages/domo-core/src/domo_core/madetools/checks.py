@@ -418,13 +418,29 @@ def _dry_run_refusal(runs: object) -> Refusal:
     return Refusal("dry_runs", "a dry run did not give the expected result")
 
 
+# A round's note is written for the model that writes the tool, in the second person; read by
+# the assistant (a look, a wake) it must be said of the writer, never as if of him.
+_TO_THE_WRITER: Final = (
+    ("you called", "the writer called"),
+    ("you submitted", "the writer submitted"),
+    ("your submission", "the writer's submission"),
+)
+
+
+def _of_the_writer(note: str) -> str:
+    for said, of_the_writer in _TO_THE_WRITER:
+        if note.startswith(said):
+            return of_the_writer + note[len(said) :]
+    return note
+
+
 def refusal_of(checks: Mapping[str, object] | None, *, note: str | None = None) -> Refusal | None:
     """Why the round that kept ``checks`` (a version's ``MadeToolVersion.checks``) made no tool;
     ``None`` for what is no refusal read here (a version that passed, one that waits for its
     checks, one its build's end refused unchecked). Without ``checks`` the round kept no version:
     nothing was submitted, and ``note`` is what the round said of itself."""
     if checks is None:
-        return Refusal("no_submission", note or NO_SUBMISSION)
+        return Refusal("no_submission", _of_the_writer(note) if note else NO_SUBMISSION)
     if "unsettled" in checks:
         said = checks["unsettled"]
         return Refusal("unsettled", said if isinstance(said, str) else "it could not be settled")

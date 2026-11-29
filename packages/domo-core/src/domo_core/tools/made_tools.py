@@ -361,7 +361,9 @@ _EXAMPLES_PROPERTY: Final[JsonObject] = {
     "type": "array",
     "description": "The examples the tool is checked against, 1 to examples of them, "
     "examples_chars characters in all (settings of yours, tools_settings): entry is the arguments "
-    "object a call gives it, expected the result object it must give back for that entry. Each "
+    "object a call gives it, expected the result object it must give back for that entry. For "
+    "an operation that acts on things, a dry run sends nothing and reads nothing back: "
+    'expected is {"dry_run": true, "asked": <the entry>}. Each '
     "one is tried within dry_run_seconds (a setting of yours too): keep them quick.",
     "minItems": 1,
     "items": {
