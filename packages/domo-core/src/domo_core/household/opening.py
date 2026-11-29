@@ -39,7 +39,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Final
 from uuid import UUID
@@ -297,7 +297,6 @@ async def _case(
         record=record,
         links=tuple(links),
         refusals=await _refusals(session, invitation.display_name, now),
-        kept=await _kept(session, invitation.display_name, now),
     )
 
 
@@ -441,8 +440,17 @@ async def _judged(
     model_of: ModelOf,
     notify: Notify,
 ) -> bool:
-    """The question of a claimed link and its verdict (``at_the_page``)."""
-    if await covered(model_of, claimed.owner_id, claimed.opening):
+    """The question of a claimed link and its verdict (``at_the_page``). The owner's rules kept
+    for someone forgotten of that name are read here, once the claim is committed (``_kept``): the
+    claim itself stays short."""
+    opening = claimed.opening
+    try:
+        opening = replace(opening, kept=await _kept(session, str(opening.invitation["name"]), now))
+    except Exception as error:
+        # A fact that cannot be read leaves it out: the question is asked without it.
+        logger.warning("The rules kept for a name could not be read (%s)", type(error).__name__)
+        await session.rollback()
+    if await covered(model_of, claimed.owner_id, opening):
         try:
             usable, told = await _let_in(session, invitation_id, claimed, now)
             if usable:
