@@ -1306,6 +1306,11 @@ async def test_a_right_to_look_at_one_record_is_read_with_its_condition(
     assert "Dana spoke of him" not in json.dumps(refused.model_result)
     own = await handle_tool_call(call("record_look", {}), ctx=ctx, reply_id=reply_id)
     assert own.status == "done", own.model_result
+    # Naming herself is her own look too.
+    named = await handle_tool_call(
+        call("record_look", {"person": "Dana"}), ctx=ctx, reply_id=reply_id
+    )
+    assert named.status == "done", named.model_result
 
 
 async def test_whether_the_owner_is_told_of_his_own_removal_is_his_judgement(
