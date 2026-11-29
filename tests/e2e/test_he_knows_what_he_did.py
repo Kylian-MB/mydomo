@@ -344,7 +344,20 @@ def test_a_change_says_opened_and_the_tool_runs_as_before_until_the_version_pass
     assert len(builds(stack)) == 2
     assert database_text(stack, BUILD_STATE) in ("waiting", "building")
 
-    # A launch right after the opening runs the old code: it answers "ok" and reads nothing back.
+    # The change is refused round after round, back to back, and the fifth refusal wakes him in
+    # this conversation ten to twenty seconds after the opening: his reply would land between
+    # the count of the replies and the one waited for below (``send_and_wait``), or while a
+    # message is sent. The wake is waited for first, whole: the build is paced then, still not
+    # in force, and no other reply can come (one wake per run of refusals). Scenario 3 reads it.
+    woken = assistant_replies(owner).filter(has_text=TROUBLE_PREFIX)
+    expect(woken).to_have_count(1, timeout=WOKEN_MS)
+    expect(reply_text(woken)).to_have_text(
+        f"{TROUBLE_PREFIX}{RELAYS} build_refused{LEFT_AS_IT_IS}", timeout=T
+    )
+    assert database_text(stack, BUILD_STATE) in ("waiting", "building")
+
+    # A launch while the change is still open runs the old code: it answers "ok" and reads
+    # nothing back.
     on = send_and_wait(
         owner,
         "Switch the third relay on.\n"
