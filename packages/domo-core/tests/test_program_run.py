@@ -272,6 +272,25 @@ async def test_code_or_arguments_holding_a_secret_run_nothing(
     )
 
 
+async def test_a_long_thing_identifier_in_the_arguments_is_no_secret(
+    chat_server: ChatServer, tool_context: ToolContext, dana: Person
+):
+    # Ruling B23, a fourth place: a program run by hand is given the thing to act on. A plainly
+    # dotted lowercase identifier of a thing is not a secret shape there; what stands beside it
+    # is read as everywhere else.
+    sandbox = FakeSandbox(program=doubles)
+    deps = deps_of(chat_server.session_factory, chat_server.clock, sandbox, [])
+    ctx = context_of(tool_context, dana, deps)
+    things = ["relay.cellar_board_2_channel_11", "binary_sensor.alarm_zone_12_contact"]
+    outcome = await ran_by_hand(ctx, by_hand(arguments={"n": 21, "ids": things}))
+    assert outcome.status == "done"
+    assert len(sandbox.runs) == 1
+    with pytest.raises(InvalidArguments) as beside:
+        await ran_by_hand(ctx, by_hand(arguments={"n": 2, "ids": things, "key": SECRET}))
+    assert beside.value.code == "not_possible"
+    assert len(sandbox.runs) == 1
+
+
 async def test_a_tool_it_launches_is_judged_for_whom_it_runs(
     chat_server: ChatServer, tool_context: ToolContext, dana: Person, grant
 ):

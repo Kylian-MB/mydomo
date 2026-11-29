@@ -137,9 +137,10 @@ def _not_a_thing_id(found: re.Match[str]) -> str:
 
 
 def refuses_secrets_beside_thing_ids(text: str) -> bool:
-    """``refuses_secret_shapes`` for the three places where a thing of the house is named and
+    """``refuses_secret_shapes`` for the four places where a thing of the house is named and
     its identifier must not be taken for a token (20 characters or more in one piece with a
-    digit): the values of a tool's examples, the arguments of a trigger, why a plan is set. The
+    digit): the values of a tool's examples, the arguments of a trigger, why a plan is set, the
+    arguments of a program run by hand. The
     words of ``text`` that are plainly a thing's identifier (``is_a_thing_id``, each on its own,
     with the punctuation of a sentence around it at most) are left out, and what is left is
     read by ``refuses_secret_shapes`` as everywhere else: nothing around an identifier is
