@@ -22,6 +22,8 @@ UPDATE``): a foreign key's check on it (``FOR KEY SHARE``, taken when a record i
 an act names the record) never waits for it. A made role is waited for only by a transaction that
 holds no record yet (``delete``, ``household.service.accept_return``); one that holds a record
 takes a role with ``lock_if_free``, never waiting. A lock taken after a wait reads its rows again.
+A role's lines are written only under its lock (``change``, ``delete``, and the removal of an
+owner's line: ``people.owners_rules.lock``).
 """
 
 from collections.abc import Mapping, Sequence
@@ -340,10 +342,19 @@ async def change(
     from now on, and saying nothing any more of ``forget`` (the base decides them again). The
     same refusals as ``create``. The owner's own change (``by_owner``) writes his lines (his rule
     for the role, with what he said more of each: ``lines``); anyone else's never touches one of
-    them (``OwnersRule``). Flushed."""
+    them (``OwnersRule``). The role is locked first (``LOCK_ORDER``: its caller holds no record)
+    and read again, so its lines are read, then written, as no other act leaves them meanwhile.
+    Flushed."""
     _needs_a_reason(by, reason)
-    if role.deleted_at is not None:
+    locked = await session.scalar(
+        select(MadeRole)
+        .where(MadeRole.id == role.id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    if locked is None or locked.deleted_at is not None:
         raise ValueError("a deleted role is not changed")
+    role = locked
     if not by_owner:
         touched = {*allow, *deny, *forget}
         said = await owners_lines(session, role.id)

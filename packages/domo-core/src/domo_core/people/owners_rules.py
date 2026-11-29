@@ -799,10 +799,14 @@ async def remove(session: AsyncSession, rule: Rule, *, by: str, now: datetime) -
 
             await end_one(session, directive, now)
     elif kind == "role_line":
+        # The very line that was judged: its writer's, never one said since in its place.
         role_id, _, action_type = rest.partition(":")
         await session.execute(
             delete(RoleAccess).where(
-                RoleAccess.role_id == UUID(role_id), RoleAccess.action_type == action_type
+                RoleAccess.role_id == UUID(role_id),
+                RoleAccess.action_type == action_type,
+                RoleAccess.by_owner.is_(True),
+                RoleAccess.set_by == rule.writer,
             )
         )
     elif kind == "key_line":

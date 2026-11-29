@@ -26,9 +26,9 @@ from domo_core.household.service import (
     create_return_invitation,
 )
 from domo_core.llm.types import JsonObject, ToolCall
-from domo_core.people import directives, made_roles, records
+from domo_core.people import directives, made_roles, owners_rules, records
 from domo_core.people.directives import under_directive
-from domo_core.people.models import MadeRole, OwnerDirective, PersonAct
+from domo_core.people.models import MadeRole, OwnerDirective, PersonAct, RoleAccess
 from domo_core.policy.models import PolicyRight
 from domo_core.tools.household_admin import OWNER_ROLE_NEVER_GIVEN
 from sqlalchemy import event, func, select, text, update
@@ -1085,3 +1085,144 @@ async def test_a_role_deleted_meanwhile_is_not_deleted_again_by_its_last_carrier
             .where(PersonAct.act == "role_deleted", PersonAct.role_id == nanny.id)
         )
     assert traces == 1
+
+
+# --- a role's lines, rewritten while another act holds the role ----------------------------------
+
+
+async def _nanny_with_a_line_of(session_factory: Any, writer: Person) -> MadeRole:
+    """ "Nanny" (an adult's base) with a line ``writer`` said as owner: it allows ``plan.set``."""
+    async with session_factory() as session:
+        nanny = await made_roles.create(
+            session, name="Nanny", base="adult", allow=(), deny=(), by="domo", reason="x", now=LIVE
+        )
+        session.add(
+            RoleAccess(
+                role_id=nanny.id,
+                action_type="plan.set",
+                access="allow",
+                by_owner=True,
+                set_by=writer.id,
+            )
+        )
+        await session.commit()
+        return nanny
+
+
+async def _lines_of(session_factory: Any, role: MadeRole) -> list[tuple[str, str, bool, Any]]:
+    async with session_factory() as reader:
+        found = await reader.scalars(select(RoleAccess).where(RoleAccess.role_id == role.id))
+        return sorted((line.action_type, line.access, line.by_owner, line.set_by) for line in found)
+
+
+async def test_the_assistant_s_change_of_a_role_waits_for_the_owner_s_and_reads_his_line(
+    session_factory,
+):
+    """Alex says a line for "Nanny" (``plan.set``, his own change, not committed yet) while the
+    assistant changes the same type on the same role: the assistant's change waits for the role,
+    reads its lines again once Alex's is committed, and finds his line in the way. Alex's line
+    stays as he said it."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    async with session_factory() as writer:
+        nanny = await made_roles.create(
+            writer, name="Nanny", base="adult", allow=(), deny=(), by="domo", reason="x", now=LIVE
+        )
+        await writer.commit()
+
+    async def his_change() -> Exception | None:
+        async with session_factory() as changing:
+            await changing.execute(text("SET LOCAL lock_timeout = '3s'"))
+            role = await changing.get(MadeRole, nanny.id)
+            assert role is not None
+            try:
+                await made_roles.change(
+                    changing,
+                    role,
+                    name=None,
+                    allow=(),
+                    deny=("plan.set",),
+                    forget=(),
+                    by="domo",
+                    reason="Nanny should not set plans",
+                    now=LIVE,
+                )
+                await changing.commit()
+            except Exception as error:  # noqa: BLE001 - what the change ended with is the test's
+                return error
+            return None
+
+    async with session_factory() as alexs:
+        role = await alexs.get(MadeRole, nanny.id)
+        assert role is not None
+        await made_roles.change(
+            alexs,
+            role,
+            name=None,
+            allow=("plan.set",),
+            deny=(),
+            forget=(),
+            by=f"person:{people['Alex'].id}",
+            reason=None,
+            now=LIVE,
+            by_owner=True,
+        )
+        assistant = asyncio.create_task(his_change())
+        await _waits_on_a_lock(session_factory, assistant)
+        await alexs.commit()
+    ended = await assistant
+    assert isinstance(ended, made_roles.OwnersRule), ended
+    assert await _lines_of(session_factory, nanny) == [
+        ("plan.set", "allow", True, people["Alex"].id)
+    ]
+
+
+async def test_removing_a_former_owner_s_line_never_removes_the_one_the_owner_says_again(
+    session_factory,
+):
+    """Alex said a line for "Nanny" and handed the house to Dana. The assistant removes Alex's
+    line (found and judged as Alex's) while Dana, the owner now, says that line again: her change
+    waits for the role, and once the removal is done hers is written. The line in force is Dana's:
+    only the very line that was judged was removed."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    nanny = await _nanny_with_a_line_of(session_factory, people["Alex"])
+    async with session_factory() as writer:
+        await writer.execute(
+            update(Person).where(Person.id == people["Alex"].id).values(role="adult")
+        )
+        await writer.execute(
+            update(Person).where(Person.id == people["Dana"].id).values(role="owner")
+        )
+        await writer.commit()
+    ref = f"role_line:{nanny.id}:plan.set"
+
+    async def her_change() -> None:
+        async with session_factory() as changing:
+            await changing.execute(text("SET LOCAL lock_timeout = '3s'"))
+            role = await changing.get(MadeRole, nanny.id)
+            assert role is not None
+            await made_roles.change(
+                changing,
+                role,
+                name=None,
+                allow=("plan.set",),
+                deny=(),
+                forget=(),
+                by=f"person:{people['Dana'].id}",
+                reason=None,
+                now=LIVE,
+                by_owner=True,
+            )
+            await changing.commit()
+
+    async with session_factory() as removing:
+        await owners_rules.lock(removing, ref)
+        rule = await owners_rules.find(removing, ref, LIVE)
+        assert rule is not None and rule.whose == "former_owner"
+        dana = asyncio.create_task(her_change())
+        await _waits_on_a_lock(session_factory, dana)
+        await owners_rules.remove(removing, rule, by="domo", now=LIVE)
+        await removing.commit()
+    await dana
+    assert await _lines_of(session_factory, nanny) == [
+        ("plan.set", "allow", True, people["Dana"].id)
+    ]
