@@ -376,14 +376,24 @@ _DECIDED_REPLIES: Final[Mapping[str, str]] = {
     "expired": "confirmation.reply.expired",
     "already_decided": "confirmation.reply.already_decided",
     "paused": "confirmation.reply.paused",
+    # Someone else's yes is held while the assistant weighs it (``confirmations.weighing``).
+    "weighing": "confirmation.reply.weighing",
 }
-# The fixed sentence of a yes the replay refused, by the reason its record gives.
-_REFUSAL_REPLIES: Final = frozenset({"not_allowed", "no_longer_possible", "limit", "limit_error"})
+# The fixed sentence of a yes the replay refused, by the reason its record gives (``weighed``: the
+# assistant weighed it and declined it).
+_REFUSAL_REPLIES: Final = frozenset(
+    {"not_allowed", "no_longer_possible", "limit", "limit_error", "weighed"}
+)
 # The fixed sentence of a yes that was not the one the request needs now (``approver_changed``,
 # Ruling R27), by whose yes it waits for, as its record gives it.
 _REROUTED_REPLIES: Final[Mapping[object, str]] = {
     approver: f"confirmation.reply.approver_changed.{approver}"
     for approver in ("self", "adult", "owner")
+}
+# The same when the assistant weighed the yes and asks the owner, or another adult, instead
+# (``confirmations.weighing``).
+_WEIGHED_REPLIES: Final[Mapping[object, str]] = {
+    approver: f"confirmation.reply.weighed.{approver}" for approver in ("adult", "owner")
 }
 # What the reply's action says of a decision that changed the request.
 _DECIDED_ACTIONS: Final[Mapping[str, ActionStatus]] = {
@@ -1648,8 +1658,13 @@ class Turn:
                     (request.id, "proof" if outcome == "needs_proof" else "explicit_yes")
                 )
                 continue
+            replies = (
+                _WEIGHED_REPLIES
+                if record is not None and record.card.get("reason") == "weighed"
+                else _REROUTED_REPLIES
+            )
             rerouted = (
-                _REROUTED_REPLIES.get(record.card.get("approver"))
+                replies.get(record.card.get("approver"))
                 if outcome == "approver_changed" and record is not None
                 else None
             )

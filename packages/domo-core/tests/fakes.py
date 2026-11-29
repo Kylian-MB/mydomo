@@ -58,6 +58,20 @@ JUDGE_FIRST_LINE: Final = (
 JUDGE_DEFAULT: Final = "yes"
 
 
+# The first line of the weighing of someone else's yes (``prompts/yes_weighing.md``): a call
+# whose system prompt starts with it weighs a yes (``confirmations.weighing``).
+WEIGHING_FIRST_LINE: Final = (
+    "You weigh one yes given in a household, before what it agrees to is done."
+)
+# What a fake weighing says when nothing tells it what to say: the yes is enough.
+WEIGHING_DEFAULT: Final = "run"
+
+
+def is_weighing_call(system: str) -> bool:
+    """Whether a call under the system prompt ``system`` weighs someone else's yes."""
+    return system.startswith(WEIGHING_FIRST_LINE)
+
+
 def is_judge_call(system: str) -> bool:
     """Whether a call under the system prompt ``system`` is the yes-judge's."""
     return system.startswith(JUDGE_FIRST_LINE)
@@ -144,6 +158,10 @@ class FakeChatModel:
       or a list whose next entry each call takes (``"yes"`` once it is used up). The script is
       not touched, and ``fail_after``, ``delay_s`` and ``refuse_tools`` do not count for it.
       ``judge=None`` turns that off: the judge's call is then served like any other.
+    * ``weighing`` is what the weighing of someone else's yes is answered (a call whose system
+      prompt starts with ``WEIGHING_FIRST_LINE``), the same way: one text for every call, or a list
+      whose next entry each call takes (``WEIGHING_DEFAULT``, the yes is enough, once it is used
+      up); ``weighing=None`` serves it like any other call. ``weighing_calls()`` lists them.
     * The isolated reader of the replies to requests (``is_reader_call``) answers one line per
       request, ``<n>: word``: a script entry that is one of its words alone (``READER_WORDS``)
       is streamed as the line of the first request, ``1: word``, as the tests of one request
@@ -176,6 +194,7 @@ class FakeChatModel:
         delay_s: float = 0.0,
         refuse_tools: bool = False,
         judge: str | Sequence[str] | None = JUDGE_DEFAULT,
+        weighing: str | Sequence[str] | None = WEIGHING_DEFAULT,
         writer: TextWriter | None = None,
         checker: TextChecker | None = None,
     ) -> None:
@@ -190,6 +209,11 @@ class FakeChatModel:
         )
         self._next_verdict = 0
         self._judged: list[FakeCall] = []
+        self._weighing: str | list[str] | None = (
+            weighing if weighing is None or isinstance(weighing, str) else list(weighing)
+        )
+        self._next_weighing = 0
+        self._weighed: list[FakeCall] = []
         self._chunks = list(chunks)
         self._script = None if tool_script is None else list(tool_script)
         self._next_entry = 0
@@ -206,6 +230,21 @@ class FakeChatModel:
         """What each call of the yes-judge received, in order: those answered apart, or, with
         ``judge=None``, those served like any other call."""
         return [*self._judged, *(call for call in self.calls if is_judge_call(call.system))]
+
+    def weighing_calls(self) -> list[FakeCall]:
+        """What each call that weighed someone else's yes received, in order: those answered
+        apart, or, with ``weighing=None``, those served like any other call."""
+        return [*self._weighed, *(call for call in self.calls if is_weighing_call(call.system))]
+
+    def _weighing_said(self) -> str:
+        """What the weighing's call is answered (and the list moves on)."""
+        if isinstance(self._weighing, str):
+            return self._weighing
+        assert self._weighing is not None
+        if self._next_weighing < len(self._weighing):
+            self._next_weighing += 1
+            return self._weighing[self._next_weighing - 1]
+        return WEIGHING_DEFAULT
 
     def writer_calls(self) -> list[FakeCall]:
         """What each call of the writer of the texts received, in order."""
@@ -294,6 +333,17 @@ class FakeChatModel:
             self.started += 1
             try:
                 yield answer
+                if self._usage is not None:
+                    yield self._usage
+            finally:
+                self.closed += 1
+            return
+        if self._weighing is not None and is_weighing_call(system):
+            self._weighed.append(call)
+            said = self._weighing_said()
+            self.started += 1
+            try:
+                yield ChatChunk(said)
                 if self._usage is not None:
                     yield self._usage
             finally:

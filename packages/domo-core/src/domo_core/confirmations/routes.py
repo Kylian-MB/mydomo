@@ -126,6 +126,8 @@ from domo_core.confirmations.store import (
     effective_arguments,
     requester_of,
 )
+from domo_core.confirmations.weighing import is_held, owner_judge
+from domo_core.conversation.cards import card_sentence
 from domo_core.conversation.service import Conversation
 from domo_core.gatekeeper_client import GatekeeperClient
 from domo_core.llm.factory import ModelFactory
@@ -155,6 +157,7 @@ from domo_core.web.deps import (
     get_settings,
     get_streaming_replies,
     get_tool_registry,
+    model_factory_of,
     policy_now,
 )
 from domo_core.web.language import request_texts
@@ -302,6 +305,9 @@ def _state_of(
                 else c.approver_kind
             )
             return ActionCard("waiting", c.tool_name, texts(f"action.card.waiting.{waits_for}"))
+        case "weighing":
+            # Someone else's yes is held while the assistant weighs it (``confirmations.weighing``).
+            return ActionCard("waiting", c.tool_name, texts("action.card.weighing"))
         case "executing":
             # A yes runs it, or ran it and what came of it could not be recorded.
             return ActionCard("running", c.tool_name, texts("action.card.running"))
@@ -322,6 +328,10 @@ def _state_of(
                 for_requester=viewer.id == requester_of(c),
                 confirmation_id=c.id,
             )
+        case "refused" if (c.result or {}).get("reason") == "weighed":
+            # The assistant weighed someone else's yes and declined it: his reason is read.
+            said = card_sentence(c.result or {}, texts)
+            return ActionCard("refused", c.tool_name, said or texts("confirmation.card.refused"))
         case "replaced" if c.replaced_by is None:
             # A chain taken up again whose rest ran at once: no new request replaced it.
             return ActionCard("refused", c.tool_name, texts("confirmation.card.replaced.at_once"))
@@ -344,7 +354,8 @@ def _changer_id(c: Confirmation, replaced: Confirmation | None) -> uuid.UUID | N
     ``replaced`` otherwise is the one who asked's: a chain they took up again
     (``tools.chain.ChainContinue``), whose ``decided_by`` is whoever said yes to it before."""
     if c.amended_arguments is not None:
-        return c.decided_by
+        # A change held while someone's yes to it is weighed is theirs (``weighing_by``).
+        return c.decided_by or c.weighing_by
     if replaced is None:
         return None
     return replaced.decided_by if replaced.decided_via == "change" else c.requester_id
@@ -537,15 +548,28 @@ def confirmation_card(
     ``holed``, the card is the one a head is written from (``texts.card_heads``): in
     ``texts`` (the reference texts), someone else's words left as holes (``{reason}``,
     ``{question}``, ``{words}``, ``{words_before}``), with its ``source``."""
-    status = "expired" if c.status == "pending" and is_past_lifetime(c, settings, now) else c.status
+    status = (
+        "expired"
+        if c.status == "pending" and is_past_lifetime(c, settings, now)
+        else "weighing"
+        if is_held(c)
+        else c.status
+    )
     can_decide = status == "pending" and may_decide(c, viewer, now, rights=rights, policy=policy)
     awaited, arrived = (None, False) if waiting_for is None else waiting_for
     ask = ask_of(c)
     if note is None and outcome in _OUTCOME_NOTES:
         note = texts(f"confirmation.outcome.{outcome}")
+    elif note is None and outcome == "approver_changed" and _weighed(record):
+        # The assistant weighed the yes and asks the owner, or another adult, instead.
+        assert record is not None
+        note = card_sentence(record.card, texts)
     elif note is None and outcome == "approver_changed":
         # Whose yes it waits for now (Ruling R27).
         note = texts(f"confirmation.outcome.approver_changed.{c.approver_kind}")
+    elif note is None and outcome == "weighing":
+        # Someone's yes is being weighed: nothing is done yet.
+        note = texts("confirmation.outcome.weighing")
     elif note is None and outcome == "paused":
         # It waits for someone's arrival now (spec 4.3b).
         name = _UNKNOWN_NAME if awaited is None else awaited
@@ -630,6 +654,11 @@ def confirmation_card(
         head=shown_head,
         source=_head_source(c, words=words, words_before=words_before) if holed else None,
     )
+
+
+def _weighed(record: ActionRecord | None) -> bool:
+    """Whether ``record`` is that of a yes the assistant weighed (``confirmations.weighing``)."""
+    return record is not None and record.card.get("reason") == "weighed"
 
 
 def _head_source(c: Confirmation, *, words: str | None, words_before: str | None) -> HeadSource:
@@ -784,6 +813,9 @@ async def card_after_decision(
         record.card.get("reason") if record is not None and record.status == "refused" else None
     )
     note = texts(f"confirmation.outcome.{reason}") if reason in _REFUSAL_NOTES else None
+    if reason == "weighed" and record is not None:
+        # The assistant weighed the yes and declined it, and says why.
+        note = card_sentence(record.card, texts)
     if outcome == "proof_failed":
         note = texts("confirmation.proof.failed")
     return confirmation_card(
@@ -927,6 +959,8 @@ def _deciders_context(
             # A stored program run by hand runs as a turn runs it (``tools.program_run``).
             launch_deps=made_tool_deps(deps),
             record_listeners=deps.record_listeners,
+            # Someone else's yes is weighed on the owner's model (``confirmations.weighing``).
+            owner_judge=owner_judge(session_factory, lambda: model_factory_of(request.app), clock),
         )
     )
 
@@ -967,6 +1001,32 @@ def _core(
             policy=base,
         )
     )
+
+
+@router.get(CONFIRMATIONS_PATH + "/{confirmation_id}")
+async def confirmation_card_again(
+    confirmation_id: str,
+    request: Request,
+    person: Annotated[Person, Depends(current_person)],
+    session_factory: Annotated[SessionFactory, Depends(get_session_factory)],
+    clock: Annotated[Callable[[], datetime], Depends(get_clock)],
+    settings: Annotated[CoreSettings, Depends(get_settings)],
+) -> Response:
+    """The card of the request as the person sees it now (``card_now``: nothing of it for someone
+    who may not see it): what a card whose yes is being weighed asks for again until it is done,
+    waits for someone else or is declined (``confirmations.weighing``). 404 for no request."""
+    cid = _request_id(confirmation_id)
+    card = await card_now(
+        session_factory,
+        cid,
+        viewer=person,
+        texts=request_texts(request),
+        now=clock(),
+        site=passkey_availability_of(request, settings).site,
+    )
+    if card is None:
+        raise HTTPException(status_code=404)
+    return render(request, "fragments/confirmation_card.html", card=card)
 
 
 @router.post(CONFIRMATIONS_PATH + "/{confirmation_id}/approve")

@@ -94,6 +94,7 @@ from domo_core.config import CoreSettings
 from domo_core.confirmations import routes as confirmation_routes
 from domo_core.confirmations.arrivals import arrivals_pass
 from domo_core.confirmations.expiring import expiring_pass
+from domo_core.confirmations.weighed_again import weighed_again_pass
 from domo_core.conversation.kept import KeptMessages
 from domo_core.conversation.listeners import Listeners
 from domo_core.conversation.prepare import TurnDeps
@@ -343,6 +344,8 @@ def create_app(settings: CoreSettings) -> FastAPI:
             lost_weighings_pass(app.state.session_factory, notifier(turns.app_turn_deps(app))),
             corners_pass(app.state.session_factory, tools_admin),
             arrivals_pass(arrival_deps(app), app.state.wakes),
+            # The yeses whose weighing was lost are weighed again: each in a task of the wakes.
+            weighed_again_pass(arrival_deps(app), app.state.wakes),
             # The requests past their lifetime are expired as they lapse, and the assistant
             # is woken once for those about to: each wake runs in a task of the wakes.
             expiring_pass(arrival_deps(app), app.state.wakes),

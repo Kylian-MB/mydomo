@@ -694,6 +694,13 @@ async def awaiting_approval(
         Confirmation.status == "pending",
         Confirmation.created_at > now - settings.max_lifetime,
         or_(Confirmation.by_domo, Confirmation.requester_id != approver.id),
+        # Never one whose yes the assistant passed over theirs for another adult's
+        # (``confirmations.weighing``).
+        or_(
+            Confirmation.weighed_out_id.is_(None),
+            Confirmation.weighed_out_id != approver.id,
+            Confirmation.approver_kind != "adult",
+        ),
         active_at(now),
     )
     found = await session.execute(
@@ -766,6 +773,7 @@ async def pending_to_approve(
         c is None
         or c.approver_kind == "self"
         or c.status != "pending"
+        or (c.approver_kind == "adult" and c.weighed_out_id == approver.id)
         or not is_active(approver, now)
         or not await reach.can_answer(session, approver.id, now)
         or not approves(

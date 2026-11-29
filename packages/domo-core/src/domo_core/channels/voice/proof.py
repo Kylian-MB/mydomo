@@ -62,6 +62,7 @@ from domo_core.confirmations.service import (
     requester_context,
 )
 from domo_core.confirmations.store import ask_of, conversation_made_in
+from domo_core.confirmations.weighing import owner_judge
 from domo_core.conversation.execution import consult_the_judge
 from domo_core.conversation.prepare import made_tool_deps, made_tool_finder
 from domo_core.conversation.service import Conversation
@@ -390,4 +391,6 @@ async def _moment_of_the_decision(
         abilities=VOICE,
         made_tool_named=made_tool_finder(turn),
         launch_deps=made_tool_deps(turn),
+        # Someone else's yes is weighed on the owner's model (``confirmations.weighing``).
+        owner_judge=owner_judge(turn.session_factory, lambda: turn.model_factory, turn.clock),
     )

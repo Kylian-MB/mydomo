@@ -1437,6 +1437,17 @@ def _gives_outside_text(action_type: str | None) -> bool:
     return action_type is not None and brings_outside_text(action_type)
 
 
+def _weighed_of(record: ActionRecord | None) -> JsonObject | None:
+    """What Domo is told of the weighing of a yes, from the record of the decision
+    (``confirmations.weighing``): whether it is being weighed or was weighed (``reason``), whom
+    the request waits for then (``by``) and his reason (``why``, data); ``None`` when no yes was
+    weighed."""
+    if record is None or record.model_result.get("reason") not in ("weighing", "weighed"):
+        return None
+    told = ("status", "reason", "by", "why")
+    return {name: record.model_result[name] for name in told if name in record.model_result}
+
+
 # The outcomes of a request its answer settled: it ran, failed or was refused. Any other (asked
 # again, waiting for someone else or a proof, too late) decided nothing.
 _SETTLED: Final = frozenset({"executed", "failed", "refused"})
@@ -1501,6 +1512,7 @@ async def just_decided(
             else None
         ),
         from_outside=record is not None and _gives_outside_text(record.action_type),
+        weighed=_weighed_of(record),
         # The one it belongs to answered a warning in their words, and it was settled by them now:
         # settle the next times with them (never for a chain: which of its types the warning was
         # about is not known).

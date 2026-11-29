@@ -113,6 +113,7 @@ from domo_core.confirmations.service import (
     request_state,
 )
 from domo_core.confirmations.store import paused_chains_of, pending_for_others
+from domo_core.confirmations.weighing import owner_judge
 from domo_core.conversation.changes import changes_for
 from domo_core.conversation.channel import Abilities, Listener
 from domo_core.conversation.kept import KeptMessages
@@ -1486,6 +1487,9 @@ async def prepare_turn(
         on_his_own=on_his_own,
         turn_reason=turn_reason,
         record_listeners=deps.record_listeners,
+        # Someone else's yes said in words is weighed on the owner's model
+        # (``confirmations.weighing``).
+        owner_judge=owner_judge(deps.session_factory, lambda: deps.model_factory, deps.clock),
     )
     prepared = Prepared(
         person_id=person.id,
