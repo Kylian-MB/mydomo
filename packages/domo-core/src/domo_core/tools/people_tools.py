@@ -187,7 +187,8 @@ async def record_named(
 async def _refused_forgotten(
     session: AsyncSession, person_id: UUID, ctx: ToolContext
 ) -> Person | None:
-    """The forgotten record ``person_id``, when a withdrawal or a refusal is in force for it."""
+    """The forgotten record ``person_id``, when a withdrawal or a refusal is in force for it, or a
+    rule of an owner's that holds them back is kept on it (``forget.owners_deny_kept``)."""
     found = await session.get(Person, person_id)
     if found is None or found.forgotten_at is None or found.merged_into_id is not None:
         return None

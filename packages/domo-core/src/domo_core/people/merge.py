@@ -471,9 +471,10 @@ def _read_column(name: str, value: str | None) -> object:
 
 async def _a_record(session: AsyncSession, person: Person, now: datetime) -> None:
     """``records.NotPossible("not_a_record")`` unless ``person`` may be merged: a record, or one
-    forgotten whose withdrawal or refusal is in force, or that keeps a deny of the owner's (what is
-    kept to know them again, so that someone who comes back under another name is found to be
-    them)."""
+    forgotten whose withdrawal or refusal is in force, or that keeps a rule of an owner's that holds
+    them back (``forget.owners_deny_kept``: a deny, a line keeping them off a key, a spending
+    limit; what is kept to know them again, so that someone who comes back under another name is
+    found to be them)."""
     if person.merged_into_id is not None:
         raise records.NotPossible("not_a_record")
     if person.forgotten_at is not None and not (

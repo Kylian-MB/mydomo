@@ -541,15 +541,18 @@ async def _owners_limit(session: AsyncSession) -> ColumnElement[bool]:
 
 
 async def owners_deny_kept(session: AsyncSession, person_id: UUID) -> bool:
-    """Whether a rule the owner wrote that holds that record back (a deny, or a condition:
-    ``_owners_restraint``) is in force on it (kept when it was forgotten: what lets a forgotten
-    record be known again, as a directive does)."""
-    found = await session.scalar(
-        select(PolicyRight.id)
-        .where(PolicyRight.person_id == person_id, _owners_restraint())
-        .limit(1)
+    """Whether a rule an owner wrote that holds that record back is in force on it (kept when it
+    was forgotten: what lets a forgotten record be known again, as a directive does, and be merged
+    into by someone who comes back, ``people.merge``): a deny or a condition
+    (``_owners_restraint``), his line that keeps them off a key (``_owners_key_line``), or a
+    spending limit an owner set on them (``_owners_limit``)."""
+    rights = select(PolicyRight.id).where(PolicyRight.person_id == person_id, _owners_restraint())
+    lines = select(ProviderUser.id).where(ProviderUser.person_id == person_id, _owners_key_line())
+    limits = select(SpendingLimit.id).where(
+        SpendingLimit.person_id == person_id, await _owners_limit(session)
     )
-    return found is not None
+    found = await session.scalar(select(exists(rights) | exists(lines) | exists(limits)))
+    return bool(found)
 
 
 async def kept_after_forgetting(session: AsyncSession, now: datetime) -> list[JsonObject]:

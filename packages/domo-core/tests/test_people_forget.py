@@ -1111,3 +1111,60 @@ async def test_a_refusal_on_a_record_merged_into_them_keeps_their_name(session, 
     assert refusal.description == "Tom"
     shown = await forget.kept_after_forgetting(session, NOW)
     assert [row["name"] for row in shown if row["rule"] == f"directive:{refusal.id}"] == ["Tom"]
+
+
+async def test_a_new_tom_merged_into_a_record_that_keeps_only_a_limit_is_under_it(
+    session, add_person
+):
+    """Alex wrote only "Tom: 5 a month at most" on the house's key. Tom says "forget me", and
+    comes back weeks later: the assistant judges it is the same Tom and merges the new record with
+    the emptied one, which the limit keeps as its anchor; the limit then holds for him. A record
+    that keeps only Alex's line keeping him off the key is an anchor too."""
+    from decimal import Decimal
+
+    from domo_core.llm.models import ProviderUser
+    from domo_core.llm.spending_models import SpendingLimit
+
+    alex = await add_person("Alex", "owner")
+    tom = a_record("Tom")
+    sam = a_record("Sam")
+    session.add_all([tom, sam])
+    general = Provider(
+        id=new_provider_id(),
+        kind="openai_compatible",
+        base_url="http://127.0.0.1:8080",
+        given_by=alex.id,
+        is_general=True,
+    )
+    session.add(general)
+    await session.flush()
+    limit = SpendingLimit(
+        provider_id=general.id,
+        person_id=tom.id,
+        amount=Decimal(5),
+        currency="EUR",
+        period="month",
+        set_by=alex.id,
+    )
+    line = ProviderUser(
+        provider_id=general.id,
+        scope="person",
+        person_id=sam.id,
+        allowed=False,
+        set_by=alex.id,
+        as_owner=True,
+    )
+    session.add_all([limit, line])
+    await session.flush()
+    await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
+    await forget.forget(session, sam, by="domo", turn_of=None, now=NOW)
+    assert await forget.owners_deny_kept(session, tom.id)
+    assert await forget.owners_deny_kept(session, sam.id)
+    again = a_record("Tom")
+    session.add(again)
+    await session.flush()
+    trace = await merge.merge(
+        session, kept=tom, absorbed=again, by="domo", reason=WHY, turn_of=None, now=NOW
+    )
+    held = await session.get(SpendingLimit, limit.id, populate_existing=True)
+    assert held is not None and held.person_id == trace.kept_id == again.id
