@@ -686,23 +686,6 @@ def described_target(ctx: ToolContext, target: str) -> None:
         raise InvalidArguments("not_found", _NOT_THE_SAME)
 
 
-async def _someone(session: AsyncSession, name: str, ctx: ToolContext, now: datetime) -> Person:
-    """The person ``name`` means, locked for the change, still in the household, and the one a
-    stored request was about."""
-    person = await resolve_person(session, name, now=now, speaker=ctx.person.id)
-    described_target(ctx, f"person:{person.id}")
-    locked = await session.execute(
-        select(Person)
-        .where(Person.id == person.id)
-        .with_for_update(key_share=True)
-        .execution_options(populate_existing=True)
-    )
-    person = locked.scalar_one()
-    if not is_active(person, now):
-        raise InvalidArguments("not_found", "nobody in the household has this name")
-    return person
-
-
 async def record_locked(session: AsyncSession, name: str, ctx: ToolContext) -> Person:
     """The record ``name`` means (``tools.people_tools.record_named``: with or without access,
     never one merged or forgotten), locked for the change, and the one a stored request was
