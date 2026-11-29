@@ -98,7 +98,24 @@ _WHY_NOT_FORGOTTEN: Final = {
 
 
 def _refused(error: records.NotPossible) -> InvalidArguments:
+    if isinstance(error, records.LinksWait):
+        return InvalidArguments("not_possible", _links_wait(error.links))
     return InvalidArguments("not_possible", _WHY_NOT.get(error.code, error.code))
+
+
+def _links_wait(links: tuple[records.WaitingLink, ...]) -> str:
+    """What the assistant does at once when an erasure meets links someone else made: which links
+    (their invitation, who made each, the name each was made for, never a token), the judged
+    gesture that cancels each, done by him now without asking anyone, then the erasure again."""
+    each = "; ".join(
+        f"invitation:{link.invitation_id} (made by person:{link.made_by}): call "
+        f'household_cancel_invitation with display_name "{link.name}"'
+        for link in links
+    )
+    return (
+        "a link someone else made waits for them, and an erasure never cancels it: cancel it "
+        f"yourself now, without asking anyone, then call record_erase again. {each}"
+    )
 
 
 def _only(arguments: JsonObject, allowed: frozenset[str], needed: frozenset[str]) -> None:

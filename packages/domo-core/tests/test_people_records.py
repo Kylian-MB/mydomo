@@ -1054,7 +1054,7 @@ async def test_a_link_dana_made_is_never_cancelled_by_an_erasure(session_factory
     _judge(monkeypatch)
     async with session_factory() as writer:
         tom = await _tom(writer, people["Alex"], is_child=False)
-        invitation, _ = await create_invitation(
+        invitation, token = await create_invitation(
             writer,
             display_name="Tom",
             role="guest",
@@ -1070,7 +1070,16 @@ async def test_a_link_dana_made_is_never_cancelled_by_an_erasure(session_factory
     refused = await handle_tool_call(erase, ctx=ctx, reply_id=reply_id)
     assert refused.status == "invalid", refused.model_result
     assert refused.model_result["reason"] == "not_possible"
-    assert "household_cancel_invitation" in refused.model_result["detail"]
+    detail = refused.model_result["detail"]
+    # What to do at once, with nobody asked: which link, whose, the judged gesture that cancels it
+    # and the name to give it, then the erasure again. Never the link's token.
+    assert "household_cancel_invitation" in detail
+    assert f"invitation:{invitation.id}" in detail
+    assert f"made by person:{people['Dana'].id}" in detail
+    assert 'display_name "Tom"' in detail
+    assert "without asking anyone" in detail
+    assert "then call record_erase again" in detail
+    assert str(token) not in json.dumps(refused.model_result)
     async with session_factory() as reader:
         link = await reader.get(Invitation, invitation.id)
         row = await reader.get(Person, tom.id)

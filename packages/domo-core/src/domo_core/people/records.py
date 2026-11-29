@@ -90,6 +90,25 @@ class NotPossible(Exception):
         self.code = code
 
 
+@dataclass(frozen=True)
+class WaitingLink:
+    """A link someone made that waits for a record (``erase``): its invitation, who made it and
+    the name it was made for, the one ``household_cancel_invitation`` is given. Never its token."""
+
+    invitation_id: UUID
+    made_by: UUID
+    name: str
+
+
+class LinksWait(NotPossible):
+    """``NotPossible("a_link_waits")``: the links someone other than the eraser made that wait for
+    the record (``links``), each to be cancelled first by the judged gesture of its own."""
+
+    def __init__(self, links: tuple[WaitingLink, ...]) -> None:
+        super().__init__("a_link_waits")
+        self.links = links
+
+
 def age_on(born_on: date, now: datetime) -> int:
     """The age in whole years of someone born on ``born_on``, at ``now``."""
     had_birthday = (now.month, now.day) >= (born_on.month, born_on.day)
@@ -663,7 +682,7 @@ async def erase(
     if await session.scalar(select(VoiceRef.id).where(VoiceRef.person_id == person.id).limit(1)):
         # Erasing deletes no voice: forgetting does, with its prints (``forget``).
         raise NotPossible("holds_a_voice")
-    theirs = select(Invitation.id).where(
+    theirs = select(Invitation.id, Invitation.created_by, Invitation.display_name).where(
         Invitation.person_id == person.id,
         Invitation.accepted_at.is_(None),
         Invitation.cancelled_at.is_(None),
@@ -672,9 +691,16 @@ async def erase(
     )
     if by.startswith("person:"):
         theirs = theirs.where(Invitation.created_by != UUID(by.removeprefix("person:")))
-    if await session.scalar(theirs.limit(1)) is not None:
-        # Someone's act: undone only by the judged gesture that cancels a link.
-        raise NotPossible("a_link_waits")
+    waiting = (await session.execute(theirs.order_by(Invitation.created_at, Invitation.id))).all()
+    if waiting:
+        # Someone's act: undone only by the judged gesture that cancels a link. Which links, whose
+        # and the name each was made for (never a token), for the assistant to cancel them first.
+        raise LinksWait(
+            tuple(
+                WaitingLink(invitation_id=row.id, made_by=row.created_by, name=row.display_name)
+                for row in waiting
+            )
+        )
     freed = list(
         await session.scalars(
             update(Memory)
