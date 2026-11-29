@@ -6,21 +6,26 @@
 1. A value under a key that names a secret is replaced by ``NOT_KEPT``, at any depth, whatever it
    is (``names_a_secret``): a key one of whose words (apart by ``_``, ``-``, ``.``, a space or a
    change of case) is, in any case, one of ``SECRET_WORDS``, alone or with an ``s`` (a plural
-   holds several of them: ``codes``, ``tokens``); or holds one of ``SECRET_INSIDE`` anywhere in
-   it (``sessionid``, ``accesstoken``, ``APIKEY``, ``Authorization``). The short words count as
-   a whole word only: ``keyboard``, ``author``, ``spinning`` name no secret.
+   holds several of them: ``codes``, ``tokens``), or ends with ``SECRET_ENDING`` (``doorcode``);
+   or holds one of ``SECRET_INSIDE`` anywhere in it, its words joined or not (``sessionid``,
+   ``accesstoken``, ``APIKEY``, ``Authorization``, ``mot_de_passe``). The short words count as a
+   whole word only: ``keyboard``, ``author``, ``spinning``, ``passenger`` name no secret.
 2. Numbers, booleans and null are kept.
 3. A text that is a UUID is kept (an id of the code).
-4. A text under a key that names an id (``id``, ``ids``, or ending with ``_id`` or ``_ids``; an
-   item of a list under such a key too) is kept up to ``ID_CHARS`` characters, whatever its shape
-   (a long id with a digit is the thing acted on); a longer one is told by its length,
-   ``text(<n>)``.
+4. A text without a space under a key that names an id (``id``, ``ids``, or ending with ``_id``
+   or ``_ids``; an item of a list under such a key too) is kept up to ``ID_CHARS`` characters,
+   whatever its shape (a long id with a digit is the thing acted on); a longer one is told by
+   its length, ``text(<n>)``. With a space it is no id: a text like any other (rules 5 and 6).
 5. Any other text with the shape of a secret (``memory.service.refuses_secret_shapes``), as it
    came or as it would be kept (a mark that is not printed, put inside a token, hides nothing),
    is ``NOT_KEPT``, that scalar alone.
 6. Any other text of ``SCALAR_CHARS`` characters at most is kept, without its control characters
-   and line breaks; a longer one is ``text(<n>)``: no free text above that from anyone.
-7. A key is cleaned and cut like a value; below ``DEPTH`` levels of objects and lists, ``…``.
+   and line breaks; a longer one is ``text(<n>)``: no free text above that from anyone. A link in
+   a text kept (rules 4 and 6) that carries user information or a query is cut to its scheme and
+   its host first, whatever its length (``http://10.0.0.5/…``).
+7. A key is cleaned and cut like a value, ``NOT_KEPT`` when it has the shape of a secret, and
+   told by its length when it is a sentence (a space, and more than ``KEY_SENTENCE_CHARS``
+   characters); below ``DEPTH`` levels of objects and lists, ``…``.
 
 ``seen_of`` is what is kept of a call with its action (``chat.models.MessageAction.seen``), for
 the lines of the history a model is sent: what the call was on and what it gave, each reduced by
@@ -34,6 +39,7 @@ keeps the secrets of the accounts from every program (what this reduces never he
 import json
 import re
 from typing import Final, cast
+from urllib.parse import urlsplit
 
 from pydantic import JsonValue
 
@@ -64,7 +70,30 @@ NOT_KEPT: Final = "(not kept)"
 DEEPER: Final = "…"
 # The words that name a secret in a key, as a whole word of it (alone or with an ``s``): short
 # enough to sit inside ordinary words ("keyboard", "author", "spinning", "laptop").
-SECRET_WORDS: Final = frozenset({"code", "pin", "key", "auth", "pwd", "otp"})
+SECRET_WORDS: Final = frozenset(
+    {
+        "code",
+        "pin",
+        "key",
+        "auth",
+        "pwd",
+        "otp",
+        "pass",
+        "login",
+        "jwt",
+        "sid",
+        "cvv",
+        "totp",
+        # The house speaks French too.
+        "mdp",
+        "jeton",
+        "cle",
+        "clé",
+    }
+)
+# A word of a key that ends with this names a code ("doorcode", "alarmcode", "keycode"; the cost
+# is "postcode", "barcode", "statuscode", as ``code`` already costs "status_code").
+SECRET_ENDING: Final = "code"
 # The ones that name a secret wherever they are in a key, inside a word too ("sessionid",
 # "accesstoken", "credentials").
 SECRET_INSIDE: Final = (
@@ -80,8 +109,17 @@ SECRET_INSIDE: Final = (
     "apikey",
     "credential",
     "bearer",
+    "passkey",
+    "pincode",
+    "motdepasse",
 )
 
+# The longest key with a space that is kept as it is: a longer one is a sentence.
+KEY_SENTENCE_CHARS: Final = 24
+# What stands for the rest of a link cut to its scheme and host.
+_CUT_LINK: Final = "…"
+# A link inside a text: a scheme, ``://``, and what follows up to a space or a quote.
+_LINK: Final = re.compile(r"""[A-Za-z][A-Za-z0-9+.\-]*://[^\s"'<>]+""")
 _UUID: Final = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 # Where a key's words part: a separator, or a change of case ("apiKey", "APIKey").
 _WORD_BREAK: Final = re.compile(r"[_\-.\s]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
@@ -95,12 +133,18 @@ def names_a_secret(key: str) -> bool:
     """Whether ``key`` names a secret (rule 1 of the module docstring): nothing under it is ever
     kept."""
     folded = key.casefold()
-    if any(word in folded for word in SECRET_INSIDE):
+    words = _words(key)
+    # As written, and with its words joined ("mot_de_passe", "MotDePasse", "api_key").
+    joined = "".join(words)
+    if any(word in folded or word in joined for word in SECRET_INSIDE):
         return True
-    return any(
-        word in SECRET_WORDS or (word.endswith("s") and word[:-1] in SECRET_WORDS)
-        for word in _words(key)
-    )
+    for word in words:
+        one = word[:-1] if word.endswith("s") else word
+        if word in SECRET_WORDS or one in SECRET_WORDS:
+            return True
+        if word.endswith(SECRET_ENDING) or one.endswith(SECRET_ENDING):
+            return True
+    return False
 
 
 def _names_an_id(key: str) -> bool:
@@ -113,16 +157,47 @@ def _clean(text: str) -> str:
     return "".join(ch for ch in text if ch.isprintable())
 
 
+def _cut_link(found: re.Match[str]) -> str:
+    """A link as it is kept: whole when it carries neither user information nor a query, else
+    its scheme and its host (with its port) only."""
+    link = found.group()
+    try:
+        parts = urlsplit(link)
+    except ValueError:
+        return f"{link.split('://', 1)[0]}://{_CUT_LINK}"
+    if "@" not in parts.netloc and not parts.query:
+        return link
+    return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}/{_CUT_LINK}"
+
+
 def _text(value: str, key: str | None) -> str:
     cleaned = _clean(value)
     if _UUID.fullmatch(cleaned) is not None:
         return cleaned
-    if key is not None and _names_an_id(key):
-        return cleaned if len(cleaned) <= ID_CHARS else f"text({len(value)})"
+    # An id is one piece: a text with a space under a key that names an id is a text like any
+    # other (a sentence a device gives as its id must not sit on a line at twice the bound).
+    an_id = key is not None and _names_an_id(key) and not any(ch.isspace() for ch in value)
     # Read as it came and as it would be kept: the cleaning must not make a token of two halves.
-    if refuses_secret_shapes(value) or refuses_secret_shapes(cleaned):
+    if not an_id and (refuses_secret_shapes(value) or refuses_secret_shapes(cleaned)):
         return NOT_KEPT
-    return cleaned if len(cleaned) <= SCALAR_CHARS else f"text({len(value)})"
+    kept = _LINK.sub(_cut_link, cleaned)
+    return kept if len(kept) <= (ID_CHARS if an_id else SCALAR_CHARS) else f"text({len(value)})"
+
+
+def _key(name: str, taken: dict[str, JsonValue]) -> str:
+    """A key as it is kept: cleaned and cut; one with the shape of a secret is ``NOT_KEPT``,
+    and a long one with a space (a sentence) is told by its length. Two keys that would read
+    the same are told apart by a number."""
+    cleaned = _clean(name)
+    if refuses_secret_shapes(name) or refuses_secret_shapes(cleaned):
+        kept = NOT_KEPT
+    elif len(cleaned) > KEY_SENTENCE_CHARS and any(ch.isspace() for ch in cleaned):
+        kept = f"text({len(name)})"
+    else:
+        kept = cleaned[:SCALAR_CHARS]
+    if kept not in taken:
+        return kept
+    return next(f"{kept}#{n}" for n in range(2, len(taken) + 3) if f"{kept}#{n}" not in taken)
 
 
 def _reduced(value: JsonValue, key: str | None, depth: int) -> JsonValue:
@@ -133,10 +208,10 @@ def _reduced(value: JsonValue, key: str | None, depth: int) -> JsonValue:
     if isinstance(value, dict):
         if depth >= DEPTH:
             return DEEPER
-        return {
-            _clean(name)[:SCALAR_CHARS]: _reduced(item, name, depth + 1)
-            for name, item in value.items()
-        }
+        reduced: dict[str, JsonValue] = {}
+        for name, item in value.items():
+            reduced[_key(name, reduced)] = _reduced(item, name, depth + 1)
+        return reduced
     if isinstance(value, list):
         if depth >= DEPTH:
             return DEEPER
@@ -333,7 +408,8 @@ def given_to_the_code(action_type: str, arguments: JsonObject) -> JsonObject:
         given.pop("note", None)
         if "arguments" in given:
             changed = given["arguments"]
-            given["arguments"] = sorted(changed) if isinstance(changed, dict) else []
+            names_changed: list[JsonValue] = [*sorted(changed)] if isinstance(changed, dict) else []
+            given["arguments"] = names_changed
     return given
 
 
