@@ -129,7 +129,10 @@ class MessageAction(Base):
     # Why the assistant did it, when it was his own idea; ``None`` for what a person asked.
     idea_reason: Mapped[str | None]
     # What the call was on and what it gave (``{"on": str, "gave": str, "from_tool": bool}``,
-    # ``conversation.seen.seen_of``): short values only, never a secret, never someone's words.
+    # ``conversation.seen.seen_of``): short values only. A text of 40 characters at most is kept
+    # as it is, whoever wrote it (a name, a short reason); never a value under a key that names
+    # a secret nor a text with the shape of one, never a note's words, never what the steps of a
+    # chain or a changed request carried.
     # ``None``: nothing is kept of it (his own mind, a note's words, a row from before).
     seen: Mapped[dict[str, object] | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())

@@ -484,8 +484,9 @@ def _action_line(
     on = (action.seen or {}).get("on")
     if isinstance(on, str) and on:
         # What the call was on, as the turn kept it (``conversation.seen``: ids, states, short
-        # values, already reduced; never a text, never a secret). What it gave is never read
-        # here: a tool's data stays out of the review.
+        # values, already reduced: no text above 40 characters, no value under a key that names
+        # a secret, nothing of a note nor of a chain's steps). What it gave is never read here:
+        # a tool's data stays out of the review.
         line["on"] = on
     return line
 
