@@ -11,6 +11,7 @@ from domo_core.accounts.actors import actor_of as accounts_actor_of
 from domo_core.accounts.models import Person
 from domo_core.channels.voice import prints
 from domo_core.channels.voice.models import VoiceMoment, VoicePrint, VoiceRef
+from domo_core.channels.voice.speaker import voice_speaker
 from domo_core.channels.voice.thresholds import VISIT_GAP
 from domo_core.people import forget, merge, records
 from domo_core.people.directives import set_directive
@@ -259,58 +260,103 @@ async def test_after_a_merge_the_unlike_sentences_count_on_one_candidate(session
     assert (tuple(left.vector), left.misses) == (SAM, 0)
 
 
-async def test_a_voice_wrongly_merged_into_the_owner_never_reads_as_his(session, add_person):
-    """Tom merged into Alex by mistake: Tom's prints stay on Tom's record and never read as
-    Alex's own; set aside for Alex, they are still Tom's for anyone else; a split leaves them
-    Tom's."""
+async def _heard_at(session: Any, page: Person, vector: tuple[float, ...], at: datetime) -> Any:
+    """A sentence of ``vector`` at ``page``'s signed-in page, as the session takes it: who
+    probably speaks, from the reading; learnt from as the page's person only when that is who
+    the reading names (``session._keep_the_voice``'s ``sure``). The speaker and the learning."""
+    reading = await _read(session, page, vector, at)
+    speaker = voice_speaker(
+        page_person=page,
+        reading=reading,
+        print_=print_of(vector),
+        microphone=KITCHEN,
+        signed_in_at=NOW,
+        proofs=(),
+        now=at,
+    )
+    learning = await prints.learn(
+        session,
+        person_id=page.id,
+        microphone=KITCHEN,
+        print_=print_of(vector),
+        thresholds=THRESHOLDS,
+        sure_otherwise=speaker.person_id == page.id,
+        visit_at=at,
+        now=at,
+    )
+    return speaker, learning
+
+
+async def _prints_of(session: Any, who: Person) -> int:
+    found = await session.scalar(
+        select(func.count())
+        .select_from(VoicePrint)
+        .join(VoiceRef, VoiceRef.id == VoicePrint.ref_id)
+        .where(VoiceRef.person_id == who.id)
+    )
+    return int(found or 0)
+
+
+async def _three_sentences_on_two_visits(
+    session: Any, page: Person, vector: tuple[float, ...]
+) -> list[Any]:
+    at = (NOW, NOW + timedelta(minutes=1), NOW + VISIT_GAP + timedelta(minutes=2))
+    return [await _heard_at(session, page, vector, when) for when in at]
+
+
+async def test_a_voice_wrongly_merged_into_an_owner_with_no_voice_is_never_his(session, add_person):
+    """Tom, whose voice was learnt, merged into Alex by mistake, Alex's own voice not learnt: at
+    Alex's signed-in page, Tom's voice still names Tom (merged, so nobody of the house: never
+    Alex), and nothing of it is learnt as Alex's, sentence after sentence, visit after visit; at
+    Dana's page it is Tom's too."""
     alex = await add_person("Alex", "owner")
     tom, dana = a_record("Tom"), a_record("Dana")
     session.add_all([tom, dana])
     await session.flush()
     await learnt_voice(session, tom, TOM, microphone=KITCHEN)
+    await _merge(session, alex, tom)
+    for speaker, learning in await _three_sentences_on_two_visits(session, alex, TOM):
+        assert speaker.person_id == tom.id
+        assert learning == "nothing"
+    assert await _prints_of(session, alex) == 0
+    assert (await _read(session, dana, TOM, NOW)).best_other == tom.id
+
+
+async def test_a_voice_wrongly_merged_into_the_owner_never_reads_as_his(session, add_person):
+    """The same with Alex's voice learnt: Tom's prints stay Tom's, at Alex's page too; nothing
+    of Tom's voice is learnt as Alex's; a split leaves them Tom's."""
+    alex = await add_person("Alex", "owner")
+    tom = a_record("Tom")
+    session.add(tom)
+    await session.flush()
+    await learnt_voice(session, tom, TOM, microphone=KITCHEN)
     await learnt_voice(session, alex, ALEX, microphone=KITCHEN)
     trace = await _merge(session, alex, tom)
-    heard = await _read(session, alex, TOM, NOW)
-    assert (heard.weighs, heard.degree) == ("unknown", 0.0)
-    assert heard.best_other is None
-    assert (await _read(session, dana, TOM, NOW)).best_other == tom.id
-    # Heard at Alex's page as if it were him: nothing of it is learnt as his.
-    assert await _learn(session, alex, TOM, NOW) == "nothing"
+    for speaker, learning in await _three_sentences_on_two_visits(session, alex, TOM):
+        assert speaker.person_id == tom.id
+        assert learning == "nothing"
     await merge.split(session, trace, by="domo", reason=MERGE_WHY, turn_of=None, now=NOW)
     assert (await _read(session, tom, TOM, NOW)).weighs == "for"
 
 
-async def test_the_owners_voice_is_learnt_again_after_his_second_record_is_merged(
+async def test_the_owners_second_record_merged_into_him_keeps_its_voice_to_itself(
     session, add_person
 ):
-    """A second record of Alex, whose voice was learnt there, merged into Alex: its prints stay
-    on it (never read as Alex's), and no longer stand in the way of learning Alex's own voice
-    again at that microphone. A split makes them another known person's again."""
+    """A second record of Alex, whose voice was learnt there, rightly merged into Alex: the data
+    cannot tell it from the wrong merge above, so its voice still names that record (nobody of
+    the house), never Alex, and nothing is learnt as his. The known cost: an owner with no voice
+    learnt of his own is heard as nobody known at the voice until he proves who he is otherwise,
+    or a split; giving that voice back to him would be a decision of his (owed, not built)."""
     alex = await add_person("Alex", "owner")
     second = a_record("Alex")
     session.add(second)
     await session.flush()
     await learnt_voice(session, second, ALEX, microphone=KITCHEN)
-    trace = await _merge(session, alex, second)
-    # Never read as his: his own voice is not learnt yet.
-    assert (await _read(session, alex, ALEX, NOW)).learnt is False
-    later = NOW
-    found = await _learn(session, alex, ALEX, later)
-    assert found == "candidate"
-    while found == "candidate":
-        later += VISIT_GAP
-        found = await _learn(session, alex, ALEX, later)
-    assert found == "learnt"
-    assert await _learn(session, alex, ALEX, later + timedelta(minutes=1)) == "updated"
-    assert (await _read(session, alex, ALEX, later)).weighs == "for"
-    # Split: the other record is someone known again, and its prints count as theirs.
-    await merge.split(session, trace, by="domo", reason=MERGE_WHY, turn_of=None, now=later)
-    on = await session.scalars(
-        select(VoiceRef.person_id).join(VoicePrint, VoicePrint.ref_id == VoiceRef.id).distinct()
-    )
-    assert set(on) == {alex.id, second.id}
-    assert (await _read(session, alex, ALEX, later)).best_other == second.id
-    assert await _learn(session, alex, ALEX, later + VISIT_GAP) == "nothing"
+    await _merge(session, alex, second)
+    for speaker, learning in await _three_sentences_on_two_visits(session, alex, ALEX):
+        assert speaker.person_id == second.id
+        assert learning == "nothing"
+    assert await _prints_of(session, alex) == 0
 
 
 # --- someone heard at another person's page --------------------------------------------------

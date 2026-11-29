@@ -23,9 +23,10 @@ trace is emptied. When the kept record is the owner's, nothing that would bind h
 the other record's personal rights and spending limits stay with it, and its child mark is not
 his. Nor does its voice (``voice_refs``, so its prints, and a moment reserved for it): heard as the
 owner's it would act with his rights, sure; left on the merged record it is nobody known to the
-voice (the record is not in the household), is set aside when his voice is read or learnt (so it
-never keeps his own voice from being learnt again, ``channels.voice.prints._known_prints``), is
-that person's again after a split, and goes with the record when the trace is emptied. Between
+voice (the record is not in the household) and names that record, never him, so it is never
+learnt as his either (``channels.voice.prints``: the cost, for an owner whose own second record
+it was, is said there), is that person's again after a split, and goes with the record when the
+trace is emptied. Between
 two other records the voice moves like the rest; where each has a moment reserved, the absorbed
 one's stays on it (a person has one at most) and runs out.
 
