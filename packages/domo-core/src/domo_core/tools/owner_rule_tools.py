@@ -56,7 +56,6 @@ _THE_BASE: Final = (
     "it stays until the household's owner removes it or keeps it as his own; you may go over it "
     "with him"
 )
-_NOT_A_FORMER_ONE: Final = "this rule is the household owner's: there is nothing to keep"
 
 
 def _only(arguments: JsonObject, allowed: frozenset[str], needed: frozenset[str]) -> None:
@@ -188,9 +187,7 @@ class OwnerRuleKeep:
         whose.check(arguments, actor)
         ref = _ref(arguments)
         async with ctx.session_factory() as session:
-            rule = await _found(session, ref, ctx.clock())
-        if rule.whose == "owner":
-            raise InvalidArguments("invalid", _NOT_A_FORMER_ONE)
+            await _found(session, ref, ctx.clock())
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
@@ -207,7 +204,9 @@ class OwnerRuleKeep:
             await owners_rules.lock(session, ref)
             rule = await _found(session, ref, ctx.clock())
             if rule.whose == "owner":
-                raise InvalidArguments("invalid", _NOT_A_FORMER_ONE)
+                # The owner's own already: kept as it is, nothing to write.
+                unchanged: JsonObject = {"rule": ref, "now_the_owner_s": True, "unchanged": True}
+                return ToolOutcome(status="done", model_result=unchanged, card=_CARD)
             theirs = whose.by_the_owner(arguments, ctx)
             if theirs:
                 # The owner of now keeps it himself: his rule from now on.

@@ -1038,6 +1038,30 @@ async def test_no_one_but_the_owner_of_now_removes_or_keeps_a_rule_on_their_own_
     assert rule is not None and rule.whose == "former_owner" and not rule.kept
 
 
+async def test_keeping_a_rule_that_is_the_owner_s_own_already_is_done(session_factory, judged):
+    """Dana keeps Alex's rule on Tom and it is hers; she says again "keep my rule on Tom": it is
+    hers already, so it is kept as it is, nothing written and nothing refused."""
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    dana = await _fresh(session_factory, people["Dana"])
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    kept = await _run(ctx, reply_id, _call("owner_rule_keep", rule=refs["right"]))
+    assert kept.status == "done", kept.model_result
+    hers = kept.model_result["rule"]
+    again = await _run(ctx, reply_id, _call("owner_rule_keep", rule=hers))
+    assert again.status == "done", again.model_result
+    assert again.model_result == {
+        "status": "done",
+        "rule": hers,
+        "now_the_owner_s": True,
+        "unchanged": True,
+    }
+    async with session_factory() as reader:
+        still = await owners_rules.find(reader, hers, LIVE)
+    assert still is not None and still.whose == "owner"
+
+
 async def test_alex_to_dana_and_back_to_alex(session_factory, judged):
     """Alex gives the house to Dana, Dana keeps Alex's rule on Tom (hers now) and writes nothing
     else, then gives it back: Alex's other rules are his again (out of the assistant's reach), and
