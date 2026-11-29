@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 from pathlib import Path
 
 import domo_core
@@ -2303,6 +2304,132 @@ async def test_0069_lets_a_memory_come_from_an_unsure_voice_and_takes_it_back(
     finally:
         await engine.dispose()
     assert await schema_of(scratch_database_url) == before
+
+
+async def test_0081_keeps_what_an_action_was_on_and_gave_and_takes_it_back(
+    scratch_database_url,
+):
+    """``message_actions.seen`` (empty for every row there was: no data is migrated), bounded;
+    one more task of a model call (``done_check``) and two more kinds of what went wrong
+    (``corrected_by_them``, ``said_done_nothing_done``). Going back down drops the column and the
+    rows of the new values, and gives the schema of the revision before back; up again works."""
+    config = alembic_config(scratch_database_url)
+    scripts = ScriptDirectory.from_config(config)
+    script = scripts.get_revision("0081")
+    assert script is not None
+    before_it = script.down_revision
+    assert isinstance(before_it, str)
+    await asyncio.to_thread(command.upgrade, config, before_it)
+    before = await schema_of(scratch_database_url)
+    call = (
+        "INSERT INTO model_calls (task, model_id, status, reserved_usd) "
+        "VALUES ('{task}', 'm', 'settled', 0)"
+    )
+    fact = "INSERT INTO went_wrong (at, kind, action_type) VALUES (now(), '{kind}', 'made.house')"
+    action = (
+        "INSERT INTO message_actions (message_id, tool_name, action_type, status, summary{more}) "
+        "VALUES ('00000000-0000-0000-0000-000000000003', 't_house', 'made.house', 'done', "
+        "'{{}}'{values})"
+    )
+    engine = create_async_engine(scratch_database_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "INSERT INTO persons (id, display_name, role) VALUES "
+                    "('00000000-0000-0000-0000-000000000001', 'Alex', 'owner')"
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO conversations (id, person_id) VALUES "
+                    "('00000000-0000-0000-0000-000000000002', "
+                    "'00000000-0000-0000-0000-000000000001')"
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO messages (id, conversation_id, role, provenance, content, status) "
+                    "VALUES ('00000000-0000-0000-0000-000000000003', "
+                    "'00000000-0000-0000-0000-000000000002', 'assistant', 'model', 'ok', "
+                    "'complete')"
+                )
+            )
+            # A row there was before: it has no ``seen`` after, and is read as such.
+            await connection.execute(text(action.format(more="", values="")))
+        # Refused before.
+        for refused in (
+            call.format(task="done_check"),
+            fact.format(kind="corrected_by_them"),
+            fact.format(kind="said_done_nothing_done"),
+        ):
+            with pytest.raises(IntegrityError):
+                async with engine.begin() as connection:
+                    await connection.execute(text(refused))
+        await asyncio.to_thread(command.upgrade, config, "0081")
+        after = await schema_of(scratch_database_url)
+        columns = {(row[0], row[1]): row[2:] for row in after["columns"]}
+        assert columns[("message_actions", "seen")][:2] == ("jsonb", "YES")
+        seen = '{"on": "{}", "gave": "{}", "from_tool": true}'
+        async with engine.begin() as connection:
+            # Accepted after.
+            await connection.execute(text(call.format(task="done_check")))
+            await connection.execute(text(call.format(task="conversation")))
+            await connection.execute(text(fact.format(kind="corrected_by_them")))
+            await connection.execute(text(fact.format(kind="said_done_nothing_done")))
+            await connection.execute(text(fact.format(kind="complaint")))
+            await connection.execute(
+                text(action.format(more=", seen", values=f", '{seen}'::jsonb"))
+            )
+            rows = await connection.execute(
+                text("SELECT seen->>'from_tool' FROM message_actions ORDER BY created_at")
+            )
+            assert rows.scalars().all() == [None, "true"]
+        # What is kept of an action is bounded where it is kept.
+        too_long = json.dumps({"on": "x" * 1000, "gave": "", "from_tool": False})
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text(action.format(more=", seen", values=f", '{too_long}'::jsonb"))
+                )
+        # A task or a kind nobody added is still refused.
+        for refused in (call.format(task="humming"), fact.format(kind="shrugged")):
+            with pytest.raises(IntegrityError):
+                async with engine.begin() as connection:
+                    await connection.execute(text(refused))
+        await asyncio.to_thread(command.downgrade, config, before_it)
+        async with engine.begin() as connection:
+            tasks = await connection.execute(text("SELECT task FROM model_calls"))
+            assert tasks.scalars().all() == ["conversation"]
+            kinds = await connection.execute(text("SELECT kind FROM went_wrong"))
+            assert kinds.scalars().all() == ["complaint"]
+            # The actions stay, without what they were on and gave.
+            count = await connection.execute(text("SELECT count(*) FROM message_actions"))
+            assert count.scalar_one() == 2
+            await connection.execute(text("DELETE FROM went_wrong"))
+            await connection.execute(text("DELETE FROM model_calls"))
+    finally:
+        await engine.dispose()
+    assert await schema_of(scratch_database_url) == before
+    # And up again.
+    await asyncio.to_thread(command.upgrade, config, "0081")
+    assert await schema_of(scratch_database_url) == after
+
+
+async def test_the_constraints_take_the_task_and_the_kinds_of_what_he_did(session):
+    await session.execute(
+        text(
+            "INSERT INTO model_calls (task, model_id, status, reserved_usd) "
+            "VALUES ('done_check', 'm', 'settled', 0)"
+        )
+    )
+    for kind in ("corrected_by_them", "said_done_nothing_done"):
+        await session.execute(
+            text(
+                "INSERT INTO went_wrong (at, kind, action_type) "
+                f"VALUES (now(), '{kind}', 'made.house')"
+            )
+        )
 
 
 def test_the_line_logged_for_each_migration_quotes_no_word_the_voice_trial_says():

@@ -30,6 +30,7 @@ TaskKind = Literal[
     "voice_print",
     "attention",
     "heard_sorting",
+    "done_check",
 ]
 
 # What a model does for a task: talk (a chat model), or one of the jobs of sound.
@@ -67,6 +68,9 @@ TASKS: Final[Mapping[TaskKind, TaskSpec]] = MappingProxyType(
         # Whether a heard phrase is for Domo, and the sorting of what was heard.
         "attention": TaskSpec(False, "small", None),
         "heard_sorting": TaskSpec(True, "small", None),
+        # Whether an answer says something was just done (``conversation.done_check``): one
+        # short question. His choice of a level or of a model for it is his lever on the check.
+        "done_check": TaskSpec(False, "small", None),
     }
 )
 

@@ -1,14 +1,17 @@
 """The table of what went wrong and the one way to write into it and read from it
 (``learning``): tried on the shared rolled-back ``session``."""
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
 from domo_core.accounts.models import Person
-from domo_core.learning.models import WentWrong
+from domo_core.learning.models import KINDS, WentWrong
 from domo_core.learning.read import went_wrong_for
 from domo_core.learning.record import mark_asked_why, note_went_wrong
+from domo_core.learning.shown import went_wrong_shown
 from domo_core.memory.service import refuses_secret_shapes
+from domo_core.prompts import build_system_prompt
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -122,6 +125,38 @@ async def test_the_same_subject_comes_first(session: AsyncSession):
     one = await went_wrong_for(session, action_type="x.y", subject_key="k", about=None, limit=1)
     assert len(one) == 1
     assert await went_wrong_for(session, action_type="x.y", subject_key=None, about=None) == []
+
+
+async def test_a_fact_of_a_new_kind_is_given_as_its_json_row_with_the_kind_as_named(
+    session: AsyncSession,
+):
+    """The context words no kind: a fact is one JSON line with its kind as it is named, so the
+    two kinds of piece B are named to be read as they are."""
+    alex = await _person(session, "Alex", "owner")
+    for minutes, kind in enumerate(("corrected_by_them", "said_done_nothing_done")):
+        assert kind in KINDS
+        fact = await note_went_wrong(
+            session,
+            kind=kind,  # type: ignore[arg-type]
+            action_type="made.house",
+            now=NOW + timedelta(minutes=minutes),
+            by=alex.id if kind == "corrected_by_them" else "code",
+            of_domo=True,
+            about=alex.id,
+            reason="no, that is the alarm sensor" if kind == "corrected_by_them" else None,
+        )
+        assert fact is not None
+    shown = await went_wrong_shown(session, alex, None, now=NOW + timedelta(hours=1))
+    assert [fact.kind for fact in shown] == ["said_done_nothing_done", "corrected_by_them"]
+    block = build_system_prompt(display_name="Alex", role="owner", can_act=True, went_wrong=shown)
+    rows = [json.loads(line) for line in block.splitlines() if line.startswith('{"id": ')]
+    told = {row["kind"]: row for row in rows if row.get("kind") in KINDS}
+    assert told["corrected_by_them"]["action_type"] == "made.house"
+    assert told["corrected_by_them"]["by"] == "Alex"
+    assert told["corrected_by_them"]["reason"] == "no, that is the alarm sensor"
+    assert told["said_done_nothing_done"]["reason"] is None
+    # No sentence of the code is written for a kind.
+    assert "corrected by them" not in block and "said done" not in block
 
 
 async def test_asked_why_is_marked_once(session: AsyncSession):

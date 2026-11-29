@@ -2,7 +2,8 @@
 
 A row is a fact noted by code about a mistake: a request a person refused or let expire, a check
 the judge refused, a warning declined, an act undone, a complaint, a verdict that proved wrong, a
-request that asked for nothing, a failure, a build abandoned, a launch refused (``Kind``). It
+request that asked for nothing, a failure, a build abandoned, a launch refused, a correction by
+the person, an answer that said done with nothing done (``Kind``). It
 holds no judgement of anyone: ``by_person_id`` is who refused, undid or complained, ``by_domo``
 says the judge or the assistant himself did, both empty is the code (an expiry, a failure).
 ``of_domo`` says the thing that went wrong was his idea, act, request or verdict;
@@ -34,6 +35,9 @@ Kind = Literal[
     "failed",
     "build_abandoned",
     "launch_refused",
+    # Named to be read as they are: the context gives a fact as its row, and words no kind.
+    "corrected_by_them",
+    "said_done_nothing_done",
 ]
 KINDS: Final = get_args(Kind)
 
