@@ -153,6 +153,8 @@ WHAT_FORGETTING_DOES: Final[Mapping[str, Fate]] = {
     "policy_rights.created_by": "kept",
     "provider_users.person_id": "deleted",
     "provider_users.set_by": "kept",
+    # A line an owner said for a made role stays his rule, whoever he is now.
+    "role_accesses.set_by": "kept",
     "spending_limits.person_id": "deleted",
     "spending_limits.set_by": "kept",
     "tool_builds.opened_by": "emptied",

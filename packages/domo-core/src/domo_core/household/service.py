@@ -161,6 +161,7 @@ from domo_core.llm.models import Provider, ProviderUser
 from domo_core.llm.types import JsonObject
 from domo_core.people.directives import directives_now, for_someone_new, under_directive
 from domo_core.people.models import OwnerDirective, PersonLink
+from domo_core.people.owners_rules import HANDED_OVER
 from domo_core.people.reach import known_records
 from domo_core.policy.rights import pause_personal_rights, pause_rights_and_audit
 from domo_core.policy.settings import load_policy_settings
@@ -186,7 +187,7 @@ SUCCESSORS_LOCK_KEY: Final = 4345
 # has no end). The line of the system prompt (``prompts.build_system_prompt``) says the same days.
 OWNERSHIP_NOTE_DAYS: Final = 30
 # The audit entry of a hand-over (``transfer_ownership``), which ``ownership_note`` reads back.
-OWNERSHIP_TRANSFERRED: Final = "household.ownership_transferred"
+OWNERSHIP_TRANSFERRED: Final = HANDED_OVER
 
 # The roles an invitation, or a change of role, may give: never the owner's.
 MemberRole = Literal["adult", "child", "guest"]

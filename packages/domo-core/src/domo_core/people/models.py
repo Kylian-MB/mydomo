@@ -101,7 +101,8 @@ class MadeRole(Base):
 
 class RoleAccess(Base):
     """What a made role gives (``allow``) or denies on purpose (``deny``) for an action type. A
-    line the owner said for the role (``by_owner``) is his rule: only his own request changes it,
+    line the owner said for the role (``by_owner``, by ``set_by``) is his rule: only his own request
+    changes it (a former owner's, the assistant may lift by his judgement: ``people.owners_rules``),
     and it may carry a limit (``limit_expression``, with ``judge_question``), an approver, what to
     ask before (``ask``) and its words (``summary``), for whoever has the role, now and later."""
 
@@ -121,6 +122,7 @@ class RoleAccess(Base):
             "by_owner OR (limit_expression IS NULL AND approver IS NULL AND ask IS NULL)",
             name="more_is_the_owner_s",
         ),
+        CheckConstraint("set_by IS NULL OR by_owner", name="set_by_the_owner_s"),
     )
 
     role_id: Mapped[uuid.UUID] = mapped_column(
@@ -129,6 +131,9 @@ class RoleAccess(Base):
     action_type: Mapped[str] = mapped_column(primary_key=True)
     access: Mapped[Access]
     by_owner: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
+    # The owner who said the line (``by_owner``), the owner of then: once the house changed hands,
+    # a line of a former owner's (``people.owners_rules``). Empty for a line not his.
+    set_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("persons.id"))
     limit_expression: Mapped[str | None]
     judge_question: Mapped[str | None]
     approver: Mapped[str | None]
@@ -313,3 +318,23 @@ class ChannelRef(Base):
     channel: Mapped[str]
     reference: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
+
+
+class FormerRuleKept(Base):
+    """A rule of a former owner's the assistant judged to keep as it is (``rule``: its reference,
+    ``people.owners_rules``; ``writer_id``: that owner, so that a rule written again by someone
+    else is judged again), by whom (``by``) and when. The rule stays his, marked so."""
+
+    __tablename__ = "former_rules_kept"
+    __table_args__ = (
+        CheckConstraint("char_length(rule) BETWEEN 1 AND 200", name="rule_length"),
+        CheckConstraint(author_rule('"by"'), name="by_format"),
+        Index("uq_former_rules_kept_rule_writer", "rule", "writer_id", unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=func.gen_random_uuid())
+    rule: Mapped[str]
+    # Not a foreign key: the mark names the owner of then for the comparison only.
+    writer_id: Mapped[uuid.UUID]
+    by: Mapped[str]
+    kept_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())

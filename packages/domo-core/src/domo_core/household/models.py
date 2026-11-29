@@ -48,6 +48,7 @@ class Invitation(Base):
         # A stay is a day at least, with no ceiling (audit POL-5); empty, for a guest, no end.
         CheckConstraint("guest_days >= 1", name="guest_days_range"),
         CheckConstraint("(created_by IS NULL) = by_domo", name="by_domo_has_no_maker"),
+        CheckConstraint("NOT as_owner OR created_by IS NOT NULL", name="as_owner_has_a_maker"),
         CheckConstraint("(reason IS NOT NULL) = by_domo", name="reason_of_domo"),
         CheckConstraint("char_length(reason) BETWEEN 1 AND 300", name="reason_length"),
         CheckConstraint("kind IN ('new', 'return', 'record')", name="kind_values"),
@@ -65,6 +66,9 @@ class Invitation(Base):
     # ``None``: the assistant made it (``by_domo``).
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("persons.id"))
     by_domo: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
+    # Made by the owner of then (``created_by``): the end of access it sets is his, a former
+    # owner's once the house changed hands (``people.owners_rules``).
+    as_owner: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
     reason: Mapped[str | None]
     kind: Mapped[InvitationKind] = mapped_column(server_default=text("'new'"), default="new")
     proposed_username: Mapped[str | None]

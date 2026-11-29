@@ -2416,6 +2416,107 @@ async def test_0078_lets_a_promise_say_no_end_and_takes_it_back(scratch_database
     assert await schema_of(scratch_database_url) == before
 
 
+async def test_0079_marks_what_the_owner_of_now_wrote_and_takes_it_back(scratch_database_url):
+    """``role_accesses.set_by``, ``provider_users.as_owner`` and ``invitations.as_owner`` come
+    marked as written by the owner of now (Alex) where he wrote them, and as nobody's elsewhere
+    (Dana's); ``policy_rights.forgotten_name`` comes empty and ``former_rules_kept`` empty. Going
+    back down keeps the rows and brings the schema of 0078 back."""
+    config = alembic_config(scratch_database_url)
+    await asyncio.to_thread(command.upgrade, config, "0078")
+    before = await schema_of(scratch_database_url)
+    alex, dana = (f"00000000-0000-0000-0000-00000000000{n}" for n in (1, 2))
+    nanny = "00000000-0000-0000-0000-0000000000aa"
+    engine = create_async_engine(scratch_database_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "INSERT INTO persons (id, display_name, role, state) VALUES "
+                    f"('{alex}', 'Alex', 'owner', 'has_access'), "
+                    f"('{dana}', 'Dana', 'adult', 'has_access')"
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO roles (id, name, name_key, base, created_by, reason) "
+                    f"VALUES ('{nanny}', 'Nanny', 'nanny', 'adult', 'domo', 'x')"
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO role_accesses (role_id, action_type, access, by_owner) VALUES "
+                    f"('{nanny}', 'device.entrust', 'deny', true), "
+                    f"('{nanny}', 'note.leave', 'allow', false)"
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO providers (id, kind, base_url, given_by) VALUES "
+                    f"('p-00000001', 'anthropic', 'https://a.example', '{alex}')"
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO provider_users (provider_id, scope, person_id, allowed, set_by) "
+                    f"VALUES ('p-00000001', 'person', '{dana}', true, '{alex}'), "
+                    f"('p-00000001', 'household', NULL, true, '{dana}')"
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO invitations (token_hash, display_name, role, created_by, "
+                    "expires_at) VALUES "
+                    f"('a', 'Sam', 'guest', '{alex}', now() + interval '1 day'), "
+                    f"('d', 'Tom', 'guest', '{dana}', now() + interval '1 day')"
+                )
+            )
+        await asyncio.to_thread(command.upgrade, config, "0079")
+        after = await schema_of(scratch_database_url)
+        columns = {(table, column) for table, column, *_ in after["columns"]}
+        assert {
+            ("role_accesses", "set_by"),
+            ("provider_users", "as_owner"),
+            ("invitations", "as_owner"),
+            ("policy_rights", "forgotten_name"),
+            ("former_rules_kept", "rule"),
+        } <= columns
+        async with engine.begin() as connection:
+            lines = await connection.execute(
+                text("SELECT action_type, set_by FROM role_accesses ORDER BY action_type")
+            )
+            assert [(kind, None if by is None else str(by)) for kind, by in lines] == [
+                ("device.entrust", alex),
+                ("note.leave", None),
+            ]
+            keys = await connection.execute(
+                text("SELECT scope, as_owner FROM provider_users ORDER BY scope")
+            )
+            assert keys.all() == [("household", False), ("person", True)]
+            made = await connection.execute(
+                text("SELECT display_name, as_owner FROM invitations ORDER BY display_name")
+            )
+            assert made.all() == [("Sam", True), ("Tom", False)]
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text(f"UPDATE role_accesses SET set_by = '{alex}' WHERE NOT by_owner")
+                )
+        await asyncio.to_thread(command.downgrade, config, "0078")
+        async with engine.begin() as connection:
+            assert (
+                await connection.execute(text("SELECT count(*) FROM role_accesses"))
+            ).scalar() == 2
+            await connection.execute(text("DELETE FROM invitations"))
+            await connection.execute(text("DELETE FROM provider_users"))
+            await connection.execute(text("DELETE FROM providers"))
+            await connection.execute(text("DELETE FROM role_accesses"))
+            await connection.execute(text("DELETE FROM roles"))
+            await connection.execute(text("DELETE FROM persons"))
+    finally:
+        await engine.dispose()
+    assert await schema_of(scratch_database_url) == before
+
+
 def test_the_line_logged_for_each_migration_quotes_no_word_the_voice_trial_says():
     """Alembic logs every step at start ("Running upgrade 0074 -> 0075, <first paragraph of the
     docstring>"). The voice trial checks that none of the words it says out loud reaches the

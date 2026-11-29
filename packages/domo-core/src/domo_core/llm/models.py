@@ -104,6 +104,9 @@ class ProviderUser(Base):
     person_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("persons.id"))
     allowed: Mapped[bool]
     set_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("persons.id"))
+    # Written by the owner of then (``set_by``): his line, which outlives a hand-over of the house
+    # (``people.owners_rules``).
+    as_owner: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
     set_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
 
 
