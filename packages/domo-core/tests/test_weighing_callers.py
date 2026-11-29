@@ -3,9 +3,10 @@ it for its weighing (``confirmations.service._held_for_weighing``, ``confirmatio
 
 A yes makes a stored request run in one place only, ``service._run_and_settle``: each function
 that calls it must call the gate before it, so that a yes owed a weighing is held instead of run.
-The other ways a request runs on (a chain continued, or resumed after an arrival) run under a yes
-already given, and weighed then: they never take a new one. Read from the source, so that a path
-added later is checked too."""
+A chain taken up again runs on under the yes already given (``tools.chain._under_the_same_yes``)
+only as it was: a rest changed that needs someone else's agreement is a new request, whose yes
+goes through the gate (``weighing.owes`` is read before). A chain resumed after an arrival runs
+its steps as they were. Read from the source, so that a path added later is checked too."""
 
 import ast
 from pathlib import Path
@@ -24,7 +25,8 @@ RUNNERS = {
     "_amend_chain",
 }
 # Where the context of a run is told who said yes (``ToolContext.approved_by``): the run of a yes,
-# and the rest of a chain under the yes already given (weighed when it was given).
+# and the rest of a chain under the yes already given (only as it was, or with nobody else's
+# agreement needed: ``test_a_chain_taken_up_again_changed_is_weighed_again``).
 APPROVED_BY = {
     ("confirmations/service.py", "_run_and_settle"),
     ("tools/chain.py", "run_under_the_same_yes"),
@@ -87,3 +89,36 @@ def test_only_the_run_of_a_yes_and_a_chain_under_it_say_who_said_yes():
                 if any(keyword.arg == "approved_by" for keyword in call.keywords):
                     found.add((path.relative_to(SOURCE).as_posix(), function.name))
     assert found == APPROVED_BY
+
+
+CHAIN = SOURCE / "tools" / "chain.py"
+
+
+def test_a_chain_taken_up_again_changed_is_weighed_again():
+    """Each function that runs the rest of a chain under the yes already given reads first whether
+    a rest changed would run on someone else's yes owed a weighing (``owes``); only the one place
+    does, and the arrivals' resume runs its steps unchanged."""
+    callers = [
+        function
+        for function in _functions(CHAIN)
+        if function.name != "_under_the_same_yes" and _calls(function, "_under_the_same_yes")
+    ]
+    assert callers, "nothing takes a chain up again"
+    for function in callers:
+        checks = _calls(function, "owes")
+        runs = _calls(function, "_under_the_same_yes")
+        assert checks, f"{function.name} runs a changed rest on the yes given before"
+        assert all(run.lineno > min(check.lineno for check in checks) for run in runs)
+    resumes = {
+        path.relative_to(SOURCE).as_posix()
+        for path in sorted(SOURCE.rglob("*.py"))
+        for function in _functions(path)
+        if _calls(function, "run_under_the_same_yes") and function.name != "run_under_the_same_yes"
+    }
+    # The arrivals' resume, a chain taken up again, and a chain the judge let through that waits
+    # for an arrival (nobody's yes: ``conversation.execution.run_with_a_request``).
+    assert resumes <= {
+        "confirmations/arrivals.py",
+        "tools/chain.py",
+        "conversation/execution.py",
+    }

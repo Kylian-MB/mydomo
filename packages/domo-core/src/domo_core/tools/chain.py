@@ -193,6 +193,7 @@ from domo_core.confirmations.store import (
     how_to_answer,
     is_past_lifetime,
 )
+from domo_core.confirmations.weighing import owes
 from domo_core.conversation.execution import (
     JUDGE_REFUSED_DETAIL,
     WHO_SAYS_YES,
@@ -1543,7 +1544,13 @@ async def _the_rest_planned(
         yes_already_given=True,
         yes_gave=what_the_yes_gave(via_of(c)),
     )
-    if asked is None and covered:
+    # A rest changed that still needs someone else's agreement is never run on the yes given to
+    # the chain before: that yes was weighed for its steps (``confirmations.weighing``), and the
+    # new request's yes is weighed in its turn. A rest as it was goes on under it.
+    weighed_for_other_steps = (
+        not as_it_was and isinstance(decision, NeedsApproval) and owes(c, decider)
+    )
+    if asked is None and covered and not weighed_for_other_steps:
         return await _under_the_same_yes(
             session,
             c,
