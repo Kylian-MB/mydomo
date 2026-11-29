@@ -86,7 +86,7 @@ from collections.abc import Callable, Coroutine, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 
 import anyio
 from sqlalchemy import select
@@ -167,6 +167,7 @@ from domo_core.conversation.execution import (
     store_action,
 )
 from domo_core.conversation.once import said_once
+from domo_core.conversation.seen import seen_of
 from domo_core.conversation.shelf import set_aside
 from domo_core.conversation.speaker import joined_by
 from domo_core.conversation.visits import clear_news
@@ -263,6 +264,9 @@ TurnEnd = Literal["spoke", "silent", "failed"]
 # How long each attempt to store the end of a turn may take, and marking a request as shown again
 # (see ``Turn._settle``).
 _SETTLE_SECONDS: Final = 15.0
+# How long keeping what a call was on and what it gave may take (``Turn._note_seen``): past it
+# the turn goes on, and the action's line in the history is simply short.
+_SEEN_SECONDS: Final = 2.0
 # What separates the sentence that answers in Domo's stead from the text he had begun (as the
 # text of one round of a turn is from the round before).
 _FALLBACK_SEPARATOR: Final = "\n\n"
@@ -842,6 +846,16 @@ def _decided_card(
     if outcome == "failed":
         return dict(failed_record(request.tool_name, action_type_of(request)).card)
     return {"key": "confirmation.card.refused", "params": {}}
+
+
+def _asked(call: ToolCall) -> JsonObject | None:
+    """The arguments of ``call`` when they are a JSON object (a call that ran had one), else
+    ``None``: read again here for what is kept of the call, never to act on."""
+    try:
+        arguments: object = json.loads(call.arguments)
+    except (ValueError, RecursionError):
+        return None
+    return cast(JsonObject, arguments) if isinstance(arguments, dict) else None
 
 
 class Turn:
@@ -2072,9 +2086,32 @@ class Turn:
                 # it (remind, let lapse, change) is declared from his next step.
                 self._needs = self._needs | {REQUESTS}
             self._count(record)
+            await self._note_seen(call, record)
             return self._set_aside(self._shown_if_not_open(call, record))
         # A shield without a deadline that nobody cancels never stops what it holds.
         raise AssertionError("unreachable")
+
+    async def _note_seen(self, call: ToolCall, record: ActionRecord) -> None:
+        """Keep with the action just stored what its call was on and what it gave, reduced and
+        bounded (``conversation.seen.seen_of``: short values, never a secret, never a note's
+        words; nothing for his own mind), while the whole result is still in hand: the history
+        of the next turns shows it on the action's line. One short write of its own, inside the
+        shield of ``_handle`` and bounded by ``_SEEN_SECONDS``. It never fails the turn: what
+        goes wrong is logged by its kind, never by a word of the call, and the line is simply
+        short. A call that left no action row (a review's, a name that is no tool's) keeps
+        nothing."""
+        if record.action_id is None:
+            return
+        try:
+            seen = seen_of(_asked(call), record.model_result, record.action_type)
+            if seen is None:
+                return
+            with anyio.move_on_after(_SEEN_SECONDS):
+                async with self._ctx.session_factory() as session:
+                    await ConversationStore(session).set_seen(record.action_id, seen)
+                    await session.commit()
+        except Exception as error:
+            logger.info("What an action gave could not be kept (%s)", type(error).__name__)
 
     def _count(self, record: ActionRecord) -> None:
         """Note what a call that ended counts for in the turn, as soon as it ended and not when

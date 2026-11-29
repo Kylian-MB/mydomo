@@ -226,6 +226,14 @@ class ConversationStore:
         await self._session.flush()
         return action
 
+    async def set_seen(self, action_id: uuid.UUID, seen: Mapping[str, object]) -> None:
+        """Keep with the action ``action_id`` what its call was on and what it gave (``seen``:
+        already reduced and bounded, ``conversation.seen.seen_of``), and nothing else of it. An
+        action that is not there is left alone. Flushed, not committed."""
+        await self._session.execute(
+            update(MessageAction).where(MessageAction.id == action_id).values(seen=dict(seen))
+        )
+
     async def actions_of(
         self, message_ids: Iterable[uuid.UUID]
     ) -> dict[uuid.UUID, list[MessageAction]]:

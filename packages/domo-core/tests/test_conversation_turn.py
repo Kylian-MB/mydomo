@@ -19,6 +19,7 @@ from chat_support import (
 )
 from conversation_support import EVERYTHING, Collecting, request_of, said, stored, turn_deps
 from domo_common.i18n import t
+from domo_core.chat.models import MessageAction
 from domo_core.chat.store import ConversationStore
 from domo_core.config import CoreSettings
 from domo_core.conversation.channel import Abilities
@@ -934,3 +935,98 @@ async def test_no_line_holds_a_word_of_the_conversation(
     for record in ours:
         assert word not in record.getMessage(), record.name
         assert word not in repr(record.args), record.name
+
+
+# --- what an action was on and what it gave is kept with it (piece B) ----------------------------
+
+ACTS = {
+    "type": "object",
+    "properties": {
+        "do": {"type": "string", "enum": ["list", "act"]},
+        "ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 50},
+        "state": {"type": "string", "enum": ["on", "off"]},
+    },
+    "required": ["do"],
+    "additionalProperties": False,
+}
+
+
+async def actions_kept(session_factory) -> list[MessageAction]:
+    """Every action stored, in the order they were."""
+    async with session_factory() as session:
+        found = await session.scalars(
+            select(MessageAction).order_by(MessageAction.created_at, MessageAction.id)
+        )
+        return list(found)
+
+
+async def test_an_action_of_a_turn_is_stored_with_what_it_was_on_and_gave(
+    owner_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    """A launch of his own tool, silent on the page, is kept with the things it acted on and
+    what the tool read back, as short values; his memory, kept in the next turn, leaves none."""
+    after = {"after": [{"id": "r07", "name": "Alarm sensor", "state": "on"}], "unknown": []}
+    chat_server.sandbox = FakeSandbox(answers(done(after)))
+    await add_tool(session_factory, "house", parameters=ACTS)
+    asked = {"do": "act", "ids": ["r07"], "state": "on"}
+
+    reply = await owner_chat.say_with_tool("t_house", asked)
+
+    assert reply.status == "complete"
+    [result] = reply.model_results
+    # The model is given the whole result, wrapped as a launch's always is.
+    assert (result["launch"], result["result"]) == ("done", after)
+    [action] = await actions_kept(session_factory)
+    assert (action.action_type, action.status) == ("made.house", "done")
+    assert action.seen == {
+        "on": '{"do":"act","ids":["r07"],"state":"on"}',
+        "gave": '{"after":[{"id":"r07","name":"Alarm sensor","state":"on"}],"unknown":[]}',
+        "from_tool": True,
+    }
+
+    await owner_chat.say_with_tool(
+        "memory_keep",
+        {
+            "content": "r07 is the alarm sensor.",
+            "subject": "house",
+            "kind": "fact",
+            "private": False,
+            "core": False,
+        },
+    )
+    kept = await actions_kept(session_factory)
+    assert [(a.action_type, a.seen is None) for a in kept] == [
+        ("made.house", False),
+        ("memory.keep", True),
+    ]
+
+
+async def test_a_seen_that_cannot_be_written_does_not_fail_the_turn(
+    owner_chat: ChatPilot,
+    chat_server: ChatServer,
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    """The second short write fails: the turn goes on, the model reads the result, the action
+    is stored as it always was (its line in the history is simply short), and the log holds the
+    kind of the failure, never a word of the call."""
+
+    async def broken(self: ConversationStore, action_id: object, seen: object) -> None:
+        raise RuntimeError("PLUM-7713 the base went away")
+
+    monkeypatch.setattr(ConversationStore, "set_seen", broken)
+    chat_server.sandbox = FakeSandbox(answers(done({"after": []})))
+    await add_tool(session_factory, "house", parameters=ACTS)
+
+    with caplog.at_level(logging.INFO):
+        reply = await owner_chat.say_with_tool("t_house", {"do": "act", "ids": ["PLUM-7714"]})
+
+    assert reply.status == "complete"
+    assert reply.actions == [{"tool": "t_house", "status": "done"}]
+    [result] = reply.model_results
+    assert result["result"] == {"after": []}
+    [action] = await actions_kept(session_factory)
+    assert action.seen is None
+    assert "RuntimeError" in caplog.text
+    assert "PLUM-7713" not in caplog.text and "PLUM-7714" not in caplog.text

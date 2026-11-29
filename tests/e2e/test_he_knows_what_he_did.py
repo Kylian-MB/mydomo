@@ -67,7 +67,7 @@ from .support import (
     send_and_wait,
     tool_message,
 )
-from .test_an_action_goes_at_once import HOUSE_ACCOUNT, actions_of, fetched
+from .test_an_action_goes_at_once import HOUSE_ACCOUNT, actions_of, fetched, reply_id
 from .test_going_out import BUILT_S, DEVICE, DEVICE_URL, built, made, opened, secrets_of, wait_for
 
 pytestmark = pytest.mark.stack
@@ -334,6 +334,13 @@ def test_a_change_says_opened_and_the_tool_runs_as_before_until_the_version_pass
     # The opening is done; the tool is not changed.
     expect(reply_text(change)).to_have_text(TOOL_RESULT_PREFIX + "done", timeout=T)
     assert actions_of(stack, change) == ["tool_change done -"]
+    # What the opening answered is kept with the action, for the turns that follow: opened, not
+    # in force (the sentence beside it is told by its length, as any long text of any tool).
+    gave = database_text(
+        stack,
+        f"SELECT seen->>'gave' FROM message_actions WHERE message_id = '{reply_id(change)}'",
+    )
+    assert json.loads(gave)["in_force"] is False, gave
     assert len(builds(stack)) == 2
     assert database_text(stack, BUILD_STATE) in ("waiting", "building")
 

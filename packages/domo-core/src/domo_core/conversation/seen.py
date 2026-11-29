@@ -22,16 +22,35 @@
    and line breaks; a longer one is ``text(<n>)``: no free text above that from anyone.
 7. A key is cleaned and cut like a value; below ``DEPTH`` levels of objects and lists, ``…``.
 
+``seen_of`` is what is kept of a call with its action (``chat.models.MessageAction.seen``), for
+the lines of the history a model is sent: what the call was on and what it gave, each reduced by
+``short_scalars`` and bounded by ``fitted``. ``NO_SEEN`` and ``NOTE_WORDS`` are the types that
+leave none; ``acts_on_the_world`` says which types act on anything.
+
 Nothing here reads the database, and nothing here is a secret's guard on its own: the gatekeeper
 keeps the secrets of the accounts from every program (what this reduces never held one of those).
 """
 
+import json
 import re
 from typing import Final, cast
 
 from pydantic import JsonValue
 
 from domo_core.memory.service import refuses_secret_shapes
+from domo_core.policy.catalog import (
+    CHANGES_NOTHING,
+    DELIVERY_ACTIONS,
+    LEARNING_ACTIONS,
+    MANNER_NOTE,
+    MEMORY_ACTIONS,
+    NAME_ACTIONS,
+    PROGRAM_RUN,
+    TRUST_ACTIONS,
+    is_made,
+)
+
+type JsonObject = dict[str, JsonValue]
 
 # The longest free text kept, and the longest key.
 SCALAR_CHARS: Final = 40
@@ -132,3 +151,148 @@ def short_scalars(value: JsonValue, *, key: str | None = None) -> JsonValue:
     (``text(<n>)``) or not kept (``NOT_KEPT``). ``key`` is the key ``value`` is under, when it is
     read apart from its object."""
     return _reduced(value, key, 0)
+
+
+# --- what an action was on and what it gave ------------------------------------------------------
+
+# How far back the history shows the detail of his acts: the newest ``SEEN_REPLIES`` replies that
+# hold an action, up to ``SEEN_BLOCK - 1`` more (the edge moves once every ``SEEN_BLOCK`` such
+# replies, so an old message of the history changes one turn in five, not at every turn), and
+# ``SEEN_ACTIONS`` detailed actions at most (ruling B1: constants, not a lever of his).
+SEEN_REPLIES: Final = 10
+SEEN_BLOCK: Final = 5
+SEEN_ACTIONS: Final = 24
+# The longest of each part kept, in characters.
+SEEN_ON_CHARS: Final = 120
+SEEN_GAVE_CHARS: Final = 180
+
+# His own mind: what he keeps, learns, weighs, names and looks at of his own leaves no ``seen``
+# and is never replayed (built from the catalog's constants: the catalog itself knows nothing of
+# this).
+NO_SEEN: Final[frozenset[str]] = (
+    MEMORY_ACTIONS
+    | LEARNING_ACTIONS
+    | TRUST_ACTIONS
+    | DELIVERY_ACTIONS
+    | NAME_ACTIONS
+    | {"shelf.look", "tools.open", "models.think_more", MANNER_NOTE}
+)
+# A note told or shown names the note on its line, never its words: no ``seen`` either.
+NOTE_WORDS: Final = frozenset({"note.told", "note.show", "note.list_sent"})
+
+# The argument that carries a yes already given to a launch: not what the call was on.
+_YES_FOR: Final = "yes_for"
+# What is put after a part cut at its bound.
+_CUT: Final = "…"
+
+
+def acts_on_the_world(action_type: str) -> bool:
+    """Whether an action of this type acts on anything: everything outside what changes nothing
+    (``policy.catalog.CHANGES_NOTHING``: the reads, his memory, his plans, the names). Nothing is
+    subtracted for what is silent on the page: a program run by hand, a change or a removal of a
+    tool, a gesture on people, a launch of his own tool are acts (ruling B4)."""
+    return action_type not in CHANGES_NOTHING
+
+
+def _from_a_program(action_type: str) -> bool:
+    """Whether what a call of this type gives back is a program's output: a tool he made, or a
+    program run by hand (``tools.context.brings_outside_text``, said here from the catalog)."""
+    return is_made(action_type) or action_type == PROGRAM_RUN
+
+
+def _json(value: JsonValue) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _the_list(value: JsonValue) -> tuple[tuple[str, ...], list[JsonValue]] | None:
+    """The list ``value`` is, or the biggest one it holds under its keys (never inside another
+    list), with the keys that lead to it; ``None`` when it holds none with an item."""
+    found: tuple[tuple[str, ...], list[JsonValue]] | None = None
+    todo: list[tuple[tuple[str, ...], JsonValue]] = [((), value)]
+    while todo:
+        path, inner = todo.pop()
+        if isinstance(inner, list):
+            if inner and (found is None or len(_json(inner)) > len(_json(found[1]))):
+                found = (path, inner)
+        elif isinstance(inner, dict) and len(path) < DEPTH:
+            todo.extend(((*path, name), item) for name, item in inner.items())
+    return found
+
+
+def _with(value: JsonValue, path: tuple[str, ...], items: list[JsonValue]) -> JsonValue:
+    """``value`` with the list at ``path`` replaced by ``items``; nothing of ``value`` changes."""
+    if not path:
+        return items
+    inner = cast(dict[str, JsonValue], value)
+    return {
+        name: _with(item, path[1:], items) if name == path[0] else item
+        for name, item in inner.items()
+    }
+
+
+def fitted(value: JsonValue, most: int) -> str:
+    """``value`` as compact JSON when it fits ``most`` characters. Else, when it is or holds a
+    list: the whole items of that list that fit, in order, then ``"+<n>"`` for the rest (an act
+    on six things keeps the first ones with their names and states, never an item cut in two).
+    Only when not even one item fits: its shape (``conversation.shelf.shape_of``: never its
+    content), cut at the bound."""
+    whole = _json(value)
+    if len(whole) <= most:
+        return whole
+    listed = _the_list(value)
+    if listed is not None:
+        path, items = listed
+        best: str | None = None
+        for count in range(1, len(items)):
+            rest: JsonValue = f"+{len(items) - count}"
+            tried = _json(_with(value, path, [*items[:count], rest]))
+            if len(tried) > most:
+                break
+            best = tried
+        if best is not None:
+            return best
+    # Read late: the shelf reads the tools, which read this module's reduction.
+    from domo_core.conversation.shelf import shape_of
+
+    shape = _json(shape_of(value))
+    return shape if len(shape) <= most else shape[:most] + _CUT
+
+
+def _nothing(value: JsonValue) -> bool:
+    """Whether ``value`` holds nothing to tell: no result, or an empty object or list."""
+    return value is None or (isinstance(value, dict | list) and not value)
+
+
+def seen_of(
+    arguments: JsonObject | None, result: JsonObject, action_type: str | None
+) -> dict[str, object] | None:
+    """What is kept of a call that ended: what it was on (``on``: its arguments, without a yes
+    it carried) and what it gave (``gave``: its result, without its status), each reduced by the
+    one reduction (``short_scalars``) and bounded (``fitted``: ``SEEN_ON_CHARS``,
+    ``SEEN_GAVE_CHARS``), a part with nothing in it left empty; and whether what it gave is a
+    program's (``from_tool``: the line of the history labels it as the tool's data).
+
+    ``None`` (nothing is kept) for his own mind (``NO_SEEN``), for a note's words
+    (``NOTE_WORDS``) and for a call whose name is no tool's.
+
+    What a launch of a tool he made, or a program run by hand, gives the model is wrapped by the
+    code (``{"launch": ..., "result": ..., "from": ...}``, and ``run``): ``gave`` is what the
+    program returned, with how the launch ended before it only when it did not end done. A
+    program run by hand was on what it was given (its own ``arguments``), not on its code."""
+    if not action_type or action_type in NO_SEEN or action_type in NOTE_WORDS:
+        return None
+    from_tool = _from_a_program(action_type)
+    given: JsonValue = {name: item for name, item in (arguments or {}).items() if name != _YES_FOR}
+    if action_type == PROGRAM_RUN:
+        inner = cast(dict[str, JsonValue], given).get("arguments")
+        given = inner if isinstance(inner, dict) else {}
+    gave: JsonValue = {name: item for name, item in result.items() if name != "status"}
+    if from_tool and "launch" in result:
+        returned = result.get("result")
+        ended = result["launch"]
+        gave = returned if ended == "done" else {"launch": ended, "result": returned}
+    return {
+        "on": fitted(short_scalars(given), SEEN_ON_CHARS) if given else "",
+        "gave": "" if _nothing(gave) else fitted(short_scalars(gave), SEEN_GAVE_CHARS),
+        "from_tool": from_tool,
+    }
