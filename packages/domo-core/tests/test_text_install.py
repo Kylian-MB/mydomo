@@ -266,6 +266,7 @@ class NoWriter(FakeChatModel):
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         if is_text_writer_call(system):
             raise ModelCallError("upstream")
@@ -321,6 +322,7 @@ class NoChecker(FakeChatModel):
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         if is_text_checker_call(system):
             raise ModelCallError("upstream")

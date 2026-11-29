@@ -98,6 +98,7 @@ from domo_core.confirmations.weighed_again import weighed_again_pass
 from domo_core.conversation.kept import KeptMessages
 from domo_core.conversation.listeners import Listeners
 from domo_core.conversation.prepare import TurnDeps
+from domo_core.conversation.shelf import Shelves
 from domo_core.conversation.starts import Wakes, notifier
 from domo_core.conversation.tool_wakes import tool_wakes_pass
 from domo_core.conversation.visits import ArrivalTurns
@@ -432,6 +433,10 @@ def create_app(settings: CoreSettings) -> FastAPI:
     app.state.streaming_replies = set()
     # What people wrote while a turn of theirs ran, for that turn or the one after it.
     app.state.kept = KeptMessages()
+    # What each conversation kept aside and did lately, in memory only (``conversation.shelf``).
+    app.state.shelves = Shelves(
+        minutes=settings.shelf_minutes, result_tokens=settings.result_tokens
+    )
     # The channels told of what happens to the records (``people.hooks``): one for the application.
     app.state.record_listeners = RecordListeners()
     app.state.wakes = Wakes()

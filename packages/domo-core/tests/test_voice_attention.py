@@ -699,6 +699,7 @@ class _Gated:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         if self.first and not is_judge_call(system):
             self.first = False

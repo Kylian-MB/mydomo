@@ -36,6 +36,7 @@ from domo_common.sandbox_api import (
     ScanRequest,
     ScanResult,
 )
+from domo_common.timing import Steps, timing_logger
 from fastapi import FastAPI, Header, HTTPException, Response
 from fastapi.responses import JSONResponse
 
@@ -45,6 +46,8 @@ from domo_sandbox.runs import NothingAsked, Runs, Starter, UnknownRun
 from domo_sandbox.scan import scan
 
 WAITS_HEADER = "x-domo-waits"
+# How long a run waited for its place (``domo_common.timing``): a name and milliseconds.
+_timing = timing_logger("domo_sandbox")
 _TURN, _OTHER = 0, 1
 
 
@@ -145,11 +148,14 @@ def create_app(
         beyond = _beyond(request, machine_has)
         if beyond:
             return _refused(RunRefused(refused="not_here", beyond=beyond, has=machine_has))
+        steps = Steps(_timing, "place")
         if not request.wait_for_a_place:
             if not places.try_acquire():
                 return _refused(RunRefused(refused="busy"))
         else:
             await places.acquire(_TURN if x_domo_waits == "turn" else _OTHER)
+        steps.done("waited")
+        steps.log()
         try:
             run_id = await runs.open(request, on_end=places.release)
         except BaseException:

@@ -32,6 +32,7 @@ from domo_core.llm.types import (
     ErrorKind,
     HistoryItem,
     ModelCallError,
+    Thinking,
     ToolCall,
     ToolChoice,
     ToolDefinition,
@@ -128,6 +129,8 @@ class FakeCall:
     max_output_tokens: int
     tool_choice: ToolChoice = "auto"
     think: bool = True
+    # The level of thinking the call was given (``None``: it said nothing of it).
+    thinking: Thinking | None = None
 
 
 class FakeChatModel:
@@ -321,8 +324,11 @@ class FakeChatModel:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: Thinking | None = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
-        call = FakeCall(system, list(messages), tuple(tools), max_output_tokens, tool_choice, think)
+        call = FakeCall(
+            system, list(messages), tuple(tools), max_output_tokens, tool_choice, think, thinking
+        )
         if is_text_writer_call(system) or is_text_checker_call(system):
             if is_text_writer_call(system):
                 self._wrote.append(call)

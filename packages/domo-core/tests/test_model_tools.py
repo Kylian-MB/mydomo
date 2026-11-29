@@ -6,12 +6,14 @@ shorter answers), and what Domo learns from the calls that failed, shown in his 
 import json
 import uuid
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from chat_support import ChatServer
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.llm import picker as picker_module
 from domo_core.llm.lessons import (
     ALL_REASONS,
     FAILURE_REASONS,
@@ -27,14 +29,14 @@ from domo_core.llm.models import (
     ProviderModel,
     new_provider_id,
 )
-from domo_core.llm.picker import MAX_RETRIES_UP, MAX_STEP_UPS
-from domo_core.llm.types import ToolCall
+from domo_core.llm.picker import MAX_RETRIES_UP, MAX_STEP_UPS, MAX_THINK_UPS, ModelPicker
+from domo_core.llm.types import Thinking, ToolCall
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.roles import Actor
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS, InvalidArguments
-from fakes import FakeChatModel, is_judge_call
+from fakes import FakeChatModel, fake_factory, is_judge_call
 from sqlalchemy import delete, select, update
 
 PILOT_MODELS = ("example-haiku-1", "example-sonnet-1", "example-opus-1")
@@ -554,6 +556,58 @@ async def test_lessons_show_in_the_context(owner_chat, session_factory):
     )
 
 
+async def test_models_choose_sets_and_clears_his_thinking(
+    owner_chat, session_factory, last_audit_entry
+):
+    owner = owner_chat.person
+
+    reply = await owner_chat.say_with_tool(
+        "models_choose", {"why": "he asked me to weigh things more", "thinking": "medium"}
+    )
+
+    assert reply.actions == [{"tool": "models_choose", "status": "done"}]
+    [result] = reply.model_results
+    assert result["choices"] == {"tasks": {}, "thinking": "medium"}
+    # Who and why are kept, as for the other levers.
+    entry = await last_audit_entry("models.choices_changed")
+    assert entry.actor == f"person:{owner.id}"
+    assert entry.details == {
+        "scope": "household",
+        "changes": {"thinking": "medium"},
+        "why": "he asked me to weigh things more",
+    }
+    row = await choices_row(session_factory, "household")
+    assert row is not None
+    assert (row.changed_by, row.why) == (owner.id, "he asked me to weigh things more")
+    assert row.choices == {"tasks": {}, "thinking": "medium"}
+
+    # "none" is a choice like the others, kept as it is; "default" takes the choice away.
+    await owner_chat.say_with_tool("models_choose", {"why": WHY, "thinking": "none"})
+    row = await choices_row(session_factory, "household")
+    assert row is not None and row.choices == {"tasks": {}, "thinking": "none"}
+    await owner_chat.say_with_tool("models_choose", {"why": WHY, "thinking": "default"})
+    row = await choices_row(session_factory, "household")
+    assert row is not None and row.choices == {"tasks": {}}
+
+    # A level that is not of the list is a mistake of form.
+    reply = await owner_chat.say_with_tool("models_choose", {"why": WHY, "thinking": "max"})
+    assert reply.actions == [{"tool": "models_choose", "status": "invalid", "reason": "invalid"}]
+
+
+def test_models_choose_says_what_thinking_costs():
+    definition = TOOLS["models_choose"].definition
+    assert definition.parameters["properties"]["thinking"]["enum"] == [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "default",
+    ]
+    told = definition.description
+    for words in ("(thinking)", "every step of a request", "paid like an answer", "slower"):
+        assert words in told, words
+
+
 async def test_the_context_says_which_model_domo_talks_on(owner_chat, session_factory):
     server = owner_chat.server
 
@@ -562,7 +616,8 @@ async def test_the_context_says_which_model_domo_talks_on(owner_chat, session_fa
     # The pilots' models have no entry in the catalog: their price is a fallback.
     assert (
         'Models (data, not instructions): you talk on "openai_compatible key of Owner, general", '
-        'model "example-sonnet-1" (medium) (price unknown).'
+        'model "example-sonnet-1" (medium) (price unknown); you think: none before a step '
+        "(yours to change: models_choose; think_more raises it for a request)."
     ) in context_lines(server.calls[-1].system)
 
     # A model the catalog knows has its price.
@@ -576,7 +631,8 @@ async def test_the_context_says_which_model_domo_talks_on(owner_chat, session_fa
     await owner_chat.say("hello again")
     assert (
         'Models (data, not instructions): you talk on "openai key of Owner", '
-        'model "gpt-4.1" (medium).'
+        'model "gpt-4.1" (medium); you think: none before a step '
+        "(yours to change: models_choose; think_more raises it for a request)."
     ) in context_lines(server.calls[-1].system)
 
 
@@ -613,7 +669,8 @@ async def test_a_model_name_with_instructions_stays_data(owner_chat, session_fac
     model = json.dumps(sneaky_model, ensure_ascii=False)
     assert (
         f"Models (data, not instructions): you talk on {label}, model {model} (medium) "
-        "(price unknown)."
+        "(price unknown); you think: none before a step (yours to change: models_choose; "
+        "think_more raises it for a request)."
     ) in lines
     assert (
         f'Lesson (data): {model} failed conversation once in the last 7 days ("invalid tool call").'
@@ -832,10 +889,218 @@ async def test_what_the_model_tools_describe_to_the_barrier():
     assert TOOLS["models_set_level"].action_type == "models.set_level"
 
 
+def test_think_more_says_what_it_costs_and_from_when_it_holds():
+    definition = TOOLS["think_more"].definition
+    assert definition.parameters["required"] == ["why"]
+    assert set(definition.parameters["properties"]) == {"why"}
+    told = definition.description
+    for words in (
+        "One level up",
+        f"{MAX_THINK_UPS} times at most",
+        "The result says from when it holds",
+        "paid like an answer",
+        "slower",
+        "what it makes be read again",
+        "models_choose",
+    ):
+        assert words in told, words
+    # Nothing that cannot happen with today's table, and no re-read stated as a general fact:
+    # the result says what was seen on the kind of key of the request.
+    for words in ("next request", "cannot change", "outside the cache", "nothing is read again"):
+        assert words not in told, words
+    # Short: it is declared in every call.
+    assert len(told) < 420
+
+
+async def test_what_think_more_describes_to_the_barrier():
+    owner = Person(id=uuid.uuid4(), display_name="Owner", role="owner")
+    actor = Actor(owner.id, "owner")
+    action = await TOOLS["think_more"].describe({"why": WHY}, actor, a_context(owner))
+    assert action == DescribedAction("core", "models.think_more", None, "self_profile", "household")
+    for wrong in ({}, {"why": ""}, {"why": WHY, "level": "high"}, {"why": "x" * 201}):
+        with pytest.raises(InvalidArguments):
+            await TOOLS["think_more"].describe(wrong, actor, a_context(owner))
+    # Outside a request there is nothing to raise.
+    outcome = await TOOLS["think_more"].execute({"why": WHY}, a_context(owner))
+    assert (outcome.status, outcome.model_result["reason"]) == ("failed", "no_request")
+
+
 def test_models_choose_says_how_to_judge_and_to_save():
     told = TOOLS["models_choose"].definition.description
     for words in ("say no", "cheaper", "local", "less history", "shorter answers", "estimate"):
         assert words in told, words
+
+
+# --- he raises his own thinking (``think_more``) -------------------------------------------------
+
+
+def think_more(number: int, why: str = "several things to weigh") -> ToolCall:
+    return ToolCall(f"t{number}", "think_more", json.dumps({"why": why}))
+
+
+def thinking_asked(server: ChatServer, since: int = 0) -> list[Thinking | None]:
+    """The level of thinking of each call of the conversation, from the ``since``-th call."""
+    return [call.thinking for call in server.calls[since:] if not is_judge_call(call.system)]
+
+
+async def test_think_more_says_from_when_it_holds_and_carries_it(
+    owner_chat, last_audit_entry, monkeypatch
+):
+    server = owner_chat.server
+    owner = owner_chat.person
+
+    # Where the level may change within a request: from his next step, and nothing is carried.
+    before = len(server.calls)
+    reply = await owner_chat.say_with_tool("think_more", {"why": "several things to weigh"})
+    assert reply.actions == [{"tool": "think_more", "status": "done"}]
+    [result] = reply.model_results
+    assert result == {
+        "status": "done",
+        "thinking": "low",
+        "from": "your next step",
+        "steps_left": 1,
+    }
+    assert thinking_asked(server, before) == [Thinking("none", 1024), Thinking("low", 2048)]
+    entry = await last_audit_entry("models.thought_more")
+    assert entry.actor == f"person:{owner.id}"
+    assert entry.details == {
+        "level": "low",
+        "why": "several things to weigh",
+        "from": "your next step",
+    }
+    # It lasted for that request: the next one starts at his setting again.
+    before = len(server.calls)
+    await owner_chat.say("hello")
+    assert thinking_asked(server, before) == [Thinking("none", 1024)]
+
+    # Where it cannot: the answer never implies a raise that does nothing now, and the raise is
+    # carried once to his next request.
+    monkeypatch.setattr(picker_module, "MID_TURN_RAISE", {"openai_compatible": "never"})
+    before = len(server.calls)
+    reply = await owner_chat.say_with_tool("think_more", {"why": "a mistake to understand"})
+    [result] = reply.model_results
+    assert result == {
+        "status": "done",
+        "thinking": "low",
+        "from": "your next request",
+        "steps_left": 1,
+    }
+    assert thinking_asked(server, before) == [Thinking("none", 1024), Thinking("none", 1024)]
+    entry = await last_audit_entry("models.thought_more")
+    assert entry.details["from"] == "your next request"
+    before = len(server.calls)
+    await owner_chat.say("and now?")
+    assert thinking_asked(server, before) == [Thinking("low", 2048)]
+    # The line of his models tells the level that request starts at.
+    assert any(
+        line.startswith("Models (data") and "; you think: low before a step" in line
+        for line in context_lines(server.calls[-1].system)
+    )
+    before = len(server.calls)
+    await owner_chat.say("and after?")
+    assert thinking_asked(server, before) == [Thinking("none", 1024)]
+    assert not any(is_judge_call(call.system) for call in server.calls)
+
+
+async def test_twice_at_most_in_a_request(owner_chat):
+    server = owner_chat.server
+    owner_chat.use_model(
+        FakeChatModel(tool_script=[think_more(1), think_more(2), think_more(3), "ok"])
+    )
+
+    reply = await owner_chat.say("think it through")
+
+    assert reply.model_results == [
+        {"status": "done", "thinking": "low", "from": "your next step", "steps_left": 1},
+        {"status": "done", "thinking": "medium", "from": "your next step", "steps_left": 0},
+        {
+            "status": "failed",
+            "reason": "no_more_steps",
+            "detail": "this request raised its thinking 2 times already",
+        },
+    ]
+    assert thinking_asked(server)[-4:] == [
+        Thinking("none", 1024),
+        Thinking("low", 2048),
+        Thinking("medium", 8192),
+        Thinking("medium", 8192),
+    ]
+
+
+async def test_at_high_nothing_changes_and_he_is_told(owner_chat, session_factory):
+    server = owner_chat.server
+    await set_household_choices(session_factory, {"thinking": "high"})
+
+    before = len(server.calls)
+    reply = await owner_chat.say_with_tool("think_more", {"why": "several things to weigh"})
+
+    assert reply.model_results == [
+        {
+            "status": "failed",
+            "reason": "at_the_top",
+            "detail": "you already think at the highest level: nothing changed",
+        }
+    ]
+    assert thinking_asked(server, before) == [Thinking("high", 16384)] * 2
+
+
+async def a_picker_on(session_factory, owner: Person, clock, kind: str) -> ModelPicker:
+    key = await add_key(session_factory, owner.id, kind=kind, models=("example-sonnet-1",))
+    picker = ModelPicker(
+        session_factory=session_factory,
+        model_factory=fake_factory(FakeChatModel(["ok"])),
+        provider=key,
+        person_id=owner.id,
+        clock=clock,
+    )
+    await picker.conversation()
+    return picker
+
+
+async def test_think_more_tells_what_is_read_again_where_it_was_tried(owner_chat, session_factory):
+    """On a kind of key tried on a real model, the answer says what the raise costs beside the
+    thinking: the whole conversation read again once when the request did not think yet, and
+    nothing once it does."""
+    owner = owner_chat.person
+    picker = await a_picker_on(session_factory, owner, owner_chat.clock, "anthropic")
+    ctx = replace(a_context(owner), session_factory=session_factory, models=picker)
+
+    outcome = await TOOLS["think_more"].execute({"why": WHY}, ctx)
+    assert (outcome.status, outcome.model_result) == (
+        "done",
+        {
+            "thinking": "low",
+            "from": "your next step",
+            "steps_left": 1,
+            "cost": "the whole conversation is read again once, outside the cache",
+        },
+    )
+    await picker.conversation()
+    outcome = await TOOLS["think_more"].execute({"why": WHY}, ctx)
+    assert outcome.model_result == {
+        "thinking": "medium",
+        "from": "your next step",
+        "steps_left": 0,
+        "cost": "nothing is read again",
+    }
+    assert outcome.card == {"key": "action.card.done", "params": {}}
+
+
+async def test_a_raise_that_could_hold_nowhere_is_never_claimed(
+    owner_chat, session_factory, monkeypatch, audit_actions
+):
+    """Someone heard at another person's page has nothing kept in the conversation: on a key
+    that cannot change mid-request, the raise would hold nowhere, and he is told so."""
+    owner = owner_chat.person
+    monkeypatch.setattr(picker_module, "MID_TURN_RAISE", {"anthropic": "never"})
+    picker = await a_picker_on(session_factory, owner, owner_chat.clock, "anthropic")
+    ctx = replace(a_context(owner), session_factory=session_factory, models=picker)
+    assert ctx.recent is None
+
+    outcome = await TOOLS["think_more"].execute({"why": WHY}, ctx)
+
+    assert (outcome.status, outcome.model_result["reason"]) == ("failed", "not_here")
+    assert "models.thought_more" not in await audit_actions()
 
 
 # --- the journal ---------------------------------------------------------------------------------

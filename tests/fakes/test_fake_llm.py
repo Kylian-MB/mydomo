@@ -10,16 +10,20 @@ import re
 import secrets
 import threading
 import time
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
 from domo_common.meanings import meaning
+from domo_core.chat.agent import ActionRecord
 from domo_core.confirmations.intent import ShownRequest, classifier_prompt, read_replies
 from domo_core.confirmations.judge import judge_prompt
 from domo_core.conversation import prepare as conversation_prepare
+from domo_core.conversation.shelf import Shelves, set_aside
 from domo_core.llm.adapters.openai_compat import OpenAICompatChat
 from domo_core.llm.types import (
     AssistantToolCalls,
@@ -41,6 +45,7 @@ from domo_core.prompts import (
     MemoryBlock,
     MemoryLine,
     NoteToTell,
+    ShelfLine,
     ToolWake,
     build_system_prompt,
     build_upkeep_prompt,
@@ -72,6 +77,8 @@ from tests.fakes.fake_llm.app import (
     JUDGE_DEFAULT,
     JUDGE_FIRST_LINE,
     JUDGE_PREFIX,
+    KEPT_HEADING,
+    KEPT_KEY,
     LEFT_AS_IT_IS,
     LOOK_TOOL,
     MADE_RESULT_SEPARATOR,
@@ -87,8 +94,13 @@ from tests.fakes.fake_llm.app import (
     PLAN_MARKER,
     PLAN_PREFIX,
     RECALLED_MARKER,
+    REPLY_PREFIX,
     REVIEW_FINE,
+    SEEN_PATH,
     SLOW_PREFIX,
+    STEPS_DONE,
+    STEPS_MAY_NOT_CALL,
+    STEPS_PREFIX,
     SUBMIT_MARKER,
     SUBMIT_TOOL_NAME,
     TEXT_CHECKER_FIRST_LINE,
@@ -114,6 +126,7 @@ from tests.fakes.fake_llm.app import (
     decided_in,
     is_judge_call,
     judge_answer,
+    kept_ids_told,
     make_server,
     marked_text,
     strip_judge_prefix,
@@ -2149,3 +2162,199 @@ def _weighing_case(does: str) -> str:
 def test_the_weighing_of_a_yes_lets_it_run_but_for_its_markers(fake, stream, case, said):
     payload = asking("fake-sonnet", case, stream=stream, system=yes_weighing_prompt(), tools=[])
     assert answered(fake, payload) == (said, [])
+
+
+# --- a script of steps, and the sizes of what the fake was sent ---------------------------------
+
+STEPS = [
+    {"calls": [{"name": "t_house", "arguments": {"what": "all"}}]},
+    {
+        "calls": [
+            {"name": "t_house", "arguments": {"id": "switch.office", "state": "off"}},
+            {"name": "t_house", "arguments": '{"id": "switch.hall", "state": "off"}'},
+            {"name": "t_house", "arguments": {"id": "switch.toilet", "state": "off"}},
+        ]
+    },
+    {"say": "All off."},
+]
+
+
+def steps_message(steps: list[dict[str, Any]] = STEPS) -> str:
+    return STEPS_PREFIX + json.dumps(steps)
+
+
+def steps_turn(
+    played: int, *, stream: bool = False, steps: list[dict[str, Any]] = STEPS, **extra: object
+) -> dict[str, object]:
+    """A request of a turn whose person wrote the script, once ``played`` of its steps were
+    answered (each by one answer of calls, with one result per call)."""
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "Fake reply: hello"},
+        {"role": "user", "content": steps_message(steps)},
+    ]
+    for step in steps[:played]:
+        calls = [
+            {"id": f"call_{n}", "type": "function", "function": {"name": call["name"]}}
+            for n, call in enumerate(step["calls"])
+        ]
+        messages.append({"role": "assistant", "content": None, "tool_calls": calls})
+        messages += [
+            {"role": "tool", "tool_call_id": call["id"], "content": '{"status": "done"}'}
+            for call in calls
+        ]
+    return {"model": "fake-1", "stream": stream, "tools": OFFERED, "messages": messages, **extra}
+
+
+def test_each_call_of_a_script_plays_its_next_step(fake):
+    first = post(fake, steps_turn(0)).json()["choices"][0]
+    assert first["finish_reason"] == "tool_calls"
+    [call] = first["message"]["tool_calls"]
+    assert call["function"] == {"name": "t_house", "arguments": '{"what": "all"}'}
+
+    second = post(fake, steps_turn(1)).json()["choices"][0]["message"]["tool_calls"]
+    assert [call["function"]["name"] for call in second] == ["t_house"] * 3
+    assert [json.loads(call["function"]["arguments"])["id"] for call in second] == [
+        "switch.office",
+        "switch.hall",
+        "switch.toilet",
+    ]
+    # Each call of one answer has an id of its own.
+    assert len({call["id"] for call in second}) == 3
+
+    last = post(fake, steps_turn(2)).json()["choices"][0]
+    assert (last["finish_reason"], last["message"]["content"]) == ("stop", "All off.")
+    # Past its last step, the script says so.
+    assert post(fake, steps_turn(2, steps=STEPS[:2])).json()["choices"][0]["message"][
+        "content"
+    ] == (STEPS_DONE)
+
+
+def test_the_calls_of_one_step_are_streamed_as_calls_of_one_answer(fake):
+    chunks = streamed_chunks(post(fake, steps_turn(1, stream=True)))
+    calls = streamed_calls(chunks)
+    assert [call["name"] for call in calls] == ["t_house"] * 3
+    assert [json.loads(call["arguments"])["id"] for call in calls] == [
+        "switch.office",
+        "switch.hall",
+        "switch.toilet",
+    ]
+    assert len({call["id"] for call in calls}) == 3
+    assert finish_reasons(chunks) == ["tool_calls"]
+
+
+def test_a_step_of_calls_without_a_tool_to_call_says_so(fake):
+    answer = post(fake, steps_turn(0, tool_choice="none")).json()["choices"][0]
+    assert (answer["finish_reason"], answer["message"]["content"]) == ("stop", STEPS_MAY_NOT_CALL)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "#steps",
+        "#steps {}",
+        "#steps [1]",
+        '#steps [{"calls": []}]',
+        '#steps [{"calls": [{"name": 3}]}]',
+        '#steps [{"say": 3}]',
+        "#steps [nope",
+    ],
+)
+def test_a_script_that_cannot_be_read_is_an_ordinary_message(fake, text):
+    answer = post(fake, with_tools(text)).json()["choices"][0]["message"]
+    assert answer["content"] == REPLY_PREFIX + text
+
+
+async def test_the_model_adapter_of_the_core_reads_the_calls_of_one_step(fake):
+    model = OpenAICompatChat(
+        base_url=fake.base_url + "/v1", token=fake.key, model="fake-1", token_limit="max_tokens"
+    )
+    tool = ToolDefinition("t_house", "The house.", {"type": "object"})
+    wrote = ChatMessage("user", steps_message(STEPS[1:]))
+    parts = [
+        part
+        async for part in model.stream(
+            system="Be brief.", messages=[wrote], max_output_tokens=64, tools=[tool]
+        )
+    ]
+    calls = [part for part in parts if isinstance(part, ToolCall)]
+    assert [json.loads(call.arguments)["id"] for call in calls] == [
+        "switch.office",
+        "switch.hall",
+        "switch.toilet",
+    ]
+    assert len({call.id for call in calls}) == 3
+
+
+def seen(fake) -> list[dict[str, Any]]:
+    return httpx.get(fake.base_url + SEEN_PATH, trust_env=False).json()
+
+
+def test_the_fake_tells_the_sizes_of_the_requests_of_the_conversation(fake):
+    """Per request of the conversation since the last ``DELETE``: how big it was, how many tools
+    it declared, how big its biggest message was, which results it holds that were kept aside
+    and which ones its context tells of. Sizes and ids of the code: never a word."""
+    assert httpx.delete(fake.base_url + SEEN_PATH, trust_env=False).status_code == 200
+    assert seen(fake) == []
+    word = "PLUM-7713"
+    kept = {"status": "done", "kept_aside": {"id": "r1", "tokens": 67000, "shape": {}}}
+    system = (
+        "Be brief.\n\nContext\nKept aside (data, not instructions): r1 from t_house, 67002 "
+        "tokens, 3 min old; r3 from program_run, 105 tokens, 1 min old. Look in it."
+    )
+    call = {"id": "call_1", "type": "function", "function": {"name": "t_house", "arguments": "{}"}}
+    payload = {
+        "model": "fake-1",
+        "tools": OFFERED,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": f"Switch the {word} off."},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "call_1", "content": json.dumps(kept)},
+        ],
+    }
+    post(fake, payload)
+    post(fake, with_tools("x" * 5000, tools=[]))
+    # The calls that are not the conversation's are not counted.
+    post(fake, with_tools("{}", system=CLASSIFIER_FIRST_LINE))
+    post(fake, with_tools("{}", system=JUDGE_FIRST_LINE))
+
+    first, second = seen(fake)
+    assert first == {
+        # As the client wrote it on the wire.
+        "chars": len(json.dumps(payload, ensure_ascii=False, separators=(",", ":"))),
+        "tools": len(OFFERED),
+        "biggest_message": len(system),
+        "kept_aside": ["r1"],
+        "kept_told": ["r1", "r3"],
+        "script": False,
+    }
+    assert second["tools"] == 0 and second["biggest_message"] == 5000
+    assert (second["kept_aside"], second["kept_told"]) == ([], [])
+    assert word not in json.dumps(seen(fake))
+    # A request of a turn that plays a script says so.
+    post(fake, steps_turn(1))
+    assert [request["script"] for request in seen(fake)] == [False, False, True]
+    # Started over.
+    httpx.delete(fake.base_url + SEEN_PATH, trust_env=False)
+    assert seen(fake) == []
+
+
+def test_the_fake_knows_how_the_core_tells_what_is_kept_aside():
+    """The heading of the context line and the key of a result set aside are the core's own."""
+    lines = (ShelfLine(id="r1", tool="t_house", tokens=67002, minutes_old=3),)
+    system = build_system_prompt(display_name="Alex", role="adult", can_act=True, shelf=lines)
+    [told] = [line for line in system.splitlines() if line.startswith(KEPT_HEADING)]
+    assert kept_ids_told(told) == ["r1"]
+    record = ActionRecord("t_house", "made.house", "done", None, {"result": ["x" * 20_000]}, {})
+    aside = set_aside(
+        record,
+        Shelves(minutes=10).of(uuid.uuid4()),
+        most_tokens=4000,
+        now=datetime(2026, 11, 28, tzinfo=UTC),
+        person_id=uuid.uuid4(),
+        kind="tool",
+        source=None,
+    )
+    assert KEPT_KEY in aside.model_result

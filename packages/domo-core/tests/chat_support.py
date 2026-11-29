@@ -47,6 +47,7 @@ from domo_core.llm.types import (
     ChatModel,
     ChatUsage,
     HistoryItem,
+    Thinking,
     ToolCall,
     ToolChoice,
     ToolDefinition,
@@ -341,9 +342,17 @@ class _SlotModel:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: Thinking | None = None,
     ) -> AsyncGenerator[Any]:
         self._server.calls.append(
-            FakeCall(system, list(messages), tuple(tools), max_output_tokens, tool_choice)
+            FakeCall(
+                system,
+                list(messages),
+                tuple(tools),
+                max_output_tokens,
+                tool_choice,
+                thinking=thinking,
+            )
         )
         return self._server.model.stream(
             system=system,
@@ -519,6 +528,7 @@ class ToolCallingModel:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         if is_text_call(system):
             async for item in self._texts.stream(
@@ -570,6 +580,7 @@ class ActsBeforeItsCall:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         if is_text_call(system):
             async for item in self._texts.stream(

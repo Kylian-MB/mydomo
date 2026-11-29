@@ -181,6 +181,7 @@ class SlowHeads:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         first = messages[0]
         if isinstance(first, ChatMessage) and '"head"' in first.content:
@@ -530,6 +531,7 @@ class FailingHeads:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         first = messages[0]
         if isinstance(first, ChatMessage) and '"head"' in first.content:
@@ -692,6 +694,7 @@ class NoWriting:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         self.failed += 1
         raise ModelCallError("upstream")

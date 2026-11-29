@@ -312,6 +312,7 @@ class HeldClassifier:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ChatUsage]:
         if not tools:
             self.waiting.set()

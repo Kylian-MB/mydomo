@@ -449,6 +449,8 @@ ORDINARY = frozenset(
         # Of the voice.
         "voice.stop_listening",
         "voice.manner_note",
+        # What a turn declares to the model, never what anyone may do.
+        "tools.open",
     }
 )
 

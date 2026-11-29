@@ -5,7 +5,9 @@ A failure is recorded (``record_failure``):
 
 * by the code, when it sees it: a round of the conversation whose every tool call could not be
   acted on (``INVALID_TOOL_CALL``, ``llm.picker.ModelPicker.retry_up``), a yes judge whose answer
-  is no verdict (``UNREADABLE_VERDICT``, ``confirmations.judge``);
+  is no verdict (``UNREADABLE_VERDICT``, ``confirmations.judge``), an answer of the conversation
+  that was all thinking: cut at its limit with nothing said (``ALL_THINKING``,
+  ``llm.picker.ModelPicker.note_all_thinking``);
 * by Domo, when he judges it (a mistake the person points out, or one he sees), with the tool of
   his choices (``models_choose``, ``failed_task`` and ``failed_reason``), with a reason of a
   closed list (``FAILURE_REASONS``).
@@ -39,6 +41,7 @@ LESSON_DAYS: Final = 7
 # The reasons the code gives for the failures it sees itself.
 INVALID_TOOL_CALL: Final = "invalid tool call"
 UNREADABLE_VERDICT: Final = "unreadable verdict"
+ALL_THINKING: Final = "thought until its room was full and said nothing"
 # The reasons Domo may give for a failure he judges (``models_choose``).
 FAILURE_REASONS: Final[tuple[str, ...]] = (
     "wrong tool",
@@ -50,7 +53,7 @@ FAILURE_REASONS: Final[tuple[str, ...]] = (
 )
 # Every reason a lesson may hold.
 ALL_REASONS: Final[frozenset[str]] = frozenset(
-    {*FAILURE_REASONS, INVALID_TOOL_CALL, UNREADABLE_VERDICT}
+    {*FAILURE_REASONS, INVALID_TOOL_CALL, UNREADABLE_VERDICT, ALL_THINKING}
 )
 
 

@@ -1,5 +1,7 @@
 import asyncio
+import logging
 import os
+import re
 import stat
 import sys
 from collections.abc import AsyncIterator, Callable
@@ -191,6 +193,45 @@ async def test_at_most_the_slots_run_at_once():
     async with client_for(create_app(slots=2, start=cast(Starter, fake_start))) as client:
         await asyncio.gather(*(one(client) for _ in range(6)))
     assert peak == 2
+
+
+async def test_eight_runs_asked_at_once_queue_for_the_four_places_and_none_fails(
+    caplog: pytest.LogCaptureFixture,
+):
+    """More runs asked at once than the launcher has places (several turns, or a setting of
+    the core's that is ahead of the launcher's): with the four places of a launcher as it
+    starts, four run and four wait for a place: each is opened and goes to its end, none is
+    refused."""
+    running = peak = 0
+
+    def ended() -> None:
+        nonlocal running
+        running -= 1
+
+    async def fake_start(request: RunRequest) -> FakeLive:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        return FakeLive(0.05, ended)
+
+    async def one(client: httpx.AsyncClient) -> tuple[int, str]:
+        opened = await client.post(
+            "/runs", json={"code": "c", "entry": {}}, headers={"x-domo-waits": "turn"}
+        )
+        end = await client.post(f"/runs/{opened.json()['run']}/next", json={})
+        return opened.status_code, end.json()["result"]["status"]
+
+    with caplog.at_level(logging.DEBUG, logger="domo_sandbox.timing"):
+        async with client_for(create_app(start=cast(Starter, fake_start))) as client:
+            assert (await client.get("/machine")).json()["places"] == 4
+            came = await asyncio.gather(*(one(client) for _ in range(8)))
+    assert came == [(200, "done")] * 8
+    assert peak == 4
+    # How long each waited for its place is told: a name and milliseconds, nothing of the run.
+    waited = [r.getMessage() for r in caplog.records if r.name == "domo_sandbox.timing"]
+    assert len(waited) == 8
+    assert all(re.fullmatch(r"timed: what=place id=- waited_ms=\d+\.\d", line) for line in waited)
+    assert sum(float(line.rsplit("=", 1)[1]) >= 20 for line in waited) == 4
 
 
 # --- the bounds are the core's: the launcher refuses only what its machine cannot give ------------

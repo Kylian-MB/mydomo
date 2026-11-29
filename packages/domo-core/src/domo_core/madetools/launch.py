@@ -91,6 +91,7 @@ from zoneinfo import ZoneInfo
 
 from domo_common.gatekeeper_api import OutRequest, OutResponse
 from domo_common.sandbox_api import ANSWER_CEILING_BYTES, JsonObject, RunRequest, RunResult
+from domo_common.timing import Steps, timing_logger
 from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -142,6 +143,8 @@ if TYPE_CHECKING:
     from domo_core.madetools.means import Chain, LaunchScope, Means
 
 logger = logging.getLogger(__name__)
+# The times of the steps (``domo_common.timing``): ids, names of steps and milliseconds.
+_timing = timing_logger("domo_core")
 
 # The audit entries of a launch, of a tool set aside, and of a program run by hand.
 LAUNCHED: Final = "madetool.launched"
@@ -383,15 +386,31 @@ async def launch(
     already (it is not judged twice). ``sealed``: the links sealed for this launch
     (``people.sealed``, ``tools.invitation_send``); a launch ``within`` another has that launch's.
 
-    It raises only what the database raises: a launch that fails otherwise is a ``Launched``."""
-    ready = await _judged_and_counted(
-        deps, tool_id, arguments, for_whom, cause, judged_as_domo=judged_as_domo
-    )
-    if isinstance(ready, Launched):
-        return ready
-    return await _launched(
-        deps, ready, waited=waited, chain=chain, within=within, yes=yes, sealed=sealed
-    )
+    It raises only what the database raises: a launch that fails otherwise is a ``Launched``.
+
+    Its steps are timed on one DEBUG line (``domo_common.timing``): the tool's id, the names of
+    the steps (judged and counted, the run in the sandbox and, within it, what the program's
+    requests took by kind, what was kept, the wakes) and their milliseconds."""
+    steps = Steps(_timing, "launch", tool_id)
+    try:
+        ready = await _judged_and_counted(
+            deps, tool_id, arguments, for_whom, cause, judged_as_domo=judged_as_domo
+        )
+        steps.done("judged")
+        if isinstance(ready, Launched):
+            return ready
+        return await _launched(
+            deps,
+            ready,
+            waited=waited,
+            chain=chain,
+            within=within,
+            yes=yes,
+            sealed=sealed,
+            steps=steps,
+        )
+    finally:
+        steps.log()
 
 
 async def launch_by_hand(
@@ -428,9 +447,10 @@ async def _launched(
     within: "LaunchScope | None",
     yes: LaunchStop | None,
     sealed: SealedLinks | None = None,
+    steps: Steps | None = None,
 ) -> Launched:
     """Run ``ready`` in its chain (see ``launch``), and give the chain's wakes once it ends when
-    nobody else gathers them."""
+    nobody else gathers them. ``steps``: where the times of its steps are marked."""
     # Imported here: what answers a program launches tools in turn.
     from domo_core.madetools.means import Chain, LaunchScope, YesGiven
 
@@ -464,11 +484,13 @@ async def _launched(
         settings=ready.settings,
         sealed=sealed,
     )
-    launched = await _run(deps, ready, scope, nested=within is not None)
+    launched = await _run(deps, ready, scope, nested=within is not None, steps=steps)
     if within is None and chain is None:
         from domo_core.madetools.handover import wake_chain
 
         await wake_chain(deps, gathers)
+    if steps is not None:
+        steps.done("woken")
     return launched
 
 
@@ -859,13 +881,21 @@ def not_here(refused: SandboxNotHere, settings: Mapping[str, int]) -> JsonObject
     return {"reason": why, **_hit(key, figure), "has": cast(JsonObject, refused.has.model_dump())}
 
 
-async def _run(deps: LaunchDeps, ready: _Ready, scope: "LaunchScope", *, nested: bool) -> Launched:
+async def _run(
+    deps: LaunchDeps,
+    ready: _Ready,
+    scope: "LaunchScope",
+    *,
+    nested: bool,
+    steps: Steps | None = None,
+) -> Launched:
     """Run ``ready`` in the sandbox with the bounds of its launch (its ``run_seconds``,
     ``memory_mb`` and ``output_bytes``), its program's requests answered (``means.Means``), keep
     what came of it, and say it. A ``nested`` run (asked by a program) takes a place only if one
-    is free."""
+    is free. ``steps``: where the times of the run and of what was kept are marked."""
     from domo_core.madetools.means import Means
 
+    steps = Steps(_timing, "launch.run", ready.tool_id) if steps is None else steps
     means = Means(deps, scope)
     started = asyncio.get_running_loop().time()
     request = RunRequest(
@@ -892,6 +922,10 @@ async def _run(deps: LaunchDeps, ready: _Ready, scope: "LaunchScope", *, nested:
         busy = True
     except SandboxNotHere as refused:
         lacking = refused
+    steps.done("sandbox")
+    # Within the run: what answering its program's requests took, by kind of request.
+    for kind, took in means.timed.items():
+        steps.add(f"ask_{kind}", took)
     seconds = asyncio.get_running_loop().time() - started if ran is None else ran.seconds
     now = deps.clock()
     if lacking is not None:
@@ -919,6 +953,7 @@ async def _run(deps: LaunchDeps, ready: _Ready, scope: "LaunchScope", *, nested:
                 },
             )
             await session.commit()
+        steps.done("kept")
         return launched
     aside_now = False
     async with deps.session_factory() as session:
@@ -977,6 +1012,7 @@ async def _run(deps: LaunchDeps, ready: _Ready, scope: "LaunchScope", *, nested:
             setting=setting,
         )
         await session.commit()
+    steps.done("kept")
     if aside_now:
         await _in_trouble(deps, ready.cause, ready.tool_id, ready.name, launched.result)
     return launched

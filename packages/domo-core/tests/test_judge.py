@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+import anyio
 import fakes
 import pytest
 from chat_support import last_audit
@@ -1812,6 +1813,45 @@ async def test_his_own_act_reads_what_he_knows_and_why(session_factory, monkeypa
     shown = case.as_json()
     assert shown["idea"]["of"] == "domo" and shown["history"]["refused"] == 1
     assert "trust" not in shown and "missing" not in shown
+
+
+async def test_a_reading_the_machine_stalls_on_still_gives_the_case(session_factory, monkeypatch):
+    # The hosted build machine stops for seconds at times: what is read for the judge then is
+    # still in the case, in a test that is not about how long the reading may take.
+    alex, conversation = await _committed_person(session_factory, "Alex", "owner")
+    async with session_factory() as writer:
+        await keep(
+            writer,
+            said_by=alex.id,
+            subject="the TV",
+            content="Never put the TV on after ten",
+            kind="fact",
+            origin="own_words",
+            kept_private=False,
+            core=False,
+            now=LIVE - timedelta(days=1),
+        )
+        await writer.commit()
+    known = case_module._known
+
+    async def stalled(*args: object, **kwargs: object) -> object:
+        await anyio.sleep(2.5)
+        return await known(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(case_module, "_known", stalled)
+    cases = _judged_cases(monkeypatch)
+    ctx = _ctx(session_factory, alex, conversation, on_his_own=True, reply_message_id=None)
+    await consult_the_judge(
+        ctx,
+        actor=domo_actor(),
+        action=TV_ON,
+        says="Put the TV on",
+        rights=ALLOWED,
+        idea=OwnIdea("the match starts at nine", born_of=alex.id),
+    )
+    [case] = cases
+    assert case.missing == ()
+    assert [line.content for line in case.owner_said] == ["Never put the TV on after ten"]
 
 
 async def test_a_person_s_case_and_his_own_are_built_by_the_same_function(

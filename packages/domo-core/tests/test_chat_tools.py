@@ -17,6 +17,7 @@ from chat_support import (
     ActsBeforeItsCall,
     Card,
     ToolCallingModel,
+    an_actor,
     assistant_id_in,
     consume_sse,
     post_message,
@@ -55,7 +56,8 @@ from domo_core.prompts import (
     today_of,
 )
 from domo_core.tools.context import NothingDoneInTime, ToolOutcome
-from domo_core.tools.registry import TOOLS, InvalidArguments
+from domo_core.tools.families import CORE
+from domo_core.tools.registry import TOOLS, InvalidArguments, tools_for
 from domo_core.trust.service import Trust
 from domo_core.web.deps import get_policy, get_tool_registry
 from fakes import JUDGE_DEFAULT, FakeChatModel
@@ -103,7 +105,10 @@ async def test_the_model_only_sees_tools_allowed_for_the_role(guest_chat):
     # cost, have Domo take a stronger model for the rest of a request, and change their own
     # texts, writing note and language (spec 4.7). They see and take back their own devices
     # (spec 6.5); entrusting one needs the owner's right.
-    assert [t.name for t in model.calls[0].tools] == [
+    theirs = [tool.name for tool in tools_for(an_actor("guest"), TOOLS, DEFAULT_POLICY)]
+    # A plain turn declares the core of it; the rest comes by family, and stays theirs to call.
+    assert [t.name for t in model.calls[0].tools] == [name for name in theirs if name in CORE]
+    assert theirs == [
         "profile_rename",
         "household_leave",
         "note_told",
@@ -123,6 +128,7 @@ async def test_the_model_only_sees_tools_allowed_for_the_role(guest_chat):
         "key_limit",
         "spending_show",
         "models_step_up",
+        "think_more",
         "texts_find",
         "texts_rewrite",
         "texts_restore",
@@ -168,6 +174,10 @@ async def test_the_model_only_sees_tools_allowed_for_the_role(guest_chat):
         "tool_check",
         # And what he runs by hand at once (2026-11-18, spec 5.4).
         "program_run",
+        # And what was kept aside of a result too big to read whole.
+        "shelf_look",
+        # And the families of tools opened by need.
+        "tools_open",
         # And the agreements that last, for themselves (2026-11-18).
         "agreement_keep",
         "agreement_drop",
@@ -402,10 +412,16 @@ async def test_unknown_tools_and_bad_arguments_are_explained_to_the_model(owner_
     results = [json.loads(line) for line in reply.model_result_text.splitlines()]
     assert [(r["status"], r["reason"]) for r in results] == [
         ("invalid", "unknown_tool"),
-        ("invalid", "invalid"),
+        # A tool that is theirs but was not declared to the model in this turn: it was never
+        # shown its parameters, and is given them (no mistake of the model's form).
+        ("invalid", "not_open"),
+        # Its family opened with that answer: declared from then on, a wrong call to it is
+        # the model's own mistake, like one to a tool of the core.
         ("invalid", "invalid"),
         ("invalid", "invalid"),
     ]
+    assert results[1]["parameters"] == TOOLS["profile_rename"].definition.parameters
+    assert not any("parameters" in results[at] for at in (0, 2, 3))
     assert reply.status == "complete" and reply.text == "ok"
 
 

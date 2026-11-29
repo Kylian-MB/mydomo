@@ -176,6 +176,11 @@ class CoreSettings(BaseSettings):
 
     max_history_chars: int = Field(default=48_000, gt=0)
     max_output_tokens: int = Field(default=2048, gt=0)
+    # What one of his own tools or a program run by hand gives back above this many tokens (the
+    # project's estimate, ``llm.costs.estimate_tokens``) is kept aside instead of sitting whole in
+    # the conversation, and for how many minutes it stays there (``conversation.shelf``).
+    result_tokens: int = Field(default=4000, gt=0)
+    shelf_minutes: float = Field(default=10.0, gt=0)
     session_ttl_days: int = Field(default=30, gt=0)
     # Seconds between two rounds of the periodic upkeep (``upkeep.run_upkeep``): a chain paused
     # until someone's arrival resumes at most that long after it (spec 4.3b). A minute; the

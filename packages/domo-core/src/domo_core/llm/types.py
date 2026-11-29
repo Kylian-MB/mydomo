@@ -8,11 +8,15 @@ Tool calling is described in the providers' common terms: the tools the model ma
 (``ToolDefinition``), a call it makes (``ToolCall``, with its arguments as the JSON text received),
 and, in the history sent back, the calls of one answer (``AssistantToolCalls``) followed by one
 ``ToolResult`` per call.
+
+How much a model thinks before it answers is said in the same way for all of them: a level
+(``Effort``) and the room its thinking is given (``Thinking``), which each adapter turns into what
+its provider takes.
 """
 
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Final, Literal, Protocol
 
 JsonObject = dict[str, Any]
 
@@ -23,6 +27,37 @@ ToolChoice = Literal["auto", "none"]
 ErrorKind = Literal[
     "auth", "unreachable", "rate_limited", "bad_request", "upstream", "no_model", "limit_reached"
 ]
+
+# How much a model thinks before it answers, from not at all to a lot.
+Effort = Literal["none", "low", "medium", "high"]
+EFFORTS: Final[tuple[Effort, ...]] = ("none", "low", "medium", "high")
+
+# The tokens added to a call's ceiling for its thinking, by level. ``none`` has some too: a model
+# whose thinking cannot be switched off still thinks a little, and must not eat the answer's room.
+THINKING_ROOM: Final[Mapping[Effort, int]] = {
+    "none": 1024,
+    "low": 2048,
+    "medium": 8192,
+    "high": 16384,
+}
+
+
+def effort_rank(effort: Effort) -> int:
+    """Where ``effort`` stands among the levels: 0 for ``none``, higher for more thinking."""
+    return EFFORTS.index(effort)
+
+
+@dataclass(frozen=True)
+class Thinking:
+    """How much a call may think: a level, and the room its thinking is given.
+
+    ``room`` is the tokens added to the call's ceiling for thinking. No provider has two
+    ceilings: the adapter asks for ``max_output_tokens + room`` in all, and thinking and answer
+    share it. So ``effort`` is a wish (a model does what it can with the level it is asked) and
+    the sum is the ceiling (thinking that fills it all cuts the answer short)."""
+
+    effort: Effort
+    room: int
 
 
 @dataclass(frozen=True)
@@ -36,11 +71,17 @@ class ChatMessage:
 @dataclass(frozen=True)
 class ToolDefinition:
     """A tool the model may call. ``parameters`` is a JSON Schema describing an object (the
-    arguments of the call)."""
+    arguments of the call).
+
+    ``stable`` says that the tool is declared in every call of its kind, at the same place: the
+    stable tools come first, and an adapter whose provider caches what it is sent can keep them
+    readable from the cache when the tools after them change (Anthropic; the others ignore it).
+    It is never sent to a provider."""
 
     name: str
     description: str
     parameters: JsonObject
+    stable: bool = True
 
 
 @dataclass(frozen=True)
@@ -102,13 +143,17 @@ class ChatUsage:
 
     ``cut_short`` says that the answer stopped at the token limit, before the model was done:
     what it was writing then is lost (a call being written is never streamed). A provider that
-    counted no token still says so, with counts of 0."""
+    counted no token still says so, with counts of 0.
+
+    ``thinking_tokens`` says how many of the ``output_tokens`` were thinking: a part of them,
+    never added to them (0 when the provider does not say)."""
 
     input_tokens: int
     output_tokens: int
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     cut_short: bool = False
+    thinking_tokens: int = 0
 
 
 class ModelCallError(Exception):
@@ -143,6 +188,7 @@ class ChatModel(Protocol):
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: Thinking | None = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         """Stream the answer: a ``ChatChunk`` per piece of text, then a ``ToolCall`` per call the
         model makes (each one complete, in order, once the provider's stream is over and
@@ -169,6 +215,14 @@ class ChatModel(Protocol):
         first word. It is a wish, not a promise: an adapter does what its provider allows (see
         each one), a model that cannot stop thinking still does, and its answer is then cut
         short like any other. Thinking is never streamed as text, whatever was asked.
+
+        ``thinking`` says how much the model may think, and wins over ``think`` when it is given:
+        the adapter asks its provider for the level (``thinking.effort``, a wish too) and for
+        ``max_output_tokens + thinking.room`` tokens in all, the one ceiling a provider has for
+        the thinking and the answer together. ``think=False`` is read as ``Thinking("none", 0)``:
+        no thinking, and no room added. With neither, nothing is said about thinking and the
+        ceiling is ``max_output_tokens``. A caller passes ``thinking`` only when it has one, so
+        that a model written before the argument existed is still called as it was.
 
         It is an async generator (so an ``AsyncIterator`` too): a caller that may stop early wraps
         it in ``contextlib.aclosing``, so that the HTTP connection is released at once.

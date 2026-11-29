@@ -235,6 +235,7 @@ class HeldTexts:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         await self._gate.wait()
         async for item in self.model.stream(
@@ -478,6 +479,7 @@ class FailingTexts:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         self.calls += 1
         raise ModelCallError("rate_limited")

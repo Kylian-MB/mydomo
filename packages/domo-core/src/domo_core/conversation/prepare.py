@@ -89,6 +89,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time
 from functools import partial
 from itertools import takewhile
+from time import perf_counter
 from typing import TYPE_CHECKING, Final, Literal
 from zoneinfo import ZoneInfo
 
@@ -98,6 +99,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.accounts.models import Person
 from domo_core.accounts.passkeys import PasskeySite
 from domo_core.accounts.sessions import active_at
+from domo_core.chat.agent import MAX_CALLS_PER_ANSWER
 from domo_core.chat.context_window import merge_consecutive_roles, select_history
 from domo_core.chat.models import Message, MessageAction
 from domo_core.chat.store import ConversationStore
@@ -117,6 +119,7 @@ from domo_core.confirmations.weighing import owner_judge
 from domo_core.conversation.changes import changes_for
 from domo_core.conversation.channel import Abilities, Listener
 from domo_core.conversation.kept import KeptMessages
+from domo_core.conversation.shelf import Recent, Shelf, Shelves
 from domo_core.conversation.speaker import Speaker, actor_of, heeded_proofs, standing
 from domo_core.conversation.turn import Answer, CardHeads, News, Prepared, Prompt, Turn
 from domo_core.conversation.visits import ArrivalTurns, unanswered_in, untold_decision
@@ -145,8 +148,9 @@ from domo_core.llm.models import Provider
 from domo_core.llm.newcomers import newcomers_told
 from domo_core.llm.router import KeyChoice, Route, choose_key, key_label, text_keys
 from domo_core.llm.spending import LimitNote, at_limit, limit_notes
-from domo_core.llm.types import ChatMessage, ErrorKind, JsonObject
+from domo_core.llm.types import THINKING_ROOM, ChatMessage, ErrorKind, JsonObject, effort_rank
 from domo_core.madetools.launch import LaunchDeps
+from domo_core.madetools.models import OFFERED_PREFIX
 from domo_core.madetools.offered import being_built_for, offer_named, offers, set_aside_for
 from domo_core.madetools.risks import operations_of, reaches_told
 from domo_core.madetools.service import ready_tools
@@ -166,8 +170,8 @@ from domo_core.plans.schedule import as_local
 from domo_core.plans.service import builds_waited_on, waiting_of
 from domo_core.policy.catalog import PolicyTables, on_his_own_tables, shown
 from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Role, as_role
+from domo_core.policy.rights import RightsTable, load_rights
+from domo_core.policy.roles import Actor, Role, as_role, domo_actor
 from domo_core.policy.settings import PolicySettings, load_policy_settings
 from domo_core.prompts import (
     MAX_FORMER_RULES_SHOWN,
@@ -185,6 +189,7 @@ from domo_core.prompts import (
     ModelsNote,
     NewcomerNote,
     PlanLine,
+    ShelfLine,
     SpendingNote,
     ToolWake,
     WriterTime,
@@ -202,6 +207,18 @@ from domo_core.tools.context import (
     ToolContext,
     WakeStarter,
     tools_kept_from,
+)
+from domo_core.tools.families import (
+    FAMILIES,
+    GOING_OUT,
+    HOUSEHOLD,
+    MEMORY,
+    MODELS,
+    MY_TOOLS,
+    NOTES,
+    PLANS,
+    REQUESTS,
+    VOICE,
 )
 from domo_core.tools.notes import from_unknown_among, notes_to_tell
 from domo_core.tools.registry import InternalTool, tools_for
@@ -277,7 +294,8 @@ class TurnDeps:
     runs the code of Domo's tools (``sandbox``: ``NO_SANDBOX``, every call fails as a sandbox that
     is down), and the tools' own database their programs read and write (``tools_base``: ``None``,
     there is none, and each such request is refused). So are the messages people wrote while a
-    turn of theirs ran (``kept``, ``conversation.kept``), and the channels told of what happens to
+    turn of theirs ran (``kept``, ``conversation.kept``), what each conversation kept aside
+    and did lately (``shelves``, ``conversation.shelf``), and the channels told of what happens to
     the records (``record_listeners``, ``people.hooks``: the application's one instance, which
     each turn, review and run after a yes passes on; an empty one, telling nobody, where none is
     given)."""
@@ -300,6 +318,7 @@ class TurnDeps:
     sandbox: Sandbox = NO_SANDBOX
     tools_base: ToolsBase | None = None
     kept: KeptMessages = field(default_factory=KeptMessages)
+    shelves: Shelves = field(default_factory=lambda: Shelves(minutes=10.0))
     record_listeners: RecordListeners = field(default_factory=RecordListeners)
 
 
@@ -859,6 +878,35 @@ def _told_of_the_history(
     return [m for m in messages if m.id in (reply_id, answered) or m.id in here]
 
 
+def aside_of(
+    shelves: Shelves, request: TurnRequest, conversation_id: uuid.UUID
+) -> tuple[Shelf | None, Recent | None]:
+    """What the turn of ``request`` is given of what its conversation kept aside and did lately
+    (``conversation.shelf``): its shelf and its recent doings, and neither for someone heard at a
+    page signed in as another person (``Speaker.page_person_id``, whatever ``heard_here`` holds:
+    it may be ``None`` then, so it is not the test). Nothing kept there is listed, looked in or
+    opened where someone else hears."""
+    if request.speaker.page_person_id is not None:
+        return None, None
+    return shelves.of(conversation_id), shelves.recent(conversation_id)
+
+
+def shelf_lines(shelf: Shelf, person_id: uuid.UUID, now: datetime) -> tuple[ShelfLine, ...]:
+    """What the context tells ``person_id`` of the results kept aside on ``shelf`` at ``now``, the
+    oldest first: the id of each, the tool it is from, its weight and its age in whole minutes.
+    Only what a turn of theirs kept: nobody is told of another person's."""
+    return tuple(
+        ShelfLine(
+            id=kept.id,
+            tool=kept.tool,
+            tokens=kept.tokens,
+            minutes_old=int((now - kept.kept_at).total_seconds() // 60),
+        )
+        for kept in shelf.listing(now)
+        if kept.person_id == person_id
+    )
+
+
 def _speaking_line(speaker: Speaker, person: Person, now: datetime) -> str | None:
     """``speaking_shown`` for the turn of ``person``, who is the probable speaker
     (``prepare_turn``): the line names the one whose conversation and history the turn reads."""
@@ -910,8 +958,12 @@ async def _money_of(
     size = estimate_tokens(sum(len(message.content) for message in history))
 
     async def at_its_limit(key: Provider, route: Route) -> bool:
-        # The most the first call on that route may cost: the request, and the longest answer.
-        need = max_cost_usd(route.prices, input_tokens=size, max_output_tokens=max_output_tokens)
+        # The most the first call on that route may cost: the request, the longest answer and
+        # the room he thinks in on that key, as the call is reserved (``llm.metered``).
+        thinks = THINKING_ROOM[(await load_choices(session, key.id)).thinking_level]
+        need = max_cost_usd(
+            route.prices, input_tokens=size, max_output_tokens=max_output_tokens + thinks
+        )
         return await at_limit(
             session,
             provider=key,
@@ -939,6 +991,8 @@ async def _money_of(
             model_id=route.model_id,
             level=route.level,
             price_known=route.price_known,
+            # How much he thinks before a step: his own setting on that key, as it is now.
+            thinking=(await load_choices(session, used.id)).thinking_level,
         )
     )
     # The keys the person may use (their own among them, said so): the tools of keys name one by
@@ -981,6 +1035,33 @@ async def _money_of(
         ),
         models=talk,
         unmarked=None if mark else News(limits=tuple(notes), newcomers=tuple(news)),
+    )
+
+
+def wave_of(places: int) -> int:
+    """How many launches of one answer run at the same time (``Prepared.together_at_once``),
+    for a sandbox of ``places`` places: as many as the places, one at least, and never more
+    than an answer may make calls."""
+    return max(1, min(places, MAX_CALLS_PER_ANSWER))
+
+
+def launched_together(
+    registry: ToolRegistry, actor: Actor, policy: PolicyTables, rights: RightsTable
+) -> frozenset[str]:
+    """The names of the assistant's own tools in ``registry`` whose launches of one answer may
+    run at the same time (``Turn._together``): those no limit applies to, for ``actor`` nor for
+    the assistant himself (a launch for the house is judged as his). A limit, whatever it
+    answers (refuse, ask the owner, the judge), may count the launches already recorded
+    (``policy.facts``: ``history``): launches that run together are decided before any of them
+    is recorded, so a tool under a limit is launched one call after the other, as before. A
+    tool found past the ones offered is not here: it runs alone too."""
+    domo = domo_actor()
+    return frozenset(
+        name
+        for name, tool in registry.items()
+        if name.startswith(OFFERED_PREFIX)
+        and rights.resolve(actor, tool.action_type, policy).limit is None
+        and rights.resolve(domo, tool.action_type, policy).limit is None
     )
 
 
@@ -1052,6 +1133,8 @@ async def prepare_turn(
     probably speaks are all one person's."""
     if request.speaker.person_id != person.id:
         raise ValueError("A turn is the speaker's own")
+    # From here the turn is timed (``Prepared.began``): the log tells how long it was prepared.
+    began = perf_counter()
     async with deps.session_factory() as session:
         # The catalog of this turn, with the kinds Domo opened for his tools: read once, used
         # for the whole turn (never again mid-turn).
@@ -1085,6 +1168,7 @@ async def prepare_turn(
                 texts=texts,
                 arrival=arrival,
                 silent_ok=silent_ok,
+                began=began,
             )
         # The news for the person as the turn reads them, first: what it reads next is told them,
         # and a turn that speaks takes them away (``visits.clear_news``).
@@ -1396,6 +1480,16 @@ async def prepare_turn(
             ),
             first=(plan.tool for plan in due_plans if plan.tool is not None),
         )
+        # How many of his launches run at once in one answer: the places of the sandbox, his
+        # own setting too.
+        at_once = wave_of(
+            await read_or_nothing(
+                session,
+                "places of the sandbox",
+                lambda: value(session, "places"),
+                SETTINGS["places"].start,
+            )
+        )
         aside = await read_or_nothing(
             session, "tools set aside", lambda: set_aside_for(session, person, deps.clock()), ()
         )
@@ -1449,6 +1543,42 @@ async def prepare_turn(
         or bool(requests.noted_by)
         or any(c.approver_note is not None for c in (*pending, *paused, *for_others))
     )
+    # The families of tools this turn's context calls for, declared with the core: what he is
+    # told of here must not cost him an opening (``tools.families``).
+    needs: set[str] = set()
+    if pending or paused or to_approve or for_others or decided is not None or expiring:
+        needs.add(REQUESTS)
+    if notes:
+        needs.add(NOTES)
+    if request.abilities.spoken:
+        needs.add(VOICE)
+    if due_plans:
+        needs.add(PLANS)
+    if tool_wakes or building or aside:
+        # A build asks for an address to be opened and for an account.
+        needs.update((MY_TOOLS, GOING_OUT))
+    if (
+        money.newcomers
+        or (money.keys is not None and money.keys.at_limit)
+        or any(note.threshold_reached is not None for note in money.spending)
+    ):
+        needs.add(MODELS)
+    if same_name is not None:
+        # He may offer to change a name, his or the house's.
+        needs.add(HOUSEHOLD)
+    if went_wrong:
+        # "Ask what was wrong at most once per fact" is held by a call (``went_wrong_asked``).
+        needs.add(MEMORY)
+    shelf, recent = aside_of(deps.shelves, request, reply.conversation_id)
+    # A raise of his thinking that waited for his next request is taken by a turn that answers
+    # a message of the person, once: a turn he starts himself does not use it up.
+    thinking_carried = None if unprompted or recent is None else recent.take_thinking(deps.clock())
+    talks_on = money.models
+    if talks_on is not None and thinking_carried is not None:
+        # The line of his models tells the level the turn starts at.
+        talks_on = replace(
+            talks_on, thinking=max(talks_on.thinking, thinking_carried, key=effort_rank)
+        )
     tool_context = ToolContext(
         session_factory=deps.session_factory,
         actor=acting,
@@ -1486,6 +1616,9 @@ async def prepare_turn(
         asked_before=bool(due_plans) and all(plan.their_words for plan in due_plans),
         on_his_own=on_his_own,
         turn_reason=turn_reason,
+        # What the conversation kept aside and did lately.
+        shelf=shelf,
+        recent=recent,
         record_listeners=deps.record_listeners,
         # Someone else's yes said in words is weighed on the owner's model
         # (``confirmations.weighing``).
@@ -1526,7 +1659,7 @@ async def prepare_turn(
             spending=money.spending,
             newcomers=money.newcomers,
             keys=money.keys,
-            models=money.models,
+            models=talks_on,
             lessons=lessons,
             went_wrong=went_wrong,
             notes_to_tell=notes,
@@ -1550,6 +1683,8 @@ async def prepare_turn(
             agreements=agreements,
             expiring=expiring,
             speaking=speaking,
+            # What is kept aside here, with its age: he judges whether to read again.
+            shelf=() if shelf is None else shelf_lines(shelf, person.id, deps.clock()),
         ),
         history=history,
         tools=tools,
@@ -1574,6 +1709,11 @@ async def prepare_turn(
         arrival=arrival is not None,
         unmarked=money.unmarked,
         news_seen=news_seen,
+        thinking_carried=thinking_carried,
+        needs=frozenset(needs),
+        together=launched_together(registry, acting, policy, rights),
+        together_at_once=at_once,
+        began=began,
     )
     return Turn(deps, prepared)
 
@@ -1619,6 +1759,7 @@ async def _upkeep_turn(
     texts: Texts,
     arrival: ArrivalNote | None = None,
     silent_ok: bool = False,
+    began: float,
 ) -> Turn:
     """The upkeep turn of ``person``, who has no key Domo may use for them, on the general key
     ``general`` (see the module docstring), read in ``session``. It is never a conversation: the
@@ -1685,5 +1826,8 @@ async def _upkeep_turn(
         texts=texts,
         silent_ok=silent_ok,
         arrival=arrival is not None,
+        # Its one tool is declared, whatever family it is in.
+        needs=frozenset(FAMILIES),
+        began=began,
     )
     return Turn(deps, prepared)

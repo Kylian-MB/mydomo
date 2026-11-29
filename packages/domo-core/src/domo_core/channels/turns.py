@@ -62,7 +62,8 @@ def turn_deps_of(
     of the cards (``app.state.text_writing``), the tasks the turns run in (``app.state.wakes``),
     the arrival turns that run (``app.state.arrival_turns``: none where it is ``None``), whoever
     listens (``app.state.listeners``), what people wrote while a turn of theirs ran
-    (``app.state.kept``), and the local model of the meanings of memories
+    (``app.state.kept``), what each conversation kept aside and did lately
+    (``app.state.shelves``), and the local model of the meanings of memories
     (``app.state.embedder``: none where the lifespan made none), the sandbox
     (``web.deps.sandbox_of``: one that is always down where the lifespan made none) and the tools'
     own database (``web.deps.tools_base_of``: none where the lifespan made none), and the channels
@@ -83,6 +84,7 @@ def turn_deps_of(
         text_writing=text_writing,
         wakes=state.wakes,
         kept=state.kept,
+        shelves=state.shelves,
         card_heads=card_head_writing(text_writing, session_factory),
         arrival_turns=getattr(state, "arrival_turns", None),
         listeners=getattr(state, "listeners", None),

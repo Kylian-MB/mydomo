@@ -4,15 +4,18 @@ import logging
 import os
 import signal
 import socket
+import ssl
 import threading
 from contextlib import closing, suppress
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 import uvicorn
 from domo_common.gatekeeper_api import Binding, HeaderLocation
 from domo_gatekeeper.__main__ import (
+    PROVIDER_KEEPALIVE_SECONDS,
     build_servers,
     create_http_client,
     main,
@@ -69,6 +72,20 @@ async def test_the_http_client_has_explicit_timeouts_and_never_follows_redirects
         assert client.timeout == httpx.Timeout(connect=10.0, read=300.0, write=60.0, pool=10.0)
         assert client.follow_redirects is False
         assert client.trust_env is False
+
+
+async def test_a_connection_to_a_provider_is_kept_between_the_calls_of_a_turn():
+    """An idle connection to a provider is kept a minute and a half, not httpx's five seconds:
+    the first call of a turn made a little after the last one opens no new connection (no TLS
+    handshake again). Nothing else of the client changes: the certificate is still checked
+    against the system's authorities and the name, and the pool is no larger than httpx's own."""
+    assert PROVIDER_KEEPALIVE_SECONDS == 90.0
+    async with create_http_client() as client:
+        pool: Any = client._transport._pool  # pyright: ignore[reportAttributeAccessIssue, reportPrivateUsage]
+        assert pool._keepalive_expiry == 90.0
+        assert (pool._max_connections, pool._max_keepalive_connections) == (100, 20)
+        context: ssl.SSLContext = pool._ssl_context
+        assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname is True
 
 
 async def test_the_http_client_carries_no_credentials():

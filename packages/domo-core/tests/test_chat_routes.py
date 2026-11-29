@@ -1614,7 +1614,8 @@ async def test_an_answer_cut_short_with_nothing_said_is_never_an_empty_reply(
     chat_client, use_model, session
 ):
     """The owner's trial of 0.7.5: an empty bubble, stored as a complete answer. More room is
-    tried first; if the answer is still cut, the code says so in Domo's reply."""
+    tried first, twice (the call counted no thinking: a long answer was being written); if the
+    answer is still cut, the code says so in Domo's reply."""
     model = FakeChatModel([], usage=ChatUsage(10, 2048, cut_short=True))
     use_model(model)
     msg_id = await post_message(chat_client, "hi")

@@ -124,6 +124,8 @@ from domo_core.gatekeeper_client import GatekeeperClient, new_http_client
 from domo_core.household.models import Invitation
 from domo_core.household.service import Joining, accept_invitation, create_invitation
 from domo_core.llm.adapters import anthropic as anthropic_adapter
+from domo_core.llm.adapters import google as google_adapter
+from domo_core.llm.adapters import openai_compat as openai_adapter
 from domo_core.llm.provider_kinds import ProviderKind
 from domo_core.llm.types import ChatModel
 from domo_core.migrate import upgrade_to_head
@@ -207,18 +209,19 @@ def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # How long the core's reads and records of a moment may take in the tests (``STALL_SECONDS``),
-# instead of their ten or fifteen seconds: a shared build machine stalls longer than that at
+# instead of their five to fifteen seconds: a shared build machine stalls longer than that at
 # times, which fails a call or loses a record, rightly, in a test that is not about time.
 STALL_SECONDS = 120.0
-# Each bound, as ``(module, name)``: the reads the barrier makes around a call and the records of
-# an action (``conversation.execution``), a chain's checks and records of its steps
-# (``confirmations.chain``), the request for the rest of a chain that ran at once
-# (``tools.chain``), what came of a request (``confirmations.service``), the end of a turn
-# (``conversation.turn``), taking back a wake's reply (``conversation.starts``), the steps of the
-# rights writer (``tools.rights_tools``), what a model call cost (``llm.metered``),
-# and the time of an element of the case for the judge (``confirmations.case``).
+# Each bound, as ``(module, name)``: the reads the barrier makes around a call, what is read for
+# the judge's case and the records of an action (``conversation.execution``), a chain's checks
+# and records of its steps (``confirmations.chain``), the request for the rest of a chain that
+# ran at once (``tools.chain``), what came of a request (``confirmations.service``), the end of a
+# turn (``conversation.turn``), taking back a wake's reply (``conversation.starts``), the steps
+# of the rights writer (``tools.rights_tools``), what a model call cost (``llm.metered``), and
+# the time of an element of the case for the judge (``confirmations.case``).
 STALL_BOUNDS: tuple[tuple[str, str], ...] = (
     ("domo_core.conversation.execution", "_CHECK_SECONDS"),
+    ("domo_core.conversation.execution", "_REMEMBERED_SECONDS"),
     ("domo_core.conversation.execution", "_STORE_SECONDS"),
     ("domo_core.confirmations.chain", "_CHECK_SECONDS"),
     ("domo_core.confirmations.chain", "_STORE_SECONDS"),
@@ -877,10 +880,12 @@ def wire_for(
     gk_client: GatekeeperClient, respx_mock: respx.MockRouter
 ) -> Callable[[ProviderKind], Wire]:
     """``wire_for(kind)``: the model of a provider of that kind, built the way the application
-    builds it, and the fake relay it talks to (see ``llm_support.Wire``). What the Anthropic
-    adapter learnt about its models, which it keeps for the life of the process, is forgotten
+    builds it, and the fake relay it talks to (see ``llm_support.Wire``). What the adapters
+    learnt about their models, which they keep for the life of the process, is forgotten
     first."""
     anthropic_adapter.forget_what_models_want()
+    google_adapter.forget_what_models_want()
+    openai_adapter.forget_what_models_want()
 
     def _wire_for(kind: ProviderKind) -> Wire:
         if kind == "google":

@@ -20,6 +20,7 @@ import sys
 
 import uvicorn
 from domo_common.startup import describe_settings_error, pin_loggers_at_warning
+from domo_common.timing import show_timings
 from pydantic import ValidationError
 
 from domo_core.channels.voice.protocol import MAX_FRAME_BYTES
@@ -112,6 +113,8 @@ def configure_logging() -> None:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     pin_http_loggers()
+    # The times of a launch's steps, only when the environment asks (the measuring script).
+    show_timings("domo_core")
     access = logging.getLogger("uvicorn.access")
     if not any(isinstance(existing, HealthCheckFilter) for existing in access.filters):
         access.addFilter(HealthCheckFilter())

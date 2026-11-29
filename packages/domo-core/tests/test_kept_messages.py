@@ -84,6 +84,7 @@ class Gated:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         main = not (is_judge_call(system) or is_text_call(system) or is_reader_call(system))
         if main:

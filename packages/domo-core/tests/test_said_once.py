@@ -103,6 +103,7 @@ class RoundsModel:
         tools: Sequence[ToolDefinition] = (),
         tool_choice: ToolChoice = "auto",
         think: bool = True,
+        thinking: object = None,
     ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
         if is_text_call(system):
             async for item in self._texts.stream(
