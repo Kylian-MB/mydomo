@@ -45,6 +45,7 @@ from datetime import datetime
 from typing import Final, Literal
 from uuid import UUID
 
+from pydantic import JsonValue
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -64,6 +65,7 @@ from domo_core.policy.catalog import (
     SECRET_TYPES,
 )
 from domo_core.policy.models import PolicyRight, PolicySetting
+from domo_core.policy.roles import DOMO_LABEL
 from domo_core.policy.settings import (
     ADULT_AGE_KEY,
     GUESTS_OWN_KEY,
@@ -670,6 +672,32 @@ async def _remove_limit(session: AsyncSession, limit_id: UUID, *, by: str) -> No
     await append_audit(session, actor=by, action="spending.limit_removed", details=taken)
 
 
+async def _right_taken_away(
+    session: AsyncSession, rule: Rule, right: PolicyRight, *, by: str
+) -> None:
+    """The change of the rights a right taken away is, in the journal as a change of the rights
+    writes it (``tools.rights_tools``: its subject, with a person's name, its action type, the
+    summary before and none after), naming the rule instead of a draft."""
+    entry: dict[str, JsonValue] = {}
+    if right.for_domo:
+        entry["subject"] = DOMO_LABEL
+    elif right.person_id is not None:
+        entry["subject"] = f"person:{right.person_id}"
+        person = await session.get(Person, right.person_id)
+        entry["name"] = None if person is None else person.display_name or right.forgotten_name
+    elif right.role is not None:
+        entry["subject"] = f"role:{right.role}"
+    else:
+        entry["subject"] = "everyone"
+    entry["action_type"] = right.action_type
+    entry["before"] = right.summary
+    entry["after"] = None
+    changes: list[JsonValue] = [entry]
+    await append_audit(
+        session, actor=by, action="rights.changed", details={"rule": rule.ref, "changes": changes}
+    )
+
+
 async def remove(session: AsyncSession, rule: Rule, *, by: str, now: datetime) -> None:
     """Lift ``rule`` at ``now`` (see the module docstring), ``by`` (``domo`` or ``person:<id>``)
     removing it: it no longer applies. Flushed."""
@@ -678,6 +706,8 @@ async def remove(session: AsyncSession, rule: Rule, *, by: str, now: datetime) -
         right = await session.get(PolicyRight, UUID(rest))
         if right is not None and right.revoked_at is None:
             right.revoked_at = now
+            await session.flush()
+            await _right_taken_away(session, rule, right, by=by)
     elif kind == "directive":
         directive = await session.get(OwnerDirective, UUID(rest))
         if directive is not None:

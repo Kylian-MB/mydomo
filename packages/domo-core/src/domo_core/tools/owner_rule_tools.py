@@ -23,6 +23,7 @@ assistant: he writes every text himself.
 
 from datetime import datetime
 from typing import Final
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -284,12 +285,17 @@ class OwnerRuleRemove:
             rule = await _found(session, ref, now)
             _the_owner_or_his_own(arguments, ctx.acting, rule)
             await owners_rules.remove(session, rule, by=by, now=now)
+            kind, _, rest = ref.partition(":")
             await note_act(
                 session,
                 act="owner_rule_removed",
                 by=by,
                 reason=whose.reason_of(arguments),
                 turn_of=whose.turn_of(arguments, ctx),
+                directive_id=UUID(rest) if kind == "directive" else None,
+                role_id=UUID(rest.partition(":")[0]) if kind == "role_line" else None,
+                rule=ref,
+                rule_kind=rule.kind,
                 now=now,
             )
             owner = (

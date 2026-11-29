@@ -80,13 +80,17 @@ async def note_act(
     invitation_id: UUID | None = None,
     owed_to_owner: bool = False,
     returns: bool = False,
+    rule: str | None = None,
+    rule_kind: str | None = None,
     now: datetime,
 ) -> PersonAct:
     """Write the act (``by`` is ``domo`` or ``person:<id>``, ``turn_of`` the person whose turn it
     was, ``None`` in a turn he acts in on his own), then its audit line ``people.<act>`` whose
     details are ids only, plus ``act_id``: never the reason. ``owed_to_owner``: the owner must be
     told of it. ``returns``: an access given that wakes one that slept (``records.returns_now``),
-    which its audit line says. Flushed, not committed."""
+    which its audit line says. ``rule`` and ``rule_kind``: the rule an owner wrote the act is on
+    (``people.owners_rules``: its reference, ids only, and its kind), which its audit line names.
+    Flushed, not committed."""
     row = PersonAct(
         act=act,
         person_id=person_id,
@@ -115,6 +119,10 @@ async def note_act(
     details.update({key: str(value) for key, value in named.items() if value is not None})
     if returns:
         details["returns"] = "true"
+    if rule is not None:
+        details["rule"] = rule
+    if rule_kind is not None:
+        details["kind"] = rule_kind
     await append_audit(session, actor=by, action=AUDIT_ACTION[act], details=details)
     return row
 

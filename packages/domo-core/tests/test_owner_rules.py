@@ -779,3 +779,50 @@ async def test_the_threshold_of_a_former_owner_s_limit_is_told_to_the_owner_of_n
 
     assert await notes_of(dana) == {house_limit: 50}
     assert await notes_of(alex) == {own_limit: None}
+
+
+async def test_the_journal_of_a_removal_names_the_rule_and_a_right_s_change(
+    session_factory, judged
+):
+    """Dana removes Alex's "Tom never leaves notes" and his withdrawal of Paul: each line of the
+    journal names the rule (ids only), and the right taken away writes its change of the rights,
+    as any change of Tom's rights does."""
+    from domo_core.audit.models import AuditEntry
+
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    dana = await _fresh(session_factory, people["Dana"])
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    for kind in ("right", "directive"):
+        done = await _run(ctx, reply_id, _call("owner_rule_remove", rule=refs[kind]))
+        assert done.status == "done", done.model_result
+    async with session_factory() as reader:
+        lines = list(
+            await reader.scalars(
+                select(AuditEntry.details)
+                .where(AuditEntry.action == "people.owner_rule_removed")
+                .order_by(AuditEntry.id)
+            )
+        )
+        changed = list(
+            await reader.scalars(
+                select(AuditEntry.details).where(AuditEntry.action == "rights.changed")
+            )
+        )
+    assert [(line.get("rule"), line.get("kind")) for line in lines] == [
+        (refs["right"], "right"),
+        (refs["directive"], "directive"),
+    ]
+    assert lines[1].get("directive_id") == refs["directive"].removeprefix("directive:")
+    assert [entry["changes"] for entry in changed] == [
+        [
+            {
+                "subject": f"person:{people['Tom'].id}",
+                "name": "Tom",
+                "action_type": "note.leave",
+                "before": "Tom never leaves notes.",
+                "after": None,
+            }
+        ]
+    ]
