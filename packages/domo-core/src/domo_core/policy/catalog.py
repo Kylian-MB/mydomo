@@ -112,7 +112,8 @@ adults from a role (``adults_only``). Who may agree for a child is a right to re
 
 Domo's memory (0.9.0, spec 6.2) is in everyone's turn, a guest's too: keeping, changing,
 forgetting and looking up a memory (``memory.*``) are his judgement, never judged (they are with
-what changes nothing) and never shown (``SILENT_ACTIONS``: no card, no line in the history).
+what changes nothing) and never shown (``SILENT_ACTIONS``: no card, no line in the history:
+``conversation.seen.NO_SEEN``).
 So are the plans he sets for himself (``plan.*``, spec 6.9): setting, changing and cancelling one
 of the person's plans is his judgement, in anyone's turn; what he does once it is due is checked
 then, with the rights of that day. So is the name a person calls Domo by
@@ -1085,10 +1086,12 @@ CHANGES_NOTHING: frozenset[str] = frozenset(
     }
 )
 
-# What is never shown (spec 6.2, 6.9, 6.7, 6.10): no card on any channel, live or stored, and no
-# line in the history the model reads on later turns, whatever came of the call (done, refused,
-# invalid, failed). The action is still stored with its reply, and the model reads its result in
-# the turn.
+# What is never shown (spec 6.2, 6.9, 6.7, 6.10): no card on any channel, live or stored,
+# whatever came of the call (done, refused, invalid, failed). The action is still stored with its
+# reply, and the model reads its result in the turn. On later turns of the same person the
+# history the model reads holds a reduced line of what the call was on and what it gave
+# (``conversation.seen``), except for the assistant's own mind and a note's words
+# (``conversation.seen.NO_SEEN``, ``NOTE_WORDS``), which leave none.
 # Of the gestures on people, those that give nothing to anyone: a record opened, completed or
 # erased, a link made or undone, a mistake of access taken back, a promise dropped. The
 # code's own guards hold on them (the owner's directives, the child mark, the ceiling of the
