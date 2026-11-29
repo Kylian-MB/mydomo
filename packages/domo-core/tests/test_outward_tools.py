@@ -1296,3 +1296,24 @@ async def test_a_former_owner_s_closing_and_removal_are_told_as_his(
         False,
         True,
     )
+
+
+async def test_a_tool_s_look_tells_a_former_owner_s_closing_as_the_facts_do(
+    session_factory: SessionFactory,
+):
+    """Alex closed the address of "lights", then gave the house to Dana: the look at the tool says
+    it is closed by the owner's rules, and by whoever owned the house before, as the facts of
+    opening it again say."""
+    from domo_core.tools.made_tools import _addresses_of  # pyright: ignore[reportPrivateUsage]
+
+    alex, _, dana, _ = await household(session_factory)
+    await add_tool(session_factory, "lights")
+    owner = context(alex, session_factory)
+    await run("address_open", owner, **ADDRESS)
+    await run("address_close", later(owner, 1), **ADDRESS)
+    await _hand_over(session_factory, alex, dana)
+    async with session_factory() as reader:
+        looked = await _addresses_of(reader, "lights", {})
+    [closed] = looked["closed"]  # type: ignore[misc]
+    assert closed["closed_by_the_owner"] is True  # type: ignore[index]
+    assert closed.get("closed_by_former_owner") is True  # type: ignore[union-attr]
