@@ -98,6 +98,7 @@ from domo_core.channels.voice.thresholds import (
     VISIT_GAP,
 )
 from domo_core.llm.speech.client import Print, PrintThresholds
+from domo_core.people.models import RecordMerge
 
 Weighs = Literal["for", "against", "unknown"]
 Learning = Literal["nothing", "candidate", "learnt", "updated", "passing"]
@@ -608,14 +609,39 @@ def _new_reference() -> str:
     return REFERENCE_PREFIX + secrets.token_hex(8)
 
 
-async def _person_ref(session: AsyncSession, person_id: UUID) -> VoiceRef:
-    """The person's reference (the oldest, when they have several), made at need."""
-    ref = await session.scalar(
+async def _arrived(session: AsyncSession, person_id: UUID) -> set[UUID]:
+    """The references that came to ``person_id`` with a merge that can still be split: a split
+    gives them back, so nothing learnt since may be written on them."""
+    traces = await session.scalars(
+        select(RecordMerge.moved).where(
+            RecordMerge.kept_id == person_id,
+            RecordMerge.split_at.is_(None),
+            RecordMerge.moved.has_key("rows"),
+        )
+    )
+    return {
+        UUID(key[0])
+        for moved in traces
+        for key in moved.get("rows", {}).get("voice_refs.person_id", [])
+    }
+
+
+async def _own_ref(session: AsyncSession, person_id: UUID) -> VoiceRef | None:
+    """The person's own reference: the oldest of theirs that did not come with a merge that can
+    still be split (``_arrived``); ``None`` when they have none."""
+    arrived = await _arrived(session, person_id)
+    refs = await session.scalars(
         select(VoiceRef)
         .where(VoiceRef.person_id == person_id)
         .order_by(VoiceRef.created_at, VoiceRef.id)
-        .limit(1)
     )
+    return next((ref for ref in refs if ref.id not in arrived), None)
+
+
+async def _person_ref(session: AsyncSession, person_id: UUID) -> VoiceRef:
+    """The person's own reference (``_own_ref``), made at need: what is learnt of them is
+    written there."""
+    ref = await _own_ref(session, person_id)
     if ref is None:
         ref = VoiceRef(reference=_new_reference(), person_id=person_id)
         session.add(ref)
@@ -785,19 +811,21 @@ async def _hear_unknown(
 async def _person_rows(
     session: AsyncSession, person_id: UUID, microphone: str, model: str
 ) -> list[VoicePrint]:
-    """The person's prints of this microphone and model, those of their reference
-    (``_person_ref``, the oldest) first: a record that absorbed another holds two references,
-    and each kind is always read from the same row (a candidate's ``misses`` never spread over
-    two rows)."""
+    """The prints of this microphone and model that learning writes: those of the person's own
+    reference only (``_own_ref``). A record that absorbed another holds two references: each kind
+    is always the same row (a candidate's ``misses`` never spread over two), and what came with
+    a merge is read, never written, so a split gives it back as it was."""
+    own = await _own_ref(session, person_id)
+    if own is None:
+        return []
     rows = await session.scalars(
         select(VoicePrint)
-        .join(VoiceRef, VoiceRef.id == VoicePrint.ref_id)
         .where(
-            VoiceRef.person_id == person_id,
+            VoicePrint.ref_id == own.id,
             VoicePrint.microphone == microphone,
             VoicePrint.model == model,
         )
-        .order_by(VoiceRef.created_at, VoiceRef.id, VoicePrint.id)
+        .order_by(VoicePrint.id)
     )
     return list(rows)
 

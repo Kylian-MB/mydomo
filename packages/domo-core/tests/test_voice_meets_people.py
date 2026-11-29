@@ -260,6 +260,26 @@ async def test_after_a_merge_the_unlike_sentences_count_on_one_candidate(session
     assert (tuple(left.vector), left.misses) == (SAM, 0)
 
 
+async def test_what_is_learnt_during_a_merge_stays_with_the_record_kept(session, add_person):
+    """Tom's voice reference is older than Sam's; Tom merged into Sam, then Sam heard at his page:
+    what follows his voice is written on Sam's own reference, never on the one that came with
+    the merge, so a split gives Tom back his prints as they were."""
+    await add_person("Alex", "owner")
+    tom, sam = a_record("Tom"), a_record("Sam")
+    session.add_all([tom, sam])
+    await session.flush()
+    toms = await learnt_voice(session, tom, TOM, microphone=KITCHEN)
+    await learnt_voice(session, sam, SAM, microphone=KITCHEN)
+    trace = await _merge(session, sam, tom)
+    assert await _learn(session, sam, SAM, NOW + timedelta(minutes=1)) == "updated"
+    await merge.split(session, trace, by="domo", reason=MERGE_WHY, turn_of=None, now=NOW)
+    kept = list(await session.scalars(select(VoicePrint).where(VoicePrint.ref_id == toms.id)))
+    assert {row.kind for row in kept} == {"base", "recent"}
+    for row in kept:
+        assert list(row.vector) == pytest.approx(TOM, abs=1e-6)
+        assert row.utterances == 5
+
+
 async def _heard_at(session: Any, page: Person, vector: tuple[float, ...], at: datetime) -> Any:
     """A sentence of ``vector`` at ``page``'s signed-in page, as the session takes it: who
     probably speaks, from the reading; learnt from as the page's person only when that is who
