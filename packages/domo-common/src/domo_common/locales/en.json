@@ -1210,7 +1210,7 @@
   "audit.line.people.directive_set": "{when}: {who} set a directive on the people of the household.",
   "audit.line.people.directive_lifted": "{when}: {who} lifted a directive on the people of the household.",
   "audit.line.people.exception_used": "{when}: {who} used an exception to a directive.",
-  "audit.line.people.exception_weighed": "{when}: {who} weighed whether an exception lets someone in by the link they opened.",
+  "audit.line.people.exception_weighed": "{when}: {who} weighed whether an exception lets in the person who opened their link.",
   "audit.line.people.invited": "{when}: {who} made a link for {name} to come in.",
   "audit.line.people.link_sent": "{when}: {who} sent {name} a link to come in.",
   "audit.line.people.invitation_cancelled": "{when}: {who} cancelled a link to come in.",

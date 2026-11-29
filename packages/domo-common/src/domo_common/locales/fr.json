@@ -1210,7 +1210,7 @@
   "audit.line.people.directive_set": "{when} : {who} a posé une consigne sur les personnes de la maison.",
   "audit.line.people.directive_lifted": "{when} : {who} a levé une consigne sur les personnes de la maison.",
   "audit.line.people.exception_used": "{when} : {who} a usé d'une exception à une consigne.",
-  "audit.line.people.exception_weighed": "{when} : {who} a regardé si une exception laisse entrer quelqu'un par le lien qu'il a ouvert.",
+  "audit.line.people.exception_weighed": "{when} : {who} a regardé si une exception laisse entrer la personne qui a ouvert son lien.",
   "audit.line.people.invited": "{when} : {who} a fait un lien pour que {name} entre.",
   "audit.line.people.link_sent": "{when} : {who} a envoyé à {name} un lien pour entrer.",
   "audit.line.people.invitation_cancelled": "{when} : {who} a annulé un lien pour entrer.",
