@@ -1262,3 +1262,29 @@ async def test_a_stay_shortened_while_another_act_removes_them_reads_them_again(
     assert done.status == "done", done.model_result
     assert done.model_result.get("stay_not_changed") is True
     assert (await _person(session_factory, tom)).expires_at == LIVE + timedelta(days=5)
+
+
+async def test_a_hand_over_locks_its_two_people_at_once_in_the_order_of_their_ids(
+    session_factory, monkeypatch
+):
+    """Alex hands the house to Dana: the two records are locked in one statement, in the order of
+    their ids (``made_roles.LOCK_ORDER``), as a merge or a split of the same two takes them."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    monkeypatch.setattr(execution_module, "judge", Judged())
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    locks: list[tuple[str, str]] = []
+
+    def seen(_conn: Any, _cursor: Any, statement: str, parameters: Any, *_: Any) -> None:
+        if "FROM persons" in statement and " FOR NO KEY UPDATE" in statement:
+            locks.append((statement, str(parameters)))
+
+    async with session_factory() as probe:
+        engine = probe.bind.sync_engine  # type: ignore[union-attr]
+    event.listen(engine, "before_cursor_execute", seen)
+    try:
+        done = await _run(ctx, reply_id, _call("household_transfer_ownership", person="Dana"))
+    finally:
+        event.remove(engine, "before_cursor_execute", seen)
+    assert done.status == "done", done.model_result
+    _, first = locks[0]
+    assert str(people["Alex"].id) in first and str(people["Dana"].id) in first

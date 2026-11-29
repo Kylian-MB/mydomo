@@ -2495,14 +2495,21 @@ class HouseholdTransferOwnership:
         name = self._arguments(arguments)
         now = ctx.clock()
         async with ctx.session_factory() as session:
-            receiver = await _someone(session, name, ctx, now)
+            found = await resolve_person(session, name, now=now, speaker=ctx.person.id)
+            described_target(ctx, f"person:{found.id}")
+            # The two of them in one lock, in the order of their ids (``made_roles.LOCK_ORDER``),
+            # and read again.
             locked = await session.execute(
                 select(Person)
-                .where(Person.id == ctx.actor.person_id)
+                .where(Person.id.in_((found.id, ctx.actor.person_id)))
+                .order_by(Person.id)
                 .with_for_update(key_share=True)
                 .execution_options(populate_existing=True)
             )
-            requester = locked.scalar_one()
+            both = {person.id: person for person in locked.scalars()}
+            receiver, requester = both[found.id], both[ctx.actor.person_id]
+            if not is_active(receiver, now):
+                raise InvalidArguments("not_found", "nobody in the household has this name")
             self._checked(requester, receiver, await has_an_account(session, receiver), ctx.actor)
             shown = receiver.display_name
             try:
