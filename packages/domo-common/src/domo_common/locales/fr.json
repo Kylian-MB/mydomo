@@ -1300,6 +1300,7 @@
   "audit.outcome.arrived": "ça attend de nouveau un oui",
   "audit.outcome.asked_again": "ça a été redemandé",
   "audit.outcome.writer_asks": "le rédacteur des droits a une question",
+  "audit.outcome.weighing": "l'assistant pèse d'abord le oui",
   "audit.verdict.do": "le faire",
   "audit.verdict.yes": "demander un oui",
   "audit.verdict.warn": "prévenir, puis demander un oui",

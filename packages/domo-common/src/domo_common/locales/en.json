@@ -1300,6 +1300,7 @@
   "audit.outcome.arrived": "it waits for a yes again",
   "audit.outcome.asked_again": "it was asked again",
   "audit.outcome.writer_asks": "the writer of rights has a question",
+  "audit.outcome.weighing": "the assistant weighs the yes first",
   "audit.verdict.do": "do it",
   "audit.verdict.yes": "ask for a yes",
   "audit.verdict.warn": "warn, then ask for a yes",
