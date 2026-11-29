@@ -161,7 +161,7 @@ from domo_core.llm.models import Provider, ProviderUser
 from domo_core.llm.types import JsonObject
 from domo_core.people.directives import directives_now, for_someone_new, under_directive
 from domo_core.people.models import OwnerDirective, PersonLink
-from domo_core.people.owners_rules import HANDED_OVER
+from domo_core.people.owners_rules import HANDED_OVER, is_the_owner_now
 from domo_core.people.reach import known_records
 from domo_core.policy.rights import pause_personal_rights, pause_rights_and_audit
 from domo_core.policy.settings import load_policy_settings
@@ -1343,6 +1343,8 @@ async def _keys_of_the_invitee(
             general = general.where(Provider.given_by != inviter_id)
         for provider_id in (await session.execute(general)).scalars().all():
             lines.setdefault(provider_id, False)
+    # Lines in the inviter's name: the owner's, when the owner of then invited them.
+    as_owner = await is_the_owner_now(session, inviter_id)
     for provider_id, allowed in lines.items():
         session.add(
             ProviderUser(
@@ -1351,6 +1353,7 @@ async def _keys_of_the_invitee(
                 person_id=person.id,
                 allowed=allowed,
                 set_by=inviter_id,
+                as_owner=as_owner,
                 set_at=now,
             )
         )
