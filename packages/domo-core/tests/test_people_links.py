@@ -83,10 +83,9 @@ async def test_saying_one_is_the_owners_brother_confirms_nothing(session, add_pe
     sam = await _known(session, "Sam")
     link = await _note(session, sam, "brother of", alex, said_by=sam)
     assert sam.state == "known" and link.confirmed_at is None
-    # Only the owner (or one of the two with access) makes it stand.
-    assert await links.confirm(session, link, by_person=sam, now=NOW) is False
-    assert link.confirmed_at is None
-    assert await links.confirm(session, link, by_person=alex, now=NOW) is True
+    # Only the owner (or one of the two with access) makes it stand, saying it in turn.
+    assert (await _note(session, sam, "brother of", alex, said_by=sam)).confirmed_at is None
+    assert (await _note(session, sam, "brother of", alex, said_by=alex)).id == link.id
     assert link.confirmed_at == NOW
 
 
@@ -96,12 +95,14 @@ async def test_only_the_owner_or_one_of_the_two_with_access_confirms(session, ad
     paul = await add_person("Paul", "child")
     tom = await _known(session, "Tom")
     link = await _note(session, tom, "friend of", paul, said_by=None)
-    assert await links.confirm(session, link, by_person=dana, now=NOW) is False
-    assert await links.confirm(session, link, by_person=tom, now=NOW) is False
-    assert await links.confirm(session, link, by_person=paul, now=NOW) is True
+    await _note(session, tom, "friend of", paul, said_by=dana)
+    await _note(session, tom, "friend of", paul, said_by=tom)
+    assert link.confirmed_at is None
+    await _note(session, tom, "friend of", paul, said_by=paul)
     assert link.confirmed_at == NOW
     other = await _note(session, tom, "cousin of", dana, said_by=None)
-    assert await links.confirm(session, other, by_person=alex, now=NOW) is True
+    await _note(session, tom, "cousin of", dana, said_by=alex)
+    assert other.confirmed_at == NOW
 
 
 async def test_the_same_link_is_kept_once(session, add_person):

@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
 from domo_core.llm.types import JsonObject, ToolDefinition
-from domo_core.people import directives, records, whose
+from domo_core.people import directives, made_roles, records, whose
 from domo_core.people.acts import note_act
 from domo_core.people.models import OwnerDirective
 from domo_core.policy.actions import DescribedAction
@@ -283,6 +283,13 @@ class DirectiveSet:
                     )
                 except InvalidDisplayName as error:
                     raise InvalidArguments(error.code, error.detail) from None
+            # The role made for the household they carry: left with the withdrawal or the
+            # refusal, and deleted once nobody wants it, which the owner reads in the result.
+            carried = (
+                None
+                if person is None or person.made_role_id is None
+                else await made_roles.by_id(session, person.made_role_id)
+            )
             try:
                 directive = await directives.set_directive(
                     session,
@@ -310,6 +317,10 @@ class DirectiveSet:
             result: JsonObject = {"id": str(directive.id), "kind": kind}
             if person is not None:
                 result["person"] = f"person:{person.id}"
+            if carried is not None:
+                await session.refresh(carried)
+                if carried.deleted_at is not None:
+                    result["made_role_deleted"] = carried.name
             await session.commit()
         return ToolOutcome(status="done", model_result=result, card=_CARD)
 

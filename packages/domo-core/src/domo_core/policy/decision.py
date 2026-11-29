@@ -52,7 +52,16 @@ from domo_core.accounts.actors import actor_of as accounts_actor_of
 from domo_core.accounts.models import Person
 from domo_core.people.directives import refusal_for
 from domo_core.policy.actions import DescribedAction
-from domo_core.policy.barrier import Decision, Refuse, decide, identity_judged, stricter
+from domo_core.policy.barrier import (
+    Allow,
+    Decision,
+    NeedsApproval,
+    Refuse,
+    decide,
+    given_for_an_idea,
+    identity_judged,
+    stricter,
+)
 from domo_core.policy.catalog import PolicyTables, Risks
 from domo_core.policy.facts import decision_facts
 from domo_core.policy.models import PolicyRight
@@ -107,6 +116,71 @@ class ChainBasis:
         return cls(as_role(role), frozenset(ids))
 
 
+# A promise kept carries out the words of whoever asked for it (its fact ``asked_by``): their own
+# rules on promising (``access.promise``) bind the keeping too.
+_KEEPS_A_PROMISE: Final = "access.promise_keep"
+_PROMISES: Final = "access.promise"
+
+
+async def _their_side(
+    session: AsyncSession,
+    action: DescribedAction,
+    policy: PolicyTables,
+    now: datetime,
+    rights: RightsTable | None,
+) -> Decision | None:
+    """For a promise kept (``_KEEPS_A_PROMISE``), the decision on the promise as the stay it gives
+    now reads (its role; for a guest, its days and whether it has no end; anyone else stays for
+    good) for the person who asked for it (``asked_by``), as the barrier decides an idea of the
+    assistant's in their turn: a right merely not given counts as given
+    (``barrier.given_for_an_idea``), the owner's rules on them (a deny, an approver, a limit,
+    "ask me first") count. ``None``: nobody's side to read (none asked, or the owner did: his
+    promise is his own), or the stay is the one promised (``as_promised``) and what their rules
+    ask now was given when it was made: nothing (it was allowed), or the yes of the one it asks,
+    given then (``agreed_as``: the owner's covers an adult's too). A yes nobody was asked for
+    then (a rule written since, say) is asked now."""
+    if action.action_type != _KEEPS_A_PROMISE:
+        return None
+    label = action.facts.get("asked_by")
+    if not isinstance(label, str) or not label.startswith("person:"):
+        return None
+    asker = await session.get(Person, UUID(label.removeprefix("person:")))
+    if asker is None or asker.role == "owner":
+        return None
+    guest = action.facts.get("role") == "guest"
+    promising = DescribedAction(
+        connector=action.connector,
+        action_type=_PROMISES,
+        target=None,
+        effect="self_profile",
+        destination=action.destination,
+        facts={
+            "role": action.facts.get("role"),
+            "days": action.facts.get("days") if guest else None,
+            "no_end": guest and action.facts.get("no_end") is True,
+        },
+    )
+    them = accounts_actor_of(asker)
+    theirs = given_for_an_idea(policy, them.role, _PROMISES, child=them.child)
+    decision = await decide_now(
+        session, them, promising, theirs, now, rights=rights, directives_read=True, carried_out=True
+    )
+    if action.facts.get("as_promised") is True and _given_then(decision, action):
+        return None
+    return decision
+
+
+def _given_then(decision: Decision, action: DescribedAction) -> bool:
+    """Whether what ``decision`` asks of a promise kept was given when it was made (see
+    ``_their_side``): nothing to ask, or the yes of whom it asks (``agreed_as``)."""
+    if isinstance(decision, Allow):
+        return True
+    if not isinstance(decision, NeedsApproval):
+        return False
+    agreed = action.facts.get("agreed_as")
+    return agreed == "owner" or agreed == decision.approver
+
+
 async def decide_now(
     session: AsyncSession,
     actor: Actor,
@@ -120,6 +194,7 @@ async def decide_now(
     spent_leaving_out: UUID | None = None,
     directives_read: bool = False,
     risks: Risks | None = None,
+    carried_out: bool = False,
 ) -> Decision:
     """What may happen to ``action`` when ``actor`` asks for it now: the rights in force, read on
     ``session`` (or ``rights``, when the caller read them: ``decide_in_chain``), on top of the
@@ -146,7 +221,30 @@ async def decide_now(
     is not sure of them, is decided as themselves and as that person, the stricter standing,
     always with the doubt on who asks (``judge_identity``): the rules the owner wrote for the page's
     person are not escaped by sounding like someone else. One it is sure of (a proof given there)
-    acts with their own rights."""
+    acts with their own rights.
+
+    An action that carries out what someone asked for earlier (a promise kept: ``_their_side``)
+    is decided for them too, on what they asked for as it reads now, and the stricter stands; a
+    yes given when they asked covers what was described then, so when the action gives exactly
+    that only a refusal of theirs counts. ``carried_out``: that side was read already."""
+    if not carried_out:
+        theirs = await _their_side(session, action, policy, now, rights)
+        if theirs is not None:
+            own = await decide_now(
+                session,
+                actor,
+                action,
+                policy,
+                now,
+                not_counting=not_counting,
+                rights=rights,
+                unrecorded=unrecorded,
+                spent_leaving_out=spent_leaving_out,
+                directives_read=directives_read,
+                risks=risks,
+                carried_out=True,
+            )
+            return stricter(theirs, own)
     if action.also_domo and actor.subject == "person":
         once = replace(action, also_domo=False)
         decided = [

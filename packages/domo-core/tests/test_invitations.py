@@ -727,7 +727,7 @@ async def test_a_guest_is_invited_for_thirty_days_unless_told_otherwise(
     assert longer.guest_days == 400
 
 
-@pytest.mark.parametrize(("role", "guest_days"), [("adult", 3), ("guest", 0), ("guest", -1)])
+@pytest.mark.parametrize(("role", "guest_days"), [("adult", 0), ("guest", 0), ("guest", -1)])
 async def test_the_service_refuses_days_that_make_no_sense(
     create_invitation_for_test, owner_account, role, guest_days
 ):

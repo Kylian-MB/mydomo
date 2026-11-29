@@ -87,6 +87,7 @@ from domo_core.tools.outward_tools import (
     AddressesLook,
     AddressOpen,
 )
+from domo_core.tools.owner_rule_tools import OwnerRuleKeep, OwnerRuleRemove, OwnerRulesLook
 from domo_core.tools.people_tools import (
     AccessMistake,
     ForgetMe,
@@ -190,6 +191,9 @@ _TOOLS: tuple[InternalTool, ...] = (
     DirectiveSet(),
     DirectiveLift(),
     DirectivesLook(),
+    OwnerRulesLook(),
+    OwnerRuleKeep(),
+    OwnerRuleRemove(),
     HouseholdTransferOwnership(),
     ModelRekey(),
     KeyAdd(),

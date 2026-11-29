@@ -90,6 +90,7 @@ from domo_core.policy.roles import Actor
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.household_admin import (
+    audit_end_set,
     audit_invitation_cancelled,
     card_date,
     described_target,
@@ -153,8 +154,8 @@ def _call_from(arguments: JsonObject) -> _Call:
     if "person" not in keys or not keys <= _ARGUMENTS:
         raise InvalidArguments(
             "invalid",
-            "the arguments are person and, if needed, role, guest_days or no_end (a guest "
-            "only), display_name, left_on and reason",
+            "the arguments are person and, if needed, role, guest_days or no_end, display_name, "
+            "left_on and reason",
         )
     role = arguments.get("role")
     if role is not None and not isinstance(role, str):
@@ -174,14 +175,15 @@ async def _role_of(
 ) -> tuple[MemberRole, MadeRole | None, int | None]:
     """The role ``person`` comes back with: the call's (a built-in role, or a role made for the
     household, by its name), else the one they had (their made role with it, while it is in
-    use); and the days of a guest's stay the call gives."""
+    use); and the days of the stay the call gives (for anyone else than a guest, when their
+    access ends)."""
     if call.role is not None:
         role, made = await role_named(session, call.role)
     else:
         role = role_from(person.role)
         made_name = await made_role_name(session, person)
         made = None if made_name is None else await made_roles.named(session, made_name)
-    return role, made, guest_days_from(arguments, role)
+    return role, made, guest_days_from(arguments)
 
 
 async def _the_name_they_come_back_with(
@@ -214,7 +216,8 @@ class HouseholdBringBack:
             "everything they wrote; they choose a new password, and nothing of their old access "
             "works until they do. Give the role they come back with (adult, child, guest, or a "
             "role made for the household, by its name; left out, "
-            "the one they had) and, for a guest only, how many days they may stay once back, "
+            "the one they had) and how many days they may stay once back (for someone who is not "
+            "a guest: when their access ends, when that is asked), "
             "or no_end true for a stay with no end: any length may be given, when the person "
             f"asks for it or it is your judgement. If nothing is said, {GUEST_DAYS_DEFAULT} days "
             "for someone with an account, no end for someone without one (you judge when they "
@@ -246,7 +249,8 @@ class HouseholdBringBack:
                 },
                 "guest_days": {
                     "type": "integer",
-                    "description": "For a guest only: how many days they may stay once back.",
+                    "description": "How many days they may stay once back (for someone who is "
+                    "not a guest: when their access ends).",
                     "minimum": 1,
                 },
                 "no_end": {
@@ -307,7 +311,7 @@ class HouseholdBringBack:
         if has_account and made is None:
             # The link carries a built-in role; the made role they carry comes back with it while
             # it exists and has that base (``made_roles.kept_at_return``). A made role the call
-            # names is carried by the record from now, and applies once they use the link.
+            # names travels on the link, and is theirs once they use it (``accept_return``).
             made = await made_roles.kept_at_return(session, person, role)
         # A return link resolves its days as an invitation does; an access given again at once
         # gives the stay ``stay_given`` says (no end when nothing is said).
@@ -380,26 +384,21 @@ class HouseholdBringBack:
                 # The owner's own order gives back what the owner withdrew: the directive is
                 # lifted, and the link brings them back.
                 await directives.lift_all_on(session, person.id, owner=ctx.person, now=now)
-            # The link that waits is replaced: cancelled here, before the person is locked, as
-            # ``accept_return`` locks the link before the person; one that ended meanwhile (it was
-            # used, say) leaves nothing to replace, and the checks below say if the person is back.
+            # The person first, then the link that waits (``people.made_roles.LOCK_ORDER``, as
+            # ``accept_return`` takes them): it is replaced, cancelled here; one that ended
+            # meanwhile (it was used, say) leaves nothing to replace, and the checks below say if
+            # the person is back.
+            person = await self._locked(session, person)
             replaced = await open_return_invitation_of(session, person.id, now)
             if replaced is not None:
                 try:
                     await cancel_invitation(session, replaced, now)
                 except InvitationUnavailable:
                     replaced = None
-            person = await self._locked(session, person)
             facts, named = await self._checked(
                 session, person, call, arguments, ctx.acting, now, ctx.person.id
             )
             role = role_from(facts["role"])
-            if named is not None and person.made_role_id != named.id:
-                # A made role the call names: the record carries it from now (its access sleeps
-                # until the link is used), and it applies once they are back.
-                await records.leave_role(session, person, now=now)
-                person.made_role_id = named.id
-                await session.flush()
             name = await _the_name_they_come_back_with(session, person, call, ctx)
             # The inviter of an act of his is the assistant, never the person of the turn (S-K):
             # his link is for the person only when they could invite themselves, else the owner.
@@ -418,7 +417,7 @@ class HouseholdBringBack:
                 session,
                 person=person,
                 role=role,
-                guest_days=guest_days_from(arguments, role),
+                guest_days=guest_days_from(arguments),
                 no_end=no_end_from(arguments),
                 display_name=name,
                 created_by=None if his else ctx.person.id,
@@ -426,6 +425,11 @@ class HouseholdBringBack:
                 with_token=shows,
                 link_for=holder if his else None,
                 reason=whose.reason_of(arguments),
+                # The made role they come back with (the one the call names, else the one they
+                # carry and keep for a return) travels on the link, never on the record: theirs
+                # once they use it, while it exists and its base is the link's role. Until then
+                # the record keeps what it carries (a link never used changes nothing).
+                made_role_id=None if named is None else named.id,
             )
             # The trace of the act, with its reason when it is the assistant's own; a bring-back
             # of his own idea is told to the owner once, as an invitation of his is.
@@ -462,10 +466,10 @@ class HouseholdBringBack:
             }
             model_result: JsonObject = {"brought_back": name, "role": role}
             carried = await made_role_name(session, person)
-            kept = await made_roles.kept_at_return(session, person, role)
+            kept = named or await made_roles.kept_at_return(session, person, role)
             if kept is not None:
-                # The assistant's removal kept it for a return: it applies again once they use
-                # the link.
+                # The made role the call named, or the one the assistant's removal kept for a
+                # return: it applies once they use the link.
                 model_result["made_role"] = kept.name
             elif carried is not None:
                 # It no longer exists, or its base is not the link's role: they leave it.
@@ -552,7 +556,7 @@ class HouseholdBringBack:
         locked = await session.execute(
             select(Person)
             .where(Person.id == person.id)
-            .with_for_update()
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         )
         return locked.scalar_one()
@@ -595,7 +599,7 @@ class HouseholdBringBack:
         name = await _the_name_they_come_back_with(session, person, call, ctx)
         person.display_name = name
         no_end = no_end_from(arguments)
-        days = guest_days_from(arguments, role)
+        days = guest_days_from(arguments)
         given, lasts = stay_given(role, days, no_end, person=person, has_account=False, now=now)
         proposes = await records.may_propose_telling(session, person, by=by)
         try:
@@ -657,6 +661,9 @@ class HouseholdBringBack:
                 owner = await tell_owner(
                     session, given, knows=lambda one: whose.owner_knows(ctx, one), now=now
                 )
+        if days is not None and not no_end:
+            # The end this bring-back set: whose it is (``end_set_by``), last before the commit.
+            await audit_end_set(session, person, days=days, by=by)
         await session.commit()
         if owner is not None and ctx.notify is not None:
             # The owner asked to be told of each access given: a turn for them is due.

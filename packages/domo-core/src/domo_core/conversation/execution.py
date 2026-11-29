@@ -12,7 +12,7 @@ other way:
 1. a call beyond the eight an answer may make (``chat.agent``), a name that is no tool's, or
    arguments that are not a JSON object, make the action ``invalid``;
 2. the people the call names by a name (a tool that ``NamesPeople``) are named by their whole
-   name from then on (``_with_whole_names``, spec 6.7: "Sam" is "Samuel" when he is the one it
+   name from then on (``_with_whole_names``, spec 6.7: "Pa" is "Paul" when he is the one it
    means), so that what follows is about the person found (names that cannot be read within
    ``_CHECK_SECONDS`` make it ``failed``, with why, and nothing runs); then the tool describes the
    call (``describe``); arguments it rejects make it ``invalid``, with the tool's reason;

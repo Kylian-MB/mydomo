@@ -700,7 +700,11 @@ def describe_household_change(
     """What a change of the household does, in one plain sentence: who, and the role in words
     (``household.role.<role>``), or for a guest (invited, or made one) how long they may stay, or
     that their stay has no end (``.no_end``); a guest who stays a guest (``facts``, the described
-    action's: ``current_role``) is given a new stay, from now (spec 5.5).
+    action's: ``current_role``) is given a new stay, from now (spec 5.5). Someone who is not a
+    guest may be given an end of their access, or have it lifted, their role unchanged
+    (``.access_ends``, ``.access_ends.lifted``), or be invited or brought back with one
+    (``.access_ends``); someone passing by who now lives here has words of their own
+    (``.lives_here``).
 
     ``ValueError`` when an argument is not of its kind, ``KeyError`` when the catalog lacks a
     word for it: the caller then says the general sentence."""
@@ -720,13 +724,15 @@ def describe_household_change(
         duration = _stay(arguments, texts, facts) if role == "guest" and not unknown else None
         same_role = facts is None or facts.get("current_role") in (None, role)
         if action_type == "household.change_role" and role != "guest" and same_role:
-            # The owner's answers of 2026-11-27: an end of access with the role unchanged, and
-            # someone passing by who now lives here, each said in its own words.
+            # The owner's answers of 2026-11-27: an end of access with the role unchanged (or
+            # lifted), and someone passing by who now lives here, each said in its own words.
             days: object = arguments.get("guest_days")
             if days is not None:
                 if isinstance(days, bool) or not isinstance(days, int):
                     raise ValueError("guest_days is a whole number")
                 return texts(f"{key}.access_ends", name=name, duration=_duration(days * 24, texts))
+            if arguments.get("no_end") is True and (facts is None or facts.get("no_end") is True):
+                return texts(f"{key}.access_ends.lifted", name=name)
             if arguments.get("lives_here") is True:
                 return texts(f"{key}.lives_here", name=name)
         if stays and facts is not None and facts.get("current_role") == "guest":
@@ -741,7 +747,21 @@ def describe_household_change(
                 else texts(f"{key}.guest", name=name, duration=duration)
             )
         else:
-            sentence = texts(key, name=name, role=texts(f"household.role.{role}"))
+            role_said = texts(f"household.role.{role}")
+            sentence = texts(key, name=name, role=role_said)
+            # Someone who is not a guest invited or brought back with an end of their access.
+            ends: object = arguments.get("guest_days")
+            if facts is not None and "days" in facts:
+                ends = facts["days"]
+            if action_type != "household.change_role" and ends is not None:
+                if isinstance(ends, bool) or not isinstance(ends, int):
+                    raise ValueError("guest_days is a whole number")
+                sentence = texts(
+                    f"{key}.access_ends",
+                    name=name,
+                    role=role_said,
+                    duration=_duration(ends * 24, texts),
+                )
         told: object = arguments.get("uses_my_key")
         if action_type == "household.invite" and isinstance(told, bool):
             # Whose AI keys they use: whoever says yes reads it.
@@ -894,7 +914,39 @@ def _fact_words(
     if name == "state":
         # Where a record stands, in words (``KeyError`` for a word the catalog lacks).
         return texts(f"rights.example.state.{value}")
+    if name == "date_from":
+        # Where a date of birth comes from, in words (``catalog.DATE_FROM``).
+        return texts(f"rights.example.date_from.{value}")
+    if name in _RULE_FACTS:
+        return _rule_words(name, str(value), names, texts)
     return _shown(str(value))
+
+
+# The facts of a rule an owner wrote that is removed (``people.owner_rule_remove``), told in plain
+# words, never as the code's own words.
+_RULE_FACTS: Final = frozenset({"kind", "about", "access", "action_type"})
+_ROLE_PREFIX: Final = "role:"
+
+
+def _rule_words(name: str, value: str, names: Mapping[str, str], texts: Texts) -> str:
+    """A fact of a rule an owner wrote, in words: its kind, whom it is about (a person by their
+    name, a role by its name), its access, and the action it bears on (as the rights name it);
+    ``KeyError`` for a word the texts lack (the example then says the general sentence)."""
+    if name == "kind":
+        return texts(f"rights.example.rule_kind.{value}")
+    if name == "access":
+        return texts(f"rights.example.rule_access.{value or 'none'}")
+    if name == "action_type":
+        if not value:
+            return texts("rights.example.not_set")
+        label = texts(f"household.right.{value}").rstrip(".")
+        return label[:1].lower() + label[1:]
+    if value.startswith(_PERSON_PREFIX):
+        return names.get(value.removeprefix(_PERSON_PREFIX)) or texts("rights.example.someone")
+    if value.startswith(_ROLE_PREFIX):
+        role = value.removeprefix(_ROLE_PREFIX)
+        return texts(f"household.role.{role}") if role in ROLES else _shown(role)
+    return texts(f"rights.example.rule_about.{value}")
 
 
 def describe_example(

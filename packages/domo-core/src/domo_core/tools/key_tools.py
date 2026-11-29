@@ -103,6 +103,7 @@ from domo_core.llm.spending import (
     set_spending_limit,
 )
 from domo_core.llm.types import JsonObject, ToolDefinition
+from domo_core.people.owners_rules import is_the_owner_now
 from domo_core.policy.actions import DescribedAction, FactValue
 from domo_core.policy.roles import Actor
 from domo_core.text import is_plain_line
@@ -734,18 +735,26 @@ class KeyShare:
         async with ctx.session_factory() as session:
             provider, person_id = await _shared_with(session, key_id, name, ctx)
             _same_for_whom(ctx, provider, person_id)
+            # Written by the owner of then: his line, whoever owns the house later.
+            as_owner = await is_the_owner_now(session, ctx.person.id)
             statement = insert(ProviderUser).values(
                 provider_id=provider.id,
                 scope=scope,
                 person_id=person_id,
                 allowed=allowed,
                 set_by=ctx.person.id,
+                as_owner=as_owner,
                 set_at=now,
             )
             await session.execute(
                 statement.on_conflict_do_update(
                     constraint="uq_provider_users_provider_scope_person",
-                    set_={"allowed": allowed, "set_by": ctx.person.id, "set_at": now},
+                    set_={
+                        "allowed": allowed,
+                        "set_by": ctx.person.id,
+                        "as_owner": as_owner,
+                        "set_at": now,
+                    },
                 )
             )
             # Last, just before the commit.

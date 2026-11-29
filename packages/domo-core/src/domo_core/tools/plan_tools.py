@@ -46,13 +46,29 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.accounts.models import Person
+from domo_core.accounts.sessions import is_active
 from domo_core.audit.log import append_audit
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools.models import ToolBuild
 from domo_core.memory.service import SecretRefused, refuses_secret_shapes
 from domo_core.plans.models import Plan
 from domo_core.plans.schedule import MAX_REPEAT, as_local, valid_repeat
-from domo_core.plans.service import MAX_WHY, cancel, change, make, waiting_plan_of
+from domo_core.plans.service import (
+    MAX_THEIR_WORDS,
+    MAX_WHY,
+    Blank,
+    NobodyToAnswer,
+    NoMoment,
+    NotARule,
+    NotLater,
+    NotWaiting,
+    TooLong,
+    cancel,
+    change,
+    make,
+    waiting_plan_of,
+)
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.roles import Actor
 from domo_core.policy.settings import load_policy_settings
@@ -91,6 +107,46 @@ _BAD_RULE: Final = (
 )
 _NO_TIME_TO_COME: Final = "this rule gives no time to come"
 _NOT_FOUND: Final = "no plan of the person's that waits has this id"
+
+
+def plain_reason(error: ValueError) -> InvalidArguments:
+    """What the plans refused (``plans.service``), in its own true words for the assistant: a
+    blank or too long why or passage, a time already past, no rule, no moment, a plan that no
+    longer waits; any other is a rule with no time to come."""
+    match error:
+        case Blank(what=what):
+            return InvalidArguments("invalid", f"{what} is empty")
+        case TooLong(what="their_words"):
+            return InvalidArguments(
+                "too_long", f"their_words has more than {MAX_THEIR_WORDS} characters"
+            )
+        case TooLong(what=what):
+            return InvalidArguments("too_long", f"{what} has more than {MAX_WHY} characters")
+        case NotLater():
+            return InvalidArguments("invalid", PAST)
+        case NotARule():
+            return InvalidArguments("invalid", _BAD_RULE)
+        case NoMoment():
+            return InvalidArguments("invalid", _NO_MOMENT)
+        case NotWaiting():
+            return InvalidArguments("not_found", _NOT_FOUND)
+        case _:
+            return InvalidArguments("invalid", _NO_TIME_TO_COME)
+
+
+async def _nobody_to_answer(session: AsyncSession, person_id: uuid.UUID, now: datetime) -> str:
+    """Why no plan is kept for ``person_id``, the true reason (``plans.service.NobodyToAnswer``):
+    nothing would reach them when it comes due, as they have no access now, or no account yet."""
+    someone = await session.get(Person, person_id)
+    name = "this person" if someone is None or not someone.display_name else someone.display_name
+    if someone is None or not is_active(someone, now):
+        why = f"{name} has no access to the house now"
+    else:
+        why = f"{name} has no account yet"
+    return (
+        f"{why}: a plan waits for someone the assistant can answer when it comes due, and "
+        "nothing would reach them then. Nothing was set"
+    )
 
 
 async def household_zone(session: AsyncSession) -> ZoneInfo:
@@ -383,8 +439,12 @@ class PlanSet:
                 )
             except SecretRefused:
                 raise InvalidArguments("invalid", SECRET_REFUSED) from None
-            except ValueError:
-                raise InvalidArguments("invalid", _NO_TIME_TO_COME) from None
+            except NobodyToAnswer:
+                # The true reason, never the rule's: nothing would reach them when it is due.
+                why = await _nobody_to_answer(session, ctx.person.id, now)
+                raise InvalidArguments("not_possible", why) from None
+            except ValueError as error:
+                raise plain_reason(error) from None
             result = _result(plan, zone)
             if given.their_words is not None and words is None:
                 # Not a passage of a message of theirs (words of a note, of a tool, or a turn
@@ -553,10 +613,8 @@ class PlanChange:
                 )
             except SecretRefused:
                 raise InvalidArguments("invalid", SECRET_REFUSED) from None
-            except ValueError:
-                raise InvalidArguments(
-                    "invalid", f"{_NO_TIME_TO_COME}, or the plan would be left with none"
-                ) from None
+            except ValueError as error:
+                raise plain_reason(error) from None
             result = _result(plan, zone)
             if given.their_words is not None and words is None:
                 result["their_words"] = NOT_KEPT

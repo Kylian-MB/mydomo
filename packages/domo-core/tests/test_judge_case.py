@@ -23,6 +23,7 @@ from domo_core.confirmations.case import (
     line_json,
 )
 from domo_core.learning.record import note_went_wrong
+from domo_core.memory import search as search_module
 from domo_core.memory.embedder import NO_EMBEDDER, Embedder
 from domo_core.memory.models import Memory
 from domo_core.memory.service import keep
@@ -399,18 +400,22 @@ async def test_the_state_of_the_thing_says_who_changed_it_last_and_when(
 
 
 class SlowEmbedder:
+    """A model of the meanings that never gives its vector: only a deadline ends the wait."""
+
     name = "slow"
 
     async def passages(self, texts: Sequence[str]) -> list[list[float]] | None:
-        await anyio.sleep(30)
+        await anyio.Event().wait()
         return None
 
     async def query(self, text: str) -> list[float] | None:
-        await anyio.sleep(30)
+        await anyio.Event().wait()
         return None
 
 
-async def test_a_slow_search_leaves_the_case_without_it_and_says_so(session, add_person):
+async def test_a_slow_search_leaves_the_case_without_it_and_says_so(
+    session, add_person, monkeypatch
+):
     _, sam, dana = await household(add_person)
     await _keep(session, sam.id, "I watch the TV news at nine")
     await note_fact(
@@ -419,9 +424,16 @@ async def test_a_slow_search_leaves_the_case_without_it_and_says_so(session, add
     await note_went_wrong(
         session, kind="refused", action_type="net.open", subject_key=TV.key, by=dana.id, now=NOW
     )
-    with anyio.fail_after(10):
-        # The caller's time: the search's share of it is shorter than its own wait for a vector.
-        with anyio.move_on_after(2.0):
+    # The search's share of the caller's time (30 s) is 3 s: long enough for its own reads of
+    # the database before it asks for a vector, which never comes; the search no longer gives up
+    # on the vector by itself first (its own 2 s), so only its share ends the wait. The other
+    # reads have 9 s each: a machine that stalls cannot make one of them late too.
+    monkeypatch.setattr(
+        case_module, "_SHARES", {"remembered": 1, "trust": 3, "went_wrong": 3, "subject": 3}
+    )
+    monkeypatch.setattr(search_module, "QUERY_SECONDS", 60.0)
+    with anyio.fail_after(60):
+        with anyio.move_on_after(30.0):
             case = await case_of(session, sam.id, sam.id, embedder=SlowEmbedder())
     assert case.missing == ("remembered",)
     assert case.remembered == ()

@@ -34,7 +34,7 @@ from domo_core.db import SessionFactory
 from domo_core.gatekeeper_client import GatekeeperClient
 from domo_core.llm.listing import ModelLister
 from domo_core.llm.picker import ModelPicker
-from domo_core.llm.types import JsonObject, ToolDefinition
+from domo_core.llm.types import ChatModel, JsonObject, ToolDefinition
 from domo_core.memory.embedder import NO_EMBEDDER, Embedder
 from domo_core.people.hooks import RecordListeners
 from domo_core.policy.actions import DescribedAction, FactValue, Present
@@ -277,6 +277,11 @@ class ToolContext:
     the chain was asked for): what was checked of the turn it was first asked in is not checked
     again in the turn of the yes. A step checked in its turn never has it.
 
+    ``owner_judge`` gives the owner's model of the task ``judge`` (``confirmations.weighing``):
+    someone else's yes to a request that waits for an adult's agreement is weighed with it before
+    the request runs. ``None`` where nothing gives one: such a yes is then held, never run nor
+    refused, until the upkeep weighs it (``confirmations.weighed_again``).
+
     ``wake`` wakes Domo in the conversation of the one who asked for a request that this
     person, as its approver, decided in their own words (``confirmation_amend``: a yes with a
     change, spec 5.1), as a button does. It is ``None`` in a turn that no page reads (a wake:
@@ -392,6 +397,7 @@ class ToolContext:
     texts: Texts = REFERENCE
     models: ModelPicker | None = None
     model_lister: ModelLister | None = None
+    owner_judge: "Callable[[UUID], Awaitable[ChatModel | None]] | None" = None
     approved_by: UUID | None = None
     request_id: UUID | None = None
     no_reader: bool = False

@@ -86,6 +86,8 @@ CARDS_IN_WORDS: Final = frozenset(
         # (``invitation_link_show``).
         "action.card.done.household.invite.on_request",
         "action.card.done.household.invite_again.on_request",
+        "action.card.done.household.bring_back.on_request",
+        "action.card.done.household.bring_back.on_request.replaced",
     }
 )
 

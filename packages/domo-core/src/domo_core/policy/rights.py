@@ -275,21 +275,26 @@ class RightsTable:
             None,
         )
 
-    def denied_on_purpose(self, actor: Actor, action_type: str) -> bool:
-        """Whether the owner wrote a ``deny`` for ``actor`` on ``action_type`` (read on the type
-        whose rights it follows, ``rights_type``): their own right says it, or, when they have
-        none, their role's. A right merely not given is no deny. Never true for Domo: a right of
-        his is his own, not a person's."""
+    def written_on_purpose(self, actor: Actor, action_type: str) -> Access | None:
+        """What the owner wrote for ``actor`` on ``action_type`` (read on the type whose rights
+        it follows, ``rights_type``), in the order ``resolve`` reads it: their own right, or, when
+        they have none, their role's; ``None`` when he wrote neither. Never a role the assistant
+        made (his, not the owner's words), and never anything for Domo: a right of his is his own,
+        not a person's."""
         if actor.subject == "domo":
-            return False
+            return None
         action_type = rights_type(action_type)
         mine = self._own_right(actor, action_type)
         role = self._role_right(actor.role, action_type)
-        access = _first(
+        return _first(
             None if mine is None else mine.access,
             None if role is None else role.access,
         )
-        return access == "deny"
+
+    def denied_on_purpose(self, actor: Actor, action_type: str) -> bool:
+        """Whether the owner wrote a ``deny`` for ``actor`` on ``action_type``
+        (``written_on_purpose``). A right merely not given is no deny. Never true for Domo."""
+        return self.written_on_purpose(actor, action_type) == "deny"
 
     def resolve(self, actor: Actor, action_type: str, policy: PolicyTables) -> Resolved:
         """What applies to ``actor`` for ``action_type``, part by part: their own right, else

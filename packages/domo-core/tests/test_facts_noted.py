@@ -415,12 +415,24 @@ async def test_rights_for_an_idea_that_take_too_long_say_nothing_was_done(
     ctx, reply_id, _ = await _turn(session_factory, people["Sam"])
 
     async def stalls(*_: Any, **__: Any) -> Any:
-        await anyio.sleep(30)
+        # The rights never come: only their read's deadline ends the wait.
+        await anyio.Event().wait()
+
+    # Only the read of the rights for the idea is about the deadline: the reads before it (the
+    # description, the barrier, the judge) keep their own, so that a machine that stalls cannot
+    # cut one of them first and end the call for another reason. The deadline is made short once
+    # the idea is read, just before the rights are; from there to them, nothing else waits.
+    real_idea_of = execution_module.idea_of
+
+    def then_a_short_deadline(*args: Any, **kwargs: Any) -> Any:
+        monkeypatch.setattr(execution_module, "_CHECK_SECONDS", 1.0)
+        return real_idea_of(*args, **kwargs)
 
     await handle_tool_call(mark(), ctx=ctx, reply_id=reply_id)
-    monkeypatch.setattr(execution_module, "_CHECK_SECONDS", 1.0)
+    monkeypatch.setattr(execution_module, "idea_of", then_a_short_deadline)
     monkeypatch.setattr(execution_module, "load_rights", stalls)
-    record = await handle_tool_call(invite(his=True), ctx=ctx, reply_id=reply_id)
+    with anyio.fail_after(60):
+        record = await handle_tool_call(invite(his=True), ctx=ctx, reply_id=reply_id)
     assert (record.status, record.model_result["reason"]) == ("failed", "took_too_long")
     assert "try again" in str(record.model_result["detail"])
     [fact] = await facts(session_factory)

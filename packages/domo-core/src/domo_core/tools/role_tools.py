@@ -14,7 +14,9 @@ follows ``people.whose``: a call carries ``reason`` exactly when it is the assis
 tools give back is data for the assistant: he writes every text himself.
 """
 
+from datetime import datetime
 from typing import Final, cast
+from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,15 +37,6 @@ from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 _BASES: Final = ("adult", "child", "guest")
 _MAX_TYPES: Final = 200
-_REASON_PROPERTY: Final[JsonObject] = {
-    "type": "string",
-    "description": (
-        "Only when the idea is yours (after act_on_my_own): why you do it, in one sentence. "
-        "Leave it out when the person asked for it."
-    ),
-    "minLength": 1,
-    "maxLength": whose.MAX_REASON_LENGTH,
-}
 
 
 def _types_property(what: str) -> JsonObject:
@@ -103,10 +96,19 @@ def _not_possible(error: Exception) -> InvalidArguments:
             "not_possible", "a promise of access that waits names this role: drop it first"
         )
     if isinstance(error, made_roles.OwnersRule):
+        theirs = [kind for kind in error.types if kind not in error.former]
+        if not theirs:
+            # Only lines of a former owner's: each is the assistant's to lift by his judgement.
+            return InvalidArguments(
+                "not_possible",
+                "a rule an earlier owner of the house wrote applies to this role ("
+                + ", ".join(error.former)
+                + "): lift it first with owner_rule_remove if you judge it should go",
+            )
         return InvalidArguments(
             "not_possible",
             "a rule of the owner's applies to this role: it stays, only the household's owner "
-            "changes it (" + ", ".join(error.types) + ")",
+            "changes it (" + ", ".join(theirs) + ")",
         )
     return InvalidArguments("invalid", str(error))
 
@@ -225,7 +227,7 @@ class RoleCreate:
                 "base": {"type": "string", "enum": list(_BASES)},
                 "allow": _types_property("The action types it gives beside its base."),
                 "deny": _types_property("The action types it takes away from its base."),
-                "reason": _REASON_PROPERTY,
+                "reason": whose.REASON_PROPERTY,
             },
             "required": ["name", "base"],
             "additionalProperties": False,
@@ -322,7 +324,7 @@ class RoleChange:
                 "deny": _types_property("The action types it takes away from now on."),
                 "forget": _types_property("The action types it says nothing about any more."),
                 "owner_lines": _OWNER_LINES_PROPERTY,
-                "reason": _REASON_PROPERTY,
+                "reason": whose.REASON_PROPERTY,
                 "tell_owner": whose.TELL_OWNER_PROPERTY,
             },
             "required": ["role"],
@@ -371,6 +373,8 @@ class RoleChange:
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
+        # One reading of the clock: the act is found again by its time (``tell_owner_of``).
+        now = ctx.clock()
         named, name, allow, deny, forget = self._read(arguments)
         by = whose.by(arguments, ctx)
         by_owner = whose.by_the_owner(arguments, ctx)
@@ -388,7 +392,7 @@ class RoleChange:
                     by=by,
                     reason=whose.reason_of(arguments),
                     turn_of=whose.turn_of(arguments, ctx),
-                    now=ctx.clock(),
+                    now=now,
                     by_owner=by_owner,
                     lines=lines,
                 )
@@ -406,7 +410,7 @@ class RoleChange:
                     session,
                     "role_changed",
                     knows=lambda one: whose.owner_knows(ctx, one),
-                    now=ctx.clock(),
+                    now=now,
                     role_id=role.id,
                 )
                 if whose.tells_the_owner(arguments, ctx.acting)
@@ -437,7 +441,7 @@ class RoleDelete:
             "type": "object",
             "properties": {
                 "role": {"type": "string", "description": "The name of the role."},
-                "reason": _REASON_PROPERTY,
+                "reason": whose.REASON_PROPERTY,
                 "tell_owner": whose.TELL_OWNER_PROPERTY,
             },
             "required": ["role"],
@@ -464,6 +468,14 @@ class RoleDelete:
                     select(Person.display_name).where(made_roles.carries(role.id))
                 )
             )
+            # Whoever would come back with it: their return link names it, still open.
+            coming = list(
+                await session.scalars(
+                    select(Person.display_name).where(
+                        made_roles.comes_back_with(role.id, ctx.clock())
+                    )
+                )
+            )
             accesses = dict(await made_roles.accesses_of(session, role.id))
         # What it changes for whoever carries it, for the judge: each goes back to the base, and
         # loses what the role gave and gets back what it took away.
@@ -477,6 +489,7 @@ class RoleDelete:
                 "base": role.base,
                 "carried_by": len(carriers),
                 "carriers": ", ".join(sorted(carriers)) or None,
+                "comes_back_with_it": ", ".join(sorted(coming)) or None,
                 "they_lose": ", ".join(sorted(t for t, a in accesses.items() if a == "allow"))
                 or None,
                 "they_get_back": ", ".join(sorted(t for t, a in accesses.items() if a == "deny"))
@@ -485,18 +498,20 @@ class RoleDelete:
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
+        # One reading of the clock: the act is found again by its time (``tell_owner_of``).
+        now = ctx.clock()
         named = self._read(arguments)
         by = whose.by(arguments, ctx)
         async with ctx.session_factory() as session:
             role = await _role_named(session, named)
             try:
-                holders = await made_roles.delete(
+                deleted = await made_roles.delete(
                     session,
                     role,
                     by=by,
                     reason=whose.reason_of(arguments),
                     turn_of=whose.turn_of(arguments, ctx),
-                    now=ctx.clock(),
+                    now=now,
                     by_owner=whose.by_the_owner(arguments, ctx),
                 )
             except (made_roles.RoleInUse, made_roles.OwnersRule) as error:
@@ -507,29 +522,37 @@ class RoleDelete:
                     session,
                     "role_deleted",
                     knows=lambda one: whose.owner_knows(ctx, one),
-                    now=ctx.clock(),
+                    now=now,
                     role_id=role.id,
                 )
                 if whose.tells_the_owner(arguments, ctx.acting)
                 else None
             )
-            names = (
-                list(
-                    await session.scalars(select(Person.display_name).where(Person.id.in_(holders)))
-                )
-                if holders
-                else []
-            )
+            names = await _names_of(session, deleted.carried)
+            coming = await _names_of(session, deleted.coming)
             await session.commit()
         if ctx.notify is not None:
-            for holder in holders:
-                ctx.notify(holder)
+            for one in deleted.carried + deleted.coming:
+                ctx.notify(one)
             if told is not None:
                 ctx.notify(told)
         done: JsonObject = {"deleted": True}
         if names:
+            # Back to its base now.
             done["back_to_base"] = list(names)
+        if coming:
+            # Not carrying it yet: they will come back with the plain base role.
+            done["comes_back_without_it"] = list(coming)
         return ToolOutcome(status="done", model_result=done, card=_CARD)
+
+
+async def _names_of(session: AsyncSession, ids: list[UUID]) -> list[str]:
+    """The display names of the records ``ids``, in their order."""
+    if not ids:
+        return []
+    rows = await session.execute(select(Person.id, Person.display_name).where(Person.id.in_(ids)))
+    found = {one: name for one, name in rows}
+    return [found[one] for one in ids if one in found]
 
 
 class RolesLook:
@@ -572,10 +595,13 @@ class RolesLook:
         )
 
     @staticmethod
-    async def _made(session: AsyncSession, role: MadeRole) -> JsonObject:
+    async def _made(session: AsyncSession, role: MadeRole, now: datetime) -> JsonObject:
         accesses = await made_roles.accesses_of(session, role.id)
         carried = await session.scalar(
             select(func.count()).select_from(Person).where(made_roles.carries(role.id))
+        )
+        coming = await session.scalar(
+            select(func.count()).select_from(Person).where(made_roles.comes_back_with(role.id, now))
         )
         return {
             "role": role.name,
@@ -584,6 +610,8 @@ class RolesLook:
             "allow": sorted(kind for kind, access in accesses.items() if access == "allow"),
             "deny": sorted(kind for kind, access in accesses.items() if access == "deny"),
             "carried_by": carried or 0,
+            # Not carried yet: their return link names it (theirs once they use it).
+            "coming_back_with_it": coming or 0,
         }
 
     @staticmethod
@@ -609,17 +637,19 @@ class RolesLook:
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
         named = self._read(arguments)
+        now = ctx.clock()
         async with ctx.session_factory() as session:
             shown: list[JsonObject] = []
             if named is None:
                 shown = [await self._built_in(session, name) for name in ROLES]
                 shown += [
-                    await self._made(session, role) for role in await made_roles.all_roles(session)
+                    await self._made(session, role, now)
+                    for role in await made_roles.all_roles(session)
                 ]
             elif (built_in := _built_in_role(named)) is not None:
                 shown = [await self._built_in(session, built_in)]
             else:
-                shown = [await self._made(session, await _role_named(session, named))]
+                shown = [await self._made(session, await _role_named(session, named), now)]
         return ToolOutcome(status="done", model_result={"roles": shown}, card=_CARD)
 
 

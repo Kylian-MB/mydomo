@@ -17,14 +17,15 @@ Whose act it is follows ``people.whose``: ``by`` is ``domo`` (with his reason) o
 The functions here flush and do not commit: the caller does.
 """
 
-from datetime import datetime
+import math
+from datetime import datetime, timedelta
 from typing import Final
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.accounts.models import Person, Standing
+from domo_core.accounts.models import Account, Person, Standing
 from domo_core.household.service import GUEST_DAYS_DEFAULT, MemberRole
 from domo_core.llm.types import JsonObject
 from domo_core.people import made_roles, records
@@ -35,11 +36,14 @@ from domo_core.policy.roles import DOMO_LABEL
 __all__ = [
     "MAX_DESCRIPTION_LENGTH",
     "PromiseOver",
+    "asked_for_by",
     "close",
     "drop",
     "keep",
+    "kept_by_a_link",
     "promise",
     "shown",
+    "stay_of",
     "waiting",
 ]
 
@@ -76,15 +80,21 @@ async def promise(
     reason: str | None,
     turn_of: UUID | None,
     now: datetime,
+    no_end: bool = False,
+    agreed_as: str | None = None,
 ) -> AccessPromise:
     """Note that access is promised to someone not known yet: ``description`` says who ("my
     partner and her children"), ``role`` (and ``made_role``, whose base it is) what they will have,
-    ``standing`` where they stand, ``guest_days`` how long a guest stays (a guest only; the default
-    stay when none). ``asked_by`` is who asked (``domo`` or ``person:<id>``), ``is_order`` whether
-    it is the owner's own order (the owner's request, in their turn: never the assistant's idea),
-    ``reason`` the assistant's own (a person's has none). ``ValueError`` for a description that is
-    empty or too long, a role that disagrees with its made role, a made role no longer in use,
-    days for someone who is not a guest, an unknown standing. Flushed."""
+    ``standing`` where they stand, ``guest_days`` how long a guest stays (a guest only; when none,
+    as for a role given: ``stay_of``), ``no_end`` a guest's stay with no end said so (never with
+    days; kept for a guest only: anyone else stays for good anyway).
+    ``agreed_as`` whose yes it was made with, when it waited for someone else's (``adult``,
+    ``owner``). ``asked_by`` is who asked (``domo`` or ``person:<id>``),
+    ``is_order`` whether it is the owner's own order (the owner's request, in their turn: never the
+    assistant's idea), ``reason`` the assistant's own (a person's has none). ``ValueError`` for a
+    description that is empty or too long, a role that disagrees with its made role, a made role
+    no longer in use, days for someone who is not a guest, days with no end, an unknown standing.
+    Flushed."""
     _needs_a_reason(asked_by, reason)
     text = " ".join(description.split())
     if not text or len(text) > MAX_DESCRIPTION_LENGTH:
@@ -95,12 +105,16 @@ async def promise(
         raise ValueError("a made role is promised with its base role, and while it is in use")
     if guest_days is not None and (role != "guest" or guest_days < 1):
         raise ValueError("days are for a guest, one day or more")
+    if no_end and guest_days is not None:
+        raise ValueError("a stay has days or no end, not both")
     row = AccessPromise(
         description=text,
         role=role,
         made_role_id=None if made_role is None else made_role.id,
         standing=standing,
         guest_days=guest_days,
+        no_end=no_end and role == "guest",
+        agreed_as=agreed_as,
         asked_by=asked_by,
         is_order=is_order,
         reason=reason or made_roles.ASKED,
@@ -120,6 +134,21 @@ async def promise(
     return row
 
 
+async def asked_for_by(session: AsyncSession, promised: AccessPromise) -> UUID | None:
+    """The person whose words ``promised`` carries out: the one who asked for it, or, for the
+    assistant's own promise, the person in whose turn he made it (``None``: a turn of his own).
+    Their own limit on promising holds the day it is kept, as on the day it was made. Reads
+    only."""
+    if promised.asked_by.startswith("person:"):
+        return UUID(promised.asked_by.removeprefix("person:"))
+    return await session.scalar(
+        select(PersonAct.turn_of)
+        .where(PersonAct.act == "promised", PersonAct.promise_id == promised.id)
+        .order_by(PersonAct.at, PersonAct.id)
+        .limit(1)
+    )
+
+
 async def waiting(session: AsyncSession) -> list[AccessPromise]:
     """The promises that wait: neither kept for their last person nor dropped, the oldest first."""
     found = await session.scalars(
@@ -128,6 +157,27 @@ async def waiting(session: AsyncSession) -> list[AccessPromise]:
         .order_by(AccessPromise.created_at, AccessPromise.id)
     )
     return list(found)
+
+
+async def stay_of(
+    session: AsyncSession, promised: AccessPromise, person: Person, now: datetime
+) -> tuple[int | None, int | None]:
+    """What keeping ``promised`` for ``person`` at ``now`` does to their stay, as for a role given
+    (``tools.household_admin.stay_given``): the days passed to ``records.give_access`` and the
+    days it lasts from now (``None``: no end). The days the promise names; else, for a guest, the
+    end they have when it is still to come, else ``GUEST_DAYS_DEFAULT`` days for one with an
+    account, else no end (a record without an account: the assistant judges when they left);
+    anyone else stays for good. A promise that says no end gives none. Reads only."""
+    if promised.role != "guest" or promised.no_end:
+        return None, None
+    if promised.guest_days is not None:
+        return promised.guest_days, promised.guest_days
+    if person.expires_at is not None and person.expires_at > now:
+        return None, max(math.ceil((person.expires_at - now) / timedelta(days=1)), 1)
+    has_account = await session.scalar(select(Account.id).where(Account.person_id == person.id))
+    if has_account is not None:
+        return GUEST_DAYS_DEFAULT, GUEST_DAYS_DEFAULT
+    return None, None
 
 
 async def keep(
@@ -160,9 +210,7 @@ async def keep(
         if promised.made_role_id is None
         else await made_roles.by_id(session, promised.made_role_id)
     )
-    days = promised.guest_days
-    if promised.role == "guest" and days is None:
-        days = GUEST_DAYS_DEFAULT
+    days, _ = await stay_of(session, promised, person, now)
     given = await records.give_access(
         session,
         person,
@@ -178,6 +226,7 @@ async def keep(
         turn_of=turn_of,
         now=now,
         seen=seen,
+        no_end=promised.no_end,
     )
     promised.kept_person_id = person.id
     await session.flush()
@@ -192,6 +241,39 @@ async def keep(
         now=now,
     )
     return given
+
+
+async def kept_by_a_link(
+    session: AsyncSession,
+    promised: AccessPromise,
+    person: Person,
+    *,
+    by: str,
+    reason: str | None,
+    turn_of: UUID | None,
+    now: datetime,
+) -> None:
+    """Keep ``promised`` for ``person``, who left and has an account, by the return link made for
+    them (``household.service.create_return_invitation``, the caller's): nothing of their old
+    access opens before they use it. The act ``promise_kept`` is written, as for ``keep``; the
+    same refusals. Flushed."""
+    _needs_a_reason(by, reason)
+    if _is_over(promised):
+        raise PromiseOver
+    if person.role == "owner":
+        raise records.NotPossible("the_owner")
+    promised.kept_person_id = person.id
+    await session.flush()
+    await note_act(
+        session,
+        act="promise_kept",
+        by=by,
+        reason=reason,
+        turn_of=turn_of,
+        person_id=person.id,
+        promise_id=promised.id,
+        now=now,
+    )
 
 
 async def close(session: AsyncSession, promised: AccessPromise, *, now: datetime) -> None:
@@ -264,6 +346,7 @@ async def shown(session: AsyncSession) -> list[JsonObject]:
                 "role": row.role if made is None else made.name,
                 "standing": row.standing,
                 "days": row.guest_days,
+                "no_end": row.no_end,
                 "asked_by": await _name_of(session, row.asked_by),
                 "is_order": row.is_order,
                 "since": row.created_at.isoformat(),

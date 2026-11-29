@@ -55,10 +55,12 @@ Act = Literal[
     "directive_set",
     "directive_lifted",
     "exception_used",
+    "exception_weighed",
     "invited",
     "link_sent",
     "joining_stopped",
     "invitation_cancelled",
+    "owner_rule_removed",
 ]
 
 _UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -100,7 +102,8 @@ class MadeRole(Base):
 
 class RoleAccess(Base):
     """What a made role gives (``allow``) or denies on purpose (``deny``) for an action type. A
-    line the owner said for the role (``by_owner``) is his rule: only his own request changes it,
+    line the owner said for the role (``by_owner``, by ``set_by``) is his rule: only his own request
+    changes it (a former owner's, the assistant may lift by his judgement: ``people.owners_rules``),
     and it may carry a limit (``limit_expression``, with ``judge_question``), an approver, what to
     ask before (``ask``) and its words (``summary``), for whoever has the role, now and later."""
 
@@ -120,6 +123,7 @@ class RoleAccess(Base):
             "by_owner OR (limit_expression IS NULL AND approver IS NULL AND ask IS NULL)",
             name="more_is_the_owner_s",
         ),
+        CheckConstraint("set_by IS NULL OR by_owner", name="set_by_the_owner_s"),
     )
 
     role_id: Mapped[uuid.UUID] = mapped_column(
@@ -128,6 +132,9 @@ class RoleAccess(Base):
     action_type: Mapped[str] = mapped_column(primary_key=True)
     access: Mapped[Access]
     by_owner: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
+    # The owner who said the line (``by_owner``), the owner of then: once the house changed hands,
+    # a line of a former owner's (``people.owners_rules``). Empty for a line not his.
+    set_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("persons.id"))
     limit_expression: Mapped[str | None]
     judge_question: Mapped[str | None]
     approver: Mapped[str | None]
@@ -169,6 +176,8 @@ class AccessPromise(Base):
             "standing IN ('lives_here', 'visiting', 'elsewhere')", name="standing_values"
         ),
         CheckConstraint("guest_days IS NULL OR guest_days > 0", name="guest_days_positive"),
+        CheckConstraint("NOT (no_end AND guest_days IS NOT NULL)", name="days_or_no_end"),
+        CheckConstraint("agreed_as IN ('adult', 'owner')", name="agreed_as_values"),
         CheckConstraint(author_rule("asked_by"), name="asked_by_format"),
         CheckConstraint("char_length(reason) BETWEEN 1 AND 300", name="reason_length"),
         CheckConstraint(
@@ -183,6 +192,12 @@ class AccessPromise(Base):
     made_role_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("roles.id"))
     standing: Mapped[str]
     guest_days: Mapped[int | None]
+    # A stay with no end, said so (never with ``guest_days``): kept, they stay as long as they
+    # like. ``False``: the days, or with none the stay of a role given (``promises.stay_of``).
+    no_end: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
+    # Whose yes it was made with, when it waited for someone else's (``adult``, ``owner``; empty:
+    # nobody's but its asker's): keeping the very stay it named is not asked of them again.
+    agreed_as: Mapped[str | None]
     asked_by: Mapped[str]
     is_order: Mapped[bool]
     reason: Mapped[str]
@@ -210,6 +225,9 @@ class OwnerDirective(Base):
         ),
         CheckConstraint("char_length(description) <= 300", name="description_length"),
         CheckConstraint("char_length(except_words) <= 300", name="except_words_length"),
+        CheckConstraint(
+            "char_length(forgotten_name) BETWEEN 1 AND 300", name="forgotten_name_length"
+        ),
         Index(
             "uq_owner_directives_in_force",
             "kind",
@@ -230,6 +248,9 @@ class OwnerDirective(Base):
     set_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
     lifted_at: Mapped[datetime | None]
     lifted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("persons.id"))
+    # The name the person had when they were forgotten, kept beside what the owner said
+    # (``description``) while the directive stays on their emptied record (``people.forget``).
+    forgotten_name: Mapped[str | None]
 
 
 class RecordMerge(Base):
@@ -308,3 +329,23 @@ class ChannelRef(Base):
     channel: Mapped[str]
     reference: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
+
+
+class FormerRuleKept(Base):
+    """A rule of a former owner's the assistant judged to keep as it is (``rule``: its reference,
+    ``people.owners_rules``; ``writer_id``: that owner, so that a rule written again by someone
+    else is judged again), by whom (``by``) and when. The rule stays his, marked so."""
+
+    __tablename__ = "former_rules_kept"
+    __table_args__ = (
+        CheckConstraint("char_length(rule) BETWEEN 1 AND 200", name="rule_length"),
+        CheckConstraint(author_rule('"by"'), name="by_format"),
+        Index("uq_former_rules_kept_rule_writer", "rule", "writer_id", unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=func.gen_random_uuid())
+    rule: Mapped[str]
+    # Not a foreign key: the mark names the owner of then for the comparison only.
+    writer_id: Mapped[uuid.UUID]
+    by: Mapped[str]
+    kept_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())

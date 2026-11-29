@@ -24,15 +24,6 @@ from domo_core.tools.people_tools import record_named
 
 # What a call leaves under the reply: a card nobody reads (``policy.catalog.SILENT_ACTIONS``).
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
-_REASON_PROPERTY: Final[JsonObject] = {
-    "type": "string",
-    "description": (
-        "Only when the idea is yours (after act_on_my_own): why you do it, in one sentence. "
-        "Leave it out when the person asked for it."
-    ),
-    "minLength": 1,
-    "maxLength": whose.MAX_REASON_LENGTH,
-}
 _RELATION_PROPERTY: Final[JsonObject] = {
     "type": "string",
     "description": (
@@ -128,7 +119,7 @@ class LinkNote(_LinkTool):
                     "type": "string",
                     "description": "Who said it: their name, or person:<id>.",
                 },
-                "reason": _REASON_PROPERTY,
+                "reason": whose.REASON_PROPERTY,
             },
             "required": ["person", "relation", "to"],
             "additionalProperties": False,
@@ -211,7 +202,7 @@ class LinkDrop(_LinkTool):
                 "person": {"type": "string", "description": "The first one: name, or person:<id>."},
                 "relation": _RELATION_PROPERTY,
                 "to": {"type": "string", "description": "The second one: name, or person:<id>."},
-                "reason": _REASON_PROPERTY,
+                "reason": whose.REASON_PROPERTY,
             },
             "required": ["person", "relation", "to"],
             "additionalProperties": False,

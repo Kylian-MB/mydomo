@@ -121,7 +121,7 @@ or a departure, also writes ``rights.paused`` when it paused rights, ahead of it
 
 import logging
 import math
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Final
@@ -133,10 +133,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.accounts.models import Account, Person
 from domo_core.accounts.sessions import is_active
 from domo_core.audit.log import append_audit
+from domo_core.audit.models import AuditEntry
 from domo_core.household.models import Invitation
 from domo_core.household.service import (
     GUEST_DAYS_DEFAULT,
     LINK_SHOWN,
+    LINK_TAKEN,
     MAX_USERNAME_LENGTH,
     MEMBER_ROLES,
     Among,
@@ -159,11 +161,13 @@ from domo_core.household.service import (
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import directives, made_roles, records, whose
 from domo_core.people.acts import note_act, tell_owner, tell_owner_of
+from domo_core.people.forget import KEPT_WORDS_TOLD, kept_for_the_name
 from domo_core.people.models import MadeRole, PersonAct
 from domo_core.people.news import news_for
-from domo_core.policy.actions import DescribedAction, FactValue, Present
+from domo_core.people.owners_rules import Whose, is_the_owner_now
+from domo_core.policy.actions import DescribedAction, FactValue, Present, cut_to_a_fact
 from domo_core.policy.barrier import Allow
-from domo_core.policy.catalog import GIVEN_BY_DOMO_FACT
+from domo_core.policy.catalog import GIVEN_BY_DOMO_FACT, KEPT_RULES_FACT
 from domo_core.policy.decision import decide_now
 from domo_core.policy.rights import personal_right_summaries
 from domo_core.policy.roles import DOMO_LABEL, Actor, Role, as_role
@@ -220,6 +224,11 @@ OWNER_ROLE_NEVER_GIVEN: Final = "the owner's role is never given"
 _ONLY_THE_OWNER: Final = "only the current owner hands the role over"
 _NOT_TO_ONESELF: Final = "the role is not handed to oneself"
 _TO_AN_ADULT: Final = "the role goes to an adult who is in the household"
+_NEEDS_AN_ACCOUNT: Final = (
+    "the role goes to someone with an account, who can prove who they are: give them one first "
+    "(an invitation for their record)"
+)
+_NEVER_A_CHILD: Final = "the role never goes to someone who carries a child's mark"
 _STAY_NEEDS_DAYS: Final = (
     "the person is already a guest: give guest_days or no_end to change their stay"
 )
@@ -330,7 +339,7 @@ def _at_most(arguments: JsonObject, expected: frozenset[str]) -> None:
 class _Invite:
     """What a ``household_invite`` call asks: a new person by the name the household will call
     them (``name``), or a record that exists (``person``, as a name or ``person:<id>``); the role,
-    the days of a guest's stay (``None`` when not given), whether it has no end, and the username
+    the days of the stay (``None`` when not given), whether it has no end, and the username
     proposed (``None``)."""
 
     name: str | None
@@ -343,8 +352,8 @@ class _Invite:
 
 def _invitation_from(arguments: JsonObject) -> _Invite:
     """What a ``household_invite`` call asks (``_Invite``). ``InvalidArguments`` for anything
-    else: exactly one of ``display_name`` and ``person``, days only for a guest, a username that
-    could be one."""
+    else: exactly one of ``display_name`` and ``person``, days that could be a stay, a username
+    that could be one."""
     keys = frozenset(arguments)
     if (
         "role" not in keys
@@ -354,8 +363,7 @@ def _invitation_from(arguments: JsonObject) -> _Invite:
         raise InvalidArguments(
             "invalid",
             "the arguments are display_name (someone new) or person (someone you know), role, "
-            "uses_my_key, owner_first, username, reason and, for a guest only, guest_days or "
-            "no_end",
+            "uses_my_key, owner_first, username, reason, and guest_days or no_end",
         )
     role = role_from(arguments["role"])
     told: object = arguments.get("username")
@@ -370,7 +378,7 @@ def _invitation_from(arguments: JsonObject) -> _Invite:
                 "invalid",
                 f"a username is one plain line of {MAX_USERNAME_LENGTH} characters at most",
             ) from None
-    days = guest_days_from(arguments, role)
+    days = guest_days_from(arguments)
     no_end = no_end_from(arguments)
     if "person" in keys:
         return _Invite(None, name_from(arguments["person"], "person"), role, days, no_end, username)
@@ -405,7 +413,8 @@ _DAYS_OR_NO_END: Final = "give guest_days or no_end, not both"
 
 def no_end_from(arguments: JsonObject) -> bool:
     """Whether the call says the stay has no end (``no_end``; ``False`` when it does not say).
-    For anyone but a guest it changes nothing: they stay for good."""
+    For someone who is not a guest it lifts the end of their access, when one is still to come
+    (``household_change_role``); otherwise they stay for good anyway."""
     told: object = arguments.get("no_end")
     if told is None:
         return False
@@ -425,16 +434,15 @@ def _comes_to_live(arguments: JsonObject) -> bool:
     return told
 
 
-def guest_days_from(arguments: JsonObject, role: MemberRole) -> int | None:
+def guest_days_from(arguments: JsonObject) -> int | None:
     """The ``guest_days`` of a call, ``None`` when not given: a whole number of days from 1, with
-    no upper bound (no length is refused by the code, audit POL-5), only for a guest, and never
-    with ``no_end`` (``InvalidArguments`` otherwise). A limit the owner writes himself on ``days``
-    is the barrier's."""
+    no upper bound (no length is refused by the code, audit POL-5), never with ``no_end``
+    (``InvalidArguments`` otherwise). For a guest it is their stay; for anyone else, when their
+    access ends, their role unchanged. A limit the owner writes himself on ``days`` is the
+    barrier's."""
     days: object = arguments.get("guest_days")
     if days is None:
         return None
-    if role != "guest":
-        raise InvalidArguments("invalid", "guest_days is only for a guest")
     if isinstance(days, bool) or not isinstance(days, int) or days < 1:
         raise InvalidArguments("invalid", "guest_days is a whole number of days, from 1")
     if no_end_from(arguments):
@@ -444,11 +452,14 @@ def guest_days_from(arguments: JsonObject, role: MemberRole) -> int | None:
 
 def stay_days(role: MemberRole, days: int | None, *, no_end: bool = False) -> int | None:
     """The days a person invited with ``role`` stays, for the facts of an action: those the call
-    gave, ``GUEST_DAYS_DEFAULT`` for a guest it gave none to (they get an account, or have one),
-    ``None`` for a stay with no end and for anyone else (they stay for good)."""
-    if role != "guest" or no_end:
+    gave (for anyone else than a guest, when their access ends), ``GUEST_DAYS_DEFAULT`` for a
+    guest it gave none to (they get an account, or have one), ``None`` for a stay with no end and
+    for anyone else given no days (they stay for good)."""
+    if no_end:
         return None
-    return GUEST_DAYS_DEFAULT if days is None else days
+    if days is not None:
+        return days
+    return GUEST_DAYS_DEFAULT if role == "guest" else None
 
 
 def days_left(person: Person, now: datetime) -> int | None:
@@ -472,7 +483,8 @@ def stay_given(
     ``records.give_access`` and the days it lasts from now (the facts' ``days``; ``None``: no end).
     The days the call gave; else the end they have, when it is still to come; else, for a guest
     with an account, ``GUEST_DAYS_DEFAULT`` days; else no end (a record without an account: the
-    assistant judges when they left). Anyone but a guest stays for good."""
+    assistant judges when they left). Anyone but a guest given no days stays for good; given days,
+    their access ends then, their role unchanged."""
     if no_end:
         return None, None
     if days is not None:
@@ -487,6 +499,103 @@ def stay_given(
     if has_account:
         return GUEST_DAYS_DEFAULT, GUEST_DAYS_DEFAULT
     return None, None
+
+
+async def end_set_by(session: AsyncSession, person: Person, now: datetime) -> Whose | None:
+    """Whose act the end of access ``person`` has now (still to come) is, when an owner set it:
+    the owner of now's (``"owner"``) or a former owner's (``"former_owner"``: set while he owned
+    the house, which changed hands since; it keeps its force, ``people.owners_rules``). The last
+    act that set it is a change of their stay or role with days (those entries say days only when
+    the act set the end, never when it only kept it: ``household.stay_changed``,
+    ``household.role_changed``; ``as_owner`` when the owner of then made it; every gesture that sets
+    an end writes one, ``audit_end_set``) or the invitation they joined or came back with
+    (``Invitation.as_owner``). An end a merge brought from the record absorbed (``people.merge``:
+    the same end) is read on that record's acts too. ``None`` with no end to come, or one nobody
+    set as owner. Reads only."""
+    if days_left(person, now) is None:
+        return None
+    try:
+        owner: UUID | None = await owner_of_now(session, now)
+    except LookupError:
+        owner = None
+    brought = await session.scalars(
+        select(Person.id).where(
+            Person.merged_into_id == person.id, Person.expires_at == person.expires_at
+        )
+    )
+    ids = [person.id, *brought]
+    changed = (
+        await session.execute(
+            select(AuditEntry.actor, AuditEntry.ts, AuditEntry.details)
+            .where(
+                AuditEntry.action.in_(("household.stay_changed", "household.role_changed")),
+                AuditEntry.details["person_id"].astext.in_([str(one) for one in ids]),
+                AuditEntry.details.has_key("guest_days"),
+            )
+            .order_by(AuditEntry.ts.desc())
+            .limit(1)
+        )
+    ).first()
+    joined = (
+        await session.execute(
+            select(Invitation.created_by, Invitation.accepted_at, Invitation.as_owner)
+            .where(
+                Invitation.accepted_person_id.in_(ids),
+                Invitation.guest_days.is_not(None),
+                Invitation.accepted_at.is_not(None),
+            )
+            .order_by(Invitation.accepted_at.desc())
+            .limit(1)
+        )
+    ).first()
+    if changed is not None and (joined is None or changed.ts >= joined.accepted_at):
+        if owner is not None and changed.actor == f"person:{owner}":
+            return "owner"
+        return "former_owner" if changed.details.get("as_owner") is True else None
+    if joined is None or joined.created_by is None:
+        return None
+    if joined.created_by == owner:
+        return "owner"
+    return "former_owner" if joined.as_owner else None
+
+
+async def end_set_by_owner(session: AsyncSession, person: Person, now: datetime) -> bool:
+    """Whether the end of access ``person`` has now was set by the owner of now (``end_set_by``)."""
+    return await end_set_by(session, person, now) == "owner"
+
+
+def kept_rules_text(kept: Sequence[JsonObject]) -> str | None:
+    """The rules an owner kept for someone forgotten of that name (``forget.kept_for_the_name``),
+    as one fact the judge reads: the name each had, the kind, and the owner's words (or what was
+    said), as a fact holds it (``policy.actions.cut_to_a_fact``: cut, and said so, past its
+    length); ``None`` when there is none."""
+    if not kept:
+        return None
+    said = "; ".join(
+        f"{row['name']} ({row['kind']}): {row.get('words') or row['said']}" for row in kept
+    )
+    return cut_to_a_fact(said)
+
+
+async def audit_end_set(session: AsyncSession, person: Person, *, days: int, by: str) -> None:
+    """The entry of an end of access a gesture set (``days`` from now, by ``by``), as a change of
+    stay writes it, so that whose end it is reads right (``end_set_by``): ``as_owner`` when the
+    owner of now set it. Last, just before the commit."""
+    changed: dict[str, str | int | bool] = {
+        "person_id": str(person.id),
+        "name": person.display_name,
+        "guest_days": days,
+    }
+    if await _by_the_owner_now(session, by):
+        changed["as_owner"] = True
+    await append_audit(session, actor=by, action="household.stay_changed", details=changed)
+
+
+async def _by_the_owner_now(session: AsyncSession, by: str) -> bool:
+    """Whether the act's author ``by`` (``domo`` or ``person:<id>``) owns the house now."""
+    if not by.startswith("person:"):
+        return False
+    return await is_the_owner_now(session, UUID(by.removeprefix("person:")))
 
 
 def card_date(moment: datetime) -> str:
@@ -577,23 +686,6 @@ def described_target(ctx: ToolContext, target: str) -> None:
         raise InvalidArguments("not_found", _NOT_THE_SAME)
 
 
-async def _someone(session: AsyncSession, name: str, ctx: ToolContext, now: datetime) -> Person:
-    """The person ``name`` means, locked for the change, still in the household, and the one a
-    stored request was about."""
-    person = await resolve_person(session, name, now=now, speaker=ctx.person.id)
-    described_target(ctx, f"person:{person.id}")
-    locked = await session.execute(
-        select(Person)
-        .where(Person.id == person.id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    person = locked.scalar_one()
-    if not is_active(person, now):
-        raise InvalidArguments("not_found", "nobody in the household has this name")
-    return person
-
-
 async def record_locked(session: AsyncSession, name: str, ctx: ToolContext) -> Person:
     """The record ``name`` means (``tools.people_tools.record_named``: with or without access,
     never one merged or forgotten), locked for the change, and the one a stored request was
@@ -603,7 +695,7 @@ async def record_locked(session: AsyncSession, name: str, ctx: ToolContext) -> P
     locked = await session.execute(
         select(Person)
         .where(Person.id == person.id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     return locked.scalar_one()
@@ -700,8 +792,9 @@ class HouseholdInvite:
             "with wants or your own idea: someone new by the name the household will call them "
             "(display_name), or someone you know already by their record (person: their name or "
             "person:<id>), who keeps everything you know of them; their role (adult, child or "
-            "guest) and, for a guest only, how many days they may stay once they have joined "
-            f"({GUEST_DAYS_DEFAULT} if the person does not say), or no_end true for a stay with "
+            "guest) and how many days they may stay once they have joined (a guest: "
+            f"{GUEST_DAYS_DEFAULT} if the person does not say; anyone else stays for good unless "
+            "an end of their access is asked), or no_end true for a stay with "
             "no end: any length may be given, when the person asks for it or it is your "
             "judgement. With "
             "username, the username they are offered to sign in with (they may change it; "
@@ -742,7 +835,8 @@ class HouseholdInvite:
                 "role": {**ROLE_SCHEMA, "description": "Their role in the household."},
                 "guest_days": {
                     "type": "integer",
-                    "description": "For a guest only: how many days they may stay.",
+                    "description": "How many days they may stay (for someone who is not a "
+                    "guest: when their access ends).",
                     "minimum": 1,
                 },
                 "no_end": {
@@ -816,6 +910,9 @@ class HouseholdInvite:
                 name, speaker, excluding = call.name, False, None
             if await name_in_use(session, name, now=ctx.clock(), excluding=excluding):
                 raise InvalidArguments("invalid", NAME_IN_USE)
+            # What an owner ruled for someone of that name who was forgotten: shown to the judge,
+            # who weighs whether it is the same person (never a refusal of the code's).
+            kept = await kept_for_the_name(session, name, ctx.clock())
         # The name is a fact (it goes to the audit of the decision, which holds names); a new
         # person's invitation has no target, as the person does not exist yet.
         lasts = stay_days(role, days, no_end=no_end)
@@ -828,6 +925,8 @@ class HouseholdInvite:
             "exception_of": whose.exception_of(arguments, actor),
             # Someone who does not exist yet is never the person who speaks; a record may be.
             "serves_the_speaker": speaker,
+            # The owner's own words about someone, marked so by the fact's key.
+            KEPT_RULES_FACT: kept_rules_text(kept),
         }
         refused = self.fixed_refusal(actor, facts, {})
         if refused is not None:
@@ -933,6 +1032,7 @@ class HouseholdInvite:
                 details["guest_days"] = invitation.guest_days
             if uses_my_key is not None:
                 details["uses_inviter_key"] = uses_my_key
+            kept = await kept_for_the_name(session, name, now)
             # Last, just before the commit. Never the token.
             await append_audit(session, actor=by, action="household.invited", details=details)
             await session.commit()
@@ -944,6 +1044,14 @@ class HouseholdInvite:
         model_result: JsonObject = {"invited": name, "role": invitation.role}
         if record is not None:
             model_result["record_kept"] = True
+        if kept and whose.reads_the_owner_s_words(ctx):
+            # What an owner ruled for someone of that name who was forgotten: whether it is the
+            # same person is the assistant's to judge (a merge into that record ties them). The
+            # owner's turns and his own only: elsewhere even that a rule is kept stays private
+            # (the judge weighed it, ``KEPT_RULES_FACT``). Whose words they are, and that what
+            # he says of them to anyone else is his judgement.
+            model_result["kept_rules"] = list(kept)
+            model_result["kept_rules_are"] = KEPT_WORDS_TOLD
         if token is None and holder != ctx.person.id:
             # His own invitation, whose link is not for the person of the turn: it waits for the
             # owner, who has it shown when he asks for it.
@@ -1005,7 +1113,8 @@ class HouseholdChangeRole:
             "stops being a guest stays for good. Someone who is already a guest may be given a new "
             "stay (guest_days from now, longer or shorter, or no_end): say so as a change of stay. "
             "Someone who is not a guest may be given an end of their access the same way "
-            "(guest_days from now, their role unchanged), when that is what is asked. Someone "
+            "(guest_days from now, their role unchanged), or have it lifted (no_end true), when "
+            "that is what is asked. Someone "
             "noted as passing by who now lives here is said so here (lives_here true), never "
             "silently: it changes whose keys they use and whether they may agree for a child. "
             + whose.TELL_OWNER_IS_YOURS
@@ -1035,8 +1144,8 @@ class HouseholdChangeRole:
                 },
                 "no_end": {
                     "type": "boolean",
-                    "description": "For a guest only: true for a stay with no end (not with "
-                    "guest_days).",
+                    "description": "True for a stay with no end (not with guest_days); for "
+                    "someone who is not a guest, the end of their access lifted.",
                 },
                 "reason": whose.REASON_PROPERTY,
                 "exception_of": whose.EXCEPTION_PROPERTY,
@@ -1066,8 +1175,7 @@ class HouseholdChangeRole:
         if not {"person", "role"} <= keys or not keys <= _CHANGE_ROLE_ARGUMENTS:
             raise InvalidArguments(
                 "invalid",
-                "the arguments are person, role and, if needed, guest_days or no_end (a guest "
-                "only) and reason",
+                "the arguments are person, role and, if needed, guest_days or no_end and reason",
             )
         role = arguments["role"]
         if not isinstance(role, str) or not role.strip():
@@ -1081,16 +1189,16 @@ class HouseholdChangeRole:
         _comes_to_live(arguments)
         role, made = await role_named(session, arguments["role"])
         # Days for anyone here: for someone who is not a guest, when their access ends.
-        return role, made, guest_days_from(arguments, "guest"), no_end_from(arguments)
+        return role, made, guest_days_from(arguments), no_end_from(arguments)
 
     @staticmethod
     def fixed_refusal(actor: Actor, facts: Mapping[str, FactValue], present: Present) -> str | None:
         """What no right moves (``RefusesWhateverTheRights``): the owner's role never changes,
         nobody changes their own role (it would be giving oneself more power), the owner's role is
         never given, and someone who has access is not given the role they have, unless they are
-        a guest given a new stay (spec 5.5: a change of stay, the days of its facts counted from
-        now). Giving a role to someone only known gives them access: it is never the role they
-        have."""
+        given a new stay (spec 5.5: a change of stay, the days of its facts counted from now, or
+        an end of their access lifted) or now live here. Giving a role to someone only known gives
+        them access: it is never the role they have."""
         if facts.get("current_role") == "owner":
             return "the owner's role never changes"
         if facts.get("person") == f"person:{actor.person_id}":
@@ -1100,7 +1208,7 @@ class HouseholdChangeRole:
             return given
         new_stay = (
             facts.get("days") is not None
-            or (facts.get("role") == "guest" and facts.get("no_end") is True)
+            or facts.get("no_end") is True
             or facts.get("comes_to_live") is True
         )
         has_access = facts.get("state", "has_access") == "has_access"
@@ -1134,12 +1242,24 @@ class HouseholdChangeRole:
         given, lasts = stay_given(
             role, days, no_end, person=person, has_account=has_account, now=now
         )
+        # An end still to come that goes with this change though the call does not say no_end:
+        # anyone but a guest given another role, or noted as now living here, with no days.
+        changes_something = (
+            role != person.role
+            or (None if made is None else made.id) != person.made_role_id
+            or (_comes_to_live(arguments) and person.standing != "lives_here")
+        )
+        ends_lifted = days_left(person, now) is not None and (no_end or changes_something)
+        set_by = await end_set_by(session, person, now)
         facts: dict[str, FactValue] = {
             "person": f"person:{person.id}",
             "current_role": person.role,
             "role": role,
             "days": lasts,
-            "no_end": role == "guest" and lasts is None,
+            # A guest's stay with no end, or the end of anyone else's access lifted (the call
+            # says no_end, or it changes their role or where they stand, while an end is still to
+            # come: the end goes with it).
+            "no_end": lasts is None and (role == "guest" or ends_lifted),
             "returns": records.returns_now(person, now),
             "made_role": None if made is None else made.name,
             "has_account": has_account,
@@ -1151,6 +1271,11 @@ class HouseholdChangeRole:
             "comes_to_live": False,
             "off_the_guests_key_rule": False,
             "may_then_agree_for_a_child": False,
+            # Whether the end their access has now is the owner's own act, or a former owner's
+            # (set while he owned the house, which changed hands since): what lifting or moving it
+            # would undo, for the judge (as ``closed_by_owner`` for an address).
+            "end_set_by_owner": set_by == "owner",
+            "end_set_by_former_owner": set_by == "former_owner",
         }
         if _comes_to_live(arguments) and person.standing != "lives_here":
             # Someone passing by who now lives here (the owner's answer of 2026-11-27, judged and
@@ -1173,7 +1298,7 @@ class HouseholdChangeRole:
         if state == "has_access" and not stay_over and same and not moves_in:
             if role == "guest" and days is None and not no_end:
                 raise InvalidArguments("invalid", _STAY_NEEDS_DAYS)
-            if role != "guest" and days is None:
+            if role != "guest" and days is None and facts["no_end"] is not True:
                 raise InvalidArguments("invalid", "the person already has this role")
         return facts, made, given, no_end
 
@@ -1222,6 +1347,7 @@ class HouseholdChangeRole:
             had_access = facts["state"] == "has_access"
             leaves_the_child_role = old_role == "child" and role != "child"
             proposes = await records.may_propose_telling(session, person, by=by)
+            end_before = person.expires_at
             try:
                 await records.give_access(
                     session,
@@ -1277,6 +1403,10 @@ class HouseholdChangeRole:
             end = person.expires_at
             # The days of their stay, when it has an end (a guest's), or none.
             stay = facts["days"]
+            # The audit says the days only when this act set the end (days given, or an end that
+            # is not the one they had): an end only kept stays the act of whoever set it
+            # (``end_set_by_owner``).
+            sets_the_end = given is not None or end != end_before
             model_result: JsonObject = {"person": shown, "role": made.name if made else role}
             params = {"name": shown}
             dates: dict[str, str] = {}
@@ -1285,7 +1415,7 @@ class HouseholdChangeRole:
             if end is not None and isinstance(stay, int):
                 model_result["guest_days"] = stay
                 dates["until"] = card_date(end)
-            elif role == "guest":
+            elif role == "guest" or facts["no_end"] is True:
                 model_result["no_end"] = True
             if facts["returns"] is True:
                 model_result["returns"] = True
@@ -1300,23 +1430,35 @@ class HouseholdChangeRole:
                 model_result["stay_changed"] = True
                 changed: dict[str, str | int | bool] = {"person_id": str(person.id), "name": shown}
                 if isinstance(stay, int):
-                    changed["guest_days"] = stay
-                elif role == "guest":
+                    # An end that stays: its days only when this act set it, never "no end".
+                    if sets_the_end:
+                        changed["guest_days"] = stay
+                elif end is None and end_before is not None and end_before > now:
+                    # An end still to come went with it: "no end" only then (a stay that had
+                    # none is not told it lost one).
                     changed["no_end"] = True
                 if facts.get("comes_to_live") is True:
                     model_result["lives_here"] = True
                     changed["lives_here"] = True
+                if "guest_days" in changed and await _by_the_owner_now(session, by):
+                    # The end this act set is the owner's: still his once he gave the house away.
+                    changed["as_owner"] = True
                 await append_audit(
                     session, actor=by, action="household.stay_changed", details=changed
                 )
                 await session.commit()
                 if told is not None and ctx.notify is not None:
                     ctx.notify(told)
-                # Someone who is not a guest: an end of their access, or that they live here
-                # now, each with its own words.
+                # Someone who is not a guest: an end of their access, that end lifted, or that
+                # they live here now, each with its own words.
                 card_key = f"action.card.done.household.change_role.stay{no_end_card}"
                 if role != "guest" and isinstance(stay, int):
                     card_key = "action.card.done.household.change_role.access_ends"
+                elif role != "guest" and facts["no_end"] is True and facts.get("comes_to_live"):
+                    # Living here now, and the end their access had goes with it.
+                    card_key = "action.card.done.household.change_role.lives_here.end_lifted"
+                elif role != "guest" and facts["no_end"] is True:
+                    card_key = "action.card.done.household.change_role.access_ends.lifted"
                 elif role != "guest" and facts.get("comes_to_live") is True:
                     card_key = "action.card.done.household.change_role.lives_here"
                 return ToolOutcome(
@@ -1345,8 +1487,13 @@ class HouseholdChangeRole:
                     "old_role": old_role,
                     "new_role": role,
                 }
-                if end is not None and isinstance(stay, int):
+                if end is not None and isinstance(stay, int) and sets_the_end:
                     details["guest_days"] = stay
+                elif role != "guest" and facts["no_end"] is True:
+                    # The end their access had goes with the change.
+                    details["no_end"] = True
+                if "guest_days" in details and await _by_the_owner_now(session, by):
+                    details["as_owner"] = True
                 await append_audit(
                     session, actor=by, action="household.role_changed", details=details
                 )
@@ -1357,11 +1504,13 @@ class HouseholdChangeRole:
         if owner is not None and ctx.notify is not None:
             # The owner asked to be told of each access given: a turn for them is due.
             ctx.notify(owner)
+        # Anyone but a guest whose end goes with the change of role: the card says both.
+        end_lifted = ".end_lifted" if role != "guest" and facts["no_end"] is True else ""
         return ToolOutcome(
             status="done",
             model_result=model_result,
             card={
-                "key": f"action.card.done.household.change_role.{role}{no_end_card}",
+                "key": f"action.card.done.household.change_role.{role}{no_end_card}{end_lifted}",
                 "params": params,
                 "dates": dates,
                 **rights,
@@ -1453,8 +1602,8 @@ class HouseholdRemove:
         if person.state == "has_access" and not is_active(person, now) and not owners_own:
             raise InvalidArguments(
                 "not_found",
-                "their stay is over: they are no longer here; the owner keeps them away by "
-                "withdrawing their access himself",
+                "their stay is over: they are no longer here; whoever owns the household keeps "
+                "them away by withdrawing their access",
             )
         facts: dict[str, FactValue] = {
             "person": f"person:{person.id}",
@@ -1642,7 +1791,7 @@ class HouseholdLeave:
             locked = await session.execute(
                 select(Person)
                 .where(Person.id == ctx.actor.person_id)
-                .with_for_update()
+                .with_for_update(key_share=True)
                 .execution_options(populate_existing=True)
             )
             person = locked.scalar_one()
@@ -2016,7 +2165,8 @@ class InvitationLinkAgain:
 
 _NO_LINK_WAITS_FOR_THEM: Final = (
     "no invitation that waits for its link has this name for this person: the link may have "
-    "been shown already (give it again with invitation_link_again), or be someone else's"
+    "been shown already (a new link can then be made, by whoever may invite), or be someone "
+    "else's"
 )
 _NOT_ON_YOUR_IDEA: Final = (
     "a link that waits is shown only when the person it waits for asks for it, in a turn that "
@@ -2126,53 +2276,67 @@ class InvitationLinkShow:
             invitation = await self._theirs(session, name, ctx)
             described_target(ctx, f"invitation:{invitation.id}")
             shown, kind = invitation.display_name, invitation.kind
+            invitation_id, expires = invitation.id, invitation.expires_at
             holder = link_holder(invitation)
             once = "bring_back" if kind == "return" else "invite"
-            if on_the_card and holder == ctx.person.id:
-                # A step of a chain: the link waits behind the button of its card, for them.
-                return ToolOutcome(
-                    status="done",
-                    model_result={"invitation": shown, "link": "waits_for_them"},
-                    card={
-                        "key": f"action.card.done.household.{once}.on_request",
-                        "params": {"name": shown},
-                        "dates": {"expires": card_date(invitation.expires_at)},
-                        "invitation": str(invitation.id),
-                    },
-                )
-            if on_the_card:
-                # A link that waits for someone else is shown to the owner alone, in words.
-                raise InvalidArguments("not_possible", _NOT_SHOWN_HERE)
             # The owner sees a link that waits for someone else: it no longer waits for them.
             someone_else = None if holder == ctx.person.id else holder
+            token: str | None = None
             try:
-                token = await reveal_link(
-                    session,
-                    invitation.id,
-                    ctx.person.id,
-                    now,
-                    by_owner=someone_else is not None or holder is None,
-                )
+                if not on_the_card:
+                    token = await reveal_link(
+                        session,
+                        invitation.id,
+                        ctx.person.id,
+                        now,
+                        by_owner=someone_else is not None or holder is None,
+                    )
+                elif holder != ctx.person.id:
+                    # A step of the owner's chain on a link that waits for someone else: as long
+                    # as it was not made yet, it now waits for him, behind his step's button.
+                    if invitation.token_hash is not None:
+                        raise InvitationUnavailable
+                    await give_link_again(session, invitation.id, now, waits_for=ctx.person.id)
             except InvitationUnavailable:
                 raise InvalidArguments("not_found", _NO_LINK_WAITS_FOR_THEM) from None
-            details = {"invitation_id": str(invitation.id)}
-            model_result: JsonObject = {"invitation": shown, "link_shown_to_them": True}
-            if someone_else is not None:
-                details["waited_for"] = str(someone_else)
-                # The one it waited for has news of it (``conversation.visits.what_is_new``).
-                await news_for(session, someone_else, now=now)
-                other = await session.get(Person, someone_else)
-                model_result["waited_for"] = None if other is None else other.display_name
-            # Last, just before the commit. The invitation, never the link.
-            await append_audit(
-                session,
-                actor=f"person:{ctx.person.id}",
-                action=LINK_SHOWN,
-                details=details,
-            )
-            await session.commit()
+            model_result: JsonObject = {"invitation": shown}
+            if token is None:
+                model_result["link"] = "waits_for_them"
+            else:
+                model_result["link_shown_to_them"] = True
+            if token is not None or holder != ctx.person.id:
+                details = {"invitation_id": str(invitation.id)}
+                if someone_else is not None:
+                    details["waited_for"] = str(someone_else)
+                    # The one it waited for has news of it (``conversation.visits.what_is_new``).
+                    await news_for(session, someone_else, now=now)
+                    other = await session.get(Person, someone_else)
+                    model_result["waited_for"] = None if other is None else other.display_name
+                # Last, just before the commit. The invitation, never the link: shown, or (a
+                # step of a chain) taken by the owner, waiting for him now and shown to nobody.
+                if token is not None:
+                    await append_audit(
+                        session, actor=f"person:{ctx.person.id}", action=LINK_SHOWN, details=details
+                    )
+                else:
+                    await append_audit(
+                        session, actor=f"person:{ctx.person.id}", action=LINK_TAKEN, details=details
+                    )
+                await session.commit()
         if someone_else is not None and ctx.notify is not None:
             ctx.notify(someone_else)
+        if token is None:
+            # A step of a chain: the link waits behind the button of its card, for them.
+            return ToolOutcome(
+                status="done",
+                model_result=model_result,
+                card={
+                    "key": f"action.card.done.household.{once}.on_request",
+                    "params": {"name": shown},
+                    "dates": {"expires": card_date(expires)},
+                    "invitation": str(invitation_id),
+                },
+            )
         return ToolOutcome(
             status="done",
             model_result=model_result,
@@ -2226,7 +2390,8 @@ class HouseholdTransferOwnership:
         """What no right moves (``RefusesWhateverTheRights``): only the owner of now hands the
         role over (``requester_role`` is the role the database holds for the one who asks, never
         the role the caller believes), never to oneself, and only to an adult who is in the
-        household (not a child, a guest, the owner, nor someone who left)."""
+        household (not a child, a guest, the owner, nor someone who left), who has an account and
+        carries no child's mark."""
         if facts.get("requester_role") != "owner":
             return _ONLY_THE_OWNER
         receiver = facts.get("to")
@@ -2234,22 +2399,34 @@ class HouseholdTransferOwnership:
             return _NOT_TO_ONESELF
         if not isinstance(receiver, str) or present.get(receiver) != "adult":
             return _TO_AN_ADULT
+        # Whoever owns the house proves who they are: an account, and never a child's mark
+        # (``household.service.transfer_ownership``), said before any yes is asked.
+        if facts.get("to_child") is True:
+            return _NEVER_A_CHILD
+        if facts.get("to_has_account") is False:
+            return _NEEDS_AN_ACCOUNT
         return None
 
     @staticmethod
-    def _facts(requester: Person, receiver: Person) -> dict[str, FactValue]:
-        """The facts of handing the role from ``requester`` to ``receiver``: the people, and the
-        roles the database holds for them now."""
+    def _facts(requester: Person, receiver: Person, has_account: bool) -> dict[str, FactValue]:
+        """The facts of handing the role from ``requester`` to ``receiver``: the people, the
+        roles the database holds for them now, and whether the receiver has an account and a
+        child's mark."""
         return {
             "from": f"person:{requester.id}",
             "to": f"person:{receiver.id}",
             "requester_role": requester.role,
             "to_role": receiver.role,
+            "to_has_account": has_account,
+            "to_child": receiver.is_child,
         }
 
-    def _checked(self, requester: Person, receiver: Person, actor: Actor) -> None:
+    def _checked(
+        self, requester: Person, receiver: Person, has_account: bool, actor: Actor
+    ) -> None:
         """``InvalidArguments`` unless ``fixed_refusal`` lets the hand-over through."""
-        refused = self.fixed_refusal(actor, self._facts(requester, receiver), present_as(receiver))
+        facts = self._facts(requester, receiver, has_account)
+        refused = self.fixed_refusal(actor, facts, present_as(receiver))
         if refused is not None:
             raise InvalidArguments("invalid", refused)
 
@@ -2287,31 +2464,39 @@ class HouseholdTransferOwnership:
             # The role of now, read again: ``actor`` may carry the role of an earlier moment.
             found = await session.execute(select(Person).where(Person.id == actor.person_id))
             requester = found.scalar_one()
+            has_account = await has_an_account(session, receiver)
         if actor.role == "owner":
             # Whoever else asks is refused by the barrier (``not_allowed``): the owner's alone.
-            self._checked(requester, receiver, actor)
+            self._checked(requester, receiver, has_account, actor)
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
             target=f"person:{receiver.id}",
             effect="permissions",
             destination="household",
-            facts=self._facts(requester, receiver),
+            facts=self._facts(requester, receiver, has_account),
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
         name = self._arguments(arguments)
         now = ctx.clock()
         async with ctx.session_factory() as session:
-            receiver = await _someone(session, name, ctx, now)
+            found = await resolve_person(session, name, now=now, speaker=ctx.person.id)
+            described_target(ctx, f"person:{found.id}")
+            # The two of them in one lock, in the order of their ids (``made_roles.LOCK_ORDER``),
+            # and read again.
             locked = await session.execute(
                 select(Person)
-                .where(Person.id == ctx.actor.person_id)
-                .with_for_update()
+                .where(Person.id.in_((found.id, ctx.actor.person_id)))
+                .order_by(Person.id)
+                .with_for_update(key_share=True)
                 .execution_options(populate_existing=True)
             )
-            requester = locked.scalar_one()
-            self._checked(requester, receiver, ctx.actor)
+            both = {person.id: person for person in locked.scalars()}
+            receiver, requester = both[found.id], both[ctx.actor.person_id]
+            if not is_active(receiver, now):
+                raise InvalidArguments("not_found", "nobody in the household has this name")
+            self._checked(requester, receiver, await has_an_account(session, receiver), ctx.actor)
             shown = receiver.display_name
             try:
                 done = await transfer_ownership(
@@ -2321,13 +2506,17 @@ class HouseholdTransferOwnership:
                 # (The service says what it refuses in its own words, never a value.)
                 raise InvalidArguments("invalid", str(refused)) from None
             await session.commit()
+        result: JsonObject = {
+            "new_owner": shown,
+            "rerouted": done.rerouted,
+            "paused_rights": done.paused,
+        }
+        if done.former_rules:
+            # What the old owner wrote stays in force, his: owner_rules_look lists it.
+            result["former_owner_rules"] = done.former_rules
         return ToolOutcome(
             status="done",
-            model_result={
-                "new_owner": shown,
-                "rerouted": done.rerouted,
-                "paused_rights": done.paused,
-            },
+            model_result=result,
             card={
                 "key": "action.card.done.household.transfer_ownership",
                 "params": {"name": shown},

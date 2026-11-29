@@ -141,6 +141,10 @@ _FAMILIES: Final[tuple[Family, ...]] = (
                 "directive_set",
                 "directive_lift",
                 "directives_look",
+                # The rules a former owner wrote, left in force by a hand-over of the house.
+                "owner_rules_look",
+                "owner_rule_keep",
+                "owner_rule_remove",
             }
         ),
     ),

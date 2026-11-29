@@ -19,10 +19,13 @@ from datetime import datetime
 from typing import Any, cast
 
 import httpx
+import pytest
 from conversation_support import turn_deps
 from domo_common.gatekeeper_api import PhraseEnrolled, PhraseResult
 from domo_core.accounts.models import Person
 from domo_core.accounts.throttle import LoginThrottle
+from domo_core.channels.voice import attention as attention_module
+from domo_core.channels.voice import whose as whose_module
 from domo_core.channels.voice.deps import MeteredSpeechOpener, VoiceDeps
 from domo_core.channels.voice.listener import SinkClosed
 from domo_core.channels.voice.live import LIVE_VOICES
@@ -66,6 +69,16 @@ SECOND = 32_000
 # before it fails: as long as the core's own bounds in the tests (``conftest.STALL_SECONDS``),
 # since a shared build machine stalls for more than ten seconds at times.
 WAIT = 120.0
+
+
+@pytest.fixture
+def patient_small_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The small models at home (is it for the assistant, is it still the page's person) are
+    given ``WAIT`` instead of their real 2 s: a machine that stalls never sends a sentence down
+    another path than the one the test is about. A test of a slow or silent model sets its own
+    bound after this one, and its model waits on an event."""
+    monkeypatch.setattr(attention_module, "ATTENTION_SECONDS", WAIT)
+    monkeypatch.setattr(whose_module, "ATTENTION_SECONDS", WAIT)
 
 
 def sound(seconds: float = 2.0) -> bytes:

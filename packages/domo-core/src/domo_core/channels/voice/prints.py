@@ -48,7 +48,13 @@ that microphone), the recent one follows every sure utterance but only when the 
 against the base (so the recent print never walks away from it), and a cold goes to a passing
 print that dies alone and never teaches the base or the recent print. "The nearest known other" is
 one thing everywhere: the best degree of any other known person's base and recent prints, on any
-microphone, with no discount (``_nearest_other``); a passing print never names anybody.
+microphone, with no discount (``_nearest_other``); a passing print never names anybody. A record
+merged into the owner's keeps its voice (``people.merge``), and its prints name that record,
+merged, so nobody of the house, never the owner: a voice known as someone else's is never heard
+nor learnt as his, merged by mistake or not. The data cannot tell a right merge from a wrong one,
+so the known cost is the owner's: one with no voice learnt of his own, whose second record was
+rightly merged into his, is heard as nobody known at the voice until he proves who he is
+otherwise, or a split; giving that voice back to him is a decision of his, not built yet.
 """
 
 import math
@@ -64,6 +70,7 @@ from sqlalchemy import ColumnElement, delete, exists, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.accounts.models import Person
 from domo_core.channels.voice.models import (
     MAX_DIMENSIONS,
     REFERENCE_PREFIX,
@@ -92,6 +99,7 @@ from domo_core.channels.voice.thresholds import (
     VISIT_GAP,
 )
 from domo_core.llm.speech.client import Print, PrintThresholds
+from domo_core.people.models import RecordMerge
 
 Weighs = Literal["for", "against", "unknown"]
 Learning = Literal["nothing", "candidate", "learnt", "updated", "passing"]
@@ -367,7 +375,8 @@ def _nearest_other(
 ) -> _Other:
     """The nearest known other: the best degree, on any microphone and with no discount, of any
     known person but ``person_id``, read from base and recent prints only (a passing print may
-    hold a voice that is not its owner's: it names nobody)."""
+    hold a voice that is not its owner's: it names nobody). On a tie, the first in ``known``'s
+    order (``_known_prints``: never the owner over another)."""
     nearest = _Other()
     for other_id, rows in known.items():
         if other_id == person_id:
@@ -381,17 +390,23 @@ def _nearest_other(
 async def _known_prints(
     session: AsyncSession, model: str, now: datetime
 ) -> dict[UUID, list[VoicePrint]]:
-    """The live prints of this model of every known person (no candidates), by person."""
-    rows = await session.execute(
+    """The live prints of this model of every known person (no candidates), by person: a
+    record merged into another's keeps its own (``people.merge`` leaves a voice on the record
+    merged into the owner's), so they name that record, never the one it was merged into. In a
+    set order, the owner last, so that ``_nearest_other`` never names him on a tie."""
+    query = (
         select(VoicePrint, VoiceRef.person_id)
         .join(VoiceRef, VoiceRef.id == VoicePrint.ref_id)
+        .join(Person, Person.id == VoiceRef.person_id)
         .where(
             VoiceRef.person_id.is_not(None),
             VoicePrint.model == model,
             VoicePrint.kind != "candidate",
             (VoicePrint.expires_at.is_(None)) | (VoicePrint.expires_at > now),
         )
+        .order_by(Person.role == "owner", VoiceRef.person_id, VoicePrint.id)
     )
+    rows = await session.execute(query)
     found: dict[UUID, list[VoicePrint]] = defaultdict(list)
     for row, person_id in rows.all():
         if person_id is not None:
@@ -408,11 +423,29 @@ async def _measure(
     thresholds: PrintThresholds,
     model: str,
     now: datetime,
+    learning: bool = False,
+    own_ref_id: UUID | None = None,
 ) -> _Measure:
-    """``vector`` against the person's own prints and the nearest known other's."""
+    """``vector`` against the person's own prints and the nearest known other's. For
+    ``learning``, what says whether they are learnt and how near their bases are (``base_here``,
+    ``base``, ``bases``, ``learnt``) reads the prints of their own reference alone
+    (``own_ref_id``, ``_own_ref``; none: nothing learnt): what came with a merge only says how
+    near they are anywhere, against another voice in the way, so a sentence never climbs the
+    ladder on prints that are someone else's."""
     known = await _known_prints(session, model, now)
     rows = known.get(person_id) if person_id is not None else None
     own = _Own() if rows is None else _own(rows, microphone, vector, thresholds)
+    if rows is not None and learning:
+        mine = _own(
+            [row for row in rows if row.ref_id == own_ref_id], microphone, vector, thresholds
+        )
+        own = replace(
+            own,
+            base=mine.base,
+            bases=mine.bases,
+            learnt=mine.learnt,
+            base_here=mine.base_here,
+        )
     return _Measure(own=own, other=_nearest_other(known, person_id, vector, thresholds))
 
 
@@ -599,14 +632,39 @@ def _new_reference() -> str:
     return REFERENCE_PREFIX + secrets.token_hex(8)
 
 
-async def _person_ref(session: AsyncSession, person_id: UUID) -> VoiceRef:
-    """The person's reference (the oldest, when they have several), made at need."""
-    ref = await session.scalar(
+async def _arrived(session: AsyncSession, person_id: UUID) -> set[UUID]:
+    """The references that came to ``person_id`` with a merge that can still be split: a split
+    gives them back, so nothing learnt since may be written on them."""
+    traces = await session.scalars(
+        select(RecordMerge.moved).where(
+            RecordMerge.kept_id == person_id,
+            RecordMerge.split_at.is_(None),
+            RecordMerge.moved.has_key("rows"),
+        )
+    )
+    return {
+        UUID(key[0])
+        for moved in traces
+        for key in moved.get("rows", {}).get("voice_refs.person_id", [])
+    }
+
+
+async def _own_ref(session: AsyncSession, person_id: UUID) -> VoiceRef | None:
+    """The person's own reference: the oldest of theirs that did not come with a merge that can
+    still be split (``_arrived``); ``None`` when they have none."""
+    arrived = await _arrived(session, person_id)
+    refs = await session.scalars(
         select(VoiceRef)
         .where(VoiceRef.person_id == person_id)
         .order_by(VoiceRef.created_at, VoiceRef.id)
-        .limit(1)
     )
+    return next((ref for ref in refs if ref.id not in arrived), None)
+
+
+async def _person_ref(session: AsyncSession, person_id: UUID) -> VoiceRef:
+    """The person's own reference (``_own_ref``), made at need: what is learnt of them is
+    written there."""
+    ref = await _own_ref(session, person_id)
     if ref is None:
         ref = VoiceRef(reference=_new_reference(), person_id=person_id)
         session.add(ref)
@@ -776,14 +834,21 @@ async def _hear_unknown(
 async def _person_rows(
     session: AsyncSession, person_id: UUID, microphone: str, model: str
 ) -> list[VoicePrint]:
+    """The prints of this microphone and model that learning writes: those of the person's own
+    reference only (``_own_ref``). A record that absorbed another holds two references: each kind
+    is always the same row (a candidate's ``misses`` never spread over two), and what came with
+    a merge is read, never written, so a split gives it back as it was."""
+    own = await _own_ref(session, person_id)
+    if own is None:
+        return []
     rows = await session.scalars(
         select(VoicePrint)
-        .join(VoiceRef, VoiceRef.id == VoicePrint.ref_id)
         .where(
-            VoiceRef.person_id == person_id,
+            VoicePrint.ref_id == own.id,
             VoicePrint.microphone == microphone,
             VoicePrint.model == model,
         )
+        .order_by(VoicePrint.id)
     )
     return list(rows)
 
@@ -807,6 +872,9 @@ async def learn(
     Every utterance heard on a microphone where the person has a base (sure or not, long or
     short) counts for the visit (``_heard``): a visit ends after ``VISIT_GAP`` with nothing heard
     there, by the server's ``now`` (``visit_at`` only counts the visits of a candidate).
+
+    A base, here or anywhere, is one of the person's own reference (``_own_ref``): what came with
+    a merge is never a rung of theirs (``_measure``'s ``learning``).
 
     The ladder, one rule a rung:
     - a base on this microphone, the print "for" against that BASE: the recent print moves fast
@@ -836,6 +904,7 @@ async def learn(
     await session.flush()
     if not sure_otherwise or print_.seconds < MIN_SECONDS:
         return "nothing"
+    mine = await _own_ref(session, person_id)
     measure = await _measure(
         session,
         person_id=person_id,
@@ -844,6 +913,8 @@ async def learn(
         thresholds=bounds,
         model=print_.model,
         now=now,
+        learning=True,
+        own_ref_id=None if mine is None else mine.id,
     )
     own = measure.own
     ref = await _person_ref(session, person_id)
@@ -1027,6 +1098,8 @@ async def _candidate(
         thresholds=thresholds,
         model=print_.model,
         now=now,
+        learning=True,
+        own_ref_id=ref.id,
     )
     if mean.other_in_the_way() or (mean.own.learnt and mean.own.bases < FOR_AT):
         await session.delete(row)

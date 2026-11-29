@@ -22,7 +22,9 @@ Invitations (decision D3)
 The assistant, the owner, or someone the owner gave the right (inviting is in no role:
 ``policy.catalog.PEOPLE_GESTURES``) invites someone with a name and a role (adult, child or guest;
 never owner) and, for a guest, the number of days they may stay once they have joined
-(``GUEST_DAYS_DEFAULT`` when nothing was said), or no end at all. No length is refused by the code
+(``GUEST_DAYS_DEFAULT`` when nothing was said), or no end at all; anyone else stays for good,
+unless an end of their access is asked (days too, their role unchanged). No length is refused by
+the code
 (from 1 day, with no upper bound): a stay is the owner's order or the assistant's judgement, under
 the limits the owner writes himself. The days are resolved when the invitation is made: its
 ``guest_days`` empty, for a guest, means a stay with no end. The invitation is a link, single-use
@@ -157,8 +159,9 @@ from domo_core.household import nicknames
 from domo_core.household.models import Invitation, InvitationKind, Successor
 from domo_core.llm.models import Provider, ProviderUser
 from domo_core.llm.types import JsonObject
-from domo_core.people.directives import directives_now, under_directive
-from domo_core.people.models import PersonLink
+from domo_core.people.directives import directives_now, for_someone_new, under_directive
+from domo_core.people.models import OwnerDirective, PersonLink
+from domo_core.people.owners_rules import former_rules, is_the_owner_now
 from domo_core.people.reach import known_records
 from domo_core.policy.rights import pause_personal_rights, pause_rights_and_audit
 from domo_core.policy.settings import load_policy_settings
@@ -385,27 +388,27 @@ async def resolve_person(
 
     1. the whole display name;
     2. a nickname the person who speaks (``speaker``) keeps for someone (``household.nicknames``:
-       "Juju" for whoever they mean by it); never someone else's nickname, and nothing without a
+       "Boss" for whoever they mean by it); never someone else's nickname, and nothing without a
        speaker;
-    3. the first word of the display name ("Alex" for "Alex Martin");
-    4. the beginning of the display name ("Sam" for "Samuel"), which starts where the name starts:
-       a piece from inside a word ("muel") or from a later word ("Martin") means nobody;
+    3. the first word of the display name ("Tom" for "Tom from work");
+    4. the beginning of the display name ("Pa" for "Paul"), which starts where the name starts:
+       a piece from inside a word ("ul") or from a later word ("work") means nobody;
 
     and, among the records for a ``speaker``, a fifth: what a link that stands says of the speaker
     ("my mother", "ma mère": the relation of a record whose link ends at the speaker,
     ``people.links``; never a link nobody who can know has confirmed).
 
-    So "Sam" is Sam when there is one, never Samuel, whatever nickname anyone keeps: a whole name
-    always means its owner. ``whole_name_only`` keeps to the first step, for a caller that looks
-    somewhere else before a shorter name may count; ``exact_only`` to the first two (and the
+    So "Tom" is Tom when there is one, never Tom from work, whatever nickname anyone keeps: a whole
+    name always means its owner. ``whole_name_only`` keeps to the first step, for a caller that
+    looks somewhere else before a shorter name may count; ``exact_only`` to the first two (and the
     relation words), for a caller that must not take a first name or a beginning for a member (a
-    later step of a chain, which may name someone who has not joined yet by a shorter form of
-    their name).
+    later step of a chain, which may name someone who has not joined yet by a shorter form of their
+    name).
 
     A name that is the whole name of an invitation that waits never goes past the first step:
     that name is someone who has not joined yet, never a member whose name begins the same way
-    nor one a nickname means ("remove Sam", while Sam's invitation waits, removes nobody, not
-    Samuel). The refusal then names the members it could have meant, for Domo to ask.
+    nor one a nickname means ("remove Tom", while Tom's invitation waits, removes nobody, not
+    Tom from work). The refusal then names the members it could have meant, for Domo to ask.
 
     ``InvalidArguments("not_found")`` when nobody matches, ``InvalidArguments("ambiguous")`` when
     several people do: nobody is picked at random. Among the household the refusal gives their
@@ -515,8 +518,8 @@ async def whole_names(
     """``arguments`` with each name among the arguments ``names`` (a ``tools.context.NamesPeople``
     tool's ``person_arguments``) replaced by the whole display name of the one person it means now
     to the person who speaks (``resolve_person`` with ``speaker``, whose nicknames count; ``None``
-    for none), among the household or the records (``among``): "Sam" becomes "Samuel" when Samuel
-    is the one it means. A name that means nobody or several, or whose key (``text.name_key``) is
+    for none), among the household or the records (``among``): "Pa" becomes "Paul" when Paul is
+    the one it means. A name that means nobody or several, or whose key (``text.name_key``) is
     in ``leave`` (someone a chain is about to invite, say), stays as it was given: the tool refuses
     it, or reads it, itself. With ``exact_only``, only a whole name or a nickname of the speaker is
     replaced: a first name or a beginning stays as it was given (``resolve_person``). Reads
@@ -611,18 +614,16 @@ async def rename_person(session: AsyncSession, person: Person, name: str, *, now
 
 def _guest_days(role: MemberRole, guest_days: int | None, *, no_end: bool = False) -> int | None:
     """The days of an invitation's stay, as it keeps them: ``None`` for no end (``no_end``, and
-    anyone who is not a guest), ``GUEST_DAYS_DEFAULT`` for a guest when nothing was said, the days
-    given otherwise. Its only ``ValueError``s: days below 1, and days for a role that does not
-    end (the caller never gives days and ``no_end`` together)."""
-    if role != "guest":
-        if guest_days is not None:
-            raise ValueError("only a guest's stay has a number of days")
-        return None
+    anyone who is not a guest given no days), ``GUEST_DAYS_DEFAULT`` for a guest when nothing was
+    said, the days given otherwise (for anyone else than a guest, when their access ends). Its
+    only ``ValueError``: days below 1 (the caller never gives days and ``no_end`` together)."""
     if guest_days is not None and guest_days < 1:
-        raise ValueError("a guest stays 1 day at least")
+        raise ValueError("a stay is 1 day at least")
     if no_end:
         return None
-    return GUEST_DAYS_DEFAULT if guest_days is None else guest_days
+    if guest_days is not None:
+        return guest_days
+    return GUEST_DAYS_DEFAULT if role == "guest" else None
 
 
 async def _make_invitation(
@@ -641,9 +642,11 @@ async def _make_invitation(
     link_for: UUID | None = None,
     reason: str | None = None,
     no_end: bool = False,
+    made_role_id: UUID | None = None,
 ) -> tuple[Invitation, str | None]:
     """The invitation of ``create_invitation`` and ``create_return_invitation``, of ``kind``, tied
-    to the record it is for (``person_id``) or to nobody, with the stay ``_guest_days`` resolves.
+    to the record it is for (``person_id``) or to nobody, with the stay ``_guest_days`` resolves
+    (and, for a return link, the made role it names: ``made_role_id``).
     ``created_by`` ``None`` is the assistant's own: it has his ``reason``, and its link is for
     ``link_for``. Without a token (``with_token`` false) it waits for its link (``reveal_link``).
     Flushed, not committed."""
@@ -664,6 +667,8 @@ async def _make_invitation(
         guest_days=_guest_days(role, guest_days, no_end=no_end),
         created_by=created_by,
         by_domo=created_by is None,
+        # Made by the owner of then: the end of access it sets is his (``people.owners_rules``).
+        as_owner=await is_the_owner_now(session, created_by),
         reason=None if created_by is not None else reason,
         kind=kind,
         proposed_username=proposed,
@@ -672,6 +677,7 @@ async def _make_invitation(
         person_id=person_id,
         uses_inviter_key=uses_inviter_key,
         link_for_id=link_for,
+        made_role_id=made_role_id,
     )
     session.add(invitation)
     await session.flush()
@@ -683,16 +689,16 @@ def terms_for_record(
 ) -> tuple[MemberRole, int | None, bool]:
     """The role, the days and whether the stay has no end that an invitation for ``record``
     carries, as its page states them and as the record will have them once it joins: a record that
-    has access now keeps its own role and what is left of its stay, or its stay with no end
+    has access now keeps its own role and what is left of its stay (an adult's end of access too),
+    or its stay with no end
     (joining gives it only an account); any other is given ``role``, ``guest_days`` and
     ``no_end``."""
     if not is_active(record, now) or record.role not in MEMBER_ROLES:
         return role, guest_days, no_end
     kept: MemberRole = record.role
-    if kept != "guest":
-        return kept, None, False
     if record.expires_at is None:
-        return kept, None, True
+        # Anyone but a guest stays for good: no stay to say.
+        return kept, None, kept == "guest"
     left = math.ceil((record.expires_at - now) / timedelta(days=1))
     return kept, max(left, 1), False
 
@@ -813,7 +819,7 @@ async def reveal_link(
     locked = await session.execute(
         select(Invitation)
         .where(Invitation.id == invitation_id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     invitation = locked.scalar_one_or_none()
@@ -831,27 +837,32 @@ async def reveal_link(
 
 
 # The audit action of a link shown, whose details say whom it waited for when the owner was shown
-# it in their place (``tools.household_admin.InvitationLinkShow``).
+# it in their place (`tools.household_admin.InvitationLinkShow`).
 LINK_SHOWN: Final = "household.link_shown"
+# The audit action of a link that waited for someone and that the owner took for himself, in a
+# step of his chain, before it was made: it waits behind his step's button, it was shown to nobody
+# (its details say whom it waited for, `waited_for`).
+LINK_TAKEN: Final = "household.link_taken"
 
 
-def _shown_to_the_owner_for(person_id: UUID) -> ColumnElement[bool]:
-    """The audit entries of links that waited for ``person_id`` and were shown to the owner."""
-    return (AuditEntry.action == LINK_SHOWN) & (
+def _the_owner_s_instead_of(person_id: UUID, action: str) -> ColumnElement[bool]:
+    """The audit entries `action` (`LINK_SHOWN`, `LINK_TAKEN`) of links that waited for
+    `person_id` and that the owner had instead."""
+    return (AuditEntry.action == action) & (
         AuditEntry.details["waited_for"].astext == str(person_id)
     )
 
 
 async def shown_to_the_owner(
-    session: AsyncSession, invitation_id: UUID, person_id: UUID
+    session: AsyncSession, invitation_id: UUID, person_id: UUID, *, action: str = LINK_SHOWN
 ) -> UUID | None:
-    """Who, the owner, was shown the link of ``invitation_id`` that waited for ``person_id``,
-    when it was (the audit entry ``household.link_shown`` with ``waited_for``); ``None``
-    otherwise. Reads only."""
+    """Who, the owner, was shown the link of `invitation_id` that waited for `person_id`
+    (`action` `LINK_TAKEN`: who took it for himself, the link waiting for him now), when it
+    was (the audit entry with `waited_for`); `None` otherwise. Reads only."""
     actor = await session.scalar(
         select(AuditEntry.actor)
         .where(
-            _shown_to_the_owner_for(person_id),
+            _the_owner_s_instead_of(person_id, action),
             AuditEntry.details["invitation_id"].astext == str(invitation_id),
         )
         .order_by(AuditEntry.ts.desc())
@@ -863,12 +874,15 @@ async def shown_to_the_owner(
 
 
 async def links_shown_to_the_owner(
-    session: AsyncSession, person_id: UUID, since: datetime | None
+    session: AsyncSession, person_id: UUID, since: datetime | None, *, action: str = LINK_SHOWN
 ) -> int:
-    """How many links that waited for ``person_id`` were shown to the owner instead, since
-    ``since`` (all of them for ``None``). Reads only."""
+    """How many links that waited for `person_id` were shown to the owner instead (`action`
+    `LINK_TAKEN`: taken by him, still to be made), since `since` (all of them for `None`).
+    Reads only."""
     statement = (
-        select(func.count()).select_from(AuditEntry).where(_shown_to_the_owner_for(person_id))
+        select(func.count())
+        .select_from(AuditEntry)
+        .where(_the_owner_s_instead_of(person_id, action))
     )
     if since is not None:
         statement = statement.where(AuditEntry.ts > since)
@@ -930,7 +944,7 @@ async def give_link_again(
     locked = await session.execute(
         select(Invitation)
         .where(Invitation.id == invitation_id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     invitation = locked.scalar_one_or_none()
@@ -1022,8 +1036,7 @@ async def accept_invitation(
     was checked, and mark the invitation accepted. Returns the person.
 
     A link of kind ``new`` creates the person (the invitation's name and role, who invited them,
-    and for a guest the end of their stay, ``guest_days`` from ``now``, or none) and their account;
-    the
+    and the end of their stay, ``guest_days`` from ``now``, or none) and their account; the
     assistant's own invitation makes a person nobody invited (``invited_by`` empty), opened by him
     with his reason (``origin`` ``domo``). A link of kind ``record`` creates **only the account**,
     on the record it is for: the record keeps its memories, its links and its accesses, and one
@@ -1031,15 +1044,26 @@ async def accept_invitation(
     by the one who invited, or the assistant). The keys they use are given
     (``_keys_of_the_invitee``).
 
-    The invitation's row is locked first and checked again: ``InvitationUnavailable`` when it was
+    The invitation's row is locked (after the record it is for, if any:
+    ``people.made_roles.LOCK_ORDER``) and checked again: ``InvitationUnavailable`` when it was
     used (or ended) since, when it is a return link, or when its record could not have an account
     now (``record_unavailable``); ``UsernameTaken`` when the username was taken since. Flushed,
     not committed: after an exception the caller rolls back.
     """
+    seen = await session.scalar(
+        select(Invitation)
+        .where(Invitation.id == joining.invitation_id)
+        .execution_options(populate_existing=True)
+    )
+    if seen is not None and seen.kind == "record" and seen.person_id is not None:
+        # The record before its invitation, as a withdrawal or an erasure of it takes them.
+        await session.execute(
+            select(Person.id).where(Person.id == seen.person_id).with_for_update(key_share=True)
+        )
     locked = await session.execute(
         select(Invitation)
         .where(Invitation.id == joining.invitation_id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     invitation = locked.scalar_one_or_none()
@@ -1054,7 +1078,8 @@ async def accept_invitation(
     else:
         # The days were resolved when the invitation was made: none is a stay with no end.
         stay = None
-        if invitation.role == "guest" and invitation.guest_days is not None:
+        if invitation.guest_days is not None:
+            # A guest's stay, or the end of anyone else's access.
             stay = now + timedelta(days=invitation.guest_days)
         person = Person(
             display_name=joining.display_name,
@@ -1088,24 +1113,12 @@ async def accept_invitation(
     return person
 
 
-async def nobody_new_since(session: AsyncSession, invitation: Invitation, now: datetime) -> bool:
-    """Whether the owner's word that nobody new is wanted (or kept), given after ``invitation``
-    was made and in force at ``now``, stops it at joining: a link for someone new (kind ``new``,
-    or a record that never had access). His word wins over a link that already waited (open point
-    7); a link made, given again or sent after it went through the barrier, the owner's own and
-    one the assistant gave again on the owner's exception included: a link dates from the last
-    time it was made, given again or sent (its acts ``invited``, ``link_sent``). Reads only."""
+async def link_made_at(session: AsyncSession, invitation: Invitation) -> datetime:
+    """When the link of ``invitation`` was last made, given again or sent (its acts ``invited``,
+    ``link_sent``): a link given again is a new link. Reads only."""
     # Not at the top: ``people.models`` is read by the policy, which reads this module.
     from domo_core.people.models import PersonAct
 
-    if invitation.kind == "return":
-        return False
-    if invitation.kind == "record":
-        first = await session.scalar(
-            select(Person.first_access_at).where(Person.id == invitation.person_id)
-        )
-        if first is not None:
-            return False
     made_at = invitation.expires_at - INVITATION_TTL
     given_again = await session.scalar(
         select(func.max(PersonAct.at)).where(
@@ -1115,25 +1128,109 @@ async def nobody_new_since(session: AsyncSession, invitation: Invitation, now: d
     )
     if given_again is not None and given_again > made_at:
         made_at = given_again
-    return any(
-        directive.kind in ("no_new_people", "no_keeping") and directive.set_at > made_at
+    return made_at
+
+
+async def stopping_directives(
+    session: AsyncSession, invitation: Invitation, now: datetime
+) -> list[OwnerDirective]:
+    """The owner's words that nobody new is wanted (or kept), given after the link of
+    ``invitation`` was made (``link_made_at``) and in force at ``now``, that stop it at joining:
+    a link for someone new (``for_someone_new``) only, and not a word the assistant judged, when
+    the link was opened, that its exception lets this person through (an act ``exception_used``
+    of this link and that directive, written since the link was made and since the owner last
+    said it: ``household.opening``). Oldest first. Reads only."""
+    # Not at the top: ``people.models`` is read by the policy, which reads this module.
+    from domo_core.people.models import PersonAct
+
+    if not await for_someone_new(session, invitation):
+        return []
+    made_at = await link_made_at(session, invitation)
+    stopping = [
+        directive
         for directive in await directives_now(session, now)
+        if directive.kind in ("no_new_people", "no_keeping") and directive.set_at > made_at
+    ]
+    if not stopping:
+        return []
+    excepted = await session.execute(
+        select(PersonAct.directive_id, func.max(PersonAct.at))
+        .where(
+            PersonAct.act == "exception_used",
+            PersonAct.invitation_id == invitation.id,
+            PersonAct.directive_id.in_([directive.id for directive in stopping]),
+            PersonAct.at >= made_at,
+        )
+        .group_by(PersonAct.directive_id)
     )
+    weighed = {directive_id: at for directive_id, at in excepted.all()}
+    return [
+        directive
+        for directive in stopping
+        if (at := weighed.get(directive.id)) is None or at < directive.set_at
+    ]
+
+
+async def nobody_new_since(session: AsyncSession, invitation: Invitation, now: datetime) -> bool:
+    """Whether the owner's word that nobody new is wanted (or kept), given after ``invitation``
+    was made and in force at ``now``, stops it at joining (``stopping_directives``): a link for
+    someone new (kind ``new``, or a record that never had access). His word wins over a link that
+    already waited (open point 7), unless the assistant judged at its opening that the owner's
+    exception lets this person through (``household.opening``); a link made, given again or sent
+    after it went through the barrier, the owner's own and one the assistant gave again on the
+    owner's exception included: a link dates from the last time it was made, given again or sent
+    (``link_made_at``). Reads only."""
+    return bool(await stopping_directives(session, invitation, now))
+
+
+async def lock_link(session: AsyncSession, invitation_id: UUID) -> Invitation | None:
+    """The invitation ``invitation_id``, its row locked for a change, and read again; ``None``
+    when it is no longer there. The record it is for is locked first, as a link being used takes
+    them (``people.made_roles.LOCK_ORDER``), both ``FOR NO KEY UPDATE``."""
+    seen = await session.scalar(
+        select(Invitation)
+        .where(Invitation.id == invitation_id)
+        .execution_options(populate_existing=True)
+    )
+    if seen is not None and seen.kind == "record" and seen.person_id is not None:
+        await session.execute(
+            select(Person.id).where(Person.id == seen.person_id).with_for_update(key_share=True)
+        )
+    locked = await session.execute(
+        select(Invitation)
+        .where(Invitation.id == invitation_id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    return locked.scalar_one_or_none()
 
 
 async def tell_the_owner_nobody_new_came(
     session: AsyncSession, invitation: Invitation, now: datetime
 ) -> UUID | None:
-    """Someone tried a link ``nobody_new_since`` stops: the owner is told once per link
-    (``people.acts.tell_owner``; an act ``joining_stopped`` owed to him). His id when his news were
-    kept, ``None`` when he was told of this link already or there is no owner. Flushed."""
+    """Someone tried a link ``nobody_new_since`` stops: the owner is told once per link — per
+    making or giving again of it (``link_made_at``) — through ``people.acts.tell_owner`` (an act
+    ``joining_stopped`` owed to him), under the lock of the link (``lock_link``: two pages opened
+    at once tell him once). His id when his news were kept, for the caller to wake him once it
+    committed; ``None`` when he was told of this link already, there is no owner, or, read again
+    under the lock, the link is closed or nothing stops it any more (one outcome told for a link).
+    Flushed."""
     # Not at the top: ``people.acts`` reads the household's models, the policy reads this module.
     from domo_core.people.acts import note_act, tell_owner
     from domo_core.people.models import PersonAct
 
+    locked = await lock_link(session, invitation.id)
+    if locked is None or not is_open(locked, now):
+        return None
+    if not await stopping_directives(session, locked, now):
+        return None
     told = await session.scalar(
         select(PersonAct.id)
-        .where(PersonAct.act == "joining_stopped", PersonAct.invitation_id == invitation.id)
+        .where(
+            PersonAct.act == "joining_stopped",
+            PersonAct.invitation_id == invitation.id,
+            PersonAct.at >= await link_made_at(session, locked),
+        )
         .limit(1)
     )
     if told is not None:
@@ -1161,7 +1258,7 @@ async def record_unavailable(
     the link. ``lock``: its row is locked for the change."""
     query = select(Person).where(Person.id == invitation.person_id)
     if lock:
-        query = query.with_for_update().execution_options(populate_existing=True)
+        query = query.with_for_update(key_share=True).execution_options(populate_existing=True)
     person = (await session.execute(query)).scalar_one_or_none()
     if person is None or person.merged_into_id is not None or person.forgotten_at is not None:
         return True
@@ -1248,6 +1345,8 @@ async def _keys_of_the_invitee(
             general = general.where(Provider.given_by != inviter_id)
         for provider_id in (await session.execute(general)).scalars().all():
             lines.setdefault(provider_id, False)
+    # Lines in the inviter's name: the owner's, when the owner of then invited them.
+    as_owner = await is_the_owner_now(session, inviter_id)
     for provider_id, allowed in lines.items():
         session.add(
             ProviderUser(
@@ -1256,6 +1355,7 @@ async def _keys_of_the_invitee(
                 person_id=person.id,
                 allowed=allowed,
                 set_by=inviter_id,
+                as_owner=as_owner,
                 set_at=now,
             )
         )
@@ -1269,7 +1369,7 @@ async def cancel_invitation(session: AsyncSession, invitation: Invitation, now: 
     locked = await session.execute(
         select(Invitation)
         .where(Invitation.id == invitation.id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     current = locked.scalar_one()
@@ -1456,6 +1556,7 @@ async def create_return_invitation(
     link_for: UUID | None = None,
     reason: str | None = None,
     no_end: bool = False,
+    made_role_id: UUID | None = None,
 ) -> tuple[Invitation, str]: ...
 
 
@@ -1473,6 +1574,7 @@ async def create_return_invitation(
     link_for: UUID | None = None,
     reason: str | None = None,
     no_end: bool = False,
+    made_role_id: UUID | None = None,
 ) -> tuple[Invitation, str | None]: ...
 
 
@@ -1489,12 +1591,14 @@ async def create_return_invitation(
     link_for: UUID | None = None,
     reason: str | None = None,
     no_end: bool = False,
+    made_role_id: UUID | None = None,
 ) -> tuple[Invitation, str | None]:
     """Make the return link of a person who left the household: an invitation like
     ``create_invitation`` (the same delay, the same raw token returned once and stored nowhere, or
     none when someone else said yes: ``with_token``), tied to ``person``, with the role, the days
     (``GUEST_DAYS_DEFAULT`` for a guest when nothing was said, none with ``no_end``) and the
-    display name they come back with.
+    display name they come back with, and the made role it names (``made_role_id``, on ``role``:
+    the record carries it only once the link is used, ``accept_return``).
 
     ``ValueError`` for someone who has not left (or the owner), as for the cases of
     ``create_invitation``. The caller checks that the name is free (``name_in_use``). Flushed, not
@@ -1514,6 +1618,7 @@ async def create_return_invitation(
         link_for=link_for,
         reason=reason,
         no_end=no_end,
+        made_role_id=made_role_id,
     )
 
 
@@ -1597,12 +1702,14 @@ async def accept_return(
 ) -> Person:
     """Bring the person back as ``check_return`` found it good, with the hash of the new password.
 
-    The link's row and the person's are locked and checked again: ``InvitationUnavailable`` when
+    The person's row and the link's are locked (in that order, ``people.made_roles.LOCK_ORDER``)
+    and checked again: ``InvitationUnavailable`` when
     the link was used (or ended) since, or the person is in the household again (a link brings
     back someone who is away). Then the person is back at ``now``: ``disabled_at`` is emptied; the
-    role, the end of the stay (``guest_days`` from ``now`` for a guest, else none) and the
-    display name are the link's; the password is replaced; their passkeys are deleted (they may
-    add new ones); every session of theirs ends, and the requests of theirs that waited for a yes
+    role, the made role it names (while it exists, on that role), the end of the stay
+    (``guest_days`` from ``now`` when it has days, else none) and the display name are the
+    link's; the password is replaced; their passkeys are deleted (they may add new ones); every
+    session of theirs ends, and the requests of theirs that waited for a yes
     are refused: of the old access, nothing is left. The rights the owner had given to them
     (not to their role) that are still in force are paused
     (``policy.rights.pause_rights_and_audit``; most were paused when they left): they no longer
@@ -1610,10 +1717,48 @@ async def accept_return(
     ``rights.paused`` says whose and how many. The link is marked accepted. Their username and
     everything they wrote stay. Returns the person. Flushed, not committed: after an exception the
     caller rolls back."""
+    # (Not at the top: ``people.records`` reads this module.)
+    from domo_core.people import made_roles, records
+    from domo_core.people.models import MadeRole
+
+    # The one lock order (``made_roles.LOCK_ORDER``): the made role the link names, then the
+    # person, then the link, each ``FOR NO KEY UPDATE``. The link is read first without a lock,
+    # for the role it names (a link's role never changes), and checked again once locked.
+    seen = await session.scalar(
+        select(Invitation)
+        .where(Invitation.id == returning.invitation_id)
+        .execution_options(populate_existing=True)
+    )
+    if seen is None or seen.kind != "return" or seen.person_id != returning.person_id:
+        raise InvitationUnavailable
+    # The made role the link gives, locked until the commit as ``made_roles.delete`` locks it: a
+    # deletion at the same moment either sees them carry it (and takes it back, with news), or
+    # comes first.
+    named = (
+        None
+        if seen.made_role_id is None
+        else await session.scalar(
+            select(MadeRole)
+            .where(MadeRole.id == seen.made_role_id)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
+        )
+    )
+    found = await session.execute(
+        select(Person, Account)
+        .join(Account, Account.person_id == Person.id)
+        .where(Person.id == returning.person_id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    row = found.first()
+    if row is None:
+        raise InvitationUnavailable
+    person, account = row
     locked = await session.execute(
         select(Invitation)
         .where(Invitation.id == returning.invitation_id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     invitation = locked.scalar_one_or_none()
@@ -1624,39 +1769,41 @@ async def accept_return(
         or invitation.person_id != returning.person_id
     ):
         raise InvitationUnavailable
-    found = await session.execute(
-        select(Person, Account)
-        .join(Account, Account.person_id == Person.id)
-        .where(Person.id == returning.person_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    row = found.first()
-    if row is None:
-        raise InvitationUnavailable
-    person, account = row
     if person.role == "owner" or is_active(person, now):
         raise InvitationUnavailable
     # Whatever the age of the link: the owner's withdrawal or refusal gives nothing back.
     if await under_directive(session, person.id, now) is not None:
         raise InvitationUnavailable
+    # Not the one door for an access (``people.records.give_access``): this is the person's own
+    # use of a link someone gave them (the act was the link, judged and traced when it was made),
+    # at the password step; going through that door would add a program's refusal there. The
+    # owner's directives are read just above.
     person.disabled_at = None
     person.state = "has_access"
     person.role = invitation.role
-    # The role made for the household they carry comes back with them while it exists and its base
-    # is the link's role; otherwise they leave it. (Not at the top: ``people.records`` reads this
-    # module.)
-    from domo_core.people import made_roles, records
-
-    if await made_roles.kept_at_return(session, person, invitation.role) is None:
+    # The made role the link gives is theirs from now, while it exists and its base is the link's
+    # role (else they come back with the plain role, and leave the one they carried). A link that
+    # gives none: the made role they carry comes back with them on the same terms; otherwise they
+    # leave it.
+    if invitation.made_role_id is not None:
+        fits = (
+            named is not None
+            and named.id == invitation.made_role_id
+            and named.deleted_at is None
+            and named.base == invitation.role
+        )
+        if not fits or person.made_role_id != invitation.made_role_id:
+            await records.leave_role(session, person, now=now)
+        if fits:
+            person.made_role_id = invitation.made_role_id
+    elif await made_roles.kept_at_return(session, person, invitation.role) is None:
         await records.leave_role(session, person, now=now)
     # A return link never lifts the mark of a child: only the owner's own act does.
     person.is_child = person.is_child or invitation.role == "child"
     # The days were resolved when the link was made: none is a stay with no end.
+    # A guest's stay, or the end of anyone else's access.
     person.expires_at = (
-        now + timedelta(days=invitation.guest_days)
-        if invitation.role == "guest" and invitation.guest_days is not None
-        else None
+        None if invitation.guest_days is None else now + timedelta(days=invitation.guest_days)
     )
     if person.expires_at is not None:
         # A stay ends by itself: the last review it is owed once it is over (``memory.review``).
@@ -1703,6 +1850,9 @@ class Transferred:
     rerouted: int
     paused: int
     left_the_successors: int
+    # How many rules the old owner wrote stay in force, his now a former owner's
+    # (``people.owners_rules``): the assistant is told, and judges each.
+    former_rules: int = 0
 
 
 async def off_the_successors(session: AsyncSession, person_id: UUID) -> int:
@@ -1749,7 +1899,7 @@ async def transfer_ownership(
         select(Person)
         .where(Person.id.in_((old_owner.id, new_owner.id)))
         .order_by(Person.id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     people = {person.id: person for person in locked.scalars()}
@@ -1791,6 +1941,13 @@ async def transfer_ownership(
     moved = len(rerouted.all())
     paused = await pause_personal_rights(session, new_id, now)
     left = await off_the_successors(session, new_id)
+    # Not at the top: ``people.merge`` reads this module. A voice that came to the new owner with a
+    # merge goes back to its record: never heard as the owner's.
+    from domo_core.people.merge import spare_the_new_owner
+
+    await spare_the_new_owner(session, new_id, now)
+    # Nothing the old owner wrote is dropped: it stays in force, a former owner's now.
+    former = len(await former_rules(session, now))
     # Last, just before the commit: identifiers, names and numbers.
     await append_audit(
         session,
@@ -1813,6 +1970,7 @@ async def transfer_ownership(
         rerouted=moved,
         paused=paused,
         left_the_successors=left,
+        former_rules=former,
     )
 
 

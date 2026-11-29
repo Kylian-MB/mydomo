@@ -46,6 +46,7 @@ from domo_core.household.service import resolve_person
 from domo_core.llm.models import Provider, ProviderUser
 from domo_core.llm.spending import set_spending_limit
 from domo_core.llm.types import JsonObject, ToolDefinition
+from domo_core.people.owners_rules import is_the_owner_now
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.roles import Actor
 from domo_core.policy.settings import (
@@ -292,18 +293,26 @@ class KeysHouse:
                 told["person"] = person.display_name
             if change.on_general_key is not None and general is not None and person is not None:
                 allowed = change.on_general_key == "allow"
+                # Written by the owner of then: his line, whoever owns the house later.
+                as_owner = await is_the_owner_now(session, by)
                 statement = insert(ProviderUser).values(
                     provider_id=general.id,
                     scope="person",
                     person_id=person.id,
                     allowed=allowed,
                     set_by=by,
+                    as_owner=as_owner,
                     set_at=now,
                 )
                 await session.execute(
                     statement.on_conflict_do_update(
                         constraint="uq_provider_users_provider_scope_person",
-                        set_={"allowed": allowed, "set_by": by, "set_at": now},
+                        set_={
+                            "allowed": allowed,
+                            "set_by": by,
+                            "as_owner": as_owner,
+                            "set_at": now,
+                        },
                     )
                 )
                 audited["on_general_key"] = told["on_general_key"] = change.on_general_key

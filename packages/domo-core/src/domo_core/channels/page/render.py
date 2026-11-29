@@ -71,8 +71,9 @@ from domo_core.conversation.events import Acted, Decided, Ended, Event, Failed, 
 from domo_core.db import SessionFactory
 from domo_core.llm.types import JsonObject
 from domo_core.naming import name_shown
+from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.rights import load_rights
+from domo_core.policy.rights import RightsTable, load_rights
 from domo_core.policy.settings import PolicySettings, load_policy_settings
 from domo_core.texts.cards import KeptHead, head_of, heads_of
 from domo_core.texts.view import Texts
@@ -279,8 +280,13 @@ async def cards_of(
         session,
         (a.confirmation_id for taken in actions.values() for a in taken if a.confirmation_id),
     )
+    # The settings, the rights and the catalog serve only the cards of requests: read only then.
     settings = await load_policy_settings(session) if requests else PolicySettings({})
-    rights, policy = await load_rights(session), await load_policy(session)
+    rights, policy = (
+        (await load_rights(session), await load_policy(session))
+        if requests
+        else (RightsTable(()), DEFAULT_POLICY)
+    )
     replaced = await predecessors_of(session, requests)
     changers = await changers_of(session, requests.values(), replaced)
     drafts = await draft_lines_of(

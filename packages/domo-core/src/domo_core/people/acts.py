@@ -18,7 +18,7 @@ from domo_core.accounts.models import Person
 from domo_core.audit.log import append_audit
 from domo_core.household.models import Invitation
 from domo_core.llm.types import JsonObject
-from domo_core.people.models import Act, MadeRole, PersonAct, RecordMerge
+from domo_core.people.models import Act, MadeRole, OwnerDirective, PersonAct, RecordMerge
 from domo_core.people.news import news_for
 
 __all__ = [
@@ -56,10 +56,12 @@ AUDIT_ACTION: Final[Mapping[Act, str]] = {
     "directive_set": "people.directive_set",
     "directive_lifted": "people.directive_lifted",
     "exception_used": "people.exception_used",
+    "exception_weighed": "people.exception_weighed",
     "invited": "people.invited",
     "link_sent": "people.link_sent",
     "joining_stopped": "people.joining_stopped",
     "invitation_cancelled": "people.invitation_cancelled",
+    "owner_rule_removed": "people.owner_rule_removed",
 }
 
 
@@ -78,13 +80,17 @@ async def note_act(
     invitation_id: UUID | None = None,
     owed_to_owner: bool = False,
     returns: bool = False,
+    rule: str | None = None,
+    rule_kind: str | None = None,
     now: datetime,
 ) -> PersonAct:
     """Write the act (``by`` is ``domo`` or ``person:<id>``, ``turn_of`` the person whose turn it
     was, ``None`` in a turn he acts in on his own), then its audit line ``people.<act>`` whose
     details are ids only, plus ``act_id``: never the reason. ``owed_to_owner``: the owner must be
     told of it. ``returns``: an access given that wakes one that slept (``records.returns_now``),
-    which its audit line says. Flushed, not committed."""
+    which its audit line says. ``rule`` and ``rule_kind``: the rule an owner wrote the act is on
+    (``people.owners_rules``: its reference, ids only, and its kind), which its audit line names.
+    Flushed, not committed."""
     row = PersonAct(
         act=act,
         person_id=person_id,
@@ -113,6 +119,10 @@ async def note_act(
     details.update({key: str(value) for key, value in named.items() if value is not None})
     if returns:
         details["returns"] = "true"
+    if rule is not None:
+        details["rule"] = rule
+    if rule_kind is not None:
+        details["kind"] = rule_kind
     await append_audit(session, actor=by, action=AUDIT_ACTION[act], details=details)
     return row
 
@@ -151,8 +161,10 @@ async def tell_owner_of(
 ) -> UUID | None:
     """The act ``act`` written at ``now`` on what the ids name (the latest one) becomes owed to the
     owner and is told to him (``tell_owner``): for a gesture whose telling is the assistant's
-    judgement (``whose.tells_the_owner``). ``None`` when there is no such act, or nothing to tell
-    the core. Flushed."""
+    judgement (``whose.tells_the_owner``). ``now`` is the very time the act was written with: the
+    caller reads its clock once for the gesture and its telling (a live clock moves at each
+    reading), so that only the act just written is found, never an older one. ``None`` when there
+    is no such act, or nothing to tell the core. Flushed."""
     query = select(PersonAct).where(PersonAct.act == act, PersonAct.at == now)
     if person_id is not None:
         query = query.where(PersonAct.person_id == person_id)
@@ -265,7 +277,7 @@ async def owed_rows(session: AsyncSession, limit: int | None = None) -> list[Jso
         if act.act == "merged":
             row.update(await _merged_row(session, act, row["person"]))
         if (
-            act.act in ("invited", "joining_stopped", "invitation_cancelled")
+            act.act in ("invited", "joining_stopped", "invitation_cancelled", "exception_used")
             and person is None
             and act.invitation_id is not None
         ):
@@ -274,6 +286,28 @@ async def owed_rows(session: AsyncSession, limit: int | None = None) -> list[Jso
             if invitation is not None:
                 row["person"] = invitation.display_name
                 row["role"] = invitation.role
+        if act.act == "exception_used" and act.invitation_id is not None:
+            # A link the assistant let through on the owner's exception when it was opened
+            # (``household.opening``): under which of his words, and whether it was used since,
+            # so that he may take the access back.
+            # Each of his words the verdict lifted (one act per word, written together), in the
+            # order he said them.
+            words = await session.scalars(
+                select(OwnerDirective.except_words)
+                .join(PersonAct, PersonAct.directive_id == OwnerDirective.id)
+                .where(
+                    PersonAct.act == "exception_used",
+                    PersonAct.invitation_id == act.invitation_id,
+                    PersonAct.at == act.at,
+                )
+                .order_by(OwnerDirective.set_at, OwnerDirective.id)
+            )
+            invitation = await session.get(Invitation, act.invitation_id)
+            row["except"] = [word for word in words if word]
+            row["joined"] = invitation is not None and invitation.accepted_at is not None
+        if act.act == "owner_rule_removed":
+            # Which rule and why: the assistant's own words, his reason (the rule is gone).
+            row["reason"] = act.reason
         if act.act == "forgotten" and person is not None:
             # Their name went with them: the role they had says who it was, nothing more.
             row["person"] = None

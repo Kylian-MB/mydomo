@@ -53,7 +53,9 @@ class PolicyRight(Base):
     owner's "never ask me" (``ask``: ``judge``, with his conditions in his words in ``ask_when``,
     or ``never``: not at all). ``summary`` says the right in plain words, as the owner approved it;
     ``owner_words`` are the owner's own words, as Domo passed them on; ``draft_id`` is the draft
-    the right came from (``RightsDraft``), if any.
+    the right came from (``RightsDraft``), if any. Only an owner applies rights
+    (``rights.apply`` is the owner's alone): ``created_by`` is always the owner of then, so a right
+    is an owner's rule, a former owner's once the house changed hands (``people.owners_rules``).
 
     A right is never deleted: replaced or taken away, it gets ``revoked_at`` (the audit log and
     the history point at it). A person's right is paused when they leave the household, and again if
@@ -91,6 +93,9 @@ class PolicyRight(Base):
         ),
         CheckConstraint("char_length(summary) BETWEEN 1 AND 300", name="summary_length"),
         CheckConstraint("char_length(owner_words) <= 1000", name="owner_words_length"),
+        CheckConstraint(
+            "char_length(forgotten_name) BETWEEN 1 AND 300", name="forgotten_name_length"
+        ),
         # One right in force per subject and action type: a new one replaces it (the old one is
         # revoked first). The subject is one of the two columns, the other is null (both, for a
         # rule for everyone or a right of Domo's, which ``for_domo`` tells apart): nulls count
@@ -125,6 +130,9 @@ class PolicyRight(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
     revoked_at: Mapped[datetime | None]
     paused_at: Mapped[datetime | None]
+    # The name the person had when they were forgotten, kept beside the owner's deny that stays on
+    # their emptied record (``people.forget``): what lets the assistant know them again.
+    forgotten_name: Mapped[str | None]
 
 
 class RightsDraft(Base):

@@ -115,6 +115,8 @@ async def test_the_owner_says_paul_brings_his_own_key(owner_chat, paul_chat, las
         False,
         owner_chat.person.id,
     )
+    # Written by the owner of then: his line, which outlives a hand-over of the house.
+    assert line.as_owner is True
     entry = await last_audit_entry("keys.house_changed")
     assert entry.actor == f"person:{owner_chat.person.id}"
     assert entry.details == {
@@ -376,7 +378,7 @@ async def test_house_rules_are_the_owners_and_can_be_given(
     )
     assert reply.actions == [{"tool": "keys_house", "status": "done"}]
     [line] = await lines_of(adult_chat)
-    assert (line.allowed, line.set_by) == (True, adult_chat.person.id)
+    assert (line.allowed, line.set_by, line.as_owner) == (True, adult_chat.person.id, False)
     assert await usable_ids(paul_chat, paul_chat.person) == [server.provider_id]
 
 

@@ -264,6 +264,7 @@ SUBJECT_RULES: Final[Mapping[str, SubjectRule]] = MappingProxyType(
             kind: SubjectRule(_target, "house")
             for kind in (
                 "people.complete",
+                "people.child_mark_lift",
                 "people.erase",
                 "people.forget",
                 "people.look",
@@ -275,6 +276,10 @@ SUBJECT_RULES: Final[Mapping[str, SubjectRule]] = MappingProxyType(
                 "role.look",
                 "access.promise_drop",
                 "access.promises_look",
+                # A rule an owner wrote, by its reference (``people.owners_rules``).
+                "people.owner_rules_look",
+                "people.owner_rule_keep",
+                "people.owner_rule_remove",
             )
         },
         "people.forget_me": SubjectRule(_target, "turn_person", the_turn_person=True),

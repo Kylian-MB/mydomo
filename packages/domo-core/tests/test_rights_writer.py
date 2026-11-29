@@ -758,7 +758,14 @@ def on_a_record(action_type: str, facts: dict[str, Any]) -> dict[str, Any]:
     # Whether someone passing by now lives here, and what it changes (answer g, declared).
     living = (
         dict.fromkeys(
-            ("comes_to_live", "off_the_guests_key_rule", "may_then_agree_for_a_child"), False
+            (
+                "comes_to_live",
+                "off_the_guests_key_rule",
+                "may_then_agree_for_a_child",
+                "end_set_by_owner",
+                "end_set_by_former_owner",
+            ),
+            False,
         )
         if action_type == "household.change_role"
         else {}
@@ -789,6 +796,8 @@ def hands_over(expected: str) -> Example:
         "to": f"person:{ALEX}",
         "requester_role": "owner",
         "to_role": "adult",
+        "to_has_account": True,
+        "to_child": False,
     }
     return Example(OWNER, "household.transfer_ownership", facts, expected)  # type: ignore[arg-type]
 
@@ -2131,6 +2140,7 @@ OPENING = {
     "zone": "house",
     "outward": False,
     "closed_by_owner": True,
+    "closed_by_former_owner": False,
     "closed_on": "2030-01-01",
 }
 GOING_OUT_FACTS = {
@@ -2144,6 +2154,7 @@ GOING_OUT_FACTS = {
         "hosts": 1,
         "outward": False,
         "removed_by_owner": True,
+        "removed_by_former_owner": False,
         "removed_on": "2030-01-01",
         "removed_at": "2030-01-01T09:00:00+00:00",
     },
@@ -2575,3 +2586,9 @@ async def test_a_real_child_marked_person_asking_to_leave_is_shown_as_asking_an_
         child_ids=frozenset({tom}),
     )
     assert await example_outcome(_leaves(tom, None), Draft((), ()), ctx) == "asks_an_adult"
+
+
+def test_the_writer_is_told_a_look_at_one_s_own_record_is_not_what_a_look_right_is_about():
+    """ "Dana may look at Paul's record" widens what Dana sees: it never takes away her own."""
+    prompt = writer_prompt()
+    assert "own_record" in prompt

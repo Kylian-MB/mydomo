@@ -115,6 +115,7 @@ from domo_core.confirmations.service import (
     request_state,
 )
 from domo_core.confirmations.store import paused_chains_of, pending_for_others
+from domo_core.confirmations.weighing import owner_judge
 from domo_core.conversation.changes import changes_for
 from domo_core.conversation.channel import Abilities, Listener
 from domo_core.conversation.kept import KeptMessages
@@ -158,7 +159,7 @@ from domo_core.memory.embedder import NO_EMBEDDER, Embedder
 from domo_core.memory.models import Memory
 from domo_core.memory.search import recalled
 from domo_core.memory.service import core_of, source_of, told_unconfirmed, who_said
-from domo_core.people import directives
+from domo_core.people import directives, owners_rules
 from domo_core.people import promises as access_promises
 from domo_core.people.acts import owed_count, owed_rows
 from domo_core.people.hooks import RecordListeners
@@ -173,6 +174,7 @@ from domo_core.policy.rights import RightsTable, load_rights
 from domo_core.policy.roles import Actor, Role, as_role, domo_actor
 from domo_core.policy.settings import PolicySettings, load_policy_settings
 from domo_core.prompts import (
+    MAX_FORMER_RULES_SHOWN,
     MAX_OWED_SHOWN,
     AboutToExpire,
     ArrivalNote,
@@ -1352,6 +1354,14 @@ async def prepare_turn(
         # anyone else only that nobody new is kept (the owner's words stay his).
         ruled = tuple(await directives.shown(session, deps.clock()))
         ruled = ruled if owner or on_his_own else directives.for_others(ruled)
+        # The rules an earlier owner wrote that stay in force and are not judged yet: the owner's
+        # turns and his own (data: he judges each, ``people.owners_rules``).
+        former = (
+            await owners_rules.to_judge(session, deps.clock(), limit=MAX_FORMER_RULES_SHOWN + 1)
+            if owner or on_his_own
+            else []
+        )
+        former_rows = tuple(rule.as_json() for rule in former)
         # What the owner is owed the telling of, in his own turns (told once a turn said it).
         owed = tuple(await owed_rows(session, MAX_OWED_SHOWN)) if owner and not on_his_own else ()
         owed_more = (await owed_count(session)) - len(owed) if owed else 0
@@ -1553,8 +1563,9 @@ async def prepare_turn(
         or any(note.threshold_reached is not None for note in money.spending)
     ):
         needs.add(MODELS)
-    if same_name is not None:
-        # He may offer to change a name, his or the house's.
+    if same_name is not None or former_rows:
+        # He may offer to change a name, his or the house's; he judges each rule an earlier
+        # owner wrote that he is shown (``owner_rule_keep``, ``owner_rule_remove``).
         needs.add(HOUSEHOLD)
     if went_wrong:
         # "Ask what was wrong at most once per fact" is held by a call (``went_wrong_asked``).
@@ -1610,6 +1621,9 @@ async def prepare_turn(
         shelf=shelf,
         recent=recent,
         record_listeners=deps.record_listeners,
+        # Someone else's yes said in words is weighed on the owner's model
+        # (``confirmations.weighing``).
+        owner_judge=owner_judge(deps.session_factory, lambda: deps.model_factory, deps.clock),
     )
     prepared = Prepared(
         person_id=person.id,
@@ -1633,6 +1647,7 @@ async def prepare_turn(
             successors=successors,
             promises=promised,
             directives=ruled,
+            former_rules=former_rows,
             owed=owed,
             owed_more=owed_more,
             # The day it is, for everyone: a model has none of its own.

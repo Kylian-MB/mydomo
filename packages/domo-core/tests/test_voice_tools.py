@@ -460,6 +460,7 @@ async def test_the_owner_may_ask_a_members_phrase_removed_always_judged(session_
     assert dict(described.facts) == {
         "person": f"person:{dana.id}",
         "person_role": "adult",
+        "child": False,
         "is_self": False,
         "invited_them": False,
     }
@@ -524,6 +525,7 @@ async def test_an_adult_may_ask_their_childs_phrase_removed(session_factory):
     assert dict(described.facts) == {
         "person": f"person:{paul.id}",
         "person_role": "child",
+        "child": True,
         "is_self": False,
         "invited_them": True,
     }
@@ -549,6 +551,9 @@ async def test_an_adult_may_ask_the_phrase_of_a_record_marked_as_a_child_removed
         await writer.commit()
     vault = FakeVault()
     ctx = context(dana, session_factory, vault=vault)
+    # The judge reads what the code read: a child, whatever the role says.
+    described = await TOOLS["spoken_phrase_remove"].describe({"person": "Paul"}, ctx.actor, ctx)
+    assert (described.facts["person_role"], described.facts["child"]) == ("adult", True)
     outcome = await call("spoken_phrase_remove", ctx, {"person": "Paul"})
     assert outcome.status == "done"
     assert vault.removed == [phrase_ref(paul.id)]
@@ -565,6 +570,11 @@ async def test_an_unsure_adult_asking_a_childs_phrase_removed_is_judged_not_refu
     ctx.actor = replace(ctx.actor, standing="unsure")
     described = await TOOLS["spoken_phrase_remove"].describe({"person": "Paul"}, ctx.actor, ctx)
     assert (described.target, described.whose_judged) == (f"person:{paul.id}", True)
+    # The barrier then has the judge weigh who speaks, with the voice's clues.
+    from domo_core.policy import barrier
+
+    decision = barrier.decide(ctx.actor, described, DEFAULT_POLICY)
+    assert getattr(decision, "judge_identity", False), decision
 
 
 async def test_nobody_else_may_ask_another_persons_phrase_removed(session_factory):

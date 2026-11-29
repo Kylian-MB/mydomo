@@ -1,10 +1,10 @@
 """``nickname_keep`` and ``nickname_forget``: the names the person who speaks uses for the others
-("Sam" for Samuel, "Juju" for someone else), theirs alone (spec 6.7, ``household.nicknames``).
+("Pa" for Paul, "Boss" for someone else), theirs alone (spec 6.7, ``household.nicknames``).
 
 Once kept, a nickname finds its person in that person's turns (``household.service.resolve_person``,
 after the whole name): Domo acts on it directly, and the card, the judge and the stored request
-read the whole name (``household.service.whole_names``). Whether to ask first ("Sam, is that
-Samuel?") is Domo's judgement; the description says when it is worth it.
+read the whole name (``household.service.whole_names``). Whether to ask first ("Pa, is that
+Paul?") is Domo's judgement; the description says when it is worth it.
 
 A nickname is that person's own way of naming someone. Whether it is theirs is Domo's judgement,
 in any turn: the code refuses none for where a text of the turn comes from, nor because nobody
@@ -117,7 +117,7 @@ class NicknameKeep:
         name="nickname_keep",
         description=(
             "Keep the short name or nickname the person you are talking with uses for someone of "
-            'the household ("Sam" for Samuel, "Juju"), for them alone: from then on that name '
+            'the household ("Pa" for Paul, "Boss"), for them alone: from then on that name '
             "finds that person in their requests. When they use a short name or a nickname for "
             "someone that you have not heard from them before, and you are not sure who is meant "
             "or it matters who (something that touches that person, or that cannot be undone), "

@@ -81,6 +81,10 @@ GESTURES = {
     "household_change_role",
     "household_remove",
     "household_bring_back",
+    # A former owner's rules left in force by a hand-over: looking, keeping one, removing one.
+    "owner_rules_look",
+    "owner_rule_keep",
+    "owner_rule_remove",
 }
 
 
@@ -700,3 +704,60 @@ async def test_a_judge_that_answers_is_told_the_line_was_from_an_unsure_voice(
     idea = case.as_json()["idea"]
     assert idea["of"] == "domo"
     assert UNSURE_LINE_WORDS in str(idea["after_outside_words"]), idea
+
+
+async def test_a_look_born_of_an_unsure_voice_is_not_weighed_and_runs(
+    owner_chat: ChatPilot, monkeypatch: pytest.MonkeyPatch
+):
+    """A look changes nothing: in a slice with a line of a voice the house was not sure of, the
+    assistant still reads his own records, no judge asked, even a silent one; the gesture after
+    it in the same slice is still weighed as for someone the code is not sure of."""
+    from domo_core.confirmations.judge import fallback
+    from test_memory_review import mark_unsure
+
+    server = owner_chat.server
+    await known(server, "Tom")
+    heard = "Tom moves in with us next week."
+    await owner_chat.say(heard)
+    await mark_unsure(server, heard)
+    judge = Judged(fallback("error"))
+    monkeypatch.setattr(execution_module, "judge", judge)
+    look, moved = await reviewed(
+        owner_chat,
+        call("record_look", person="Tom"),
+        his("record_open", name="Dana", standing="lives_here", ground="will_come"),
+    )
+    assert look["status"] == "done", look
+    looks = TOOLS["record_look"].action_type
+    assert [case for case in judge.cases if case.action["type"] == looks] == []
+    assert (moved["status"], moved["reason"]) == ("not_done", "judge_silent"), moved
+
+
+async def test_the_mark_of_an_unsure_voice_stays_on_the_call_s_own_context(
+    owner_chat: ChatPilot, monkeypatch: pytest.MonkeyPatch
+):
+    """The review's context is never changed for a call: each gesture is given a context of its
+    own, marked for it, so that two calls of a round could never see each other's mark."""
+    from test_memory_review import mark_unsure
+
+    server = owner_chat.server
+    heard = "Dana moves in with us next week."
+    await owner_chat.say(heard)
+    await mark_unsure(server, heard)
+    given: list[Any] = []
+    real = review_module.handle_tool_call
+
+    async def handling(call_it: ToolCall, *, ctx: Any, **kwargs: Any) -> Any:
+        given.append(ctx)
+        return await real(call_it, ctx=ctx, **kwargs)
+
+    monkeypatch.setattr(review_module, "handle_tool_call", handling)
+    await reviewed(
+        owner_chat,
+        his("record_open", name="Dana", standing="lives_here", ground="will_come"),
+        his("record_open", name="Sam", standing="visiting", ground="will_come"),
+    )
+    assert len(given) == 2
+    # Each kept its mark once its call was over: nothing put back on a shared context.
+    assert [ctx.actor.standing for ctx in given] == ["unsure", "unsure"]
+    assert given[0] is not given[1]

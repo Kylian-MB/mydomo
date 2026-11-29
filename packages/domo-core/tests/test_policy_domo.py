@@ -209,12 +209,18 @@ PERMISSIONS = {
     "household.send_link",
     "access.promise_keep",
     "people.merge",
+    # A split may give an access back.
+    "people.split",
+    # Lifting a child's mark changes what they may do.
+    "people.child_mark_lift",
     "role.create",
     "role.change",
     # Deleting a role people carry changes who may do what (ruling 20).
     "role.delete",
     "people.directive_set",
     "people.directive_lift",
+    # Removing a rule an owner wrote changes who may do what.
+    "people.owner_rule_remove",
 }
 # Going out (spec 13.5, 13.10): sharing an account is never his; a port of the machine that hosts
 # him is not his by default. Removing an account that no longer serves is his on his own (the
@@ -240,12 +246,16 @@ OTHER_PEOPLE_GESTURES = {
     "people.merge",
     "people.split",
     "people.mistake",
+    "people.child_mark_lift",
     "role.create",
     "role.change",
     "role.delete",
     "access.promise",
     "access.promise_keep",
     "access.promise_drop",
+    # A rule a former owner wrote, kept as it is or removed (``people.owners_rules``).
+    "people.owner_rule_keep",
+    "people.owner_rule_remove",
 }
 DEVICES = {"device.entrust", "device.remove"}
 
@@ -319,7 +329,8 @@ def _types_described_as_permissions() -> set[str]:
 
 def test_the_types_of_permissions_are_those_the_tools_describe_so():
     # A type whose tool is not built yet (the people plan adds them task by task) is not read.
-    with_a_tool = {tool.action_type for tool in TOOLS.values()}
+    # The assistant's lifting of a child's mark is described by record_complete.
+    with_a_tool = {tool.action_type for tool in TOOLS.values()} | {"people.child_mark_lift"}
     assert _types_described_as_permissions() == PERMISSION_TYPES & with_a_tool
 
 

@@ -43,7 +43,7 @@ from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.memory.models import Memory
 from domo_core.memory.service import free_text_about
 from domo_core.people import directives, forget, hooks, made_roles, records, whose
-from domo_core.people.acts import note_act, tell_owner, why
+from domo_core.people.acts import note_act, tell_owner, tell_owner_of, why
 from domo_core.people.models import PersonAct, PersonLink
 from domo_core.people.reach import known_records
 from domo_core.policy.actions import DescribedAction
@@ -80,6 +80,11 @@ _WHY_NOT: Final = {
     "too_young": "their date of birth does not make them of age yet",
     "memory_taken": "one of these memories is about someone else, or does not exist",
     "has_been_here": "they have been given an access: a record that was ever in the house stays",
+    "holds_a_voice": "their voice was learnt: forget the record instead, which takes the voice too",
+    "a_link_waits": (
+        "someone made a link that waits for them: cancel it first (household_cancel_invitation), "
+        "then erase the record"
+    ),
     "under_directive": "a rule of the owner's applies to this record: it stays",
     "no_access": "they have no access to take back",
     "the_owner": "the household's owner keeps their access",
@@ -93,7 +98,24 @@ _WHY_NOT_FORGOTTEN: Final = {
 
 
 def _refused(error: records.NotPossible) -> InvalidArguments:
+    if isinstance(error, records.LinksWait):
+        return InvalidArguments("not_possible", _links_wait(error.links))
     return InvalidArguments("not_possible", _WHY_NOT.get(error.code, error.code))
+
+
+def _links_wait(links: tuple[records.WaitingLink, ...]) -> str:
+    """What the assistant does at once when an erasure meets links someone else made: which links
+    (their invitation, who made each, the name each was made for, never a token), the judged
+    gesture that cancels each, done by him now without asking anyone, then the erasure again."""
+    each = "; ".join(
+        f"invitation:{link.invitation_id} (made by person:{link.made_by}): call "
+        f'household_cancel_invitation with display_name "{link.name}"'
+        for link in links
+    )
+    return (
+        "a link someone else made waits for them, and an erasure never cancels it: cancel it "
+        f"yourself now, without asking anyone, then call record_erase again. {each}"
+    )
 
 
 def _only(arguments: JsonObject, allowed: frozenset[str], needed: frozenset[str]) -> None:
@@ -182,7 +204,8 @@ async def record_named(
 async def _refused_forgotten(
     session: AsyncSession, person_id: UUID, ctx: ToolContext
 ) -> Person | None:
-    """The forgotten record ``person_id``, when a withdrawal or a refusal is in force for it."""
+    """The forgotten record ``person_id``, when a withdrawal or a refusal is in force for it, or a
+    rule of an owner's that holds them back is kept on it (``forget.owners_deny_kept``)."""
     found = await session.get(Person, person_id)
     if found is None or found.forgotten_at is None or found.merged_into_id is not None:
         return None
@@ -311,6 +334,18 @@ class RecordOpen:
                 "state": person.state,
                 "free_memories": [{"id": str(m.id), "subject": m.subject} for m in free],
             }
+            # What an owner ruled for someone of that name who was forgotten: the assistant
+            # judges whether it is the same person (a merge into that record ties them). The
+            # owner's turns and his own only: elsewhere even that a rule is kept stays private.
+            kept = (
+                await forget.kept_for_the_name(session, person.display_name, ctx.clock())
+                if whose.reads_the_owner_s_words(ctx)
+                else ()
+            )
+            if kept:
+                opened["kept_rules"] = list(kept)
+                # Whose words they are, and that telling them to anyone else is his judgement.
+                opened["kept_rules_are"] = forget.KEPT_WORDS_TOLD
             await session.commit()
         return ToolOutcome(status="done", model_result=opened, card=_CARD)
 
@@ -336,11 +371,40 @@ def _stay_until(value: object, now: datetime) -> datetime:
     return datetime.combine(_day(value, "stay_until"), time(23, 59, 59), tzinfo=UTC)
 
 
-# What the assistant is told when stay_until names someone whose stay is not a visit's.
-_NOT_A_STAY: Final = (
-    "the end of a stay is only for a guest or a visitor without an account; their stay was left "
-    "as it is (to end a member's access, that is household_remove)"
-)
+# The assistant lifting a child's mark on his own: ``record_complete`` describes it so.
+_LIFT_MARK: Final = "people.child_mark_lift"
+
+
+async def _mark_lift_facts(
+    session: AsyncSession, person: Person, arguments: JsonObject, now: datetime, *, theirs: bool
+) -> dict[str, str | int | bool | None]:
+    """The facts of the assistant's lifting of ``person``'s child mark: the date of birth it rests
+    on (the call's, else the record's), the age it gives, and where that date comes from
+    (``catalog.DATE_FROM``): the child's own word (a memory ``born_on`` they said of themselves)
+    whatever path brought it, else this call, else the record, else none. In the child's own
+    turn (``theirs``) the date of the call is kept as their word, never lifted on
+    (``records.complete``): the record's is told."""
+    given = None if theirs else arguments.get("born_on")
+    known = _day(given, "born_on") if given is not None else person.born_on
+    source = "none" if known is None else "this_call" if given is not None else "the_record"
+    if known is not None:
+        found = await session.scalar(
+            select(Memory.id)
+            .where(
+                Memory.about_id == person.id,
+                Memory.said_by_id == person.id,
+                Memory.content == f"{records.BORN_ON}: {known.isoformat()}",
+            )
+            .limit(1)
+        )
+        if found is not None:
+            source = "their_word"
+    return {
+        "person": f"person:{person.id}",
+        "born_on": None if known is None else known.isoformat(),
+        "age": None if known is None else records.age_on(known, now),
+        "date_from": source,
+    }
 
 
 class RecordComplete:
@@ -362,7 +426,7 @@ class RecordComplete:
             "person:<id> when two records share a name. A child's mark is lifted by the "
             "household's owner, or by you once a date of birth you know makes them of age; a "
             "date of birth the child gives in their own words is kept as what they said, never "
-            "used to lift it. " + whose.HIS_OWN_IDEA
+            "used to lift it. " + whose.TELL_OWNER_IS_YOURS + " " + whose.HIS_OWN_IDEA
         ),
         parameters={
             "type": "object",
@@ -397,6 +461,7 @@ class RecordComplete:
                     "description": "Identifiers of memories that are about them.",
                 },
                 "reason": _REASON_PROPERTY,
+                "tell_owner": whose.TELL_OWNER_PROPERTY,
             },
             "required": ["person"],
             "additionalProperties": False,
@@ -410,7 +475,7 @@ class RecordComplete:
     )
 
     def _read(self, arguments: JsonObject, now: datetime) -> _Changes:
-        _only(arguments, self._CHANGES | {"person", "reason"}, frozenset({"person"}))
+        _only(arguments, self._CHANGES | {"person", "reason", "tell_owner"}, frozenset({"person"}))
         if not self._CHANGES & frozenset(arguments):
             raise InvalidArguments("invalid", "say what to complete: name, standing, is_child...")
         return _Changes(
@@ -435,9 +500,31 @@ class RecordComplete:
         self, arguments: JsonObject, actor: Actor, ctx: ToolContext
     ) -> DescribedAction:
         whose.check(arguments, actor)
+        whose.tells_the_owner(arguments, actor)
         self._read(arguments, ctx.clock())
         async with ctx.session_factory() as session:
             person = await record_named(session, _name(arguments["person"], "person"), ctx)
+            if (
+                actor.subject == "domo"
+                and arguments.get("is_child") is False
+                and person.is_child
+                and person.role != "child"
+            ):
+                # His own lifting of a child's mark is judged, told the date it rests on.
+                return DescribedAction(
+                    connector="core",
+                    action_type=_LIFT_MARK,
+                    target=f"person:{person.id}",
+                    effect="permissions",
+                    destination="household",
+                    facts=await _mark_lift_facts(
+                        session,
+                        person,
+                        arguments,
+                        ctx.clock(),
+                        theirs=whose.turn_of(arguments, ctx) == person.id,
+                    ),
+                )
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
@@ -447,18 +534,30 @@ class RecordComplete:
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
-        changes = self._read(arguments, ctx.clock())
+        # One reading of the clock: the act is found again by its time (``tell_owner_of``).
+        now = ctx.clock()
+        changes = self._read(arguments, now)
         by = whose.by(arguments, ctx)
         async with ctx.session_factory() as session:
-            person = await record_named(session, _name(arguments["person"], "person"), ctx)
+            found = await record_named(session, _name(arguments["person"], "person"), ctx)
+            # Locked, and read again after any wait: what is weighed below (their end, whether
+            # their stay runs) is the record as no other act leaves it meanwhile.
+            person = (
+                await session.execute(
+                    select(Person)
+                    .where(Person.id == found.id)
+                    .with_for_update(key_share=True)
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one()
             stays = changes.stay_until is None or await records.stay_may_end(session, person)
             # A later end, or a stay that is over woken, gives an access: the judged gesture does.
             gives_access = (
                 stays
                 and changes.stay_until is not None
-                and not records.only_shortens(person, changes.stay_until, ctx.clock())
+                and not records.only_shortens(person, changes.stay_until, now)
             )
-            runs = is_active(person, ctx.clock())
+            runs = is_active(person, now)
             # Someone passing by who now lives here is never noted silently: it changes whose
             # keys they use and whether they may agree for a child (the owner's answer of
             # 2026-11-27: judged and told, ``household_change_role`` with lives_here).
@@ -488,7 +587,7 @@ class RecordComplete:
                     by=by,
                     reason=whose.reason_of(arguments),
                     turn_of=whose.turn_of(arguments, ctx),
-                    now=ctx.clock(),
+                    now=now,
                 )
             except records.NotPossible as error:
                 raise _refused(error) from None
@@ -501,14 +600,31 @@ class RecordComplete:
                 completed["standing_not_changed"] = True
                 completed["lives_here_by"] = "household_change_role"
             if not stays:
-                completed["stay_not_ended"] = _NOT_A_STAY
+                # Their stay is not a visit's: left as it is (the description says what ends a
+                # member's access).
+                completed["stay_not_ended"] = True
             elif gives_access:
                 # Left as it is: the gesture that gives an access, judged with the owner's limits.
                 completed["stay_not_changed"] = True
                 completed["gives_access_by"] = (
                     "household_change_role" if runs else "household_bring_back"
                 )
+            # His own completion (a child's mark lifted, say) is told to the owner when he
+            # judged the owner would want it.
+            owner = (
+                await tell_owner_of(
+                    session,
+                    "completed",
+                    knows=lambda one: whose.owner_knows(ctx, one),
+                    now=now,
+                    person_id=person.id,
+                )
+                if whose.tells_the_owner(arguments, ctx.acting)
+                else None
+            )
             await session.commit()
+        if owner is not None and ctx.notify is not None:
+            ctx.notify(owner)
         return ToolOutcome(status="done", model_result=completed, card=_CARD)
 
 
@@ -516,7 +632,8 @@ async def _may_look_at_others(session: AsyncSession, ctx: ToolContext, actor: Ac
     """Whether this call may look at another's record: ``whose.may_see_every_record``, or the
     person of the turn holds a right the owner wrote on ``people.look`` for them or their role
     (the owner's answer of 2026-11-27: the right he gives works; what is said of it stays the
-    assistant's judgement, between people)."""
+    assistant's judgement, between people). Its condition (whose record, the fact ``person``) is
+    the barrier's to read, as for any right."""
     if whose.may_see_every_record(ctx, actor):
         return True
     if actor.subject != "person":
@@ -594,6 +711,9 @@ class RecordLook:
             target=target,
             effect="read",
             destination="household",
+            # Whose record, and whether it is one's own: the condition of a right to look reads
+            # them (the barrier).
+            facts={"person": target, "own_record": target == f"person:{ctx.person.id}"},
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
@@ -749,7 +869,7 @@ class RecordErase:
             # What a channel held for them goes with the record: it is told so once committed.
             refs = await hooks.refs_held(session, person.id)
             try:
-                freed = await records.erase(
+                done = await records.erase(
                     session,
                     person,
                     by=by,
@@ -769,7 +889,21 @@ class RecordErase:
                     now=ctx.clock(),
                     reason=None,
                 )
-            erased = {"erased": True, "memories_now_free_text": [str(memory) for memory in freed]}
+            erased: JsonObject = {
+                "erased": True,
+                "memories_now_free_text": [str(memory) for memory in done.freed],
+            }
+            if done.links:
+                # The links that waited for them died with the record: whose they were, for him to
+                # judge whether to tell them (they have news of it already).
+                erased["links_cancelled"] = [
+                    {
+                        "invitation": f"invitation:{link.invitation_id}",
+                        "made_by": "domo" if link.made_by is None else f"person:{link.made_by}",
+                        "for": None if link.waited_for is None else f"person:{link.waited_for}",
+                    }
+                    for link in done.links
+                ]
             told = hooks.RecordEvent(
                 kind="erased",
                 person_id=person.id,

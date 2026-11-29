@@ -73,6 +73,7 @@
   "audit.outcome.arrived": "The end of a line of the audit log, after a colon: what came of a person's answer to a request. A few words, not a sentence.",
   "audit.outcome.asked_again": "The end of a line of the audit log, after a colon: what came of a person's answer to a request. A few words, not a sentence.",
   "audit.outcome.writer_asks": "The end of a line of the audit log, after a colon: what came of a person's answer to a request. A few words, not a sentence.",
+  "audit.outcome.weighing": "The end of a line of the audit log, after a colon: what came of a person's answer to a request. A few words, not a sentence.",
   "audit.verdict.do": "The end of a line of the audit log, after a colon: what the assistant decided to do about an action asked of him. A few words, not a sentence.",
   "audit.verdict.yes": "The end of a line of the audit log, after a colon: what the assistant decided to do about an action asked of him. A few words, not a sentence.",
   "audit.verdict.warn": "The end of a line of the audit log, after a colon: what the assistant decided to do about an action asked of him. A few words, not a sentence.",

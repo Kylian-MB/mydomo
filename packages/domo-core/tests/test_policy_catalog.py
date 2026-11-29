@@ -121,17 +121,22 @@ PEOPLE_GESTURE_ACTIONS = {
     "people.merge",
     "people.split",
     "people.mistake",
+    # The assistant lifting a child's mark (record_complete describes it so).
+    "people.child_mark_lift",
     "role.create",
     "role.change",
     "role.delete",
     "access.promise",
     "access.promise_keep",
     "access.promise_drop",
+    # A rule a former owner wrote, kept as it is or removed (``people.owners_rules``).
+    "people.owner_rule_keep",
+    "people.owner_rule_remove",
 }
 # What the assistant knows of a person, and forgetting it, asked by that person: everyone's.
 OWN_RECORD_ACTIONS = {"people.look", "people.forget_me"}
 # Reading the roles he made and the access he promised, and the owner's directives.
-PEOPLE_OWNER_READS = {"role.look", "access.promises_look"}
+PEOPLE_OWNER_READS = {"role.look", "access.promises_look", "people.owner_rules_look"}
 DIRECTIVE_ACTIONS = {"people.directive_set", "people.directive_lift", "people.directives_look"}
 # What the owner and the adults may do by default: entrust a device to Domo (a child or a guest
 # only by a right), and agree for a child.
@@ -249,9 +254,10 @@ NOBODYS_ACTIONS = {"texts.for_someone"}
 
 def test_catalog_matches_the_plan_table():
     assert KNOWN_ACTIONS == MEMBER_ACTIONS | ADULT_ACTIONS | OWNER_ACTIONS | NOBODYS_ACTIONS
-    # the people of the house; voice, judge, manner, house name, more thinking, the shelf, the
-    # families of tools
-    assert len(KNOWN_ACTIONS) == 135
+    # The people of the house (a child's mark lifted by the assistant too); voice, judge, manner,
+    # house name; the rules a former owner wrote (look, keep, remove); more thinking, the shelf,
+    # the families of tools.
+    assert len(KNOWN_ACTIONS) == 139
 
 
 def test_handing_the_owners_role_over_is_the_owners_alone_and_judged():
@@ -263,6 +269,8 @@ def test_handing_the_owners_role_over_is_the_owners_alone_and_judged():
         "to": "person",
         "requester_role": "role",
         "to_role": "role",
+        "to_has_account": "boolean",
+        "to_child": "boolean",
     }
     for role in ("adult", "child", "guest"):
         assert action not in ALLOWED_ACTIONS[role]
@@ -343,10 +351,11 @@ def test_who_may_use_what_matches_the_plan_table():
         # A guest may rename themselves, leave early (spec 5.9), have Domo take a stronger
         # model for the rest of a request, add, give again, remove or limit a key of their own,
         # ask what they cost, change their own texts, writing note and language, and hear the
-        # notes left for them.
+        # notes left for them, and see the link of an invitation that waits for them.
         "guest": {
             "profile.rename",
             "household.leave",
+            "household.show_link",
             "models.step_up",
             "models.think_more",
             "shelf.look",
@@ -420,7 +429,10 @@ def test_inviting_is_in_no_role():
         "exception_of": "text",
         "serves_the_speaker": "boolean",
     }
-    assert dict(ACTION_FACTS["household.invite"]) == inviting
+    # A new invitation also says what an owner ruled for someone of that name who was forgotten.
+    assert dict(ACTION_FACTS["household.invite"]) == inviting | {
+        "owner_s_own_words_about_someone_of_this_name": "text"
+    }
     assert dict(ACTION_FACTS["household.invite_again"]) == inviting | {"given_by_domo": "boolean"}
 
 
@@ -628,6 +640,7 @@ def test_what_changes_nothing_passes_without_the_judge():
         "role.look",
         "access.promises_look",
         "people.directives_look",
+        "people.owner_rules_look",
         # Domo's own reading of how someone speaks (Task 23).
         *MANNER_ACTIONS,
     } == CHANGES_NOTHING
@@ -661,15 +674,17 @@ def test_domo_memory_and_plans_are_never_shown_whatever_came_of_them():  # spec 
             "people.erase",
             "people.link",
             "people.unlink",
-            "people.split",
             "people.mistake",
-            # Not role.delete: deleting a role people carry is judged (ruling 20).
-            "access.promise",
+            # Not role.delete: deleting a role people carry is judged (ruling 20); nor a split,
+            # which may give an access back; nor a promise, which gives an access later.
             "access.promise_drop",
             "people.look",
             "role.look",
             "access.promises_look",
             "people.directives_look",
+            "people.owner_rules_look",
+            # A former owner's rule kept as it is: a mark, the rule stays as it was.
+            "people.owner_rule_keep",
             "child.agree",
         }
         | {"voice.stop_listening"}

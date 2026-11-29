@@ -10,10 +10,11 @@ from typing import Any
 
 import pytest
 from domo_core.accounts.actors import actor_of
-from domo_core.accounts.models import Person
+from domo_core.accounts.models import Account, Person
 from domo_core.audit.models import AuditEntry
 from domo_core.conversation import execution as execution_module
 from domo_core.conversation.execution import handle_tool_call
+from domo_core.household.service import create_return_invitation
 from domo_core.household.upkeep import unused_roles_pass
 from domo_core.llm.types import ToolCall
 from domo_core.people import made_roles, records
@@ -538,11 +539,11 @@ async def test_a_merged_or_forgotten_record_does_not_keep_a_role_alive(session):
     tom = await carrying(session, "Tom", role)
     sam.merged_into_id = tom.id
     await session.flush()
-    assert await made_roles.unused(session, before=NOW + timedelta(days=1)) == []
+    assert await made_roles.unused(session, before=NOW + timedelta(days=1), now=NOW) == []
     # The one that is left carries it: it stays whoever else is gone.
     tom.forgotten_at = NOW
     await session.flush()
-    assert await made_roles.unused(session, before=NOW + timedelta(days=1)) == [role]
+    assert await made_roles.unused(session, before=NOW + timedelta(days=1), now=NOW) == [role]
 
 
 async def test_giving_the_plain_base_role_to_someone_who_carries_a_made_role(
@@ -748,3 +749,124 @@ async def test_deleting_a_carried_role_on_his_own_idea_is_judged_and_told(sessio
     facts = case.action["facts"]  # type: ignore[index]
     assert (facts["carried_by"], facts["carriers"], facts["they_lose"]) == (1, "Tom", "note.leave")
     assert set(notified) == {tom.id, people["Alex"].id}
+
+
+async def test_deleting_a_role_a_return_link_names_tells_who_would_come_back_with_it(
+    session_factory, judged
+):
+    """Alex: "bring Sam back as a nanny"; Sam has not used his link yet. The assistant then
+    deletes "nanny": the judge and the look read that Sam comes back with it, the result names
+    Sam among those who go back to the base, and Sam is told, as a carrier is."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    role = await made(session_factory, "nanny", base="adult", allow=["note.leave"])
+    async with session_factory() as writer:
+        sam = Person(
+            display_name="Sam", role="adult", state="gone", disabled_at=LIVE - timedelta(days=3)
+        )
+        writer.add(sam)
+        await writer.flush()
+        writer.add(Account(person_id=sam.id, username="sam", password_hash="hash"))
+        await create_return_invitation(
+            writer,
+            person=sam,
+            role="adult",
+            guest_days=None,
+            display_name="Sam",
+            created_by=people["Alex"].id,
+            now=LIVE,
+            made_role_id=role.id,
+        )
+        await writer.commit()
+    owner, owners_reply, _ = await _turn(session_factory, people["Alex"])
+    look = await run(owner, owners_reply, call("roles_look", role="nanny"))
+    ctx, reply_id, notified = await _turn(session_factory, people["Dana"])
+    [shown] = look.model_result["roles"]
+    assert (shown["carried_by"], shown["coming_back_with_it"]) == (0, 1)
+    deleted = await run(ctx, reply_id, mark(WHY), call("role_delete", role="nanny", reason=WHY))
+    assert deleted.status == "done", deleted.model_result
+    [case] = [c for c in judged.cases if c.action["type"] == "role.delete"]  # type: ignore[index]
+    facts = case.action["facts"]  # type: ignore[index]
+    assert (facts["carried_by"], facts["comes_back_with_it"]) == (0, "Sam")
+    # Nobody goes back to the base now; Sam will come back with the plain role.
+    assert "back_to_base" not in deleted.model_result
+    assert deleted.model_result["comes_back_without_it"] == ["Sam"]
+    assert sam.id in set(notified)
+    async with session_factory() as reader:
+        told = await reader.get(Person, sam.id)
+    assert told is not None and told.news_at is not None
+
+
+async def test_someone_who_carries_a_role_and_whose_link_names_it_is_counted_once(
+    session_factory, judged
+):
+    """Tom carries "nanny" and his return link names it too (kept for a return): the look counts
+    him once, among those who carry it; the judge reads him among the carriers only, and the
+    result says he goes back to the base."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    role = await made(session_factory, "nanny", base="adult", allow=["note.leave"])
+    async with session_factory() as writer:
+        tom = Person(
+            display_name="Tom",
+            role="adult",
+            state="gone",
+            disabled_at=LIVE - timedelta(days=3),
+            made_role_id=role.id,
+        )
+        writer.add(tom)
+        await writer.flush()
+        writer.add(Account(person_id=tom.id, username="tom", password_hash="hash"))
+        await create_return_invitation(
+            writer,
+            person=tom,
+            role="adult",
+            guest_days=None,
+            display_name="Tom",
+            created_by=people["Alex"].id,
+            now=LIVE,
+            made_role_id=role.id,
+        )
+        await writer.commit()
+    owner, owners_reply, _ = await _turn(session_factory, people["Alex"])
+    look = await run(owner, owners_reply, call("roles_look", role="nanny"))
+    [shown] = look.model_result["roles"]
+    assert (shown["carried_by"], shown["coming_back_with_it"]) == (1, 0)
+    ctx, reply_id, _ = await _turn(session_factory, people["Dana"])
+    deleted = await run(ctx, reply_id, mark(WHY), call("role_delete", role="nanny", reason=WHY))
+    assert deleted.status == "done", deleted.model_result
+    [case] = [c for c in judged.cases if c.action["type"] == "role.delete"]  # type: ignore[index]
+    facts = case.action["facts"]  # type: ignore[index]
+    assert (facts["carriers"], facts["comes_back_with_it"]) == ("Tom", None)
+    assert deleted.model_result["back_to_base"] == ["Tom"]
+    assert "comes_back_without_it" not in deleted.model_result
+
+
+class Ticking:
+    """A live clock as in production (``web.deps.get_clock``): each reading is a little later."""
+
+    def __init__(self, start: datetime) -> None:
+        self._now = start
+
+    def __call__(self) -> datetime:
+        self._now += timedelta(microseconds=1)
+        return self._now
+
+
+async def test_his_own_role_change_and_deletion_are_told_on_a_live_clock(session_factory, judged):
+    """The owner is told of the assistant's own change and deletion of a role when he judged so,
+    on a clock that moves at each reading (as in production)."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    await made(session_factory, "nanny", allow=["note.leave"])
+    ctx, reply_id, notified = await _turn(session_factory, people["Dana"], clock=Ticking(LIVE))
+    changed = await run(
+        ctx,
+        reply_id,
+        mark(WHY),
+        call("role_change", role="nanny", allow=["device.list"], reason=WHY, tell_owner=True),
+    )
+    assert changed.status == "done", changed.model_result
+    assert notified == [people["Alex"].id]
+    deleted = await run(
+        ctx, reply_id, mark(WHY), call("role_delete", role="nanny", reason=WHY, tell_owner=True)
+    )
+    assert deleted.status == "done", deleted.model_result
+    assert notified == [people["Alex"].id, people["Alex"].id]

@@ -118,7 +118,8 @@ from domo_core.madetools.service import (
 )
 from domo_core.memory.service import refuses_secret_shapes
 from domo_core.outward.models import DOMO, OpenAddress
-from domo_core.outward.service import closed_by_the_owner
+from domo_core.outward.service import owner_s_closing_by
+from domo_core.people.owners_rules import owner_now, whose
 from domo_core.plans.schedule import as_local, next_after
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Asked
@@ -716,7 +717,8 @@ class MadeToolLook:
             "(not_before); what its last version took back (last_build: agreements and yeses "
             "withdrawn because an operation's risks changed, or addresses it lacks). Where it goes "
             "out: the addresses open for it and who opened them, those closed and who closed them "
-            "(closed_by_the_owner: by the owner's rules), those its operations name that are not "
+            "(closed_by_the_owner: by the owner's rules; closed_by_former_owner: an earlier "
+            "owner's), those its operations name that are not "
             "open (missing: only address_open opens one; closed_by_the_owner when the owner's "
             "rules closed it, for this tool or another), and the accounts its operations name. "
             "With figures: by version, how many "
@@ -925,6 +927,17 @@ async def _addresses_of(
         key = (row.host, row.port)
         if row.closed_at is not None and key not in open_now:
             last_closed[key] = row
+    owner = await owner_now(session)
+
+    def a_former_owner_s(closed_by: str | None) -> bool:
+        # Closed by the owner's rules, by someone who owned the house then and no longer does
+        # (``people.owners_rules``), as the facts of opening it again say.
+        try:
+            writer = uuid.UUID(closed_by or "")
+        except ValueError:
+            return False
+        return whose(writer, owner) == "former_owner"
+
     closed: list[JsonValue] = []
     for row in sorted(last_closed.values(), key=lambda r: (r.host, r.port)):
         assert row.closed_by is not None
@@ -936,20 +949,25 @@ async def _addresses_of(
                 "opened_by": who(row.opened_by),
                 "closed_by": who(row.closed_by),
                 "closed_by_the_owner": row.closed_by_owner,
+                "closed_by_former_owner": row.closed_by_owner and a_former_owner_s(row.closed_by),
             }
         )
     # A missing one the owner closed, for this tool or another (ruling R20), may be opened again
     # when Domo judges things changed; a yes asked for it is the owner's.
-    missing: list[JsonValue] = [
-        {
-            "host": host,
-            "port": port,
-            "operations": list[JsonValue](named),
-            "closed_by_the_owner": await closed_by_the_owner(session, host, port),
-        }
-        for (host, port), named in addresses_named(operations).items()
-        if (host, port) not in open_now
-    ]
+    missing: list[JsonValue] = []
+    for (host, port), named in addresses_named(operations).items():
+        if (host, port) in open_now:
+            continue
+        closing = await owner_s_closing_by(session, host, port)
+        missing.append(
+            {
+                "host": host,
+                "port": port,
+                "operations": list[JsonValue](named),
+                "closed_by_the_owner": closing is not None,
+                "closed_by_former_owner": closing is not None and a_former_owner_s(closing[1]),
+            }
+        )
     return {
         "open": [
             {

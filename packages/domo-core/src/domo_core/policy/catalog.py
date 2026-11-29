@@ -284,7 +284,7 @@ _KNOWN: Final[tuple[str, ...]] = (
     "plan.cancel",
     # The name each person calls Domo by (0.9.0, spec 6.7): theirs alone, never judged nor shown.
     "profile.name_domo",
-    # The names each person uses for the others ("Sam" for Samuel, 0.9.0, spec 6.7): theirs
+    # The names each person uses for the others ("Pa" for Paul, 0.9.0, spec 6.7): theirs
     # alone, never judged nor shown.
     "people.nickname_keep",
     "people.nickname_forget",
@@ -371,6 +371,8 @@ _KNOWN: Final[tuple[str, ...]] = (
     "people.merge",
     "people.split",
     "people.mistake",
+    # The assistant lifting a child's mark on his own (``record_complete``): judged and shown.
+    "people.child_mark_lift",
     "role.create",
     "role.change",
     "role.delete",
@@ -384,6 +386,11 @@ _KNOWN: Final[tuple[str, ...]] = (
     "people.directive_set",
     "people.directive_lift",
     "people.directives_look",
+    # The rules a former owner wrote, left in force by a hand-over of the house
+    # (``people.owners_rules``): looking at them, keeping one as it is, removing one.
+    "people.owner_rules_look",
+    "people.owner_rule_keep",
+    "people.owner_rule_remove",
 )
 KNOWN_ACTIONS: Final[frozenset[str]] = frozenset(_KNOWN)
 # What nobody may do by default, the owner neither, nor Domo (``DOMO_NOT_BY_DEFAULT``):
@@ -501,7 +508,7 @@ CHILD_AGREE: Final = "child.agree"
 # promised: the first is everyone's (the tool limits a person to themselves), the others the
 # owner's and his.
 PEOPLE_READ_ACTIONS: Final[frozenset[str]] = frozenset(
-    {"people.look", "role.look", "access.promises_look"}
+    {"people.look", "role.look", "access.promises_look", "people.owner_rules_look"}
 )
 # The owner's directives on the people of the house, which the code applies before any
 # judgement: setting one, lifting one, looking at them. The owner's alone.
@@ -523,6 +530,10 @@ GIVES_ACCESS: Final[frozenset[str]] = frozenset(
     }
 )
 MAKES_SOMEONE_NEW: Final[frozenset[str]] = frozenset({"people.open", "household.invite"})
+# Where the date of birth a child's mark is lifted on comes from (the fact ``date_from`` of
+# ``people.child_mark_lift``): the child's own word kept as such, the call that lifts it (the turn's
+# words say who gave it), the record (set earlier, its source not kept), or no date at all.
+DATE_FROM: Final[tuple[str, ...]] = ("their_word", "this_call", "the_record", "none")
 # The fact that names the directive a call is an exception to: the assistant's, never what an
 # owner's right is about (the rights writer leaves it out of the facts of an example).
 EXCEPTION_FACT: Final = "exception_of"
@@ -538,10 +549,24 @@ GIVEN_BY_DOMO_FACT: Final = "given_by_domo"
 # (``people.records.returns_now``: its stay was over and its access returns): the visit is the
 # reason, and the judge weighs it. On the types that give an access again.
 RETURNS_FACT: Final = "returns"
+# The fact that says what an owner ruled for someone of that name who asked to be forgotten
+# (``people.forget.kept_for_the_name``): the judge weighs whether it is the same person. Its key
+# marks them as the owner's own words about someone: never hidden, never his rule to repeat.
+KEPT_RULES_FACT: Final = "owner_s_own_words_about_someone_of_this_name"
+# The words a rule of an owner was written with, when it is removed (``people.owners_rules``):
+# data, its writer's, for the judge to weigh what the rule says.
+RULE_WORDS_FACT: Final = "says"
 # The facts of an action that are the assistant's and his judge's to weigh, never what an owner's
 # right is about: the rights writer leaves them out of the facts of an example.
 JUDGED_FACTS: Final[frozenset[str]] = frozenset(
-    {EXCEPTION_FACT, SERVES_THE_SPEAKER_FACT, GIVEN_BY_DOMO_FACT, RETURNS_FACT}
+    {
+        EXCEPTION_FACT,
+        SERVES_THE_SPEAKER_FACT,
+        GIVEN_BY_DOMO_FACT,
+        RETURNS_FACT,
+        KEPT_RULES_FACT,
+        RULE_WORDS_FACT,
+    }
 )
 # Going out (step 2, spec 13.3 to 13.5). Domo's own acts on the addresses and the accounts, like
 # his acts on his tools: opening and closing an address, his look at what is open, asking someone
@@ -656,13 +681,15 @@ _ALLOWED_ACTIONS: dict[Role, frozenset[str]] = {
     # A guest may only rename themselves, leave early, have Domo take a stronger model for the
     # rest of a request, bring a key of their own (add it, give it again, remove it, limit it), ask
     # what they cost, change their own texts, writing note and language, hear the notes left for
-    # them, and see their own accounts.
+    # them, and see their own accounts. And the link of an invitation that waits for them (one
+    # they made with the right to invite), shown once in words: the tool shows only theirs.
     "guest": _EVERYONES_ACTIONS
     | _GUEST_OUTWARD_ACTIONS
     | frozenset(
         {
             "profile.rename",
             "household.leave",
+            "household.show_link",
             "models.step_up",
             "key.add",
             "model.rekey",
@@ -675,8 +702,9 @@ _ALLOWED_ACTIONS: dict[Role, frozenset[str]] = {
 
 # The facts each action type is described with (spec 5.4): their names and kinds. The tool of the
 # action writes them (``DescribedAction.facts``); a limit can only be about these. An action with
-# no fact has none (``{}``). ``days`` is the days of a guest's stay, ``None`` for anyone else and
-# for a stay with no end (``no_end``). ``returns`` (``RETURNS_FACT``) is the judge's.
+# no fact has none (``{}``). ``days`` is the days of a guest's stay, or for anyone else the days
+# until their access ends; ``None`` for a stay with no end (``no_end``) and for anyone else given
+# no days. ``returns`` (``RETURNS_FACT``) is the judge's.
 # ``is_self`` says that the person acted on is the one who asks. Leaving says the role the person
 # who leaves has now (``current_role``): they act on themselves alone.
 # ``owner_first`` says that Domo judged the owner should say yes before the invitee joins (the
@@ -693,6 +721,9 @@ _FACTS: dict[str, dict[str, FactType]] = {
         "no_end": "boolean",
         "display_name": "text",
         "owner_first": "boolean",
+        # What an owner ruled for someone of that name who asked to be forgotten
+        # (``people.forget.kept_for_the_name``): the judge weighs whether it is the same person.
+        KEPT_RULES_FACT: "text",
     },
     # The invitation's own role, days and name: a right on inviting reads them the same way. A new
     # link never sends the invitation to the owner again (``owner_first`` is always false).
@@ -720,6 +751,11 @@ _FACTS: dict[str, dict[str, FactType]] = {
         "comes_to_live": "boolean",
         "off_the_guests_key_rule": "boolean",
         "may_then_agree_for_a_child": "boolean",
+        # The end of access they have now was set by the owner himself: lifting or moving it
+        # undoes his own act, for the judge to weigh. Or by a former owner, while he owned the
+        # house (``people.owners_rules``): it kept its force, and the judge weighs whose it was.
+        "end_set_by_owner": "boolean",
+        "end_set_by_former_owner": "boolean",
         **_ON_A_RECORD,
     },
     # ``given_by_domo``: the access taken away is one the assistant gave (the last access given to
@@ -732,9 +768,32 @@ _FACTS: dict[str, dict[str, FactType]] = {
         **_ON_A_RECORD,
     },
     "household.leave": {"current_role": "role"},
+    # A promise names the role and the stay it will give: a right or a limit on promising reads
+    # them as it does on inviting (it is judged and shown: the owner may limit it, or have himself
+    # asked first). ``days`` the days a guest is promised (``None``: none said), ``no_end`` a
+    # guest's stay promised with no end.
+    "access.promise": {"role": "role", "days": "number", "no_end": "boolean"},
     # A promise kept gives the role and the stay it names: a limit of the owner's reads them as it
     # does for a role given.
-    "access.promise_keep": {"role": "role", "days": "number"},
+    # ``days`` as for a role given (``people.promises.stay_of``), ``no_end`` when the stay it gives
+    # has no end, or an end the person had goes. ``asked_by`` is the person whose words the promise
+    # carries out (who asked for it, or in whose turn the assistant made it; ``None``: his own, in
+    # a turn of his own): their own rules on promising bind the keeping too (``policy.decision``),
+    # beyond the stay promised then (``as_promised``: the stay is the one the promise named) and
+    # beyond whose yes it was made with (``agreed_as``: ``owner`` or ``adult``, the one who said
+    # yes to it when it was made; ``None``: nobody's but the asker's).
+    "access.promise_keep": {
+        "role": "role",
+        "days": "number",
+        "no_end": "boolean",
+        "asked_by": "person",
+        "as_promised": "boolean",
+        "agreed_as": "text",
+        # Where the record stands and whether it has an account: someone who left with one is
+        # kept by a return link (``tools.promise_tools``), never on their old password.
+        "has_account": "boolean",
+        "state": "text",
+    },
     "household.bring_back": {
         "person": "person",
         "role": "role",
@@ -744,12 +803,15 @@ _FACTS: dict[str, dict[str, FactType]] = {
         **_ON_A_RECORD,
     },
     # ``from`` is the person who hands the role over, ``to`` the one who gets it; the roles are
-    # the ones the database holds when the call is described.
+    # the ones the database holds when the call is described; whether the one who gets it has an
+    # account and a child's mark (the role goes to neither someone without one nor a child).
     "household.transfer_ownership": {
         "from": "person",
         "to": "person",
         "requester_role": "role",
         "to_role": "role",
+        "to_has_account": "boolean",
+        "to_child": "boolean",
     },
     # ``given_by_domo``: the invitation is the assistant's, which whoever holds the right changes.
     "household.cancel_invitation": {"role": "role", GIVEN_BY_DOMO_FACT: "boolean"},
@@ -757,12 +819,65 @@ _FACTS: dict[str, dict[str, FactType]] = {
     # (``people.forget.loses_access``): the judge weighs it, and a limit of the owner's may read it.
     "people.forget": {"loses_access": "boolean"},
     "people.forget_me": {"loses_access": "boolean"},
+    # A rule an owner wrote, removed: its kind (``people.owners_rules.RuleKind``), who wrote it,
+    # whether that is a former owner (the house changed hands since: the assistant may lift it by
+    # his judgement, unless it is of the base), whether he judged to keep it before, and the day
+    # the house last changed hands (``None``: never). Whom it is about (``about``: ``person:<id>``,
+    # ``role:<role>``, ``domo``, ``everyone`` or ``house``), the action type it bears on and its
+    # access (``allow``, ``deny``; for a directive, its kind; empty when it has none), the words it
+    # was written with (``says``: its writer's, data, cut to a fact's length and marked so) and
+    # whether it binds the one whose turn it is (``about_the_speaker``: "remove that old rule
+    # about me").
+    "people.owner_rule_remove": {
+        "kind": "text",
+        "written_by": "person",
+        "former_owner": "boolean",
+        "kept": "boolean",
+        "changed_hands_on": "date",
+        "about": "text",
+        "action_type": "text",
+        "access": "text",
+        RULE_WORDS_FACT: "text",
+        "about_the_speaker": "boolean",
+    },
+    # Whose record is looked at, and whether it is the person's own: a right the owner gives to
+    # look at others' records may name one, and leaves one's own look alone unless he says so.
+    "people.look": {"person": "person", "own_record": "boolean"},
     # The two records a link is between: ``from`` is ``relation`` ``to``.
     "people.link": {"from": "person", "to": "person"},
     "people.unlink": {"from": "person", "to": "person"},
     # The two records a merge makes one (the record kept, the one absorbed), and splits again.
     "people.merge": {"kept": "person", "absorbed": "person"},
-    "people.split": {"kept": "person", "absorbed": "person"},
+    # The assistant lifting a child's mark: whose, the date of birth it rests on and the age it
+    # gives (``None`` when no date is known), and where that date comes from (``DATE_FROM``).
+    "people.child_mark_lift": {
+        "person": "person",
+        "born_on": "date",
+        "age": "number",
+        "date_from": "text",
+    },
+    # A split also says whether it gives the absorbed record its access back
+    # (``people.merge.what_a_split_gives``): with its role, its made role and the days left of
+    # its stay (the same end is kept), whether that stay ended since the merge (then nothing is
+    # given back), whether the kept record had its access removed since the merge, and whether
+    # the kept record gets back an access the merge took from it, and whether a withdrawal or a
+    # refusal of the owner's binds the absorbed record after it (a split never lifts one). For
+    # each record, whether it comes back with the plain base role instead of a made role deleted
+    # or rebased since the merge (the plain role may allow more than the made one did).
+    "people.split": {
+        "kept": "person",
+        "absorbed": "person",
+        "gives_access_back": "boolean",
+        "role": "role",
+        "made_role": "text",
+        "days_left": "number",
+        "stay_over": "boolean",
+        "removed_since_merge": "boolean",
+        "kept_access_back": "boolean",
+        "owner_withdrew": "boolean",
+        "plain_role_instead": "boolean",
+        "kept_plain_role_instead": "boolean",
+    },
     "note.leave": {"recipient": "person", "recipient_role": "role", "length": "number"},
     "note.withdraw": {"recipient": "person", "seen": "boolean"},
     # ``days`` is how many days from today the author keeps the note until.
@@ -795,11 +910,13 @@ _FACTS: dict[str, dict[str, FactType]] = {
     "texts.language": {"house_follows": "boolean"},
     # Whose device is taken back, and whether it is the one's who asks: never its name.
     "device.remove": {"person": "person", "is_self": "boolean"},
-    # Whose spoken phrase is removed, their role, whether it is the one's who asks, and whether
-    # the one who asks invited them (the owner, or an adult for a child: 2026-11-27).
+    # Whose spoken phrase is removed, their role, whether their record marks them as a child
+    # (whatever the role), whether it is the one's who asks, and whether the one who asks invited
+    # them (the owner, or an adult for a child: 2026-11-27).
     "proof.phrase_remove": {
         "person": "person",
         "person_role": "role",
+        "child": "boolean",
         "is_self": "boolean",
         "invited_them": "boolean",
     },
@@ -839,7 +956,9 @@ _FACTS: dict[str, dict[str, FactType]] = {
     # Domo, its zone as written (``outward.literal.literal_zone``: ``house`` or ``internet``) and
     # whether opening it leaves the house (``outward.literal.open_risks``); whether the owner
     # closed it and on which day (``closed_by_owner``, ``closed_on``: what a reopening is weighed
-    # against, ruling R24; a rule of his may read them). Never a path.
+    # against, ruling R24; a rule of his may read them; true too when a former owner closed it,
+    # while he owned the house: it holds the same), and whether that owner was a former one
+    # (``closed_by_former_owner``). Never a path.
     "net.open": {
         "host": "text",
         "port": "number",
@@ -848,6 +967,7 @@ _FACTS: dict[str, dict[str, FactType]] = {
         "zone": "text",
         "outward": "boolean",
         "closed_by_owner": "boolean",
+        "closed_by_former_owner": "boolean",
         "closed_on": "date",
     },
     "net.open_host": {
@@ -858,6 +978,7 @@ _FACTS: dict[str, dict[str, FactType]] = {
         "zone": "text",
         "outward": "boolean",
         "closed_by_owner": "boolean",
+        "closed_by_former_owner": "boolean",
         "closed_on": "date",
     },
     "net.close": {"host": "text", "port": "number", "tool": "text"},
@@ -867,7 +988,8 @@ _FACTS: dict[str, dict[str, FactType]] = {
     # the internet. Never a value, a header's template, a path or a form's link.
     # Whether the owner removed it last, on which day and at which instant (``removed_by_owner``,
     # ``removed_on``, ``removed_at``: what asking it again is weighed against, Task 27; a rule of
-    # his may read the first two).
+    # his may read the first two; true too when a former owner removed it), and whether that owner
+    # was a former one (``removed_by_former_owner``).
     "account.ask": {
         "name": "text",
         "place": "text",
@@ -876,6 +998,7 @@ _FACTS: dict[str, dict[str, FactType]] = {
         "hosts": "number",
         "outward": "boolean",
         "removed_by_owner": "boolean",
+        "removed_by_former_owner": "boolean",
         "removed_on": "date",
         "removed_at": "text",
     },
@@ -967,9 +1090,9 @@ CHANGES_NOTHING: frozenset[str] = frozenset(
 # invalid, failed). The action is still stored with its reply, and the model reads its result in
 # the turn.
 # Of the gestures on people, those that give nothing to anyone: a record opened, completed or
-# erased, a link made or undone, a merge split, a mistake of access taken back, a role deleted, a
-# promise noted or dropped. The code's own guards hold on them (the owner's directives, the child
-# mark, the ceiling of the roles; an end of stay is only ever moved earlier on a stay that runs,
+# erased, a link made or undone, a mistake of access taken back, a promise dropped. The
+# code's own guards hold on them (the owner's directives, the child mark, the ceiling of the
+# roles; an end of stay is only ever moved earlier on a stay that runs,
 # ``people.records.only_shortens``: a later one gives an access, the judged gestures' part); they
 # are never shown, never judged, and an idea of the assistant still reaches them
 # (``SILENT_YET_HIS_IDEA``).
@@ -980,12 +1103,16 @@ _SILENT_PEOPLE_GESTURES: Final[frozenset[str]] = frozenset(
         "people.erase",
         "people.link",
         "people.unlink",
-        "people.split",
         "people.mistake",
-        # Not ``role.delete``: deleting a role people carry changes what they may do, so it is
-        # judged and shown as a change of role is (the owner's answer of 2026-11-27).
-        "access.promise",
+        # Not ``people.split``: a split may give an access back (``people.records.give_access``),
+        # so it is judged and shown as a merge is. Not ``role.delete``: deleting a role people
+        # carry changes what they may do, so it is judged and shown as a change of role is (the
+        # owner's answer of 2026-11-27). Not ``access.promise``: promising an access is giving it
+        # later, so the owner may limit it or be asked first, as for an invitation; it is judged
+        # and shown.
         "access.promise_drop",
+        # A former owner's rule kept as it is: a mark, the rule stays as it was.
+        "people.owner_rule_keep",
     }
 )
 SILENT_ACTIONS: Final[frozenset[str]] = (
@@ -1015,6 +1142,8 @@ SILENT_ACTIONS: Final[frozenset[str]] = (
 WARNED_FACTS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
     {
         "key.remove": frozenset({"last_key", "general_key_without_heir"}),
+        # An owner's removal, the owner of now's or a former owner's (``removed_by_owner`` is
+        # true for both; ``removed_by_former_owner`` only says which, and is not warned of).
         "account.ask": frozenset({"removed_by_owner"}),
     }
 )
@@ -1352,11 +1481,14 @@ PERMISSION_TYPES: Final[frozenset[str]] = frozenset(
         "household.send_link",
         "access.promise_keep",
         "people.merge",
+        "people.split",
+        "people.child_mark_lift",
         "role.create",
         "role.change",
         "role.delete",
         "people.directive_set",
         "people.directive_lift",
+        "people.owner_rule_remove",
     }
 )
 # The types of the code that handle a secret: a key given, given again, removed, shared, its admin
@@ -1398,12 +1530,16 @@ PEOPLE_GESTURES: Final[frozenset[str]] = DOMO_HOUSEHOLD_ACTIONS | frozenset(
         "people.merge",
         "people.split",
         "people.mistake",
+        "people.child_mark_lift",
         "role.create",
         "role.change",
         "role.delete",
         "access.promise",
         "access.promise_keep",
         "access.promise_drop",
+        # A former owner's rule kept or removed (``people.owners_rules``).
+        "people.owner_rule_keep",
+        "people.owner_rule_remove",
     }
 )
 _HIS_OWN_AFTER_ALL: Final = PEOPLE_GESTURES | DOMO_DEVICE_ACTIONS | {"account.remove"}

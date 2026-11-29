@@ -1020,29 +1020,34 @@ async def _his_gesture(
     """A gesture on people of a review: his own idea, nobody asking (see the module docstring),
     with the call's reason (a gesture without one is ``invalid``; a look has none), born of the
     person reviewed, and whether their rights would allow it; then the way of any call he marked.
-    The mark never outlives the call. In a slice with a sentence of a voice the house was not sure
-    was theirs (``ToolContext.told_unsure``), the person it was born of is someone the code is not
-    sure of for that call (``Actor.standing`` ``unsure``): it is judged as the same words said
-    live would be (``barrier`` rule 6), never as their sure word."""
+    The mark never outlives the call: it is on a context of the call's own. In a slice with a
+    sentence of a voice the house was not sure was theirs (``ToolContext.told_unsure``), the
+    person a gesture that changes something was born of is someone the code is not sure of for
+    that call (``Actor.standing`` ``unsure``): it is judged as the same words said live would be
+    (``barrier`` rule 6), never as their sure word. A look (``catalog.PEOPLE_READ_ACTIONS``) stays
+    his own reading of his records, never weighed."""
     arguments = _arguments_of(call.arguments)
     reason = None if arguments is None else reason_of(arguments)
     if arguments is not None and reason is None and tool.action_type in catalog.PEOPLE_GESTURES:
         return invalid_record(call.name, tool.action_type, "invalid", _NEEDS_A_REASON)
     person = reading.person
     allowed = reading.rights.resolve(actor_of(person), tool.action_type, deps.policy).allowed
-    ctx.own_idea = OwnIdea(
-        reason=(reason or "")[:MAX_IDEA_REASON_LENGTH],
-        born_of=person.id,
-        lacks_the_right=not allowed,
+    # The call's own context: the review's is never changed for a call, so no other call could
+    # ever see this one's mark.
+    actor = ctx.actor
+    changes = tool.action_type not in catalog.PEOPLE_READ_ACTIONS
+    if ctx.told_unsure and actor.standing == "sure" and changes:
+        actor = replace(actor, standing="unsure")
+    own = replace(
+        ctx,
+        actor=actor,
+        own_idea=OwnIdea(
+            reason=(reason or "")[:MAX_IDEA_REASON_LENGTH],
+            born_of=person.id,
+            lacks_the_right=not allowed,
+        ),
     )
-    standing = ctx.actor.standing
-    if ctx.told_unsure and standing == "sure":
-        ctx.actor = replace(ctx.actor, standing="unsure")
-    try:
-        return await handle_tool_call(call, ctx=ctx, reply_id=None, over_limit=over_limit)
-    finally:
-        ctx.own_idea = None
-        ctx.actor = replace(ctx.actor, standing=standing)
+    return await handle_tool_call(call, ctx=own, reply_id=None, over_limit=over_limit)
 
 
 def review_pass(deps: TurnDeps) -> UpkeepPass:
