@@ -1273,9 +1273,7 @@ async def prepare_turn(
         former = (
             await owners_rules.former_rules(session, deps.clock()) if owner or on_his_own else []
         )
-        to_judge = [rule for rule in former if not rule.kept]
-        writers = await owners_rules.names_of(session, to_judge)
-        former_rows = tuple(rule.as_json(writers) for rule in to_judge)
+        former_rows = tuple(rule.as_json() for rule in former if not rule.kept)
         # What the owner is owed the telling of, in his own turns (told once a turn said it).
         owed = tuple(await owed_rows(session, MAX_OWED_SHOWN)) if owner and not on_his_own else ()
         owed_more = (await owed_count(session)) - len(owed) if owed else 0

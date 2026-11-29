@@ -6,7 +6,9 @@ the house changed hands (``whose``). Nothing is dropped or frozen at a hand-over
 rule stays in force, as it was written, until someone changes it. What differs is only who may lift
 it: the owner of now changes any; a rule of the owner of now is never the assistant's to lift; a
 former owner's is, by his judgement (``tools.owner_rule_tools``), judged and shown as any gesture of
-his own, the judge being told whose rule it was and when the house changed hands.
+his own, the judge being told whose rule it was, what it says and whom it is about, unless it
+belongs to the base (``closed_to_his_removal``): then he looks, keeps it or goes over it with the
+new owner, and she alone removes it or keeps it as hers.
 
 Where each kind keeps its writer:
 
@@ -14,26 +16,31 @@ Where each kind keeps its writer:
   owner's alone), so every right is an owner's rule;
 * a directive on people (``owner_directives.set_by``): only an owner sets one;
 * a line an owner said for a made role (``role_accesses.set_by``, with ``by_owner``);
-* a line on a key written by the owner of then (``provider_users.set_by`` with ``as_owner``);
+* a line on the house's key written by the owner of then (``provider_users.set_by`` with
+  ``as_owner``; a line on someone's own key is the choice of its giver, not a rule of the house);
 * a setting only the owner sets (``policy_settings.updated_by``, ``OWNERS_SETTINGS``);
+* a spending limit on the house's key set by an owner (``spending_limits.set_by``: the owner of
+  now, or someone who handed the house over, as the journal says);
 * an end of access: an invitation made by the owner of then (``invitations.created_by`` with
   ``as_owner``), or a change of stay or of role whose journal entry says ``as_owner``.
 
 A rule is named by a reference (``Rule.ref``): ``right:<id>``, ``directive:<id>``,
-``role_line:<role id>:<action type>``, ``key_line:<id>`` or ``setting:<key>``. The rules of former
-owners still in force are listed (``former_rules``), each said as data, with whether the assistant
-judged to keep it as it is (``keep``: a mark, ``FormerRuleKept``; the rule stays, still a former
-owner's). The owner of now keeping one himself makes it his (``adopt``: written by him from then
-on, out of the assistant's reach), without his saying it again. Removing one
-(``remove``) is what lifting it means for its kind: a right revoked, a directive ended (nothing
-given back), a line of a role or of a key taken away (the role's base, or the key's other lines,
-decide again), a setting back to its default.
+``role_line:<role id>:<action type>``, ``key_line:<id>``, ``setting:<key>`` or
+``spending_limit:<id>``. The rules of former owners still in force are listed (``former_rules``),
+each said as data, with whether the assistant judged to keep it as it is (``keep``: a mark,
+``FormerRuleKept``; the rule stays, still a former owner's) and whether he may remove it himself.
+The owner of now keeping one himself makes it his (``adopt``: written by him from then on, out of
+the assistant's reach), without his saying it again. Removing one (``remove``) is what lifting it
+means for its kind: a right revoked, a directive ended (nothing given back), a line of a role or of
+a key taken away (the role's base, or the key's other lines, decide again), a setting back to its
+default, a spending limit taken away.
 
-Reads only, but ``keep`` and ``remove``, which flush.
+Reads only, but ``keep``, ``adopt`` and ``remove``, which flush.
 """
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+import re
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Final, Literal
 from uuid import UUID
@@ -41,11 +48,21 @@ from uuid import UUID
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.accounts.actors import is_child
 from domo_core.accounts.models import Person
+from domo_core.audit.log import append_audit
 from domo_core.audit.models import AuditEntry
 from domo_core.llm.models import Provider, ProviderUser
+from domo_core.llm.spending_models import SpendingLimit
 from domo_core.llm.types import JsonObject
 from domo_core.people.models import FormerRuleKept, MadeRole, OwnerDirective, RoleAccess
+from domo_core.policy.catalog import (
+    CHILD_AGREE,
+    CLOSED_TO_DOMO,
+    PROGRAM_OUT,
+    PROGRAM_TYPES,
+    SECRET_TYPES,
+)
 from domo_core.policy.models import PolicyRight, PolicySetting
 from domo_core.policy.settings import (
     ADULT_AGE_KEY,
@@ -61,24 +78,28 @@ from domo_core.policy.settings import (
 )
 
 __all__ = [
+    "BASE_SETTINGS",
+    "BASE_TYPES",
     "HANDED_OVER",
     "OWNERS_SETTINGS",
+    "Bearing",
     "Rule",
     "RuleKind",
     "Whose",
     "adopt",
     "changed_hands_at",
+    "closed_to_his_removal",
     "find",
     "former_rules",
     "is_the_owner_now",
     "keep",
-    "names_of",
     "owner_now",
     "remove",
+    "speaks_of",
     "whose",
 ]
 
-RuleKind = Literal["right", "directive", "role_line", "key_line", "setting"]
+RuleKind = Literal["right", "directive", "role_line", "key_line", "setting", "spending_limit"]
 
 Whose = Literal["owner", "former_owner"]
 
@@ -101,6 +122,66 @@ OWNERS_SETTINGS: Final = frozenset(
         VOICE_GESTURE_KEY,
     }
 )
+# The settings of the base (the owner's ruling of 2026-11-29): who spends on the house's key, what
+# a program may hold, the voice's safety, and the age a child becomes an adult at.
+BASE_SETTINGS: Final = frozenset(
+    {GUESTS_OWN_KEY, TOOLS_BASE_KEY, VOICE_UNSURE_KEY, VOICE_GESTURE_KEY, ADULT_AGE_KEY}
+)
+# The action types a rule of the base bears on: what is closed to the assistant himself (secrets,
+# keys and accounts, spending limits, who may do what), the secrets, what a program tries, and
+# agreeing for a child.
+BASE_TYPES: Final = (
+    CLOSED_TO_DOMO | SECRET_TYPES | {"spending.limit", CHILD_AGREE, PROGRAM_OUT} | PROGRAM_TYPES
+)
+# The kinds that are all of the base: a line on the house's key, a spending limit.
+_BASE_KINDS: Final[frozenset[RuleKind]] = frozenset({"key_line", "spending_limit"})
+# A limit that reads what was spent: by the programs of the assistant's tools (``spent``), or what
+# a program says it spends (``amount_cents``).
+_READS_SPENDING: Final = re.compile(r"\b(spent|amount_cents)\b")
+# What the assistant is asked before: a proof is of the base, a yes of one's own is not. Whose yes
+# comes first: another person's is of the base, one's own (``self``) is not.
+_PROOF: Final = "proof"
+_OWN_YES: Final = "self"
+
+
+@dataclass(frozen=True)
+class Bearing:
+    """What a rule bears on, as the base reads it (``closed_to_his_removal``): the action type and
+    its access (for a directive, its kind), what is asked before (``ask``), whose yes first
+    (``approver``), its limit, whether it is the assistant's own (``for_domo``), the setting it
+    is, and whether it bears on a child (a child's record, the child role, or a made role on the
+    child base)."""
+
+    action_type: str = ""
+    access: str = ""
+    ask: str | None = None
+    approver: str | None = None
+    limit: str | None = None
+    for_domo: bool = False
+    setting: str = ""
+    child: bool = False
+
+
+def closed_to_his_removal(kind: RuleKind, bearing: Bearing) -> bool:
+    """Whether a rule of ``kind`` that bears on ``bearing`` belongs to the base, which the
+    assistant never removes himself, whoever wrote it (the owner's ruling of 2026-11-29): a
+    spending limit or a limit that reads what was spent, any line on the house's key, who spends
+    on it, a secret; a proof or another person's yes asked first; a limit on the assistant himself
+    or on what a program does; the voice's safety; the age of adulthood, and what bears on a
+    child. Everything else of a former owner's he may remove by his judgement, judged."""
+    if kind in _BASE_KINDS:
+        return True
+    if kind == "setting":
+        return bearing.setting in BASE_SETTINGS
+    restrains = bool(bearing.ask or bearing.approver or bearing.limit)
+    return (
+        bearing.child
+        or bearing.action_type in BASE_TYPES
+        or bearing.ask == _PROOF
+        or (bearing.approver is not None and bearing.approver != _OWN_YES)
+        or (bearing.limit is not None and _READS_SPENDING.search(bearing.limit) is not None)
+        or (bearing.for_domo and (bearing.access == "deny" or restrains))
+    )
 
 
 async def owner_now(session: AsyncSession) -> UUID | None:
@@ -133,11 +214,27 @@ async def changed_hands_at(session: AsyncSession) -> datetime | None:
     )
 
 
+async def _former_owners(session: AsyncSession) -> set[UUID]:
+    """Who handed the house over, as the journal's hand-overs say."""
+    found = await session.scalars(
+        select(AuditEntry.details).where(AuditEntry.action == HANDED_OVER)
+    )
+    owners: set[UUID] = set()
+    for details in found:
+        giver = details.get("from")
+        if isinstance(giver, str) and giver.startswith("person:"):
+            owners.add(UUID(giver.removeprefix("person:")))
+    return owners
+
+
 @dataclass(frozen=True)
 class Rule:
-    """One rule an owner wrote, in force: its reference (``ref``), its ``kind``, its writer, whose
-    it is now (``whose``), whether the assistant judged to keep it as it is (``kept``), and what it
-    says, as data (``says``: names and words someone wrote)."""
+    """One rule an owner wrote, in force: its reference (``ref``), its ``kind``, its writer (and
+    the writer's name), whose it is now (``whose``), whether the assistant judged to keep it as it
+    is (``kept``), what it says, as data (``says``: names and words someone wrote), what it bears
+    on (``bearing``), whom it is about (``about``: ``person:<id>``, ``role:<role>``, ``domo``,
+    ``everyone`` or ``house``), whom it binds (``binds``: the subjects a speaker is matched
+    against) and the owner's own words, where kept (``words``)."""
 
     ref: str
     kind: RuleKind
@@ -145,78 +242,143 @@ class Rule:
     whose: Whose
     kept: bool
     says: JsonObject
+    bearing: Bearing = field(default_factory=Bearing)
+    about: str = "house"
+    binds: frozenset[str] = frozenset()
+    words: str = ""
+    writer_name: str = ""
 
-    def as_json(self, names: Mapping[UUID, str]) -> JsonObject:
+    @property
+    def base(self) -> bool:
+        """Whether it belongs to the base: never the assistant's to remove himself."""
+        return closed_to_his_removal(self.kind, self.bearing)
+
+    @property
+    def his_to_remove(self) -> bool:
+        """Whether the assistant may remove it himself, judged: a former owner's, not of the
+        base."""
+        return self.whose == "former_owner" and not self.base
+
+    def as_json(self) -> JsonObject:
         """The rule as the assistant reads it: its reference, kind, who wrote it (by name), whether
-        it is a former owner's, whether it was kept, and what it says."""
+        it is a former owner's, whether it was kept, whether he may remove it himself, and what it
+        says."""
         return {
             "rule": self.ref,
             "kind": self.kind,
-            "written_by": names.get(self.writer, ""),
+            "written_by": self.writer_name,
             "former_owner": self.whose == "former_owner",
             "kept": self.kept,
+            "you_may_remove_it": self.his_to_remove,
             **self.says,
         }
 
 
-async def _name(session: AsyncSession, person_id: UUID | None) -> str | None:
-    if person_id is None:
-        return None
-    return await session.scalar(select(Person.display_name).where(Person.id == person_id))
+@dataclass(frozen=True)
+class _Raw:
+    """A rule read from its table, before the people it names are read (once, for all)."""
+
+    kind: RuleKind
+    ref: str
+    writer: UUID | None
+    person_id: UUID | None
+    build: Callable[[Person | None], tuple[JsonObject, Bearing, str, frozenset[str], str]]
 
 
-_Row = tuple[str, UUID, JsonObject]
+def _named(person: Person | None) -> str | None:
+    return None if person is None else person.display_name or None
 
 
-async def _rights(session: AsyncSession) -> list[_Row]:
+def _child(person: Person | None) -> bool:
+    return person is not None and is_child(person)
+
+
+async def _rights(session: AsyncSession) -> list[_Raw]:
     found = await session.scalars(
         select(PolicyRight)
         .where(PolicyRight.revoked_at.is_(None))
         .order_by(PolicyRight.created_at, PolicyRight.id)
     )
-    rows: list[_Row] = []
-    for right in list(found):
-        about: str | None
-        if right.for_domo:
-            about = "the assistant"
-        elif right.person_id is not None:
-            about = (await _name(session, right.person_id)) or right.forgotten_name
-        elif right.role is not None:
-            about = f"role:{right.role}"
-        else:
-            about = "everyone"
-        says: JsonObject = {
-            "about": about,
-            "action_type": right.action_type,
-            "summary": right.summary,
-            "paused": right.paused_at is not None,
-        }
-        rows.append((f"right:{right.id}", right.created_by, says))
+    rows: list[_Raw] = []
+    for right in found:
+
+        def build(
+            person: Person | None, right: PolicyRight = right
+        ) -> tuple[JsonObject, Bearing, str, frozenset[str], str]:
+            shown: str | None
+            if right.for_domo:
+                shown, about, binds = "the assistant", "domo", frozenset({"domo"})
+            elif right.person_id is not None:
+                shown = _named(person) or right.forgotten_name
+                about = f"person:{right.person_id}"
+                binds = frozenset({about})
+            elif right.role is not None:
+                shown = about = f"role:{right.role}"
+                binds = frozenset({about})
+            else:
+                shown, about, binds = "everyone", "everyone", frozenset({"everyone"})
+            says: JsonObject = {
+                "about": shown,
+                "action_type": right.action_type,
+                "summary": right.summary,
+                "paused": right.paused_at is not None,
+            }
+            bearing = Bearing(
+                action_type=right.action_type,
+                access=right.access or "",
+                ask=right.ask,
+                approver=right.approver,
+                limit=right.limit_expression,
+                for_domo=right.for_domo,
+                child=_child(person) or right.role == "child",
+            )
+            return says, bearing, about, binds, right.owner_words or right.summary
+
+        rows.append(_Raw("right", f"right:{right.id}", right.created_by, right.person_id, build))
     return rows
 
 
-async def _directives(session: AsyncSession, now: datetime) -> list[_Row]:
+async def _directives(session: AsyncSession, now: datetime) -> list[_Raw]:
     # Not at the top: ``people.directives`` reads the household, which reads this module.
     from domo_core.people.directives import directives_now
 
-    rows: list[_Row] = []
+    rows: list[_Raw] = []
     for directive in await directives_now(session, now):
-        says: JsonObject = {"directive": directive.kind, "set_at": directive.set_at.isoformat()}
-        if directive.person_id is not None:
-            says["person"] = (await _name(session, directive.person_id)) or directive.description
-        if directive.description:
-            says["said"] = directive.description
-        if directive.except_words:
-            says["except"] = directive.except_words
-        if directive.until is not None:
-            says["until"] = directive.until.isoformat()
-        rows.append((f"directive:{directive.id}", directive.set_by, says))
+
+        def build(
+            person: Person | None, directive: OwnerDirective = directive
+        ) -> tuple[JsonObject, Bearing, str, frozenset[str], str]:
+            says: JsonObject = {"directive": directive.kind, "set_at": directive.set_at.isoformat()}
+            about = "house"
+            binds: frozenset[str] = frozenset()
+            if directive.person_id is not None:
+                says["person"] = _named(person) or directive.description
+                about = f"person:{directive.person_id}"
+                binds = frozenset({about})
+            if directive.description:
+                says["said"] = directive.description
+            if directive.except_words:
+                says["except"] = directive.except_words
+            if directive.until is not None:
+                says["until"] = directive.until.isoformat()
+            bearing = Bearing(access=directive.kind, child=_child(person))
+            return says, bearing, about, binds, directive.description or ""
+
+        rows.append(
+            _Raw(
+                "directive",
+                f"directive:{directive.id}",
+                directive.set_by,
+                directive.person_id,
+                build,
+            )
+        )
     return rows
 
 
-async def _role_lines(session: AsyncSession) -> list[_Row]:
+async def _role_lines(session: AsyncSession) -> list[_Raw]:
     found = await session.execute(
-        select(RoleAccess, MadeRole.name)
+        select(RoleAccess, MadeRole.name, MadeRole.base)
         .join(MadeRole, MadeRole.id == RoleAccess.role_id)
         .where(
             MadeRole.deleted_at.is_(None),
@@ -225,49 +387,130 @@ async def _role_lines(session: AsyncSession) -> list[_Row]:
         )
         .order_by(MadeRole.created_at, RoleAccess.action_type)
     )
-    rows: list[_Row] = []
-    for line, name in found.all():
-        if line.set_by is None:
-            continue
-        says: JsonObject = {
-            "role": name,
-            "action_type": line.action_type,
-            "access": line.access,
-            "summary": line.summary,
-        }
-        rows.append((f"role_line:{line.role_id}:{line.action_type}", line.set_by, says))
+    rows: list[_Raw] = []
+    for line, name, base in found.all():
+
+        def build(
+            _person: Person | None, line: RoleAccess = line, name: str = name, base: str = base
+        ) -> tuple[JsonObject, Bearing, str, frozenset[str], str]:
+            says: JsonObject = {
+                "role": name,
+                "action_type": line.action_type,
+                "access": line.access,
+                "summary": line.summary,
+            }
+            bearing = Bearing(
+                action_type=line.action_type,
+                access=line.access,
+                ask=line.ask,
+                approver=line.approver,
+                limit=line.limit_expression,
+                child=base == "child",
+            )
+            binds = frozenset({f"made_role:{line.role_id}"})
+            return says, bearing, f"role:{name}", binds, line.summary or ""
+
+        ref = f"role_line:{line.role_id}:{line.action_type}"
+        rows.append(_Raw("role_line", ref, line.set_by, None, build))
     return rows
 
 
-async def _key_lines(session: AsyncSession) -> list[_Row]:
+async def _key_lines(session: AsyncSession) -> list[_Raw]:
+    # The house's key alone: a line on someone's own key is its giver's choice, not a house rule.
     found = await session.execute(
-        select(ProviderUser, Provider.kind, Provider.is_general)
+        select(ProviderUser, Provider.kind)
         .join(Provider, Provider.id == ProviderUser.provider_id)
-        .where(ProviderUser.as_owner.is_(True), ProviderUser.scope == "person")
+        .where(
+            ProviderUser.as_owner.is_(True),
+            ProviderUser.scope == "person",
+            Provider.is_general.is_(True),
+        )
         .order_by(ProviderUser.set_at, ProviderUser.id)
     )
-    rows: list[_Row] = []
-    for line, kind, general in found.all():
-        says: JsonObject = {
-            "key": f"{kind} key, general" if general else f"{kind} key",
-            "person": await _name(session, line.person_id),
-            "may_use_it": line.allowed,
-        }
-        rows.append((f"key_line:{line.id}", line.set_by, says))
+    rows: list[_Raw] = []
+    for line, kind in found.all():
+
+        def build(
+            person: Person | None, line: ProviderUser = line, kind: str = kind
+        ) -> tuple[JsonObject, Bearing, str, frozenset[str], str]:
+            says: JsonObject = {
+                "key": f"{kind} key, general",
+                "person": _named(person),
+                "may_use_it": line.allowed,
+            }
+            about = f"person:{line.person_id}"
+            bearing = Bearing(access="allow" if line.allowed else "deny")
+            return says, bearing, about, frozenset({about}), ""
+
+        rows.append(_Raw("key_line", f"key_line:{line.id}", line.set_by, line.person_id, build))
     return rows
 
 
-async def _settings(session: AsyncSession) -> list[_Row]:
+async def _settings(session: AsyncSession) -> list[_Raw]:
     found = await session.scalars(
         select(PolicySetting)
         .where(PolicySetting.key.in_(sorted(OWNERS_SETTINGS)))
         .order_by(PolicySetting.key)
     )
-    rows: list[_Row] = []
+    rows: list[_Raw] = []
     for row in found:
-        says: JsonObject = {"setting": row.key, "value": row.value}
-        rows.append((f"setting:{row.key}", row.updated_by, says))
+
+        def build(
+            _person: Person | None, row: PolicySetting = row
+        ) -> tuple[JsonObject, Bearing, str, frozenset[str], str]:
+            says: JsonObject = {"setting": row.key, "value": row.value}
+            return says, Bearing(setting=row.key), "house", frozenset(), ""
+
+        rows.append(_Raw("setting", f"setting:{row.key}", row.updated_by, None, build))
     return rows
+
+
+async def _spending_limits(session: AsyncSession, owners: set[UUID]) -> list[_Raw]:
+    # The limits an owner set on the house's key (the owner of now, or someone who handed the
+    # house over): a limit on someone's own key is its giver's.
+    if not owners:
+        return []
+    found = await session.execute(
+        select(SpendingLimit, Provider.kind)
+        .join(Provider, Provider.id == SpendingLimit.provider_id)
+        .where(Provider.is_general.is_(True), SpendingLimit.set_by.in_(owners))
+        .order_by(SpendingLimit.set_at, SpendingLimit.id)
+    )
+    rows: list[_Raw] = []
+    for limit, kind in found.all():
+
+        def build(
+            person: Person | None, limit: SpendingLimit = limit, kind: str = kind
+        ) -> tuple[JsonObject, Bearing, str, frozenset[str], str]:
+            says: JsonObject = {
+                "key": f"{kind} key, general",
+                "amount": str(limit.amount),
+                "currency": limit.currency,
+                "period": limit.period,
+            }
+            if limit.person_id is not None:
+                about = f"person:{limit.person_id}"
+                says["person"] = _named(person)
+            elif limit.role is not None:
+                about = f"role:{limit.role}"
+                says["role"] = limit.role
+                says["split"] = limit.split
+            else:
+                about = "everyone"
+            return says, Bearing(action_type="spending.limit"), about, frozenset({about}), ""
+
+        ref = f"spending_limit:{limit.id}"
+        rows.append(_Raw("spending_limit", ref, limit.set_by, limit.person_id, build))
+    return rows
+
+
+async def _people(session: AsyncSession, ids: Iterable[UUID]) -> dict[UUID, Person]:
+    """The records ``ids`` name, read at once."""
+    wanted = set(ids)
+    if not wanted:
+        return {}
+    found = await session.scalars(select(Person).where(Person.id.in_(wanted)))
+    return {person.id: person for person in found}
 
 
 async def _all(session: AsyncSession, now: datetime) -> list[Rule]:
@@ -278,19 +521,45 @@ async def _all(session: AsyncSession, now: datetime) -> list[Rule]:
             await session.execute(select(FormerRuleKept.rule, FormerRuleKept.writer_id))
         ).all()
     }
-    kinds: tuple[tuple[RuleKind, list[_Row]], ...] = (
-        ("right", await _rights(session)),
-        ("directive", await _directives(session, now)),
-        ("role_line", await _role_lines(session)),
-        ("key_line", await _key_lines(session)),
-        ("setting", await _settings(session)),
+    owners = await _former_owners(session)
+    if owner is not None:
+        owners.add(owner)
+    raws = [
+        *await _rights(session),
+        *await _directives(session, now),
+        *await _role_lines(session),
+        *await _key_lines(session),
+        *await _settings(session),
+        *await _spending_limits(session, owners),
+    ]
+    people = await _people(
+        session,
+        [raw.person_id for raw in raws if raw.person_id is not None]
+        + [raw.writer for raw in raws if raw.writer is not None],
     )
     rules: list[Rule] = []
-    for kind, rows in kinds:
-        for ref, writer, says in rows:
-            owned = whose(writer, owner)
-            if owned is not None:
-                rules.append(Rule(ref, kind, writer, owned, (ref, writer) in kept, says))
+    for raw in raws:
+        owned = whose(raw.writer, owner)
+        if owned is None or raw.writer is None:
+            continue
+        person = None if raw.person_id is None else people.get(raw.person_id)
+        says, bearing, about, binds, words = raw.build(person)
+        writer = people.get(raw.writer)
+        rules.append(
+            Rule(
+                ref=raw.ref,
+                kind=raw.kind,
+                writer=raw.writer,
+                whose=owned,
+                kept=(raw.ref, raw.writer) in kept,
+                says=says,
+                bearing=bearing,
+                about=about,
+                binds=binds,
+                words=words,
+                writer_name="" if writer is None else writer.display_name,
+            )
+        )
     return rules
 
 
@@ -306,15 +575,15 @@ async def find(session: AsyncSession, ref: str, now: datetime) -> Rule | None:
     return next((rule for rule in await _all(session, now) if rule.ref == ref), None)
 
 
-async def names_of(session: AsyncSession, rules: Sequence[Rule]) -> dict[UUID, str]:
-    """The display names of the writers of ``rules``."""
-    writers = {rule.writer for rule in rules}
-    if not writers:
-        return {}
-    found = await session.execute(
-        select(Person.id, Person.display_name).where(Person.id.in_(writers))
-    )
-    return {person_id: name for person_id, name in found.all()}
+def speaks_of(rule: Rule, speaker: Person | None) -> bool:
+    """Whether ``rule`` binds ``speaker`` (the person whose turn it is, or who asked): it names
+    them, their role, their made role, or everyone. ``False`` with nobody."""
+    if speaker is None:
+        return False
+    marks = {f"person:{speaker.id}", f"role:{speaker.role}", "everyone"}
+    if speaker.made_role_id is not None:
+        marks.add(f"made_role:{speaker.made_role_id}")
+    return bool(rule.binds & marks)
 
 
 async def keep(session: AsyncSession, rule: Rule, *, by: str) -> None:
@@ -373,6 +642,10 @@ async def adopt(session: AsyncSession, rule: Rule, *, owner: UUID, now: datetime
         key_line = await session.get(ProviderUser, UUID(rest))
         if key_line is not None:
             key_line.set_by, key_line.as_owner = owner, True
+    elif kind == "spending_limit":
+        limit = await session.get(SpendingLimit, UUID(rest))
+        if limit is not None:
+            limit.set_by = owner
     else:
         setting = await session.get(PolicySetting, rest)
         if setting is not None:
@@ -381,8 +654,24 @@ async def adopt(session: AsyncSession, rule: Rule, *, owner: UUID, now: datetime
     return rule.ref
 
 
-async def remove(session: AsyncSession, rule: Rule, *, now: datetime) -> None:
-    """Lift ``rule`` at ``now`` (see the module docstring): it no longer applies. Flushed."""
+async def _remove_limit(session: AsyncSession, limit_id: UUID, *, by: str) -> None:
+    limit = await session.get(SpendingLimit, limit_id)
+    if limit is None:
+        return
+    taken: dict[str, str | None] = {
+        "provider_id": limit.provider_id,
+        "person": None if limit.person_id is None else str(limit.person_id),
+    }
+    if limit.role is not None:
+        taken = {**taken, "role": limit.role, "split": limit.split}
+    await session.delete(limit)
+    await session.flush()
+    await append_audit(session, actor=by, action="spending.limit_removed", details=taken)
+
+
+async def remove(session: AsyncSession, rule: Rule, *, by: str, now: datetime) -> None:
+    """Lift ``rule`` at ``now`` (see the module docstring), ``by`` (``domo`` or ``person:<id>``)
+    removing it: it no longer applies. Flushed."""
     kind, _, rest = rule.ref.partition(":")
     if kind == "right":
         right = await session.get(PolicyRight, UUID(rest))
@@ -404,6 +693,8 @@ async def remove(session: AsyncSession, rule: Rule, *, now: datetime) -> None:
         )
     elif kind == "key_line":
         await session.execute(delete(ProviderUser).where(ProviderUser.id == UUID(rest)))
+    elif kind == "spending_limit":
+        await _remove_limit(session, UUID(rest), by=by)
     else:
         await session.execute(delete(PolicySetting).where(PolicySetting.key == rest))
     await session.flush()

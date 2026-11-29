@@ -13,7 +13,10 @@ keeping one himself, in his own words ("yes, keep that one"), makes it his
 saying it again in full. Removing one lifts it (``owners_rules.remove``): the owner of now removes
 any on his own request; the assistant removes a former owner's on his own judgement, shown and
 judged as any gesture of his, the judge being told whose rule it was and when the house changed
-hands (the facts). A rule of the owner of now is never the assistant's to lift. Whether the owner
+hands (the facts). A rule of the owner of now is never the assistant's to lift, nor is a rule of
+the base, whoever wrote it (``owners_rules.closed_to_his_removal``: spending, keys and secrets, a
+proof or another person's yes, a limit on him or on programs, the voice's safety, a child): he
+looks, keeps it or goes over it with the owner, who alone removes it. Whether the owner
 is told is the assistant's judgement (``tell_owner``). What the tools give back is data for the
 assistant: he writes every text himself.
 """
@@ -43,6 +46,12 @@ _RULE_PROPERTY: Final[JsonObject] = {
 }
 _NOT_FOUND: Final = "no rule an owner wrote is in force under this reference: see owner_rules_look"
 _THE_OWNERS: Final = "this rule is the household owner's: only his own request changes it"
+_THE_BASE: Final = (
+    "this rule guards what only the household's owner decides (spending, keys or secrets, a "
+    "proof or someone else's yes, a limit on you or on programs, the voice's safety, a child): "
+    "it stays until the household's owner removes it or keeps it as his own; you may go over it "
+    "with him"
+)
 _NOT_A_FORMER_ONE: Final = "this rule is the household owner's: there is nothing to keep"
 
 
@@ -84,11 +93,15 @@ async def _facts(session: AsyncSession, rule: Rule) -> dict[str, object]:
 
 
 def _the_owner_or_his_own(arguments: JsonObject, actor: Actor, rule: Rule) -> None:
-    """A rule of the owner of now is changed only by his own request: the assistant's own idea on
-    one is ``not_possible`` (the owner's rule stays out of his reach). Anyone else's call goes on:
-    the rules say whether it is theirs."""
-    if actor.subject == "domo" and rule.whose == "owner":
+    """A rule of the owner of now is changed only by his own request, and so is a rule of the base
+    whoever wrote it (``owners_rules.closed_to_his_removal``): the assistant's own idea on one is
+    ``not_possible``. Anyone else's call goes on: the rules say whether it is theirs."""
+    if actor.subject != "domo":
+        return
+    if rule.whose == "owner":
         raise InvalidArguments("not_possible", _THE_OWNERS)
+    if not rule.his_to_remove:
+        raise InvalidArguments("not_possible", _THE_BASE)
 
 
 class OwnerRulesLook:
@@ -98,8 +111,10 @@ class OwnerRulesLook:
         name="owner_rules_look",
         description=(
             "Look at the rules an earlier owner of the house wrote that are still in force "
-            "(rights, directives on people, lines on roles or keys, settings): each with its "
-            "reference, what it says, who wrote it and whether you kept it. They apply as written "
+            "(rights, directives on people, lines on roles or keys, settings, spending limits): "
+            "each with its "
+            "reference, what it says, who wrote it, whether you kept it and whether you may "
+            "remove it yourself. They apply as written "
             "until someone changes them; whether to go over one with the household's owner, keep "
             "it (owner_rule_keep) or remove it (owner_rule_remove) is your judgement. Also what "
             "an owner ruled for people who asked to be forgotten, with the name each had."
@@ -124,10 +139,9 @@ class OwnerRulesLook:
         now = ctx.clock()
         async with ctx.session_factory() as session:
             rules = await owners_rules.former_rules(session, now)
-            names = await owners_rules.names_of(session, rules)
             handed = await owners_rules.changed_hands_at(session)
             listed: JsonObject = {
-                "former_owner_rules": [rule.as_json(names) for rule in rules],
+                "former_owner_rules": [rule.as_json() for rule in rules],
                 "changed_hands_at": None if handed is None else handed.isoformat(),
                 # What an owner ruled for people who asked to be forgotten, with the name each had.
                 "kept_after_forgetting": await kept_after_forgetting(session, now),
@@ -210,7 +224,11 @@ class OwnerRuleRemove:
             "longer applies. A directive lifted gives nothing back; a line of a role or of a key "
             "goes, and the role's base or the key's other lines decide again; a setting goes back "
             "to what it is by default. A rule of the household's owner of now is his alone to "
-            "change. " + whose.TELL_OWNER_IS_YOURS + " " + whose.HIS_OWN_IDEA
+            "change, and so is one owner_rules_look says you may not remove yourself (it guards "
+            "spending, keys, a proof, a limit on you, a child...). "
+            + whose.TELL_OWNER_IS_YOURS
+            + " "
+            + whose.HIS_OWN_IDEA
         ),
         parameters={
             "type": "object",
@@ -253,7 +271,7 @@ class OwnerRuleRemove:
         async with ctx.session_factory() as session:
             rule = await _found(session, ref, now)
             _the_owner_or_his_own(arguments, ctx.acting, rule)
-            await owners_rules.remove(session, rule, now=now)
+            await owners_rules.remove(session, rule, by=by, now=now)
             await note_act(
                 session,
                 act="owner_rule_removed",
