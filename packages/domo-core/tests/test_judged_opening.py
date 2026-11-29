@@ -762,9 +762,18 @@ async def test_a_request_cancelled_during_the_call_still_tells_the_owner_once(
     async with session_factory() as page:
         invitation = await page.get(Invitation, house.invitation_id)
         assert invitation is not None
-        # A link preview that hangs up while the model is asked.
-        with anyio.move_on_after(0.05):
+        # A link preview that hangs up while the model is asked: the request is cancelled the
+        # moment the model starts answering, however slow the machine (an event, not a delay).
+        async with anyio.create_task_group() as group:
+
+            async def hang_up() -> None:
+                await held.started.wait()
+                group.cancel_scope.cancel()
+
+            group.start_soon(hang_up)
             await opening.at_the_page(page, invitation, now, model_of=model_of, notify=told.append)
+            group.cancel_scope.cancel()
+        assert held.started.is_set()
     assert told == [house.alex_id]
     async with session_factory() as reader:
         assert len(await acts_of(reader, house.invitation_id, "joining_stopped")) == 1
