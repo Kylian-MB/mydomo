@@ -371,3 +371,52 @@ async def test_the_owner_drops_a_rule_kept_after_a_forgetting(session_factory, j
     async with session_factory() as reader:
         right = await reader.get(PolicyRight, uuid.UUID(ref.removeprefix("right:")))
         assert right is not None and right.revoked_at is not None
+
+
+async def test_the_new_owner_keeping_a_former_owner_s_rule_makes_it_hers(session_factory, judged):
+    """Dana, in her own turn: "yes, keep that one" for Alex's "Tom never leaves notes". The rule
+    becomes hers (written by the owner of now) without being said again: the assistant can no
+    longer lift it alone, and she still removes it."""
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    dana = await _fresh(session_factory, people["Dana"])
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    kept = await _run(ctx, reply_id, _call("owner_rule_keep", rule=refs["right"]))
+    assert kept.status == "done", kept.model_result
+    assert kept.model_result["now_the_owner_s"] is True
+    ref = kept.model_result["rule"]
+    async with session_factory() as reader:
+        rule = await owners_rules.find(reader, ref, LIVE)
+        assert rule is not None and rule.whose == "owner" and rule.writer == dana.id
+        assert ref not in {r.ref for r in await owners_rules.former_rules(reader, LIVE)}
+        assert rule.says["summary"] == "Tom never leaves notes."
+    tool = owner_rule_tool("owner_rule_remove")
+    with pytest.raises(Exception) as refused:
+        await tool.describe({"rule": ref, "reason": REASON}, domo_actor(), ctx)
+    assert getattr(refused.value, "code", None) == "not_possible"
+    described = await tool.describe({"rule": ref}, ctx.actor, ctx)
+    assert described.facts["former_owner"] is False
+    done = await _run(ctx, reply_id, _call("owner_rule_remove", rule=ref))
+    assert done.status == "done", done.model_result
+    async with session_factory() as reader:
+        assert await owners_rules.find(reader, ref, LIVE) is None
+
+
+async def test_the_assistant_keeping_one_leaves_it_the_former_owner_s(session_factory):
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    dana = await _fresh(session_factory, people["Dana"])
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    kept = await _run(
+        ctx, reply_id, mark(REASON), _call("owner_rule_keep", rule=refs["directive"], reason=REASON)
+    )
+    assert kept.status == "done", kept.model_result
+    assert (kept.model_result["rule"], kept.model_result["now_the_owner_s"]) == (
+        refs["directive"],
+        False,
+    )
+    async with session_factory() as reader:
+        rule = await owners_rules.find(reader, refs["directive"], LIVE)
+        assert rule is not None and rule.whose == "former_owner" and rule.kept

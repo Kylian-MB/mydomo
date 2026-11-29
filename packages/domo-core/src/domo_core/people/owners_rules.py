@@ -23,7 +23,8 @@ A rule is named by a reference (``Rule.ref``): ``right:<id>``, ``directive:<id>`
 ``role_line:<role id>:<action type>``, ``key_line:<id>`` or ``setting:<key>``. The rules of former
 owners still in force are listed (``former_rules``), each said as data, with whether the assistant
 judged to keep it as it is (``keep``: a mark, ``FormerRuleKept``; the rule stays, still a former
-owner's, and becomes the owner of now's only when he says it again himself). Removing one
+owner's). The owner of now keeping one himself makes it his (``adopt``: written by him from then
+on, out of the assistant's reach), without his saying it again. Removing one
 (``remove``) is what lifting it means for its kind: a right revoked, a directive ended (nothing
 given back), a line of a role or of a key taken away (the role's base, or the key's other lines,
 decide again), a setting back to its default.
@@ -65,6 +66,7 @@ __all__ = [
     "Rule",
     "RuleKind",
     "Whose",
+    "adopt",
     "changed_hands_at",
     "find",
     "former_rules",
@@ -323,6 +325,60 @@ async def keep(session: AsyncSession, rule: Rule, *, by: str) -> None:
         return
     session.add(FormerRuleKept(rule=rule.ref, writer_id=rule.writer, by=by))
     await session.flush()
+
+
+async def adopt(session: AsyncSession, rule: Rule, *, owner: UUID, now: datetime) -> str:
+    """The owner of now (``owner``) keeps a former owner's ``rule`` himself: from now on it is his
+    rule, as he wrote it (the same words), and no longer the assistant's to lift. A right is
+    replaced by the same right of his (a right is never rewritten: the old one is revoked at
+    ``now``); every other kind takes him as its writer. The rule's reference after it. Flushed."""
+    kind, _, rest = rule.ref.partition(":")
+    if kind == "right":
+        old = await session.get(PolicyRight, UUID(rest))
+        if old is None:
+            return rule.ref
+        old.revoked_at = now
+        await session.flush()
+        new = PolicyRight(
+            person_id=old.person_id,
+            role=old.role,
+            for_domo=old.for_domo,
+            action_type=old.action_type,
+            access=old.access,
+            approver=old.approver,
+            limit_expression=old.limit_expression,
+            judge_question=old.judge_question,
+            ask=old.ask,
+            ask_when=old.ask_when,
+            summary=old.summary,
+            owner_words=old.owner_words,
+            draft_id=old.draft_id,
+            created_by=owner,
+            paused_at=old.paused_at,
+            forgotten_name=old.forgotten_name,
+        )
+        session.add(new)
+        await session.flush()
+        return f"right:{new.id}"
+    if kind == "directive":
+        directive = await session.get(OwnerDirective, UUID(rest))
+        if directive is not None:
+            directive.set_by = owner
+    elif kind == "role_line":
+        role_id, _, action_type = rest.partition(":")
+        line = await session.get(RoleAccess, (UUID(role_id), action_type))
+        if line is not None:
+            line.set_by = owner
+    elif kind == "key_line":
+        key_line = await session.get(ProviderUser, UUID(rest))
+        if key_line is not None:
+            key_line.set_by, key_line.as_owner = owner, True
+    else:
+        setting = await session.get(PolicySetting, rest)
+        if setting is not None:
+            setting.updated_by = owner
+    await session.flush()
+    return rule.ref
 
 
 async def remove(session: AsyncSession, rule: Rule, *, now: datetime) -> None:

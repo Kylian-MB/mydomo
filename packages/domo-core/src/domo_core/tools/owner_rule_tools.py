@@ -6,13 +6,15 @@ When the house changes hands, what the former owner wrote on purpose stays in fo
 household and on the keys, his settings. The assistant is told of them, and judges each: go over it
 with the new owner, keep it, or remove it himself. Until he has, a rule applies as it did.
 
-Looking changes nothing. Keeping one is a mark that he judged it should stay as it is: the rule
-stays the former owner's, and leaves the list of those to judge; it becomes the owner of now's only
-when he says it again himself. Removing one lifts it (``owners_rules.remove``): the owner of now
-removes any on his own request; the assistant removes a former owner's on his own judgement, shown
-and judged as any gesture of his, the judge being told whose rule it was and when the house changed
-hands (the facts). A rule of the owner of now is never the assistant's to lift. Whether the owner is
-told is the assistant's judgement (``tell_owner``). What the tools give back is data for the
+Looking changes nothing. The assistant keeping one is a mark that he judged it should stay as it
+is: the rule stays the former owner's, and leaves the list of those to judge. The owner of now
+keeping one himself, in his own words ("yes, keep that one"), makes it his
+(``owners_rules.adopt``): written by him from then on, out of the assistant's reach, without his
+saying it again in full. Removing one lifts it (``owners_rules.remove``): the owner of now removes
+any on his own request; the assistant removes a former owner's on his own judgement, shown and
+judged as any gesture of his, the judge being told whose rule it was and when the house changed
+hands (the facts). A rule of the owner of now is never the assistant's to lift. Whether the owner
+is told is the assistant's judgement (``tell_owner``). What the tools give back is data for the
 assistant: he writes every text himself.
 """
 
@@ -139,10 +141,9 @@ class OwnerRuleKeep:
     definition = ToolDefinition(
         name="owner_rule_keep",
         description=(
-            "Keep a rule an earlier owner of the house wrote as it is, once you judged it should "
-            "stay: it stays in force, still his, and leaves the rules you have to judge. It "
-            "becomes the household owner's own only when he says it again himself. "
-            + whose.HIS_OWN_IDEA
+            "Keep a rule an earlier owner of the house wrote as it is. When you judged it should "
+            "stay, it stays in force, still his, and leaves the rules you have to judge. When the "
+            "household's owner says to keep it, it becomes his own rule. " + whose.HIS_OWN_IDEA
         ),
         parameters={
             "type": "object",
@@ -178,12 +179,24 @@ class OwnerRuleKeep:
             rule = await _found(session, ref, ctx.clock())
             if rule.whose == "owner":
                 raise InvalidArguments("invalid", _NOT_A_FORMER_ONE)
-            await owners_rules.keep(session, rule, by=by)
+            theirs = whose.by_the_owner(arguments, ctx)
+            if theirs:
+                # The owner of now keeps it himself: his rule from now on.
+                kept = await owners_rules.adopt(
+                    session, rule, owner=ctx.acting.person_id, now=ctx.clock()
+                )
+            else:
+                await owners_rules.keep(session, rule, by=by)
+                kept = ref
             await append_audit(
-                session, actor=by, action="people.former_rule_kept", details={"rule": ref}
+                session,
+                actor=by,
+                action="people.former_rule_kept",
+                details={"rule": ref, "kept_as": kept, "now_the_owner_s": theirs},
             )
             await session.commit()
-        return ToolOutcome(status="done", model_result={"kept": ref}, card=_CARD)
+        result: JsonObject = {"rule": kept, "now_the_owner_s": theirs}
+        return ToolOutcome(status="done", model_result=result, card=_CARD)
 
 
 class OwnerRuleRemove:
