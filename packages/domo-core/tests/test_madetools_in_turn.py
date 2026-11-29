@@ -222,12 +222,15 @@ async def test_a_call_is_run_in_the_sandbox_and_shown_nowhere(
     assert 'data-tool="t_split"' not in (await adult_chat.get("/chat")).text
     # never judged by the yes-judge,
     assert not [call for call in chat_server.calls if is_judge_call(call.system)]
-    # and no line in the history the model reads on the next turns.
+    # Silent on the page, and since piece B told to him again in the history of the next turns:
+    # the line of the act, with what it was on and what the tool gave, labelled as its data.
     model = adult_chat.use_model(FakeChatModel(["ok"]))
     await adult_chat.say("and now?")
-    sent = json.dumps([[str(m) for m in call.messages] for call in model.calls])
-    assert "made." not in sent
-    assert "[action" not in sent
+    [past] = [m.content for m in model.calls[0].messages if m.role == "assistant"]
+    assert past.splitlines()[0] == (
+        '[action made.split: done; on {"what":"lunch at the harbour","amount":42.5,"people":2}; '
+        'the tool gave (data): "twenty-one point twenty-five each"]'
+    )
     # The code was given its arguments, the time and the name of whom it ran for: never an id.
     (run,) = chat_server.sandbox.runs
     assert set(run.entry) == {"arguments", "now", "for"}

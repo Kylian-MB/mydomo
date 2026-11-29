@@ -471,11 +471,15 @@ async def test_nothing_is_shown(adult_chat: ChatPilot, chat_server: ChatServer):
     assert reply.cards_html == ""
     assert 'data-tool="program_run"' not in (await adult_chat.get("/chat")).text
     assert not [call for call in chat_server.calls if is_judge_call(call.system)]
-    # No line in the history the model reads on the next turns.
+    # Silent on the page, and since piece B told to him again in the history of the next turns:
+    # what the program was given and what it gave, labelled as its data; never its code.
     model = adult_chat.use_model(FakeChatModel(["ok"]))
     await adult_chat.say("and now?")
-    sent = json.dumps([[str(m) for m in call.messages] for call in model.calls])
-    assert "program" not in sent and "[action" not in sent
+    [past] = [m.content for m in model.calls[0].messages if m.role == "assistant"]
+    assert past.splitlines()[0] == (
+        '[action program.run: done; on {"n":21}; the tool gave (data): 42]'
+    )
+    assert "def run" not in past
 
 
 # --- kept as a tool ------------------------------------------------------------------------------

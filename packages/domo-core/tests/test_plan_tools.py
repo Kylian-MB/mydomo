@@ -127,15 +127,18 @@ async def test_setting_a_plan_shows_no_card_and_is_in_the_next_context(
         "repeat": None,
         "on_return": False,
     }
-    # Shown nowhere: not live, not when the page is read again, not in the history...
+    # Shown nowhere on the page: not live, not when it is read again...
     assert not [event for event in reply.events if event.event == "action"]
     assert reply.cards_html == ""
     assert 'data-tool="plan_set"' not in (await owner_chat.get("/chat")).text
     model = owner_chat.use_model(FakeChatModel(["ok"]))
     await owner_chat.say("and now?")
     call = model.calls[0]
-    assert "plan." not in json.dumps([str(m) for m in call.messages])
-    # ... but in the context of the next turn, as data.
+    # ... and since piece B the history tells him he set it (the line of the act, with what it
+    # was on: short values only)...
+    [past] = [m.content for m in call.messages if m.role == "assistant"]
+    assert past.startswith('[action plan.set: done; on {"why":')
+    # ... as the context of the next turn does, as data.
     assert plans_in(call.system) == [
         {
             "id": plan_id,
