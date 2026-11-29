@@ -152,7 +152,7 @@ from domo_core.web.deps import (
     get_model_lister,
     get_sandbox,
 )
-from fakes import FakeModelFactory, FakeModelLister, fake_factory
+from fakes import FakeChatModel, FakeModelFactory, FakeModelLister, fake_factory
 from fastapi import FastAPI
 from gatekeeper_support import GatekeeperMock
 from llm_support import CORE_TOKEN, GATEKEEPER_URL, Httpx2Wire, HttpxWire, Wire
@@ -1602,7 +1602,8 @@ def tool_context(
     """A ``ToolContext`` of the owner on the pilots' server (its database, its test clock, its
     gatekeeper client, the registry and the catalog of the tools), to call a tool by hand
     (``describe``, ``execute``, ``acts_on``, ``will_touch``...). The owner exists once the fixture
-    is requested."""
+    is requested. Someone else's yes decided with it is weighed by a judge that lets it run
+    (``lets_it_run``: ``confirmations.weighing``)."""
     person = owner_member.person
     return ToolContext(
         session_factory=chat_server.session_factory,
@@ -1615,7 +1616,14 @@ def tool_context(
         registry=TOOLS,
         policy=DEFAULT_POLICY,
         reply_message_id=None,
+        owner_judge=lets_it_run,
     )
+
+
+async def lets_it_run(owner_id: uuid.UUID) -> FakeChatModel:
+    """The owner's model of the task ``judge`` for a test that decides by hand: its weighing of
+    someone else's yes lets it run (``fakes.WEIGHING_DEFAULT``)."""
+    return FakeChatModel()
 
 
 @pytest.fixture

@@ -287,7 +287,10 @@ come on Saturday". There is no form to fill in.
   A request about the whole house that waits for an adult's yes takes the yes of
   any adult of the house, living here or passing by, even one you kept from
   saying yes for the children; only a rule of yours that they may not set things
-  for the house stops it, and the assistant is told who gave it. A request that waits for the
+  for the house stops it, and the assistant is told who gave it. Whenever someone other than
+  you says yes for a child or for the house, the assistant weighs that yes before anything is
+  done: it runs, waits for you or another adult instead, or is declined with his reason, and
+  nothing runs while he cannot weigh it. A request that waits for the
   owner's yes appears in their "To approve" zone. When the owner's request is
   clear, the assistant writes the new right and applies it at once, then says what
   changed in plain words, with an **example** ("Alex invites a guest for 2

@@ -311,7 +311,10 @@ remplir.
   adulte prend le oui de n'importe quel adulte de la maison, qu'il vive ici ou
   ne fasse que passer, même celui que tu as empêché de dire oui pour les
   enfants ; seule une règle de toi qui lui interdit de régler les choses de la
-  maison l'arrête, et l'assistant apprend qui a dit oui. Une demande qui attend le
+  maison l'arrête, et l'assistant apprend qui a dit oui. Quand quelqu'un d'autre que toi dit
+  oui pour un enfant ou pour la maison, l'assistant pèse ce oui avant que rien ne soit fait :
+  c'est fait, ça attend plutôt ton oui ou celui d'un autre adulte, ou c'est refusé avec sa
+  raison, et rien n'est fait tant qu'il ne peut pas le peser. Une demande qui attend le
   oui du propriétaire apparaît dans sa zone « À valider ». Quand la demande du
   propriétaire est claire, l'assistant écrit le nouveau droit et l'applique tout de
   suite, puis dit ce qui a changé en mots simples, avec un **exemple** (« Alex

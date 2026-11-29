@@ -101,6 +101,10 @@ shows Domo writing, then the reply. Then:
     Alex leaves himself a note, which his Domo shows him; the owner keeps one of two notes for
     Ivy a month, Ivy leaves by herself, and the upkeep erases the other note only; Alex may not
     remove Sam;
+24a. an adult's yes for a child is weighed before it runs: Sam invites someone the fake's
+    weighing sends to the owner (``WEIGHING_OWNER_MARKER``): Alex's yes leaves it waiting for the
+    owner, and his card says why; the owner's yes, never weighed, runs it. Sam invites someone the
+    weighing declines (``WEIGHING_DECLINE_MARKER``): Alex's yes ends it refused, with the reason;
 24. whatever the judge says, a child's request waits for an adult: Sam's invitation, for which the
     judge asks a proof, waits for an adult, who proves it is them in their window "To approve"
     (the window, which reloads itself, keeps the password the owner types); Sam asks to leave,
@@ -135,7 +139,14 @@ import pytest
 from domo_common.i18n import t
 from playwright.sync_api import Browser, Locator, Page, expect
 
-from tests.fakes.fake_llm.app import JUDGE_DEFAULT, SLOW_PREFIX
+from tests.fakes.fake_llm.app import (
+    JUDGE_DEFAULT,
+    SLOW_PREFIX,
+    WEIGHING_DECLINE_MARKER,
+    WEIGHING_DECLINE_REASON,
+    WEIGHING_OWNER_MARKER,
+    WEIGHING_OWNER_REASON,
+)
 from tests.stack.stack_support import StackInfo
 
 from .support import (
@@ -1803,6 +1814,59 @@ def count_the_approvals_zone_asking(page: Page) -> None:
             });
         }"""
     )
+
+
+def test_an_adult_s_yes_for_a_child_is_weighed_before_it_runs(household: Household):
+    """Scenario 24a: Alex, an adult, says yes to Sam's invitations in his window "To approve";
+    the assistant weighs each yes before it runs (the fake's weighing reads what the request
+    does). The first is sent to the owner, whose own yes runs it; the second is declined, and
+    both Alex and Sam read why."""
+    owner, alex, sam, stack = (
+        household.owner,
+        household.page_of(ALEX),
+        household.page_of(SAM),
+        household.stack,
+    )
+
+    # Sam invites someone the weighing sends to the owner.
+    first = {"display_name": WEIGHING_OWNER_MARKER, "role": "guest", "guest_days": 2}
+    asked = send_and_wait(sam, judged("do", tool_message("household_invite", first)))
+    expect(reply_text(asked)).to_have_text("Fake tool result: waiting_for_confirmation")
+    alex.reload()
+    waiting = alex.locator("#approvals .confirmation-card")
+    expect(waiting).to_have_count(1, timeout=T)
+    waiting.locator("[data-action=confirm]").click()
+    # Weighed: nothing done, it waits for the owner now, and Alex reads why.
+    expect(waiting).to_have_attribute("data-outcome", "approver_changed", timeout=T)
+    expect(waiting).to_have_attribute("data-confirmation-status", "pending")
+    expect(waiting).to_contain_text(WEIGHING_OWNER_REASON)
+    assert open_invitations(stack, WEIGHING_OWNER_MARKER, "guest") == "0"
+    owner.reload()
+    for_the_owner = owner.locator("#approvals .confirmation-card")
+    expect(for_the_owner).to_have_count(1, timeout=T)
+    confirm_with_the_button(for_the_owner)
+    assert open_invitations(stack, WEIGHING_OWNER_MARKER, "guest") == "1"
+    weighed = database_text(
+        stack,
+        "SELECT string_agg(details->>'verdict', ',' ORDER BY id) FROM audit_log "
+        "WHERE action = 'confirmation.yes_weighed'",
+    )
+    assert weighed.endswith("owner"), weighed
+
+    # Sam invites someone the weighing declines: Alex's yes ends it refused, with the reason.
+    second = {"display_name": WEIGHING_DECLINE_MARKER, "role": "guest", "guest_days": 2}
+    send_and_wait(sam, judged("do", tool_message("household_invite", second)))
+    alex.reload()
+    waiting = alex.locator("#approvals .confirmation-card")
+    expect(waiting).to_have_count(1, timeout=T)
+    waiting.locator("[data-action=confirm]").click()
+    expect(waiting).to_have_attribute("data-confirmation-status", "refused", timeout=T)
+    expect(waiting).to_contain_text(WEIGHING_DECLINE_REASON)
+    assert open_invitations(stack, WEIGHING_DECLINE_MARKER, "guest") == "0"
+    sam.reload()
+    expect(
+        sam.locator(".confirmation-card[data-confirmation-status=refused]").last
+    ).to_contain_text(WEIGHING_DECLINE_REASON, timeout=T)
 
 
 def test_a_child_waits_for_an_adult_whatever_the_judge_says(household: Household):

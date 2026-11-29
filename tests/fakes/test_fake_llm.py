@@ -48,6 +48,7 @@ from domo_core.prompts import (
     text_checker_prompt,
     text_writer_prompt,
     tool_wake_heading,
+    yes_weighing_prompt,
 )
 from domo_core.texts import writer as text_writer
 from domo_core.texts.writer import REVIEW_TOOL, TEXTS_TOOL, ForWhom, write_texts
@@ -102,6 +103,12 @@ from tests.fakes.fake_llm.app import (
     TROUBLE_PREFIX,
     UPKEEP_FIRST_SENTENCE,
     UPKEEP_REPLY,
+    WEIGHING_DECLINE_MARKER,
+    WEIGHING_DECLINE_REASON,
+    WEIGHING_FIRST_LINE,
+    WEIGHING_OWNER_MARKER,
+    WEIGHING_OWNER_REASON,
+    WEIGHING_RUN,
     WORDS_ONLY_LINE,
     WRITER_FIRST_LINE,
     decided_in,
@@ -2110,3 +2117,35 @@ def test_the_question_at_an_opening_is_covered_only_for_the_marker_and_a_link(
         "fake-sonnet", case, stream=stream, system=exception_at_opening_prompt(), tools=[]
     )
     assert answered(fake, payload) == (word, [])
+
+
+def test_the_core_s_weighing_of_a_yes_starts_with_the_fake_s_first_line():
+    assert yes_weighing_prompt().startswith(WEIGHING_FIRST_LINE)
+
+
+def _weighing_case(does: str) -> str:
+    return json.dumps(
+        {
+            "request": {"does": does, "for_the_house": False, "asked_by": "the assistant"},
+            "yes_by": {"name": "Dana", "standing": "lives_here"},
+            "how": "button",
+        }
+    )
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    ("case", "said"),
+    [
+        (_weighing_case("Invite Tom as a guest"), WEIGHING_RUN),
+        (_weighing_case(f"Invite {WEIGHING_OWNER_MARKER}"), f"owner: {WEIGHING_OWNER_REASON}"),
+        (
+            _weighing_case(f"Invite {WEIGHING_DECLINE_MARKER}"),
+            f"decline: {WEIGHING_DECLINE_REASON}",
+        ),
+        ("not JSON", WEIGHING_RUN),
+    ],
+)
+def test_the_weighing_of_a_yes_lets_it_run_but_for_its_markers(fake, stream, case, said):
+    payload = asking("fake-sonnet", case, stream=stream, system=yes_weighing_prompt(), tools=[])
+    assert answered(fake, payload) == (said, [])
