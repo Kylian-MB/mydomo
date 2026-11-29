@@ -101,6 +101,10 @@ async def live_server(app: FastAPI, *, access_log: bool = False) -> AsyncIterato
             proxy_headers=False,
             server_header=False,
             timeout_graceful_shutdown=2,
+            # Longer than any test: with uvicorn's 5 s, a connection the client's pool kept
+            # while the machine was slow was closed by the server just as the client used it
+            # again (``httpx.ReadError``).
+            timeout_keep_alive=int(WAIT_SECONDS) * 20,
         )
     )
     task = asyncio.create_task(server.serve(sockets=[sock]))
