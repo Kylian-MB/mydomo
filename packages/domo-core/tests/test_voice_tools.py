@@ -570,6 +570,11 @@ async def test_an_unsure_adult_asking_a_childs_phrase_removed_is_judged_not_refu
     ctx.actor = replace(ctx.actor, standing="unsure")
     described = await TOOLS["spoken_phrase_remove"].describe({"person": "Paul"}, ctx.actor, ctx)
     assert (described.target, described.whose_judged) == (f"person:{paul.id}", True)
+    # The barrier then has the judge weigh who speaks, with the voice's clues.
+    from domo_core.policy import barrier
+
+    decision = barrier.decide(ctx.actor, described, DEFAULT_POLICY)
+    assert getattr(decision, "judge_identity", False), decision
 
 
 async def test_nobody_else_may_ask_another_persons_phrase_removed(session_factory):
