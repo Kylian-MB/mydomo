@@ -1109,6 +1109,65 @@ async def test_the_owners_refusal_of_someone_of_that_name_is_in_the_case(
     ]
 
 
+async def test_a_forgotten_person_s_kept_rules_are_in_the_case_by_their_kept_name(
+    client, session, clock, use_model, woken
+):
+    """Alex refused a "Sam" and wrote "Sam never leaves notes" for another; both asked to be
+    forgotten. Sam's link is opened: the refusal is among the owner's refusals by the name it
+    kept, and the deny among the rules kept for that name, with the owner's own words (whether it
+    is the same Sam is the model's to judge)."""
+    from domo_core.people import forget
+    from domo_core.policy.models import PolicyRight
+
+    house = await a_house(session, clock(), sister=False)
+    refused = Person(
+        display_name="Sam B",
+        role="guest",
+        state="known",
+        origin="domo",
+        origin_reason="came to the door",
+    )
+    denied = Person(
+        display_name="Sam C", role="guest", state="known", origin="domo", origin_reason="a friend"
+    )
+    session.add_all([refused, denied])
+    await session.flush()
+    await set_directive(
+        session,
+        kind="refuse",
+        person=refused,
+        description=None,
+        except_words=None,
+        until=None,
+        owner=house.alex,
+        now=clock() - timedelta(days=3),
+    )
+    session.add(
+        PolicyRight(
+            person_id=denied.id,
+            action_type="note.leave",
+            access="deny",
+            summary="Sam never leaves notes.",
+            owner_words="Sam never leaves notes",
+            created_by=house.alex.id,
+        )
+    )
+    await session.flush()
+    for gone in (refused, denied):
+        await forget.forget(session, gone, by="domo", turn_of=None, now=clock())
+    await session.commit()
+    model = FakeChatModel(["not_covered"], judge=None)
+    use_model(model)
+    assert (await client.get(f"/invite/{house.token}")).status_code == 410
+    [call] = opening_calls(model)
+    assert given_to(call).get("owner_refusals") == [
+        {"name": "Sam B", "kind": "refuse", "said": "Sam B"}
+    ]
+    assert given_to(call).get("owner_kept_rules") == [
+        {"name": "Sam C", "said": "Sam never leaves notes.", "words": "Sam never leaves notes"}
+    ]
+
+
 async def test_the_page_waits_for_its_texts_only_what_the_question_left(
     client, session, clock, use_model, woken, monkeypatch
 ):

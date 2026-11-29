@@ -312,6 +312,11 @@ class RecordOpen:
                 "state": person.state,
                 "free_memories": [{"id": str(m.id), "subject": m.subject} for m in free],
             }
+            # What an owner ruled for someone of that name who was forgotten: the assistant
+            # judges whether it is the same person (a merge into that record ties them).
+            kept = await forget.kept_for_the_name(session, person.display_name, ctx.clock())
+            if kept:
+                opened["kept_rules"] = list(kept)
             await session.commit()
         return ToolOutcome(status="done", model_result=opened, card=_CARD)
 

@@ -812,3 +812,73 @@ async def test_a_former_owner_s_deny_survives_a_forgetting_after_the_hand_over(s
     kept = await session.get(PolicyRight, deny.id, populate_existing=True)
     assert kept is not None and kept.person_id == tom.id and kept.revoked_at is None
     assert await forget.owners_deny_kept(session, tom.id)
+
+
+async def test_a_kept_deny_keeps_the_owner_s_words_and_the_name_alone(session, add_person):
+    """Alex wrote "Tom never leaves notes". Tom says "forget me": the rule keeps Alex's own words
+    and the name Tom had, and nothing else of him (the record is emptied). Someone who comes later
+    under that name is shown it, for the assistant to judge whether it is the same Tom; another
+    name is shown nothing."""
+    alex = await add_person("Alex", "owner")
+    tom = a_record("Tom")
+    session.add(tom)
+    await session.flush()
+    deny = PolicyRight(
+        person_id=tom.id,
+        action_type="note.leave",
+        access="deny",
+        summary="Tom never leaves notes.",
+        owner_words="Tom never leaves notes",
+        created_by=alex.id,
+    )
+    session.add(deny)
+    await session.flush()
+    await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
+    kept = await session.get(PolicyRight, deny.id, populate_existing=True)
+    assert kept is not None
+    assert (kept.forgotten_name, kept.summary, kept.owner_words) == (
+        "Tom",
+        "Tom never leaves notes.",
+        "Tom never leaves notes",
+    )
+    assert tom.display_name == "" and tom.forgotten_at is not None
+    assert await forget.kept_for_the_name(session, "Tom Martin", NOW) == (
+        {
+            "person": f"person:{tom.id}",
+            "name": "Tom",
+            "kind": "deny",
+            "rule": f"right:{deny.id}",
+            "said": "Tom never leaves notes.",
+            "words": "Tom never leaves notes",
+        },
+    )
+    assert await forget.kept_for_the_name(session, "Sam", NOW) == ()
+
+
+async def test_a_kept_refusal_is_known_again_by_the_name_it_kept(session, add_person):
+    """Alex refused Tom; Tom is forgotten: the refusal keeps the name Tom had (its description),
+    and the same reader gives it under that name."""
+    alex = await add_person("Alex", "owner")
+    tom = a_record("Tom")
+    session.add(tom)
+    await session.flush()
+    directive = await set_directive(
+        session,
+        kind="refuse",
+        person=tom,
+        description=None,
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
+    assert await forget.kept_for_the_name(session, "tom", NOW) == (
+        {
+            "person": f"person:{tom.id}",
+            "name": "Tom",
+            "kind": "refuse",
+            "rule": f"directive:{directive.id}",
+            "said": "Tom",
+        },
+    )

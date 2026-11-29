@@ -177,6 +177,7 @@ _FIVE_FIELDS: dict[str, Any] = {
                 "owner_first": "boolean",
                 "exception_of": "text",
                 "serves_the_speaker": "boolean",
+                "kept_rules_of_the_name": "text",
             },
         ),
         (
@@ -348,6 +349,8 @@ def test_a_fact_never_holds_a_free_text_of_any_length():
     }
     assert texts == {
         ("household.invite", "display_name"),
+        # What an owner ruled for someone of that name who was forgotten: his words, cut at 300.
+        ("household.invite", "kept_rules_of_the_name"),
         # The id of the owner's directive whose words let a call of the assistant's through
         # (``people.directives``): on every type that gives an access or makes someone new.
         *(
@@ -562,6 +565,7 @@ _CALLS: dict[str, Any] = {
             "owner_first": False,
             "exception_of": None,
             "serves_the_speaker": False,
+            "kept_rules_of_the_name": None,
         },
     ),
     "household.change_role": (
@@ -857,9 +861,10 @@ def _the_kind_is_respected(kind: str, value: object, name: str = "") -> bool:
     match kind:
         case "text":
             # The exception of a directive is none for a call that is no exception, and so is a
-            # made role for a built-in role alone.
+            # made role for a built-in role alone, and the rules kept for a name nobody forgotten
+            # had.
             return isinstance(value, str) or (
-                name in ("exception_of", "made_role") and value is None
+                name in ("exception_of", "made_role", "kept_rules_of_the_name") and value is None
             )
         case "number":
             return value is None or (isinstance(value, int) and not isinstance(value, bool))

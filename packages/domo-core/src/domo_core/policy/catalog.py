@@ -538,10 +538,13 @@ GIVEN_BY_DOMO_FACT: Final = "given_by_domo"
 # (``people.records.returns_now``: its stay was over and its access returns): the visit is the
 # reason, and the judge weighs it. On the types that give an access again.
 RETURNS_FACT: Final = "returns"
+# The fact that says what an owner ruled for someone of that name who asked to be forgotten
+# (``people.forget.kept_for_the_name``): the judge weighs whether it is the same person.
+KEPT_RULES_FACT: Final = "kept_rules_of_the_name"
 # The facts of an action that are the assistant's and his judge's to weigh, never what an owner's
 # right is about: the rights writer leaves them out of the facts of an example.
 JUDGED_FACTS: Final[frozenset[str]] = frozenset(
-    {EXCEPTION_FACT, SERVES_THE_SPEAKER_FACT, GIVEN_BY_DOMO_FACT, RETURNS_FACT}
+    {EXCEPTION_FACT, SERVES_THE_SPEAKER_FACT, GIVEN_BY_DOMO_FACT, RETURNS_FACT, KEPT_RULES_FACT}
 )
 # Going out (step 2, spec 13.3 to 13.5). Domo's own acts on the addresses and the accounts, like
 # his acts on his tools: opening and closing an address, his look at what is open, asking someone
@@ -694,6 +697,9 @@ _FACTS: dict[str, dict[str, FactType]] = {
         "no_end": "boolean",
         "display_name": "text",
         "owner_first": "boolean",
+        # What an owner ruled for someone of that name who asked to be forgotten
+        # (``people.forget.kept_for_the_name``): the judge weighs whether it is the same person.
+        KEPT_RULES_FACT: "text",
     },
     # The invitation's own role, days and name: a right on inviting reads them the same way. A new
     # link never sends the invitation to the owner again (``owner_first`` is always false).

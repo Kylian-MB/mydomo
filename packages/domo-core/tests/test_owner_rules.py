@@ -313,3 +313,61 @@ def test_the_removal_is_described_with_its_facts() -> None:
         "kept",
         "changed_hands_on",
     }
+
+
+async def _tom_forgotten(session_factory: Any, people: dict[str, Person]) -> str:
+    """Alex wrote "Tom never leaves notes"; Tom asked to be forgotten. The rule's reference."""
+    from domo_core.people import forget
+
+    async with session_factory() as writer:
+        deny = PolicyRight(
+            person_id=people["Tom"].id,
+            action_type="note.leave",
+            access="deny",
+            summary="Tom never leaves notes.",
+            owner_words="Tom never leaves notes",
+            created_by=people["Alex"].id,
+        )
+        writer.add(deny)
+        await writer.flush()
+        tom = await writer.get(Person, people["Tom"].id)
+        assert tom is not None
+        await forget.forget(writer, tom, by="domo", turn_of=None, now=LIVE)
+        await writer.commit()
+        return f"right:{deny.id}"
+
+
+async def test_a_new_tom_invited_carries_the_rule_kept_for_that_name_to_the_judge(
+    session_factory, judged
+):
+    """A new "Tom" is invited on the assistant's own idea: the judge's case carries the rule Alex
+    wrote for the Tom who was forgotten, with Alex's words; the result shows it to the assistant,
+    who ties it to the new Tom or not by his own judgement (nothing in the code refuses)."""
+    people = await _people(
+        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"), grants=True
+    )
+    ref = await _tom_forgotten(session_factory, people)
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    invite = _call(
+        "household_invite", display_name="Tom", role="guest", guest_days=2, reason=REASON
+    )
+    done = await _run(ctx, reply_id, mark(REASON), invite)
+    assert done.status == "done", done.model_result
+    [case] = [c for c in judged.cases if c.action["type"] == "household.invite"]  # type: ignore[index]
+    assert "Tom never leaves notes" in case.action["facts"]["kept_rules_of_the_name"]  # type: ignore[index]
+    assert [row["rule"] for row in done.model_result["kept_rules"]] == [ref]
+
+
+async def test_the_owner_drops_a_rule_kept_after_a_forgetting(session_factory, judged):
+    people = await _people(
+        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"), grants=False
+    )
+    ref = await _tom_forgotten(session_factory, people)
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    looked = await _run(ctx, reply_id, _call("owner_rules_look"))
+    assert [row["rule"] for row in looked.model_result["kept_after_forgetting"]] == [ref]
+    done = await _run(ctx, reply_id, _call("owner_rule_remove", rule=ref))
+    assert done.status == "done", done.model_result
+    async with session_factory() as reader:
+        right = await reader.get(PolicyRight, uuid.UUID(ref.removeprefix("right:")))
+        assert right is not None and right.revoked_at is not None

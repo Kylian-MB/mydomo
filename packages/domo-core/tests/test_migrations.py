@@ -84,6 +84,8 @@ ALL_TABLES = {
     "voice_refs",
     "voice_prints",
     "voice_moments",
+    # A former owner's rule the assistant judged to keep as it is (0079).
+    "former_rules_kept",
 }
 # The tables of iteration 1a: what the database holds one revision before the household.
 TABLES_OF_1A = {

@@ -121,7 +121,7 @@ or a departure, also writes ``rights.paused`` when it paused rights, ahead of it
 
 import logging
 import math
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Final
@@ -161,6 +161,7 @@ from domo_core.household.service import (
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import directives, made_roles, records, whose
 from domo_core.people.acts import note_act, tell_owner, tell_owner_of
+from domo_core.people.forget import kept_for_the_name
 from domo_core.people.models import MadeRole, PersonAct
 from domo_core.people.news import news_for
 from domo_core.people.owners_rules import Whose, is_the_owner_now
@@ -555,6 +556,18 @@ async def end_set_by_owner(session: AsyncSession, person: Person, now: datetime)
     return await end_set_by(session, person, now) == "owner"
 
 
+def kept_rules_text(kept: Sequence[JsonObject]) -> str | None:
+    """The rules an owner kept for someone forgotten of that name (``forget.kept_for_the_name``),
+    as one fact the judge reads: the name each had, the kind, and the owner's words (or what was
+    said), at most 300 characters; ``None`` when there is none."""
+    if not kept:
+        return None
+    said = "; ".join(
+        f"{row['name']} ({row['kind']}): {row.get('words') or row['said']}" for row in kept
+    )
+    return said[:300]
+
+
 async def _by_the_owner_now(session: AsyncSession, by: str) -> bool:
     """Whether the act's author ``by`` (``domo`` or ``person:<id>``) owns the house now."""
     if not by.startswith("person:"):
@@ -891,6 +904,9 @@ class HouseholdInvite:
                 name, speaker, excluding = call.name, False, None
             if await name_in_use(session, name, now=ctx.clock(), excluding=excluding):
                 raise InvalidArguments("invalid", NAME_IN_USE)
+            # What an owner ruled for someone of that name who was forgotten: shown to the judge,
+            # who weighs whether it is the same person (never a refusal of the code's).
+            kept = await kept_for_the_name(session, name, ctx.clock())
         # The name is a fact (it goes to the audit of the decision, which holds names); a new
         # person's invitation has no target, as the person does not exist yet.
         lasts = stay_days(role, days, no_end=no_end)
@@ -903,6 +919,7 @@ class HouseholdInvite:
             "exception_of": whose.exception_of(arguments, actor),
             # Someone who does not exist yet is never the person who speaks; a record may be.
             "serves_the_speaker": speaker,
+            "kept_rules_of_the_name": kept_rules_text(kept),
         }
         refused = self.fixed_refusal(actor, facts, {})
         if refused is not None:
@@ -1008,6 +1025,7 @@ class HouseholdInvite:
                 details["guest_days"] = invitation.guest_days
             if uses_my_key is not None:
                 details["uses_inviter_key"] = uses_my_key
+            kept = await kept_for_the_name(session, name, now)
             # Last, just before the commit. Never the token.
             await append_audit(session, actor=by, action="household.invited", details=details)
             await session.commit()
@@ -1019,6 +1037,10 @@ class HouseholdInvite:
         model_result: JsonObject = {"invited": name, "role": invitation.role}
         if record is not None:
             model_result["record_kept"] = True
+        if kept:
+            # What an owner ruled for someone of that name who was forgotten: whether it is the
+            # same person is the assistant's to judge (a merge into that record ties them).
+            model_result["kept_rules"] = list(kept)
         if token is None and holder != ctx.person.id:
             # His own invitation, whose link is not for the person of the turn: it waits for the
             # owner, who has it shown when he asks for it.

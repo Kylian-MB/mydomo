@@ -25,6 +25,7 @@ from domo_core.audit.log import append_audit
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import owners_rules, whose
 from domo_core.people.acts import note_act, tell_owner_of
+from domo_core.people.forget import kept_after_forgetting
 from domo_core.people.owners_rules import Rule
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.roles import Actor
@@ -98,7 +99,8 @@ class OwnerRulesLook:
             "(rights, directives on people, lines on roles or keys, settings): each with its "
             "reference, what it says, who wrote it and whether you kept it. They apply as written "
             "until someone changes them; whether to go over one with the household's owner, keep "
-            "it (owner_rule_keep) or remove it (owner_rule_remove) is your judgement."
+            "it (owner_rule_keep) or remove it (owner_rule_remove) is your judgement. Also what "
+            "an owner ruled for people who asked to be forgotten, with the name each had."
         ),
         parameters={"type": "object", "properties": {}, "additionalProperties": False},
     )
@@ -125,6 +127,8 @@ class OwnerRulesLook:
             listed: JsonObject = {
                 "former_owner_rules": [rule.as_json(names) for rule in rules],
                 "changed_hands_at": None if handed is None else handed.isoformat(),
+                # What an owner ruled for people who asked to be forgotten, with the name each had.
+                "kept_after_forgetting": await kept_after_forgetting(session, now),
             }
         return ToolOutcome(status="done", model_result=listed, card=_CARD)
 

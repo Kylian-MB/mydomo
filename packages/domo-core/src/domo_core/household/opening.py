@@ -104,13 +104,16 @@ class Opening:
     link (``said``, ``except``: his words), the ``invitation``, the ``record`` it is for (``None``
     for someone the house keeps nothing of), the ``links`` of that record, and the owner's
     refusals and withdrawals in force of someone of the same first name (``refusals``: whether
-    it is the same person is the model's to judge, never the code's)."""
+    it is the same person is the model's to judge, never the code's), someone forgotten known by
+    the name their refusal kept; and the owner's denies kept for someone of that first name who
+    was forgotten (``kept``: the name, the rule in plain words and his own words)."""
 
     rules: tuple[JsonObject, ...]
     invitation: JsonObject
     record: JsonObject | None
     links: tuple[JsonObject, ...]
     refusals: tuple[JsonObject, ...] = ()
+    kept: tuple[JsonObject, ...] = ()
 
     def __repr__(self) -> str:
         # What the house wrote of someone never reaches a log by a repr.
@@ -123,6 +126,7 @@ class Opening:
             "record": self.record,
             "links": list(self.links),
             "owner_refusals": list(self.refusals),
+            "owner_kept_rules": list(self.kept),
         }
 
 
@@ -193,7 +197,8 @@ async def _name(session: AsyncSession, person_id: UUID | None) -> str | None:
 
 async def _refusals(session: AsyncSession, name: str, now: datetime) -> tuple[JsonObject, ...]:
     """The owner's refusals and withdrawals in force of a record whose first name reads as the
-    first name of ``name``: facts for the question, which judges whether it is the same person."""
+    first name of ``name`` (a record forgotten is known by the name its directive kept, its
+    description): facts for the question, which judges whether it is the same person."""
     first = name_key(name).split(" ")[0]
     found = await session.execute(
         select(OwnerDirective, Person.display_name)
@@ -201,10 +206,24 @@ async def _refusals(session: AsyncSession, name: str, now: datetime) -> tuple[Js
         .where(OwnerDirective.kind.in_(("refuse", "withdraw")), in_force(now))
         .order_by(OwnerDirective.set_at, OwnerDirective.id)
     )
+    rows: list[JsonObject] = []
+    for directive, named in found.all():
+        known_as = named or directive.description or ""
+        if name_key(known_as).split(" ")[0] == first:
+            rows.append({"name": known_as, "kind": directive.kind, "said": directive.description})
+    return tuple(rows)
+
+
+async def _kept(session: AsyncSession, name: str, now: datetime) -> tuple[JsonObject, ...]:
+    """The owner's denies kept for someone forgotten of the first name of ``name``
+    (``forget.kept_for_the_name``): the name, the rule in plain words and his own words."""
+    # Not at the top: ``people.forget`` reads the household, which this module reads.
+    from domo_core.people.forget import kept_for_the_name
+
     return tuple(
-        {"name": named, "kind": directive.kind, "said": directive.description}
-        for directive, named in found.all()
-        if name_key(named).split(" ")[0] == first
+        {"name": row["name"], "said": row["said"], "words": row["words"]}
+        for row in await kept_for_the_name(session, name, now)
+        if row["kind"] == "deny"
     )
 
 
@@ -278,6 +297,7 @@ async def _case(
         record=record,
         links=tuple(links),
         refusals=await _refusals(session, invitation.display_name, now),
+        kept=await _kept(session, invitation.display_name, now),
     )
 
 
