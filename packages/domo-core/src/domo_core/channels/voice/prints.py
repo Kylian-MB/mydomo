@@ -423,11 +423,29 @@ async def _measure(
     thresholds: PrintThresholds,
     model: str,
     now: datetime,
+    learning: bool = False,
+    own_ref_id: UUID | None = None,
 ) -> _Measure:
-    """``vector`` against the person's own prints and the nearest known other's."""
+    """``vector`` against the person's own prints and the nearest known other's. For
+    ``learning``, what says whether they are learnt and how near their bases are (``base_here``,
+    ``base``, ``bases``, ``learnt``) reads the prints of their own reference alone
+    (``own_ref_id``, ``_own_ref``; none: nothing learnt): what came with a merge only says how
+    near they are anywhere, against another voice in the way, so a sentence never climbs the
+    ladder on prints that are someone else's."""
     known = await _known_prints(session, model, now)
     rows = known.get(person_id) if person_id is not None else None
     own = _Own() if rows is None else _own(rows, microphone, vector, thresholds)
+    if rows is not None and learning:
+        mine = _own(
+            [row for row in rows if row.ref_id == own_ref_id], microphone, vector, thresholds
+        )
+        own = replace(
+            own,
+            base=mine.base,
+            bases=mine.bases,
+            learnt=mine.learnt,
+            base_here=mine.base_here,
+        )
     return _Measure(own=own, other=_nearest_other(known, person_id, vector, thresholds))
 
 
@@ -855,6 +873,9 @@ async def learn(
     short) counts for the visit (``_heard``): a visit ends after ``VISIT_GAP`` with nothing heard
     there, by the server's ``now`` (``visit_at`` only counts the visits of a candidate).
 
+    A base, here or anywhere, is one of the person's own reference (``_own_ref``): what came with
+    a merge is never a rung of theirs (``_measure``'s ``learning``).
+
     The ladder, one rule a rung:
     - a base on this microphone, the print "for" against that BASE: the recent print moves fast
       and the base slowly, at most once a visit ("updated"), unless the nearest known other is at
@@ -883,6 +904,7 @@ async def learn(
     await session.flush()
     if not sure_otherwise or print_.seconds < MIN_SECONDS:
         return "nothing"
+    mine = await _own_ref(session, person_id)
     measure = await _measure(
         session,
         person_id=person_id,
@@ -891,6 +913,8 @@ async def learn(
         thresholds=bounds,
         model=print_.model,
         now=now,
+        learning=True,
+        own_ref_id=None if mine is None else mine.id,
     )
     own = measure.own
     ref = await _person_ref(session, person_id)
@@ -1074,6 +1098,8 @@ async def _candidate(
         thresholds=thresholds,
         model=print_.model,
         now=now,
+        learning=True,
+        own_ref_id=ref.id,
     )
     if mean.other_in_the_way() or (mean.own.learnt and mean.own.bases < FOR_AT):
         await session.delete(row)

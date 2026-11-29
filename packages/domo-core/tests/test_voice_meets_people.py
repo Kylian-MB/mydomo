@@ -295,6 +295,30 @@ async def test_what_is_learnt_during_a_merge_stays_with_the_record_kept(session,
         assert row.utterances == 5
 
 
+async def test_one_sentence_on_a_record_that_absorbed_a_voice_makes_no_base_of_it(
+    session, add_person
+):
+    """Tom, whose voice was learnt on the kitchen microphone, merged into Sam by mistake; Sam has
+    no voice of his own there. Tom speaks at the kitchen tablet signed in as Sam: his voice reads
+    "for" the base that came with the merge, yet one sentence learns no base on Sam's own
+    reference (only a candidate: the ladder is still to climb). After the split, nothing of
+    Tom's voice reads as Sam's."""
+    await add_person("Alex", "owner")
+    tom, sam = a_record("Tom"), a_record("Sam")
+    session.add_all([tom, sam])
+    await session.flush()
+    await learnt_voice(session, tom, TOM, microphone=KITCHEN)
+    trace = await _merge(session, sam, tom)
+    assert await _learn(session, sam, TOM, NOW + timedelta(minutes=1)) == "candidate"
+    own = await prints._own_ref(session, sam.id)  # pyright: ignore[reportPrivateUsage]
+    assert own is not None
+    kinds = set(await session.scalars(select(VoicePrint.kind).where(VoicePrint.ref_id == own.id)))
+    assert kinds == {"candidate"}
+    await merge.split(session, trace, by="domo", reason=MERGE_WHY, turn_of=None, now=NOW)
+    assert (await _read(session, sam, TOM, NOW + timedelta(minutes=2))).weighs != "for"
+    assert (await _read(session, tom, TOM, NOW + timedelta(minutes=2))).weighs == "for"
+
+
 async def test_on_a_tie_the_owner_is_never_the_one_named(session, add_person):
     """Two known voices exactly as near (twins: Alex's and Tom's prints alike): the nearest
     other is named in a set order, and never the owner over another person."""
