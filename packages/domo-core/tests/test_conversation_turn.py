@@ -8,7 +8,15 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
-from chat_support import ChatPilot, ChatServer, Member, dump, tool_results, turn_tools
+from chat_support import (
+    CORE_WEIGHT_BUDGET,
+    ChatPilot,
+    ChatServer,
+    Member,
+    dump,
+    tool_results,
+    turn_tools,
+)
 from conversation_support import EVERYTHING, Collecting, request_of, said, stored, turn_deps
 from domo_common.i18n import t
 from domo_core.chat.store import ConversationStore
@@ -567,9 +575,8 @@ async def test_a_plain_turn_declares_the_core_and_his_own_tools(
     [call] = model.calls
     assert declared_in(call) == [*CORE_NAMES, "t_house"]
     assert all(tool.stable for tool in call.tools)
-    # Against about 133 000 characters for the whole registry (the core grew with what he is
-    # told of his own tools: a build corrected, a tool that acts).
-    assert sum(len(json.dumps(dump(tool))) for tool in call.tools) < 41_000
+    # Against about 133 000 characters for the whole registry: a budget, raised knowingly.
+    assert sum(len(json.dumps(dump(tool))) for tool in call.tools) < CORE_WEIGHT_BUDGET
     assert "Tools: available." in call.system
 
 
