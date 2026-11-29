@@ -13,6 +13,7 @@ from domo_core.channels.voice import prints
 from domo_core.channels.voice.models import VoiceMoment, VoicePrint, VoiceRef
 from domo_core.channels.voice.thresholds import VISIT_GAP
 from domo_core.people import forget, merge, records
+from domo_core.people.directives import set_directive
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import Allow, NeedsApproval
 from domo_core.policy.catalog import DEFAULT_POLICY
@@ -66,6 +67,30 @@ async def test_a_forgotten_person_leaves_no_voice_behind(session, add_person):
     await session.flush()
     await _voice_of(session, dana, "v-dana")
     await forget.forget(session, dana, by="domo", turn_of=None, now=NOW)
+    assert await _count(session, VoiceRef) == 0
+    assert await _count(session, VoicePrint) == 0
+    assert await _count(session, VoiceMoment) == 0
+
+
+async def test_a_refused_person_forgotten_leaves_no_voice_either(session, add_person):
+    """The owner's refusal stays with its description to know them again, never with their
+    voice: kept minimum or not, the voice goes (decision 12, "description only")."""
+    alex = await add_person("Alex", "owner")
+    dana = a_record("Dana")
+    session.add(dana)
+    await session.flush()
+    await _voice_of(session, dana, "v-dana")
+    await set_directive(
+        session,
+        kind="refuse",
+        person=dana,
+        description=None,
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    await forget.forget(session, dana, by=f"person:{alex.id}", turn_of=alex.id, now=NOW)
     assert await _count(session, VoiceRef) == 0
     assert await _count(session, VoicePrint) == 0
     assert await _count(session, VoiceMoment) == 0

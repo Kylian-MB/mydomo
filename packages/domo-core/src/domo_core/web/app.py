@@ -24,9 +24,8 @@ deliver the runs of his tools a restart left (``conversation.tool_wakes.tool_wak
 same), build the tools he opened a build of (``madetools.upkeep.toolmaking_pass``, the same) and
 launch his tools whose time came or that wait for someone to join
 (``madetools.triggers.triggers_pass``, the same), give the sandbox how many programs it runs at
-once (``madetools.places.places_pass``, Domo's setting), sweep the voice prints past their end and
-mend the voice references a missed notice of the record left (``channels.voice.people``);
-the catalog of models and the euro's
+once (``madetools.places.places_pass``, Domo's setting), sweep the voice prints past their end
+(``channels.voice.people``); the catalog of models and the euro's
 rate are read again only when Domo judges it useful (``models_refresh``); and, for a house whose
 language has no default phrases of its own, it writes again the texts missing from the house's
 version (``texts.upkeep.text_gaps_pass``): at once when the core starts (the texts whose meaning a
@@ -376,8 +375,7 @@ def create_app(settings: CoreSettings) -> FastAPI:
                 lambda: model_lister_of(app),
                 url=settings.speech_url,
             ),
-            # The voice prints: what is past its end swept, and the references of the people
-            # the record no longer holds mended (at once, then hourly).
+            # The voice prints: what is past its end swept.
             voice_upkeep_pass(app.state.session_factory),
             # The reads of the world come last: they wait on the network.
             model_lists_pass(
