@@ -1,8 +1,9 @@
-"""Does this answer say that something was just done? One question to a small model.
+"""Does this answer say that something was just done? One question to a model.
 
 When a turn ends with an answer and nothing acted on the world, the turn may ask this before the
-reply stands (``conversation.turn``): a small model (the task ``done_check``, chosen on the
-person's key like any other, counted and reserved like any call: ``ModelPicker.model_for``) is
+reply stands (``conversation.turn``): a model (the task ``done_check``, medium to begin with,
+chosen on the person's key like any other, counted and reserved like any call:
+``ModelPicker.model_for``) is
 given the answer, the types of the actions that took effect while it was written, and the types
 of what the assistant did in his earlier replies, so that "yes, it is sent" about an earlier act
 is not read as a claim about now. It answers one word.

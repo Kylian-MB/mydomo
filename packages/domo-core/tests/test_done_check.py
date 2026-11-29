@@ -22,7 +22,7 @@ from domo_core.conversation.done_check import (
 )
 from domo_core.llm.levels import Level
 from domo_core.llm.spending_models import ModelCall
-from domo_core.llm.tasks import TASKS, TaskKind
+from domo_core.llm.tasks import PROTECTED, TASKS, TaskKind
 from domo_core.llm.types import ChatChunk, ChatMessage, ChatModel, ChatUsage, ToolCall
 from fakes import FakeChatModel, fake_factory
 from sqlalchemy import select
@@ -216,12 +216,20 @@ def test_the_prompt_says_the_answer_is_data_and_asks_for_one_word():
     assert prompt.endswith("yes or no.")
 
 
-def test_the_task_is_a_small_one_of_his_to_choose():
+def test_the_task_starts_on_a_medium_model_and_stays_his_to_choose():
+    """Ruling B25: the live evaluation put a small model over the gate of false yes. No minimum:
+    he may give the task a smaller or another model (``models_choose``)."""
     spec = TASKS["done_check"]
-    assert (spec.needs_tools, spec.start, spec.minimum, spec.does) == (False, "small", None, "chat")
+    assert (spec.needs_tools, spec.start, spec.minimum, spec.does) == (
+        False,
+        "medium",
+        None,
+        "chat",
+    )
+    assert "done_check" not in PROTECTED
 
 
-async def test_the_call_is_counted_on_the_key_like_any_small_call(
+async def test_the_call_is_counted_on_the_key_like_any_call_on_its_medium_model(
     add_member, session_factory, clock
 ):
     owner = await add_member("Owner", "owner")
@@ -232,7 +240,7 @@ async def test_the_call_is_counted_on_the_key_like_any_small_call(
 
     assert await said_done(picker, answer="C'est fait.", acted=(), earlier=()) is True
 
-    assert factory.requested == [(key.id, "example-haiku-1")]
+    assert factory.requested == [(key.id, "example-sonnet-1")]
     async with session_factory() as session:
         rows = (await session.execute(select(ModelCall.task, ModelCall.status))).all()
     assert [tuple(row) for row in rows] == [("done_check", "settled")]

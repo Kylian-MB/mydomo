@@ -35,8 +35,8 @@ whole, is not asserted (the test says so by a skip). ``EVAL_SECONDS`` is how lon
 waited for (10 by default: the evaluation measures the judgement; the table says how many
 answers took more than the ``CHECK_SECONDS`` the code gives it).
 
-It costs real money: one call per case and model, about 330 tokens in and 2 out, so about
-0.03 $ for 80 cases on a small model and 0.06 $ on a medium one at the prices of 2026-11. The
+It costs real money: one call per case and model, about 490 tokens in and 2 out; the 80 cases
+asked of a small and of a medium model cost 0.085 $ for both at the prices of 2026-11. The
 run stops asking once it spent ``EVAL_MOST_USD`` (0.25 $ by default), and the test then fails.
 """
 
