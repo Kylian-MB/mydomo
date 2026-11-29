@@ -48,7 +48,11 @@ that microphone), the recent one follows every sure utterance but only when the 
 against the base (so the recent print never walks away from it), and a cold goes to a passing
 print that dies alone and never teaches the base or the recent print. "The nearest known other" is
 one thing everywhere: the best degree of any other known person's base and recent prints, on any
-microphone, with no discount (``_nearest_other``); a passing print never names anybody.
+microphone, with no discount (``_nearest_other``); a passing print never names anybody. A record
+merged into the expected person's is no other person for them, nor them (``_known_prints``): the
+owner's record never takes the other's voice, so it never reads as his and never keeps his own
+voice from being heard and learnt again; until a split, a voice learnt only there is heard at his
+page as any voice not known yet.
 """
 
 import math
@@ -64,6 +68,7 @@ from sqlalchemy import ColumnElement, delete, exists, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.accounts.models import Person
 from domo_core.channels.voice.models import (
     MAX_DIMENSIONS,
     REFERENCE_PREFIX,
@@ -379,10 +384,15 @@ def _nearest_other(
 
 
 async def _known_prints(
-    session: AsyncSession, model: str, now: datetime
+    session: AsyncSession, model: str, now: datetime, *, expected: UUID | None = None
 ) -> dict[UUID, list[VoicePrint]]:
-    """The live prints of this model of every known person (no candidates), by person."""
-    rows = await session.execute(
+    """The live prints of this model of every known person (no candidates), by person, but
+    those of a record merged into the ``expected`` person's: set aside for them, neither theirs
+    nor another person's. The merge said the two were one person; the owner's record never takes
+    the other's voice (``people.merge``), so what was learnt on it never reads as his, and does
+    not stand in the way of hearing and learning his own voice again either. For anyone else
+    they are that record's, as before; a split makes them so for everyone."""
+    query = (
         select(VoicePrint, VoiceRef.person_id)
         .join(VoiceRef, VoiceRef.id == VoicePrint.ref_id)
         .where(
@@ -392,6 +402,11 @@ async def _known_prints(
             (VoicePrint.expires_at.is_(None)) | (VoicePrint.expires_at > now),
         )
     )
+    if expected is not None:
+        query = query.where(
+            ~exists().where(Person.id == VoiceRef.person_id, Person.merged_into_id == expected)
+        )
+    rows = await session.execute(query)
     found: dict[UUID, list[VoicePrint]] = defaultdict(list)
     for row, person_id in rows.all():
         if person_id is not None:
@@ -409,8 +424,9 @@ async def _measure(
     model: str,
     now: datetime,
 ) -> _Measure:
-    """``vector`` against the person's own prints and the nearest known other's."""
-    known = await _known_prints(session, model, now)
+    """``vector`` against the person's own prints and the nearest known other's (a record merged
+    into the person's is neither, ``_known_prints``)."""
+    known = await _known_prints(session, model, now, expected=person_id)
     rows = known.get(person_id) if person_id is not None else None
     own = _Own() if rows is None else _own(rows, microphone, vector, thresholds)
     return _Measure(own=own, other=_nearest_other(known, person_id, vector, thresholds))

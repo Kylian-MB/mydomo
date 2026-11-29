@@ -11,13 +11,14 @@ from domo_core.accounts.actors import actor_of as accounts_actor_of
 from domo_core.accounts.models import Person
 from domo_core.channels.voice import prints
 from domo_core.channels.voice.models import VoiceMoment, VoicePrint, VoiceRef
+from domo_core.channels.voice.thresholds import VISIT_GAP
 from domo_core.people import forget, merge, records
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import Allow, NeedsApproval
 from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.decision import decide_now
 from sqlalchemy import func, select
-from voice_support import DANA, SAM, THRESHOLDS, print_of, with_cosine
+from voice_support import ALEX, DANA, SAM, THRESHOLDS, TOM, learnt_voice, print_of, with_cosine
 
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
 MERGE_WHY = "Alex said Sam and Tom are one person"
@@ -188,6 +189,60 @@ async def test_after_a_merge_the_unlike_sentences_count_on_one_candidate(session
     assert (restarted.utterances, restarted.misses) == (1, 0)
     [left] = candidates.values()
     assert (tuple(left.vector), left.misses) == (SAM, 0)
+
+
+async def test_a_voice_wrongly_merged_into_the_owner_never_reads_as_his(session, add_person):
+    """Tom merged into Alex by mistake: Tom's prints stay on Tom's record and never read as
+    Alex's own; set aside for Alex, they are still Tom's for anyone else; a split leaves them
+    Tom's."""
+    alex = await add_person("Alex", "owner")
+    tom, dana = a_record("Tom"), a_record("Dana")
+    session.add_all([tom, dana])
+    await session.flush()
+    await learnt_voice(session, tom, TOM, microphone=KITCHEN)
+    await learnt_voice(session, alex, ALEX, microphone=KITCHEN)
+    trace = await _merge(session, alex, tom)
+    heard = await _read(session, alex, TOM, NOW)
+    assert (heard.weighs, heard.degree) == ("unknown", 0.0)
+    assert heard.best_other is None
+    assert (await _read(session, dana, TOM, NOW)).best_other == tom.id
+    # Heard at Alex's page as if it were him: nothing of it is learnt as his.
+    assert await _learn(session, alex, TOM, NOW) == "nothing"
+    await merge.split(session, trace, by="domo", reason=MERGE_WHY, turn_of=None, now=NOW)
+    assert (await _read(session, tom, TOM, NOW)).weighs == "for"
+
+
+async def test_the_owners_voice_is_learnt_again_after_his_second_record_is_merged(
+    session, add_person
+):
+    """A second record of Alex, whose voice was learnt there, merged into Alex: its prints stay
+    on it (never read as Alex's), and no longer stand in the way of learning Alex's own voice
+    again at that microphone. A split makes them another known person's again."""
+    alex = await add_person("Alex", "owner")
+    second = a_record("Alex")
+    session.add(second)
+    await session.flush()
+    await learnt_voice(session, second, ALEX, microphone=KITCHEN)
+    trace = await _merge(session, alex, second)
+    # Never read as his: his own voice is not learnt yet.
+    assert (await _read(session, alex, ALEX, NOW)).learnt is False
+    later = NOW
+    found = await _learn(session, alex, ALEX, later)
+    assert found == "candidate"
+    while found == "candidate":
+        later += VISIT_GAP
+        found = await _learn(session, alex, ALEX, later)
+    assert found == "learnt"
+    assert await _learn(session, alex, ALEX, later + timedelta(minutes=1)) == "updated"
+    assert (await _read(session, alex, ALEX, later)).weighs == "for"
+    # Split: the other record is someone known again, and its prints count as theirs.
+    await merge.split(session, trace, by="domo", reason=MERGE_WHY, turn_of=None, now=later)
+    on = await session.scalars(
+        select(VoiceRef.person_id).join(VoicePrint, VoicePrint.ref_id == VoiceRef.id).distinct()
+    )
+    assert set(on) == {alex.id, second.id}
+    assert (await _read(session, alex, ALEX, later)).best_other == second.id
+    assert await _learn(session, alex, ALEX, later + VISIT_GAP) == "nothing"
 
 
 # --- someone heard at another person's page --------------------------------------------------
