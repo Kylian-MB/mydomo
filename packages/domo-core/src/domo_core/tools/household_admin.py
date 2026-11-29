@@ -163,6 +163,7 @@ from domo_core.people import directives, made_roles, records, whose
 from domo_core.people.acts import note_act, tell_owner, tell_owner_of
 from domo_core.people.models import MadeRole, PersonAct
 from domo_core.people.news import news_for
+from domo_core.people.owners_rules import Whose, is_the_owner_now
 from domo_core.policy.actions import DescribedAction, FactValue, Present
 from domo_core.policy.barrier import Allow
 from domo_core.policy.catalog import GIVEN_BY_DOMO_FACT
@@ -499,21 +500,24 @@ def stay_given(
     return None, None
 
 
-async def end_set_by_owner(session: AsyncSession, person: Person, now: datetime) -> bool:
-    """Whether the end of access ``person`` has now (still to come) was set by the owner of now:
-    the last act that set it was his, a change of their stay or role with days (those entries say
-    days only when the act set the end, never when it only kept it:
-    ``household.stay_changed``, ``household.role_changed``) or the invitation they joined or came
-    back with. ``False`` with no end to come, or no owner. Reads only."""
+async def end_set_by(session: AsyncSession, person: Person, now: datetime) -> Whose | None:
+    """Whose act the end of access ``person`` has now (still to come) is, when an owner set it:
+    the owner of now's (``"owner"``) or a former owner's (``"former_owner"``: set while he owned
+    the house, which changed hands since; it keeps its force, ``people.owners_rules``). The last
+    act that set it is a change of their stay or role with days (those entries say days only when
+    the act set the end, never when it only kept it: ``household.stay_changed``,
+    ``household.role_changed``; ``as_owner`` when the owner of then made it) or the invitation they
+    joined or came back with (``Invitation.as_owner``). ``None`` with no end to come, or one nobody
+    set as owner. Reads only."""
     if days_left(person, now) is None:
-        return False
+        return None
     try:
-        owner = await owner_of_now(session, now)
+        owner: UUID | None = await owner_of_now(session, now)
     except LookupError:
-        return False
+        owner = None
     changed = (
         await session.execute(
-            select(AuditEntry.actor, AuditEntry.ts)
+            select(AuditEntry.actor, AuditEntry.ts, AuditEntry.details)
             .where(
                 AuditEntry.action.in_(("household.stay_changed", "household.role_changed")),
                 AuditEntry.details["person_id"].astext == str(person.id),
@@ -525,7 +529,7 @@ async def end_set_by_owner(session: AsyncSession, person: Person, now: datetime)
     ).first()
     joined = (
         await session.execute(
-            select(Invitation.created_by, Invitation.accepted_at)
+            select(Invitation.created_by, Invitation.accepted_at, Invitation.as_owner)
             .where(
                 Invitation.accepted_person_id == person.id,
                 Invitation.guest_days.is_not(None),
@@ -536,8 +540,26 @@ async def end_set_by_owner(session: AsyncSession, person: Person, now: datetime)
         )
     ).first()
     if changed is not None and (joined is None or changed.ts >= joined.accepted_at):
-        return changed.actor == f"person:{owner}"
-    return joined is not None and joined.created_by == owner
+        if owner is not None and changed.actor == f"person:{owner}":
+            return "owner"
+        return "former_owner" if changed.details.get("as_owner") is True else None
+    if joined is None or joined.created_by is None:
+        return None
+    if joined.created_by == owner:
+        return "owner"
+    return "former_owner" if joined.as_owner else None
+
+
+async def end_set_by_owner(session: AsyncSession, person: Person, now: datetime) -> bool:
+    """Whether the end of access ``person`` has now was set by the owner of now (``end_set_by``)."""
+    return await end_set_by(session, person, now) == "owner"
+
+
+async def _by_the_owner_now(session: AsyncSession, by: str) -> bool:
+    """Whether the act's author ``by`` (``domo`` or ``person:<id>``) owns the house now."""
+    if not by.startswith("person:"):
+        return False
+    return await is_the_owner_now(session, UUID(by.removeprefix("person:")))
 
 
 def card_date(moment: datetime) -> str:
@@ -1195,6 +1217,7 @@ class HouseholdChangeRole:
             or (_comes_to_live(arguments) and person.standing != "lives_here")
         )
         ends_lifted = days_left(person, now) is not None and (no_end or changes_something)
+        set_by = await end_set_by(session, person, now)
         facts: dict[str, FactValue] = {
             "person": f"person:{person.id}",
             "current_role": person.role,
@@ -1215,9 +1238,11 @@ class HouseholdChangeRole:
             "comes_to_live": False,
             "off_the_guests_key_rule": False,
             "may_then_agree_for_a_child": False,
-            # Whether the end their access has now is the owner's own act: what lifting or moving
-            # it would undo, for the judge (as ``closed_by_owner`` for an address).
-            "end_set_by_owner": await end_set_by_owner(session, person, now),
+            # Whether the end their access has now is the owner's own act, or a former owner's
+            # (set while he owned the house, which changed hands since): what lifting or moving it
+            # would undo, for the judge (as ``closed_by_owner`` for an address).
+            "end_set_by_owner": set_by == "owner",
+            "end_set_by_former_owner": set_by == "former_owner",
         }
         if _comes_to_live(arguments) and person.standing != "lives_here":
             # Someone passing by who now lives here (the owner's answer of 2026-11-27, judged and
@@ -1382,6 +1407,9 @@ class HouseholdChangeRole:
                 if facts.get("comes_to_live") is True:
                     model_result["lives_here"] = True
                     changed["lives_here"] = True
+                if "guest_days" in changed and await _by_the_owner_now(session, by):
+                    # The end this act set is the owner's: still his once he gave the house away.
+                    changed["as_owner"] = True
                 await append_audit(
                     session, actor=by, action="household.stay_changed", details=changed
                 )
@@ -1431,6 +1459,8 @@ class HouseholdChangeRole:
                 elif role != "guest" and facts["no_end"] is True:
                     # The end their access had goes with the change.
                     details["no_end"] = True
+                if "guest_days" in details and await _by_the_owner_now(session, by):
+                    details["as_owner"] = True
                 await append_audit(
                     session, actor=by, action="household.role_changed", details=details
                 )

@@ -717,8 +717,10 @@ _FACTS: dict[str, dict[str, FactType]] = {
         "off_the_guests_key_rule": "boolean",
         "may_then_agree_for_a_child": "boolean",
         # The end of access they have now was set by the owner himself: lifting or moving it
-        # undoes his own act, for the judge to weigh.
+        # undoes his own act, for the judge to weigh. Or by a former owner, while he owned the
+        # house (``people.owners_rules``): it kept its force, and the judge weighs whose it was.
         "end_set_by_owner": "boolean",
+        "end_set_by_former_owner": "boolean",
         **_ON_A_RECORD,
     },
     # ``given_by_domo``: the access taken away is one the assistant gave (the last access given to

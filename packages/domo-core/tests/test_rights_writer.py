@@ -763,6 +763,7 @@ def on_a_record(action_type: str, facts: dict[str, Any]) -> dict[str, Any]:
                 "off_the_guests_key_rule",
                 "may_then_agree_for_a_child",
                 "end_set_by_owner",
+                "end_set_by_former_owner",
             ),
             False,
         )

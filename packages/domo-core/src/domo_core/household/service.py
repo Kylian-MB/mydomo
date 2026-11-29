@@ -667,6 +667,8 @@ async def _make_invitation(
         guest_days=_guest_days(role, guest_days, no_end=no_end),
         created_by=created_by,
         by_domo=created_by is None,
+        # Made by the owner of then: the end of access it sets is his (``people.owners_rules``).
+        as_owner=await is_the_owner_now(session, created_by),
         reason=None if created_by is not None else reason,
         kind=kind,
         proposed_username=proposed,

@@ -755,6 +755,52 @@ async def test_the_judge_is_told_the_owner_set_the_end_the_assistant_would_lift(
     assert case.action["facts"]["end_set_by_owner"] is False  # type: ignore[index]
 
 
+async def _hand_over(session_factory: Any, old: Person, new: Person) -> None:
+    """The house changes hands, as ``household.service.transfer_ownership`` leaves the roles."""
+    async with session_factory() as writer:
+        for person, role in ((old, "adult"), (new, "owner")):
+            found = await writer.get(Person, person.id)
+            assert found is not None
+            found.role = role
+            await writer.flush()
+        await writer.commit()
+
+
+async def test_an_end_a_former_owner_set_is_told_as_his_after_the_hand_over(
+    session_factory, judged
+):
+    """Alex: "Sam's access ends in three days", and he invites Tom for three days; then he gives
+    the house to Dana. Both ends stay, and the judge of the assistant's gesture on Sam's reads
+    that a former owner set it (``end_set_by_former_owner``), not the owner of now."""
+    people = await _people(
+        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "adult"), grants=False
+    )
+    alex, dana = people["Alex"], people["Dana"]
+    await _the_assistant_may_change_roles(session_factory, alex)
+    ctx, reply_id, _ = await _turn(session_factory, alex)
+    ends = _call("household_change_role", person="Sam", role="adult", guest_days=3)
+    assert (await _run(ctx, reply_id, ends)).status == "done"
+    async with session_factory() as writer:
+        invitation, _ = await household_service.create_invitation(
+            writer, display_name="Tom", role="guest", guest_days=3, created_by=alex.id, now=LIVE
+        )
+        await writer.commit()
+    assert invitation.as_owner is True
+    await _hand_over(session_factory, alex, dana)
+    async with session_factory() as reader:
+        sam = await reader.get(Person, people["Sam"].id)
+        assert sam is not None and sam.expires_at == LIVE + timedelta(days=3)
+        assert await household_admin.end_set_by(reader, sam, LIVE) == "former_owner"
+        assert await household_admin.end_set_by_owner(reader, sam, LIVE) is False
+    before = len(judged.cases)
+    theirs, theirs_reply, _ = await _turn(session_factory, dana)
+    lift = _call("household_change_role", person="Sam", role="adult", no_end=True, reason=REASON)
+    assert (await _run(theirs, theirs_reply, mark(REASON), lift)).status == "done"
+    [case] = [c for c in judged.cases[before:] if c.action["type"] == "household.change_role"]  # type: ignore[index]
+    facts = case.action["facts"]  # type: ignore[index]
+    assert (facts["end_set_by_owner"], facts["end_set_by_former_owner"]) == (False, True)  # type: ignore[index]
+
+
 async def test_an_end_lifted_by_a_change_that_does_not_say_it_is_told_to_the_judge(
     session_factory, judged
 ):

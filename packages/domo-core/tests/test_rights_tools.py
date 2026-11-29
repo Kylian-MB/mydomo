@@ -1271,6 +1271,7 @@ async def test_an_example_the_tools_always_refuse_is_never_shown(
                     "off_the_guests_key_rule": False,
                     "may_then_agree_for_a_child": False,
                     "end_set_by_owner": False,
+                    "end_set_by_former_owner": False,
                 },
                 "expected": "domo_judges",
             }
