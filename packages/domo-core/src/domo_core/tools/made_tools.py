@@ -609,8 +609,8 @@ class MadeToolBuild:
             "name in use is refused: for a tool that exists, use it or ask for a new version "
             "with tool_change. When a build for the same tool is already in progress, you are "
             "given that build (already_in_progress): it is made from its own purpose and "
-            "examples, not from these, unless you call again with replace. When you just did it "
-            "by hand with program_run, give that run (from_run): the tool starts from its program."
+            "examples, not from these. When you just did it by hand with program_run, give "
+            "that run (from_run): the tool starts from its program."
         ),
         parameters={
             "type": "object",

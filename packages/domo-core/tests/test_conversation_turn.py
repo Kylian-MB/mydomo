@@ -567,7 +567,9 @@ async def test_a_plain_turn_declares_the_core_and_his_own_tools(
     [call] = model.calls
     assert declared_in(call) == [*CORE_NAMES, "t_house"]
     assert all(tool.stable for tool in call.tools)
-    assert sum(len(json.dumps(dump(tool))) for tool in call.tools) < 40_000
+    # Against about 133 000 characters for the whole registry (the core grew with what he is
+    # told of his own tools: a build corrected, a tool that acts).
+    assert sum(len(json.dumps(dump(tool))) for tool in call.tools) < 41_000
     assert "Tools: available." in call.system
 
 
