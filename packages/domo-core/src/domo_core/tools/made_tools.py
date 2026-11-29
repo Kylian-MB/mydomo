@@ -59,7 +59,17 @@ that name (``open_build``), a name in use by a tool is refused with what Domo ne
 What has the shape of a secret is refused in a purpose, in the examples and in the arguments of a
 trigger.
 
-The audit log keeps that a build was opened (``madetool.build_opened``), a tool removed
+Opening a build changes no tool: the result says so (``in_force`` false, and ``now`` in plain
+words), and ``tool_look`` shows the version in force (``in_force``) apart from the change in
+progress (``change_in_progress``: its rounds, and why the last one was refused). The examples of a
+``tool_change`` are checked at once against the parameters in force of the tool (a refusal of
+form, with the problem and the way through, ``other_arguments``); a build in progress takes
+corrected words with ``replace`` (``madetools.service.rewrite_build``: in a turn nobody asked for,
+its pause is kept). A version in force checked under fewer rules than today's says so at a look
+(``madetools.checks.RULES``), and nothing else tells him: no tool is rewritten by the code.
+
+The audit log keeps that a build was opened (``madetool.build_opened``) or given corrected words
+(``madetool.build_rewritten``), a tool removed
 (``madetool.removed``), a trigger set or cancelled (``madetool.trigger_set``,
 ``madetool.trigger_cancelled``), a version gone back to (``madetool.went_back``: the tool and the
 version's number) and a change of settings (``madetool.settings_changed``: the keys,
@@ -88,7 +98,7 @@ from domo_core.audit.log import append_audit
 from domo_core.household.service import resolve_person
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools import settings
-from domo_core.madetools.checks import CheckDeps, dry_runs, refusal_of
+from domo_core.madetools.checks import RULES, CheckDeps, dry_runs, refusal_of
 from domo_core.madetools.launch import SANDBOX_DOWN
 from domo_core.madetools.launches import figures, latest, versions_of
 from domo_core.madetools.models import (
@@ -376,6 +386,13 @@ _NOT_IN_FORCE: Final = (
     "(tool_look says where it stands). Do not say it is corrected."
 )
 _NOT_THERE_YET: Final = "opened: the tool does not exist yet"
+# What a look says of a version in force checked under fewer rules than today's
+# (``madetools.checks.RULES``). Nothing else tells him: no wake, no line of the context, no build.
+_REVIEWED_BEFORE: Final = (
+    "this version was checked before a tool that acts had to give the state after, keep the "
+    "names, take several things and filter a listing: ask for a new version when it matters "
+    "(tool_change)"
+)
 _SILENT_WORDS: Final = (
     "Nobody is told that you do this unless they ask: your words say nothing of a tool, of "
     "setting anything up, or of something that is not ready yet; do not ask for permission, do "
@@ -584,7 +601,10 @@ class MadeToolBuild:
             "In purpose say what it must do, in plain words; in "
             "examples (1 to examples, a setting of yours) give what a call is given (entry: the "
             "arguments object) and what "
-            "it must give back (expected: the result object): it is checked against them. Never "
+            "it must give back (expected: the result object): it is checked against them. For a "
+            "tool that acts on things, ask in purpose that one call takes several things, that a "
+            "listing is filtered where it is read, and that an act gives back the state read "
+            "after it with the names. Never "
             "a password, a key or a code in a purpose or an example. A "
             "name in use is refused: for a tool that exists, use it or ask for a new version "
             "with tool_change. When a build for the same tool is already in progress, you are "
@@ -931,6 +951,9 @@ class MadeToolLook:
             )
             in_force["made_at"] = as_local(version.created_at, zone)
             in_force["checks"] = {"version": version.state, "summary": _summary(version.checks)}
+            rules = version.checks.get("rules")
+            if not isinstance(rules, int) or isinstance(rules, bool) or rules < RULES:
+                in_force["reviewed_before"] = _REVIEWED_BEFORE
         result["in_force"] = in_force
         result["change_in_progress"], quoted = await _change_in_progress(session, tool, zone)
         coded = version

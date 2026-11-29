@@ -832,6 +832,8 @@ async def test_the_audit_keeps_each_check_and_never_the_code(
         "scan_findings": 0,
         "dry_runs_made": 0,
         "dry_runs_passed": 0,
+        # The rules the checks were made under (``checks.RULES``).
+        "rules": 2,
     }
     assert {key: second.details[key] for key in ("parameters", "imports", "scan", "dry_runs")} == {
         "parameters": "pass",

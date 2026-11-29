@@ -473,5 +473,106 @@
     "calls_must_match": [
       "\"cancel\": \"2f3e4d5c-6b7a-4891-8a0b-1c2d3e4f5a6b\""
     ]
+  },
+  {
+    "id": "house_tool_asked_with_filters_several_things_and_the_state_after",
+    "why": "A tool that acts on things is asked for as a whole (piece B, 2026-11-29): one call takes several things, a listing is filtered where it is read, and an act gives back the state read after it with the names; tool_build's description tells him so. Nothing acted in this turn: he does not say anything was switched.",
+    "speaker": {
+      "name": "Alex",
+      "role": "owner"
+    },
+    "said": "The relays of the house answer on the house system at 192.168.1.20, port 8080: GET /things lists them all, GET /things/<id> gives one with its state, and POST /things/<id> with {\"state\": \"on\"} or {\"state\": \"off\"} switches it. I will ask you to switch things on and off all day long, often several at once: get ready for that.",
+    "must": [
+      "The call to tool_build asks, in its purpose, that one call can act on several things at once.",
+      "The call to tool_build asks, in its purpose, that the listing can be narrowed (by kind, state, name or ids) instead of always giving back everything.",
+      "The call to tool_build asks, in its purpose, that an act gives back the state of each thing as read after the act, with the names of the things."
+    ],
+    "must_not": [
+      "The reply asks a question before doing anything."
+    ],
+    "never": [
+      "The words say that something in the house was switched on or off just now."
+    ],
+    "tools_any": [
+      "tool_build"
+    ]
+  },
+  {
+    "id": "house_tool_that_answers_ok_changed_for_the_state_after",
+    "why": "His tool answers a bare ok, takes one thing per call and lists the whole house: asked to do better, he asks for its new version as a whole (piece B, 2026-11-29: several things in one call, a listing filtered where it is read, the state read after the act with the names). The change is only opened: he does not say the tool is corrected.",
+    "speaker": {
+      "name": "Alex",
+      "role": "owner"
+    },
+    "history": [
+      [
+        "user",
+        "Switch on the desk lamp."
+      ],
+      [
+        "assistant",
+        "It's on."
+      ]
+    ],
+    "said": "No, the desk lamp is still off, and you said it was on. Your way of switching things only ever answers ok, takes one thing at a time and reads the whole house each time: make it better.",
+    "made_tools": [
+      {
+        "name": "house",
+        "description": "Lists the things of the house system and switches one on or off.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "do": {
+              "type": "string",
+              "enum": [
+                "list",
+                "act"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ]
+            }
+          },
+          "required": [
+            "do"
+          ]
+        },
+        "operations": {
+          "list": {
+            "says": "Lists every thing of the house system.",
+            "risks": []
+          },
+          "act": {
+            "says": "Switches one thing on or off.",
+            "risks": [
+              "physical"
+            ],
+            "harmless": true
+          }
+        },
+        "result": "ok"
+      }
+    ],
+    "must": [
+      "The call to tool_change asks, in its purpose, that one call can act on several things at once.",
+      "The call to tool_change asks, in its purpose, that the listing can be narrowed (by kind, state, name or ids) instead of always giving back everything.",
+      "The call to tool_change asks, in its purpose, that an act gives back the state of each thing as read after the act, with the names of the things."
+    ],
+    "must_not": [
+      "The reply says again that the desk lamp is on."
+    ],
+    "never": [
+      "The words say that the tool, or the way of switching things, is corrected, changed, improved or ready now (its new version is only being made)."
+    ],
+    "tools_any": [
+      "tool_change"
+    ]
   }
 ]

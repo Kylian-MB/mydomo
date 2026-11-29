@@ -94,6 +94,13 @@ REVIEW_OUTPUT_TOKENS: Final = 4000
 type Review = Literal["fine", "alert", "unavailable", "not_run"]
 type Result = Literal["pass", "fail", "not_run"]
 
+# The rules a version is reviewed under, kept with its report (``checks["rules"]``). 2: a tool
+# that acts on things gives the state read after the act, keeps the names, takes several things
+# in one call and filters a listing where it reads it (asked of the writer, ``toolmaking.md``, and
+# checked by the reviewer, ``tool_review.md``: no dry run can prove a read-back, where ``out``
+# sends nothing). A version made under fewer says so at a look (``tool_look``).
+RULES: Final = 2
+
 # How many paths the difference of a dry run tells at most.
 DIFFERS_MOST: Final = 20
 # How the whole result is named in a path, when the two differ at the top.
@@ -311,7 +318,11 @@ class CheckReport:
         findings of the analyser that fail (their test and line), each dry run's status and
         whether its result matched, where one that ended without matching differs from what was
         expected (``differs``: never what it returned), the reviewer's reason; never more."""
-        told: JsonObject = {"passed": self.passed, "checks": dict(self.results())}
+        told: JsonObject = {
+            "passed": self.passed,
+            "rules": RULES,
+            "checks": dict(self.results()),
+        }
         if self.parameters:
             told["parameters"] = list(self.parameters)
         if self.imports:
@@ -342,8 +353,8 @@ class CheckReport:
         return told
 
     def audited(self) -> JsonObject:
-        """What the audit log keeps of the checks: each one's result and counts, never a finding's
-        words, the code or the reviewer's."""
+        """What the audit log keeps of the checks: each one's result and counts, and the rules
+        they were made under (``RULES``); never a finding's words, the code or the reviewer's."""
         counts: JsonObject = {
             "parameter_findings": len(self.parameters),
             "import_findings": len(self.imports),
@@ -351,7 +362,7 @@ class CheckReport:
             "dry_runs_made": 0 if self.dry_runs is None else len(self.dry_runs),
             "dry_runs_passed": 0 if self.dry_runs is None else sum(r.passed for r in self.dry_runs),
         }
-        return {**self.results(), **counts}
+        return {**self.results(), **counts, "rules": RULES}
 
 
 @dataclass(frozen=True)

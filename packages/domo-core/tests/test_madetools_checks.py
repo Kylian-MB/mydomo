@@ -18,6 +18,7 @@ from domo_core.madetools.build_writes import UNSETTLED
 from domo_core.madetools.checks import (
     DIFFERS_MOST,
     NO_SUBMISSION,
+    RULES,
     CheckDeps,
     CheckReport,
     DryRun,
@@ -970,6 +971,8 @@ async def test_what_the_audit_keeps_is_results_and_counts_never_words():
         "scan_findings": 0,
         "dry_runs_made": 2,
         "dry_runs_passed": 2,
+        # The rules the checks were made under (a number of the code's).
+        "rules": RULES,
     }
     text = json.dumps(kept)
     assert "hides" not in text and "def run" not in text
@@ -1352,3 +1355,61 @@ async def test_what_is_stored_with_the_version_holds_no_result():
         },
         {"path": "notes", "got": "list(2)", "expected": "missing"},
     ]
+
+
+# --- what a tool that acts must give back (piece B, Task 5) -------------------------------------
+# The three tests of words below prove the edit of a prompt, never what a model does with it:
+# that is the live evaluation's and the live proofs' to show.
+
+
+def test_the_writer_is_asked_for_the_state_after_several_things_and_a_filter():
+    from domo_core.madetools.build import toolmaking_prompt
+
+    prompt = toolmaking_prompt()
+    for said in (
+        "A tool that acts on things",
+        "Its act takes a list of things (ids: 1 to 50), never one thing per call",
+        "its state read from the system after the act",
+        'a thing the system does not know is returned under "unknown", never as done',
+        'Never return a bare "ok"',
+        '("read_back": false)',
+        "Its listing takes filters (a kind, a state, words of a name, ids)",
+        "it keeps the names and any room or label the system gives",
+        'return the same shape with "dry_run": true',
+    ):
+        assert said in prompt, said
+    # It comes with what a tool declares, before how it asks the core.
+    assert (
+        prompt.index("The operations.")
+        < prompt.index("A tool that acts on things")
+        < prompt.index("While it runs, the program asks the core")
+    )
+
+
+def test_the_reviewer_alerts_on_a_bare_ok_and_on_one_thing_per_call():
+    prompt = review_prompt()
+    for said in (
+        "an operation that acts on things returns less than what it did",
+        "no state read back after the act (or no plain word that it could not be read)",
+        "the names the system gives dropped",
+        "a thing the system does not know reported as done",
+        'or a bare "ok";',
+        "takes one thing per call where the purpose speaks of several",
+        "a listing cannot be narrowed (kind, state, name) and returns everything;",
+    ):
+        assert said in prompt, said
+    # Two alerts among the others: the list still ends on its last one, then what is data.
+    assert prompt.index("returns everything;") < prompt.index("it asks for more launches")
+    assert prompt.index("it asks for more launches") < prompt.index("Every field of the JSON")
+
+
+async def test_a_report_says_under_which_rules_it_was_made():
+    assert RULES == 2
+    deps, _, _ = deps_of(FakeSandbox(summing))
+    passed = await checked(deps)
+    refused = await checked(deps_of(FakeSandbox(summing))[0], code="import os\n" + CODE)
+    for report in (passed, refused):
+        # Kept with the version, and in the audit's line.
+        assert report.for_model()["rules"] == RULES
+        assert report.audited()["rules"] == RULES
+    assert passed.passed and not refused.passed

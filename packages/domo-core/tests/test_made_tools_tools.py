@@ -30,6 +30,7 @@ from domo_core.db import SessionFactory
 from domo_core.household.service import disable
 from domo_core.llm.types import ToolCall
 from domo_core.madetools.build import OPEN_TO, UNSETTLED
+from domo_core.madetools.checks import RULES
 from domo_core.madetools.launches import record
 from domo_core.madetools.means import OUT_DONE
 from domo_core.madetools.models import (
@@ -2054,3 +2055,54 @@ async def test_a_look_shows_nothing_of_a_dry_run_s_result(session_factory: Sessi
         "why": "example 1 ended done, its result is not the expected one",
     }
     assert "differs" not in json.dumps(seen) and not ctx.outside_text
+
+
+# --- the rules a version was reviewed under (piece B, Task 5) -----------------------------------
+
+
+async def reviewed_under(session_factory: SessionFactory, tool_id: uuid.UUID, checks: Any) -> None:
+    """The version in force of the tool keeps ``checks``."""
+    async with session_factory() as writer:
+        tool = await writer.get(MadeTool, tool_id)
+        assert tool is not None and tool.current_version_id is not None
+        version = await writer.get(MadeToolVersion, tool.current_version_id)
+        assert version is not None
+        version.checks = checks
+        await writer.commit()
+
+
+async def test_a_version_reviewed_before_says_so_at_a_look(session_factory: SessionFactory):
+    _, sam, *_ = await household(session_factory)
+    tool_id = await add_tool(session_factory, "house")
+    ctx = context(sam, session_factory)
+    # A version made before the rules were kept, and one made under the first of them.
+    for checks in ({"passed": True, "checks": {"review": "pass"}}, {"passed": True, "rules": 1}):
+        await reviewed_under(session_factory, tool_id, checks)
+        seen = await run("tool_look", ctx, name="house")
+        said = seen["in_force"]["reviewed_before"]
+        assert said.startswith("this version was checked before a tool that acts had to give")
+        assert "ask for a new version when it matters (tool_change)" in said
+    # Nothing rewrites it, nothing is opened for it, nobody is woken: the look alone says so.
+    assert await rows(session_factory, ToolBuild) == []
+    assert not ctx.outside_text
+
+
+async def test_a_version_of_today_says_nothing_of_it(session_factory: SessionFactory):
+    _, sam, *_ = await household(session_factory)
+    tool_id = await add_tool(session_factory, "house")
+    await reviewed_under(session_factory, tool_id, {"passed": True, "rules": RULES})
+    seen = await run("tool_look", context(sam, session_factory), name="house")
+    assert "reviewed_before" not in seen["in_force"]
+    assert seen["in_force"]["checks"]["summary"] == {"passed": True, "rules": RULES}
+
+
+def test_tool_build_tells_him_what_to_ask_of_a_tool_that_acts():
+    # Words of a description: they prove the edit, not what he does with it.
+    said = " ".join(TOOLS["tool_build"].definition.description.split())
+    asked = (
+        "For a tool that acts on things, ask in purpose that one call takes several things, "
+        "that a listing is filtered where it is read, and that an act gives back the state read "
+        "after it with the names."
+    )
+    assert asked in said
+    assert said.index(asked) < said.index("Never a password, a key or a code in a purpose")
