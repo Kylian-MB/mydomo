@@ -8,8 +8,12 @@
   stays on their emptied record;
 * ``former_rules_kept``: a rule of a former owner the assistant judged to keep as it is.
 
-The rows that exist are read as written by the owner of now, as they were read before this step.
-Alembic logs only the first paragraph of this docstring when it runs the step.
+How the rows that exist read after this step: a line an owner said for a made role is marked as
+the owner of now's; a line on a key, or an invitation, is marked as written as owner where the
+owner of now wrote it, and as nobody's elsewhere (one a former owner wrote before this step reads
+as nobody's, as it did before); rights, directives and settings get no mark, since whose they are
+is read from their writer at every reading: a former owner's reads as his. Alembic logs only the
+first paragraph of this docstring when it runs the step.
 
 Going back down drops the columns and the table: a former owner's lines and keys are again read
 as nobody's, and the names kept beside a deny, a withdrawal or a refusal go.
