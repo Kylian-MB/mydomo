@@ -152,12 +152,18 @@ class OwnerRulesLook:
         async with ctx.session_factory() as session:
             rules = await owners_rules.former_rules(session, now)
             handed = await owners_rules.changed_hands_at(session)
+            # The owner's words, and what he ruled for a name, only where they may be read: in the
+            # owner's turns and the assistant's own (``whose.reads_the_owner_s_words``).
+            words = whose.reads_the_owner_s_words(ctx)
             listed: JsonObject = {
-                "former_owner_rules": [rule.as_json() for rule in rules],
+                "former_owner_rules": [
+                    rule.as_json() if words else rule.as_json_without_words() for rule in rules
+                ],
                 "changed_hands_at": None if handed is None else handed.isoformat(),
-                # What an owner ruled for people who asked to be forgotten, with the name each had.
-                "kept_after_forgetting": await kept_after_forgetting(session, now),
             }
+            if words:
+                # What an owner ruled for people who asked to be forgotten, with the name each had.
+                listed["kept_after_forgetting"] = await kept_after_forgetting(session, now)
         return ToolOutcome(status="done", model_result=listed, card=_CARD)
 
 
@@ -314,5 +320,9 @@ class OwnerRuleRemove:
             await session.commit()
         if owner is not None and ctx.notify is not None:
             ctx.notify(owner)
-        removed: JsonObject = {"removed": ref, "kind": rule.kind, **rule.says}
+        removed: JsonObject = {
+            "removed": ref,
+            "kind": rule.kind,
+            **(rule.says if whose.reads_the_owner_s_words(ctx) else {}),
+        }
         return ToolOutcome(status="done", model_result=removed, card=_CARD)

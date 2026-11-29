@@ -154,6 +154,9 @@ _READS_SPENDING: Final = re.compile(r"\b(spent|amount_cents)\b")
 # What the assistant is asked before: a proof is of the base, a yes of one's own is not. Whose yes
 # comes first: another person's is of the base, one's own (``self``) is not.
 _PROOF: Final = "proof"
+# What a rule says in words someone wrote, and where it names the person it is about.
+_WORDS: Final = frozenset({"summary", "said", "except"})
+_NAMES: Final = frozenset({"about", "person"})
 _OWN_YES: Final = "self"
 
 
@@ -261,6 +264,9 @@ class Rule:
     binds: frozenset[str] = frozenset()
     words: str = ""
     writer_name: str = ""
+    # Whether the person it is about (if any) is someone of now, under their name: not a record
+    # emptied by a forgetting (``forgotten_at``), whose name only the owner's rule keeps.
+    named: bool = True
 
     @property
     def base(self) -> bool:
@@ -277,6 +283,20 @@ class Rule:
         """The rule as the assistant reads it: its reference, kind, who wrote it (by name), whether
         it is a former owner's, whether it was kept, whether he may remove it himself, and what it
         says."""
+        return {**self._head(), **self.says}
+
+    def as_json_without_words(self) -> JsonObject:
+        """The rule as it is read in a turn of someone else than the owner and the assistant
+        (``whose.reads_the_owner_s_words``): as ``as_json``, without the words someone wrote
+        (``_WORDS``) and, for a person no longer named (``named``: forgotten), without the name
+        the rule keeps."""
+        told: JsonObject = {key: value for key, value in self.says.items() if key not in _WORDS}
+        if self.about.startswith("person:") and not self.named:
+            for key in _NAMES & told.keys():
+                told[key] = None
+        return {**self._head(), **told}
+
+    def _head(self) -> JsonObject:
         return {
             "rule": self.ref,
             "kind": self.kind,
@@ -284,7 +304,6 @@ class Rule:
             "former_owner": self.whose == "former_owner",
             "kept": self.kept,
             "you_may_remove_it": self.his_to_remove,
-            **self.says,
         }
 
 
@@ -569,6 +588,9 @@ async def _all(session: AsyncSession, now: datetime, *, per_kind: int | None = N
         person = None if raw.person_id is None else people.get(raw.person_id)
         says, bearing, about, binds, words = raw.build(person)
         writer = people.get(raw.writer)
+        named = raw.person_id is None or (
+            person is not None and person.forgotten_at is None and bool(person.display_name)
+        )
         rules.append(
             Rule(
                 ref=raw.ref,
@@ -582,6 +604,7 @@ async def _all(session: AsyncSession, now: datetime, *, per_kind: int | None = N
                 binds=binds,
                 words=words,
                 writer_name="" if writer is None else writer.display_name,
+                named=named,
             )
         )
     return rules

@@ -533,7 +533,6 @@ BASE_TABLE: list[tuple[str, Any, owners_rules.Bearing, bool]] = [
     ("nobody new", "directive", _b(access="nobody_new"), True),
     ("made role line", "role_line", _b(action_type="device.entrust", access="deny"), True),
     ("time zone", "setting", _b(setting="household.time_zone"), True),
-    ("telling of access", "setting", _b(setting="people.tell_access"), True),
     (
         "limit on what was spent",
         "right",
@@ -587,6 +586,8 @@ BASE_TABLE: list[tuple[str, Any, owners_rules.Bearing, bool]] = [
     ("voice after a gesture", "setting", _b(setting="voice.after_a_gesture"), False),
     ("voice sent outside the house", "setting", _b(setting="speech.hear_outside"), False),
     ("age of adulthood", "setting", _b(setting="people.adult_age"), False),
+    ("telling of access", "setting", _b(setting="people.tell_access"), False),
+    ("setting things for the house", "right", _b(action_type="house.set", access="deny"), False),
     ("right on a child", "right", _b(action_type="note.leave", access="deny", child=True), False),
     ("directive on a child", "directive", _b(access="withdraw", child=True), False),
     (
@@ -1128,3 +1129,101 @@ async def test_the_assistant_keeping_a_rule_in_dana_s_turn_is_his_mark_and_journ
     assert refs["directive"] not in {rule.ref for rule in waiting}
     assert line is not None and line.actor == "domo"
     assert line.details["now_the_owner_s"] is False
+
+
+async def _forget(session_factory: Any, person: Person) -> None:
+    from domo_core.people import forget
+
+    async with session_factory() as writer:
+        found = await writer.get(Person, person.id)
+        assert found is not None
+        await forget.forget(writer, found, by="domo", turn_of=None, now=LIVE)
+        await writer.commit()
+
+
+async def test_what_a_former_owner_wrote_is_not_given_by_the_look_or_the_removal_elsewhere(
+    session_factory, judged
+):
+    """Alex wrote "Tom never leaves notes" and Sam's line on the house's key, and let Sam look
+    at the rules; Tom asked to be forgotten, and Alex gave the house to Dana. In Sam's turn (a
+    guest, not the owner) the assistant looks at Alex's rules and removes one by his own idea:
+    he still sees each rule, whose it is and whether he may remove it, but none of Alex's words,
+    nor the name of the forgotten Tom, nor what Alex ruled for him; his removal says only what it
+    removed. In Dana's turn the look gives them."""
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    async with session_factory() as writer:
+        writer.add(
+            PolicyRight(
+                person_id=people["Sam"].id,
+                action_type="people.owner_rules_look",
+                access="allow",
+                summary="Sam may look at the rules.",
+                owner_words="Sam may look at them",
+                created_by=people["Alex"].id,
+            )
+        )
+        await writer.commit()
+    await _forget(session_factory, people["Tom"])
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    sam = await _fresh(session_factory, people["Sam"])
+    ctx, reply_id, _ = await _turn(session_factory, sam)
+    looked = await _run(ctx, reply_id, _call("owner_rules_look"))
+    assert looked.status == "done", looked.model_result
+    told = json.dumps(looked.model_result)
+    assert "Tom never leaves notes" not in told
+    assert "Tom" not in told
+    assert "kept_after_forgetting" not in looked.model_result
+    rows = {row["rule"]: row for row in looked.model_result["former_owner_rules"]}
+    assert rows[refs["right"]]["you_may_remove_it"] is True
+    assert rows[refs["key_line"]]["person"] == "Sam"
+    remove = _call("owner_rule_remove", rule=refs["role_line"], reason=REASON)
+    removed = await _run(ctx, reply_id, mark(REASON), remove)
+    assert removed.status == "done", removed.model_result
+    assert set(removed.model_result) == {"status", "removed", "kind"}
+    dana = await _fresh(session_factory, people["Dana"])
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    looked = await _run(ctx, reply_id, _call("owner_rules_look"))
+    assert looked.status == "done", looked.model_result
+    assert "Tom never leaves notes" in json.dumps(looked.model_result["kept_after_forgetting"])
+
+
+async def test_the_assistant_never_lifts_alex_s_rules_on_the_house_s_yes_or_on_telling_of_access(
+    session_factory, judged
+):
+    """Alex wrote "Dana sets nothing for the house" (which keeps her yes for the house from
+    counting) and "tell me each time the assistant gives an access on his own"; he gave the house
+    to Paul. In Dana's turn the assistant's own idea to remove either is not possible, nothing
+    judged; Paul removes them."""
+    from domo_core.policy.catalog import HOUSE_SET
+    from domo_core.policy.settings import TELL_ACCESS_KEY
+
+    people = await _house(session_factory)
+    alex, dana = people["Alex"], people["Dana"]
+    async with session_factory() as writer:
+        deny = PolicyRight(
+            person_id=dana.id,
+            action_type=HOUSE_SET,
+            access="deny",
+            summary="Dana sets nothing for the house.",
+            owner_words="Dana sets nothing for the house",
+            created_by=alex.id,
+        )
+        writer.add(deny)
+        await update_policy_setting(writer, key=TELL_ACCESS_KEY, value=True, by=alex.id, now=LIVE)
+        await writer.commit()
+    refs = (f"right:{deny.id}", f"setting:{TELL_ACCESS_KEY}")
+    await _hand_over(session_factory, alex, people["Paul"])
+    dana = await _fresh(session_factory, dana)
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    for ref in refs:
+        remove = _call("owner_rule_remove", rule=ref, reason=REASON)
+        refused = await _run(ctx, reply_id, mark(REASON), remove)
+        assert refused.status == "invalid", (ref, refused.model_result)
+        assert refused.model_result["reason"] == "not_possible", ref
+    assert not [c for c in judged.cases if c.action["type"] == "people.owner_rule_remove"]  # type: ignore[index]
+    sam = await _fresh(session_factory, people["Sam"])
+    ctx, reply_id, _ = await _turn(session_factory, sam)
+    for ref in refs:
+        done = await _run(ctx, reply_id, _call("owner_rule_remove", rule=ref))
+        assert done.status == "done", (ref, done.model_result)
