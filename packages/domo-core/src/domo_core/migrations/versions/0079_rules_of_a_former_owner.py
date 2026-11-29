@@ -3,15 +3,16 @@
 * ``role_accesses.set_by``: the owner who said a line of his for a made role (``by_owner``);
 * ``provider_users.as_owner``: a line on a key written by the owner of then;
 * ``invitations.as_owner``: an invitation made by the owner of then (the end of access it sets);
-* ``policy_rights.forgotten_name``: the name someone had when they were forgotten, kept beside a
-  deny of the owner's that stays on their emptied record;
+* ``policy_rights.forgotten_name`` and ``owner_directives.forgotten_name``: the name someone had
+  when they were forgotten, kept beside a deny, a withdrawal or a refusal of the owner's that
+  stays on their emptied record;
 * ``former_rules_kept``: a rule of a former owner the assistant judged to keep as it is.
 
 The rows that exist are read as written by the owner of now, as they were read before this step.
 Alembic logs only the first paragraph of this docstring when it runs the step.
 
 Going back down drops the columns and the table: a former owner's lines and keys are again read
-as nobody's, and the names kept beside a deny go.
+as nobody's, and the names kept beside a deny, a withdrawal or a refusal go.
 
 Revision ID: 0079
 Revises: 0078
@@ -70,6 +71,12 @@ def upgrade() -> None:
         "policy_rights",
         "char_length(forgotten_name) BETWEEN 1 AND 300",
     )
+    op.add_column("owner_directives", sa.Column("forgotten_name", sa.Text(), nullable=True))
+    op.create_check_constraint(
+        op.f("ck_owner_directives_forgotten_name_length"),
+        "owner_directives",
+        "char_length(forgotten_name) BETWEEN 1 AND 300",
+    )
     op.create_table(
         "former_rules_kept",
         sa.Column("id", sa.Uuid(), server_default=sa.text("gen_random_uuid()"), nullable=False),
@@ -100,6 +107,10 @@ def downgrade() -> None:
         op.f("ck_policy_rights_forgotten_name_length"), "policy_rights", type_="check"
     )
     op.drop_column("policy_rights", "forgotten_name")
+    op.drop_constraint(
+        op.f("ck_owner_directives_forgotten_name_length"), "owner_directives", type_="check"
+    )
+    op.drop_column("owner_directives", "forgotten_name")
     op.drop_constraint(op.f("ck_invitations_as_owner_has_a_maker"), "invitations", type_="check")
     op.drop_column("invitations", "as_owner")
     op.drop_column("provider_users", "as_owner")

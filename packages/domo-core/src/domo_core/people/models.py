@@ -221,6 +221,9 @@ class OwnerDirective(Base):
         ),
         CheckConstraint("char_length(description) <= 300", name="description_length"),
         CheckConstraint("char_length(except_words) <= 300", name="except_words_length"),
+        CheckConstraint(
+            "char_length(forgotten_name) BETWEEN 1 AND 300", name="forgotten_name_length"
+        ),
         Index(
             "uq_owner_directives_in_force",
             "kind",
@@ -241,6 +244,9 @@ class OwnerDirective(Base):
     set_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
     lifted_at: Mapped[datetime | None]
     lifted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("persons.id"))
+    # The name the person had when they were forgotten, kept beside what the owner said
+    # (``description``) while the directive stays on their emptied record (``people.forget``).
+    forgotten_name: Mapped[str | None]
 
 
 class RecordMerge(Base):

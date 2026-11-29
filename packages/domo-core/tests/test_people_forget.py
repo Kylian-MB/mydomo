@@ -882,3 +882,38 @@ async def test_a_kept_refusal_is_known_again_by_the_name_it_kept(session, add_pe
             "said": "Tom",
         },
     )
+
+
+async def test_a_refusal_said_in_words_keeps_the_name_too(session, add_person):
+    """Alex refused Tom as "the neighbour who broke the window"; Tom is forgotten: the refusal
+    keeps the name Tom had beside Alex's words, and both readers find it under "Tom" (the judged
+    opening's too)."""
+    from domo_core.household.opening import _refusals  # pyright: ignore[reportPrivateUsage]
+
+    alex = await add_person("Alex", "owner")
+    tom = a_record("Tom")
+    session.add(tom)
+    await session.flush()
+    directive = await set_directive(
+        session,
+        kind="refuse",
+        person=tom,
+        description="the neighbour who broke the window",
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
+    assert await forget.kept_for_the_name(session, "Tom", NOW) == (
+        {
+            "person": f"person:{tom.id}",
+            "name": "Tom",
+            "kind": "refuse",
+            "rule": f"directive:{directive.id}",
+            "said": "the neighbour who broke the window",
+        },
+    )
+    assert await _refusals(session, "Tom", NOW) == (
+        {"name": "Tom", "kind": "refuse", "said": "the neighbour who broke the window"},
+    )

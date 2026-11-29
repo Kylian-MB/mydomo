@@ -352,7 +352,7 @@ async def _directives(session: AsyncSession, now: datetime) -> list[_Raw]:
             about = "house"
             binds: frozenset[str] = frozenset()
             if directive.person_id is not None:
-                says["person"] = _named(person) or directive.description
+                says["person"] = _named(person) or directive.forgotten_name or directive.description
                 about = f"person:{directive.person_id}"
                 binds = frozenset({about})
             if directive.description:

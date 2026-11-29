@@ -2421,8 +2421,9 @@ async def test_0078_lets_a_promise_say_no_end_and_takes_it_back(scratch_database
 async def test_0079_marks_what_the_owner_of_now_wrote_and_takes_it_back(scratch_database_url):
     """``role_accesses.set_by``, ``provider_users.as_owner`` and ``invitations.as_owner`` come
     marked as written by the owner of now (Alex) where he wrote them, and as nobody's elsewhere
-    (Dana's); ``policy_rights.forgotten_name`` comes empty and ``former_rules_kept`` empty. Going
-    back down keeps the rows and brings the schema of 0078 back."""
+    (Dana's); ``policy_rights.forgotten_name`` and ``owner_directives.forgotten_name`` come empty
+    and ``former_rules_kept`` empty. Going back down keeps the rows and brings the schema of 0078
+    back."""
     config = alembic_config(scratch_database_url)
     await asyncio.to_thread(command.upgrade, config, "0078")
     before = await schema_of(scratch_database_url)
@@ -2472,6 +2473,12 @@ async def test_0079_marks_what_the_owner_of_now_wrote_and_takes_it_back(scratch_
                     f"('d', 'Tom', 'guest', '{dana}', now() + interval '1 day')"
                 )
             )
+            await connection.execute(
+                text(
+                    "INSERT INTO owner_directives (kind, person_id, description, set_by) VALUES "
+                    f"('refuse', '{dana}', 'the one at the door', '{alex}')"
+                )
+            )
         await asyncio.to_thread(command.upgrade, config, "0079")
         after = await schema_of(scratch_database_url)
         columns = {(table, column) for table, column, *_ in after["columns"]}
@@ -2480,6 +2487,7 @@ async def test_0079_marks_what_the_owner_of_now_wrote_and_takes_it_back(scratch_
             ("provider_users", "as_owner"),
             ("invitations", "as_owner"),
             ("policy_rights", "forgotten_name"),
+            ("owner_directives", "forgotten_name"),
             ("former_rules_kept", "rule"),
         } <= columns
         async with engine.begin() as connection:
@@ -2498,6 +2506,10 @@ async def test_0079_marks_what_the_owner_of_now_wrote_and_takes_it_back(scratch_
                 text("SELECT display_name, as_owner FROM invitations ORDER BY display_name")
             )
             assert made.all() == [("Sam", True), ("Tom", False)]
+            ruled = await connection.execute(
+                text("SELECT description, forgotten_name FROM owner_directives")
+            )
+            assert ruled.all() == [("the one at the door", None)]
         with pytest.raises(IntegrityError):
             async with engine.begin() as connection:
                 await connection.execute(
@@ -2508,6 +2520,10 @@ async def test_0079_marks_what_the_owner_of_now_wrote_and_takes_it_back(scratch_
             assert (
                 await connection.execute(text("SELECT count(*) FROM role_accesses"))
             ).scalar() == 2
+            assert (
+                await connection.execute(text("SELECT count(*) FROM owner_directives"))
+            ).scalar() == 1
+            await connection.execute(text("DELETE FROM owner_directives"))
             await connection.execute(text("DELETE FROM invitations"))
             await connection.execute(text("DELETE FROM provider_users"))
             await connection.execute(text("DELETE FROM providers"))

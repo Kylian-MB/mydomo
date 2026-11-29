@@ -197,8 +197,9 @@ async def _name(session: AsyncSession, person_id: UUID | None) -> str | None:
 
 async def _refusals(session: AsyncSession, name: str, now: datetime) -> tuple[JsonObject, ...]:
     """The owner's refusals and withdrawals in force of a record whose first name reads as the
-    first name of ``name`` (a record forgotten is known by the name its directive kept, its
-    description): facts for the question, which judges whether it is the same person."""
+    first name of ``name`` (a record forgotten is known by the name its directive kept, or, kept
+    before it had one, its description): facts for the question, which judges whether it is the
+    same person."""
     first = name_key(name).split(" ")[0]
     found = await session.execute(
         select(OwnerDirective, Person.display_name)
@@ -208,7 +209,7 @@ async def _refusals(session: AsyncSession, name: str, now: datetime) -> tuple[Js
     )
     rows: list[JsonObject] = []
     for directive, named in found.all():
-        known_as = named or directive.description or ""
+        known_as = named or directive.forgotten_name or directive.description or ""
         if name_key(known_as).split(" ")[0] == first:
             rows.append({"name": known_as, "kind": directive.kind, "said": directive.description})
     return tuple(rows)

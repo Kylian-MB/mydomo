@@ -24,8 +24,9 @@ What the code holds here, whoever asks:
   owner is told afterwards unless he forgot them himself (an act owed to him, his news);
 * what an owner ruled for them on purpose stays, with the name they had and nothing else of
   theirs (the owner's answer of 2026-11-28, "avec son nom"): a withdrawal or a refusal in force
-  (its description, when it had none), and a deny of an owner's, present or former (beside his own
-  words, ``PolicyRight.forgotten_name``); the row keeps its state. The emptied row's id stays as
+  (beside what the owner said, ``OwnerDirective.forgotten_name``; its description too, when it had
+  none), and a deny of an owner's, present or former (beside his own words,
+  ``PolicyRight.forgotten_name``); the row keeps its state. The emptied row's id stays as
   their anchor: a merge into it ties them to someone who comes back (``people.merge``). When
   someone comes under that name, the assistant is shown them (``kept_for_the_name``) and judges
   whether it is the same person; nothing in the code refuses on a name. The references a channel
@@ -278,13 +279,18 @@ async def _keep_what_the_owner_ruled(
     session: AsyncSession, person: Person, ids: list[UUID], now: datetime
 ) -> None:
     """What an owner ruled for them stays, with the name they had to know them again: a
-    withdrawal or a refusal in force (its description, when it had none), and each deny of an
-    owner's in force (``forgotten_name``, beside his own words); the directives about them that
+    withdrawal or a refusal in force (``forgotten_name``, beside what he said; its description too,
+    when it had none), and each deny of an owner's in force (``forgotten_name``, beside his own
+    words); the directives about them that
     ended go."""
     name = person.display_name[:300] if person.display_name else None
     found = await directives.under_directive(session, person.id, now)
-    if found is not None and not found.description and name:
-        found.description = name
+    if found is not None and name:
+        # The name, whatever the owner said of them (``description``, which says it when he said
+        # nothing: what it always did).
+        found.forgotten_name = found.forgotten_name or name
+        if not found.description:
+            found.description = name
     if name:
         await session.execute(
             update(PolicyRight)
@@ -486,7 +492,7 @@ async def kept_after_forgetting(session: AsyncSession, now: datetime) -> list[Js
         rows.append(
             {
                 "person": f"{_PERSON}{directive.person_id}",
-                "name": directive.description,
+                "name": directive.forgotten_name or directive.description,
                 "kind": directive.kind,
                 "rule": f"directive:{directive.id}",
                 "said": directive.description,
