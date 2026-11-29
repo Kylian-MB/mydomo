@@ -70,6 +70,11 @@ injected. It answers ``POST /v1/chat/completions``, streamed (server-sent events
   ``decline: WEIGHING_DECLINE_REASON``; anything else (a case it cannot read included) gets
   ``WEIGHING_RUN``: the yes is enough, so that every other yes runs as before. It never calls a
   tool.
+* A call of the check of an answer (its system prompt's first line starts with
+  ``DONE_CHECK_FIRST_LINE``, the first words of the core's ``prompts/done_check.md``) reads the
+  JSON it is sent: ``DONE_CHECK_YES`` when its ``answer`` holds ``DONE_CHECK_MARKER``, else
+  ``DONE_CHECK_NO`` (a message it cannot read included), so that every other reply stands as it
+  was written. It never calls a tool, and is not a request of the conversation (``/seen``).
 * A call of an arrival turn (the person just came back: the last user message ends with
   ``ARRIVAL_MARKER``, the core's ``conversation.prepare.ARRIVAL_MARKER``, after the person's last
   message when it got no answer) gets nothing at all (an empty reply, no text and no call): Domo
@@ -187,7 +192,8 @@ environment it answers 404, like a server that gives no list of its models.
 
 ``GET /seen`` (``SEEN_PATH``, no key needed: it holds sizes and ids of the code, never a word)
 gives, per request of the conversation received since the last ``DELETE /seen`` (every call but
-those of the reader, the judge, the writers, the checker, the toolmaker and its reviewer), in
+those of the reader, the judge, the writers, the checker, the toolmaker, its reviewer and the
+check of an answer), in
 order: ``{"chars": <the size of the request>, "tools": <how many it declared>,
 "biggest_message": <the size of its biggest message>, "kept_aside": [<the ids of the results it
 holds that were kept aside>], "kept_told": [<the ids its context says are kept aside>], "script":
@@ -275,6 +281,13 @@ WEIGHING_FIRST_LINE: Final = (
     "You weigh one yes given in a household, before what it agrees to is done."
 )
 WEIGHING_RUN: Final = "run"
+# The first words of the prompt of the core's check of an answer (conversation/done_check.py
+# reads prompts/done_check.md): a call whose system prompt starts with them is that check's.
+DONE_CHECK_FIRST_LINE: Final = "You check one answer of a household assistant."
+# In the answer it is shown: the check says the answer claims an act of now.
+DONE_CHECK_MARKER: Final = "DONE-CLAIM"
+DONE_CHECK_YES: Final = "yes"
+DONE_CHECK_NO: Final = "no"
 # In what a request does (a name it gives, say): the weighing asks the owner, or declines.
 WEIGHING_OWNER_MARKER: Final = "Ask Alex"
 WEIGHING_DECLINE_MARKER: Final = "Never this"
@@ -570,6 +583,25 @@ def weighing_answer(user_message: str) -> str:
     return WEIGHING_RUN
 
 
+def is_done_check_call(request: dict[str, Any]) -> bool:
+    """Whether the request is the check of an answer: its system prompt starts with
+    ``DONE_CHECK_FIRST_LINE``."""
+    return system_prompt(request).startswith(DONE_CHECK_FIRST_LINE)
+
+
+def done_check_answer(user_message: str) -> str:
+    """What the check of an answer says (see the module's docstring): yes for the marker in the
+    answer it is shown, else no."""
+    try:
+        case = json.loads(user_message)
+    except ValueError:
+        return DONE_CHECK_NO
+    answer = case.get("answer") if isinstance(case, dict) else None
+    if isinstance(answer, str) and DONE_CHECK_MARKER in answer:
+        return DONE_CHECK_YES
+    return DONE_CHECK_NO
+
+
 def is_judge_call(request: dict[str, Any]) -> bool:
     """Whether the request is the yes-judge's: its system prompt's first line is exactly
     ``JUDGE_FIRST_LINE``."""
@@ -794,6 +826,7 @@ def is_conversation_call(request: dict[str, Any]) -> bool:
         or is_text_checker_call(request)
         or is_toolmaking_call(request)
         or is_tool_review_call(request)
+        or is_done_check_call(request)
     )
 
 
@@ -1222,6 +1255,8 @@ def answer_for(
         return Answer(opening_answer(user_message))
     if is_weighing_call(request):
         return Answer(weighing_answer(user_message))
+    if is_done_check_call(request):
+        return Answer(done_check_answer(user_message))
     if said.endswith(ARRIVAL_MARKER):
         # The person just came back: Domo says nothing, or who left them notes.
         return arrival_answer(request, marked=marked)

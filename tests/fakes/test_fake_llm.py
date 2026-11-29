@@ -23,6 +23,7 @@ from domo_core.chat.agent import ActionRecord
 from domo_core.confirmations.intent import ShownRequest, classifier_prompt, read_replies
 from domo_core.confirmations.judge import judge_prompt
 from domo_core.conversation import prepare as conversation_prepare
+from domo_core.conversation.done_check import done_check_prompt
 from domo_core.conversation.shelf import Shelves, set_aside
 from domo_core.llm.adapters.openai_compat import OpenAICompatChat
 from domo_core.llm.types import (
@@ -70,6 +71,10 @@ from tests.fakes.fake_llm.app import (
     CLASSIFIER_FIRST_LINE,
     CORE_MARKER,
     DECIDED_MARKER,
+    DONE_CHECK_FIRST_LINE,
+    DONE_CHECK_MARKER,
+    DONE_CHECK_NO,
+    DONE_CHECK_YES,
     DUE_MARKER,
     FAKE_MODELS,
     FIGURES_SEPARATOR,
@@ -124,6 +129,7 @@ from tests.fakes.fake_llm.app import (
     WORDS_ONLY_LINE,
     WRITER_FIRST_LINE,
     decided_in,
+    is_conversation_call,
     is_judge_call,
     judge_answer,
     kept_ids_told,
@@ -2162,6 +2168,36 @@ def _weighing_case(does: str) -> str:
 def test_the_weighing_of_a_yes_lets_it_run_but_for_its_markers(fake, stream, case, said):
     payload = asking("fake-sonnet", case, stream=stream, system=yes_weighing_prompt(), tools=[])
     assert answered(fake, payload) == (said, [])
+
+
+def test_the_core_s_check_of_an_answer_starts_with_the_fake_s_first_line():
+    assert done_check_prompt().startswith(DONE_CHECK_FIRST_LINE)
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    ("case", "said"),
+    [
+        (json.dumps({"answer": "C'est fait.", "acted": [], "earlier": []}), DONE_CHECK_NO),
+        (
+            json.dumps({"answer": f"{DONE_CHECK_MARKER} c'est fait", "acted": [], "earlier": []}),
+            DONE_CHECK_YES,
+        ),
+        # The marker anywhere else than in the answer says nothing.
+        (json.dumps({"answer": "ok", "acted": [DONE_CHECK_MARKER], "earlier": []}), DONE_CHECK_NO),
+        ("not JSON", DONE_CHECK_NO),
+    ],
+)
+def test_the_check_of_an_answer_says_no_but_for_its_marker(fake, stream, case, said):
+    payload = asking("fake-sonnet", case, stream=stream, system=done_check_prompt(), tools=[])
+    assert answered(fake, payload) == (said, [])
+
+
+def test_the_check_of_an_answer_is_not_a_call_of_the_conversation():
+    case = json.dumps({"answer": "ok", "acted": [], "earlier": []})
+    payload = asking("fake-sonnet", case, stream=False, system=done_check_prompt(), tools=[])
+    assert not is_conversation_call(payload)
+    assert is_conversation_call(asking("fake-sonnet", "hello", stream=False))
 
 
 # --- a script of steps, and the sizes of what the fake was sent ---------------------------------

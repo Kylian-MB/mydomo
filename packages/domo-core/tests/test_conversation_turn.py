@@ -892,7 +892,8 @@ TURN_ENDED_LINE = re.compile(
     r"^turn ended: reply=(?P<reply>[0-9a-f-]{36}) status=(?P<status>\S+) "
     r"seconds=(?P<seconds>\d+\.\d{3}) prepared=(?P<prepared>\d+\.\d{3}) "
     r"model_calls=(?P<model_calls>\d+) actions=(?P<actions>\d+) "
-    r"kept_aside=(?P<kept_aside>\d+) tools_declared=(?P<tools_declared>\d+)$"
+    r"kept_aside=(?P<kept_aside>\d+) tools_declared=(?P<tools_declared>\d+) "
+    r"gap=(?P<gap>none|shown|stayed)$"
 )
 
 
@@ -911,7 +912,8 @@ async def test_a_turn_logs_how_it_ended_and_how_long_it_was_prepared(
 ):
     """One line per turn: the reply, how it ended, how long it took, how long before its first
     call of the model, how many calls of the conversation's model, how many actions, how many
-    results set aside, and how many tools its last call declared. Exactly these keys."""
+    results set aside, how many tools its last call declared, and what the check of its answer
+    came to. Exactly these keys."""
     await add_tool(session_factory, "house", parameters=NO_PARAMETERS)
     chat_server.sandbox = FakeSandbox(answers(done([{"id": f"switch.r{n}"} for n in range(2000)])))
     owner_chat.use_model(
@@ -937,6 +939,7 @@ async def test_a_turn_logs_how_it_ended_and_how_long_it_was_prepared(
         "actions": "2",
         "kept_aside": "1",
         "tools_declared": str(len(CORE_NAMES) + 1),
+        "gap": "none",
     }
     assert 0 < float(line["prepared"]) < float(line["seconds"])
 

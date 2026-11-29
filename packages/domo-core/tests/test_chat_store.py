@@ -173,6 +173,14 @@ def test_a_reply_that_comes_in_pieces_loses_its_marks_however_it_is_cut(size):
     )
 
 
+def test_a_stream_started_again_reads_what_comes_as_a_new_reply():
+    stream = PlainStream()
+    assert stream.feed("Done**") == "Done"
+    stream.reset()
+    # What was kept back never comes out, and the beginning of a line is one again.
+    assert stream.feed("# Title\nText") + stream.flush() == "Title\nText"
+
+
 async def test_finish_message_refreshes_the_update_time(store, person, session):
     conversation = await store.active_conversation(person.id)
     _, assistant = await add_pair(store, conversation)

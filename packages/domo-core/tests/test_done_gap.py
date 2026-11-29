@@ -1,0 +1,570 @@
+"""An answer that says done with nothing done is shown back to him once (``Turn._gap``): the
+check blocks nothing, loops on nothing and writes nothing in his place; the new answer replaces
+the first on a page and follows it aloud; whatever goes wrong after the hand-back leaves the first
+answer standing, complete."""
+
+import asyncio
+import json
+import logging
+from collections.abc import AsyncGenerator, Sequence
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from chat_support import ChatServer, Member
+from conversation_support import EVERYTHING, Collecting, request_of, said, stored, turn_deps
+from domo_core.chat.agent import ActionRecord
+from domo_core.chat.models import MessageAction
+from domo_core.config import CoreSettings
+from domo_core.conversation import done_check
+from domo_core.conversation.done_check import done_check_prompt
+from domo_core.conversation.events import Acted, Ended, Failed, Withdrawn, Words
+from domo_core.conversation.prepare import prepare_turn
+from domo_core.conversation.turn import (
+    HeldBack,
+    Turn,
+    _Live,  # pyright: ignore[reportPrivateUsage]
+    _SoFar,  # pyright: ignore[reportPrivateUsage]
+)
+from domo_core.gatekeeper_client import GatekeeperClient
+from domo_core.learning.models import WentWrong
+from domo_core.llm.spending_models import ModelCall
+from domo_core.llm.types import (
+    ChatChunk,
+    ChatMessage,
+    ChatUsage,
+    HistoryItem,
+    ModelCallError,
+    Thinking,
+    ToolCall,
+    ToolChoice,
+    ToolDefinition,
+)
+from domo_core.prompts import GAP_MARKER, JustDecided, gap_message
+from domo_core.text import PlainStream
+from fakes import DEFAULT_USAGE, is_judge_call
+from sqlalchemy import select
+
+# Far above a machine's pause: only a real hang ends a wait.
+HANG_SECONDS = 120.0
+DONE = "C'est fait."
+SORRY = "Pardon, je ne l'avais pas fait."
+RENAME = ToolCall("c1", "profile_rename", '{"name": "Alex B"}')
+LIST = ToolCall("c0", "household_list", "{}")
+
+type Item = str | ToolCall | ModelCallError | asyncio.Event
+
+
+@pytest.fixture(autouse=True)
+def answers_checked() -> None:
+    """Here the answers are checked for real (see ``conftest.answers_checked``): the model of
+    these tests answers the question apart (``Told``)."""
+
+
+class Told:
+    """The model of a turn of these tests. The calls of the conversation stream the next list of
+    ``answers`` (texts, calls, an error raised there, an event waited for); the check of an
+    answer is answered apart, the next of ``checks`` (a word, an error raised, an event waited
+    for), ``no`` once they are used up; the yes-judge says do. ``asked`` is what each check
+    was sent, ``calls`` the messages of each call of the conversation."""
+
+    def __init__(self, *answers: Sequence[Item], checks: Sequence[Item] = ()) -> None:
+        self._answers = list(answers)
+        self._checks = list(checks)
+        self.asked: list[dict[str, Any]] = []
+        self.calls: list[list[HistoryItem]] = []
+        self.checking = asyncio.Event()
+        self.judged = 0
+
+    async def stream(
+        self,
+        *,
+        system: str,
+        messages: Sequence[HistoryItem],
+        max_output_tokens: int,
+        tools: Sequence[ToolDefinition] = (),
+        tool_choice: ToolChoice = "auto",
+        think: bool = True,
+        thinking: Thinking | None = None,
+    ) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
+        if is_judge_call(system):
+            self.judged += 1
+            yield ChatChunk("do")
+            yield DEFAULT_USAGE
+            return
+        if system == done_check_prompt():
+            [message] = messages
+            assert isinstance(message, ChatMessage) and not think and not tools
+            self.asked.append(json.loads(message.content))
+            self.checking.set()
+            items: Sequence[Item] = [self._checks.pop(0) if self._checks else "no"]
+        else:
+            self.calls.append(list(messages))
+            items = self._answers.pop(0) if self._answers else ()
+        for item in items:
+            if isinstance(item, ModelCallError):
+                raise item
+            if isinstance(item, asyncio.Event):
+                await item.wait()
+            elif isinstance(item, str):
+                yield ChatChunk(item)
+            else:
+                yield item
+        yield DEFAULT_USAGE
+
+
+class Turns:
+    """Turns of the owner on one conversation, each with its own model."""
+
+    def __init__(
+        self,
+        chat_server: ChatServer,
+        owner_member: Member,
+        settings: CoreSettings,
+        gk_client: GatekeeperClient,
+    ) -> None:
+        self.server = chat_server
+        self.owner = owner_member.person
+        self._settings = settings
+        self._gatekeeper = gk_client
+
+    async def prepared(self, model: Told, text: str = "Allume le bureau.", **more: Any) -> Turn:
+        deps = turn_deps(
+            session_factory=self.server.session_factory,
+            model=model,  # pyright: ignore[reportArgumentType]
+            settings=self._settings,
+            gatekeeper=self._gatekeeper,
+            clock=self.server.clock,
+        )
+        self.reply = await said(self.server.session_factory, self.owner, text)
+        abilities = more.pop("abilities", EVERYTHING)
+        return await prepare_turn(
+            deps,
+            person=self.owner,
+            reply=self.reply,
+            request=request_of(self.owner, self.server.clock(), abilities),
+            **more,
+        )
+
+    async def run(self, model: Told, text: str = "Allume le bureau.", **more: Any) -> Collecting:
+        turn = await self.prepared(model, text, **more)
+        listener = Collecting()
+        await turn.run(listener)
+        return listener
+
+    async def kept(self) -> tuple[str, str]:
+        reply = await stored(self.server.session_factory, self.reply.id)
+        return reply.content, reply.status
+
+    async def facts(self) -> list[WentWrong]:
+        async with self.server.session_factory() as reader:
+            return list((await reader.scalars(select(WentWrong))).all())
+
+    async def tasks(self) -> list[str]:
+        async with self.server.session_factory() as reader:
+            rows = await reader.scalars(select(ModelCall.task).order_by(ModelCall.started_at))
+            return list(rows.all())
+
+    async def actions(self) -> list[tuple[str, str]]:
+        async with self.server.session_factory() as reader:
+            rows = await reader.execute(
+                select(MessageAction.action_type, MessageAction.status).where(
+                    MessageAction.message_id == self.reply.id
+                )
+            )
+            return [(row[0], row[1]) for row in rows.all()]
+
+
+@pytest.fixture
+def turns(
+    chat_server: ChatServer,
+    owner_member: Member,
+    settings: CoreSettings,
+    gk_client: GatekeeperClient,
+) -> Turns:
+    return Turns(chat_server, owner_member, settings, gk_client)
+
+
+def gap_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage().rsplit("gap=", 1)[1]
+        for record in caplog.records
+        if record.getMessage().startswith("turn ended: ")
+    ]
+
+
+async def test_a_done_with_nothing_done_is_handed_back_and_the_new_answer_replaces_it(
+    turns: Turns,
+):
+    model = Told(["C'est ", "fait."], [SORRY], checks=["yes"])
+    listener = await turns.run(model)
+    # Shown as it came, then replaced: nothing was held back while the check ran.
+    assert listener.events == [
+        Words("C'est "),
+        Words("fait."),
+        Withdrawn(),
+        Words(SORRY),
+        Ended("complete"),
+    ]
+    # What was shown last is what is kept.
+    assert await turns.kept() == (SORRY, "complete")
+    # The check was told the answer, what took effect and what he did earlier: nothing.
+    assert model.asked[0] == {"answer": DONE, "acted": [], "earlier": []}
+    # He was shown his answer and the gap after it, once, in the conversation of the turn.
+    first, second = model.calls
+    assert second[: len(first)] == first
+    answer, gap = second[len(first) :]
+    assert answer == ChatMessage("assistant", DONE)
+    assert isinstance(gap, ChatMessage) and gap.role == "user"
+    assert (
+        gap.content.startswith(GAP_MARKER) and json.dumps(DONE, ensure_ascii=False) in gap.content
+    )
+    # The new answer was looked at once more (it claims nothing): no fact, and no third call.
+    assert len(model.asked) == 2 and await turns.facts() == []
+    assert await turns.tasks() == ["conversation", "done_check", "conversation", "done_check"]
+
+
+async def test_the_gap_is_shown_once_and_never_loops(turns: Turns):
+    model = Told([DONE], ["C'est fait, vraiment."], ["never asked for"], checks=["yes", "yes"])
+    listener = await turns.run(model)
+    assert listener.events == [
+        Words(DONE),
+        Withdrawn(),
+        Words("C'est fait, vraiment."),
+        Ended("complete"),
+    ]
+    # The second answer goes as he wrote it: no sentence of the code, no third call.
+    assert await turns.kept() == ("C'est fait, vraiment.", "complete")
+    assert len(model.calls) == 2
+
+
+async def test_he_acts_after_the_gap_and_the_action_is_recorded(turns: Turns):
+    model = Told([DONE], [RENAME], ["Voilà, c'est fait maintenant."], checks=["yes", "yes"])
+    listener = await turns.run(model)
+    kinds = [type(event) for event in listener.events]
+    assert kinds == [Words, Withdrawn, Acted, Words, Ended]
+    # Decided, run and recorded like any call: the yes-judge was asked about it.
+    assert await turns.actions() == [("profile.rename", "done")]
+    assert model.judged == 1
+    assert await turns.kept() == ("Voilà, c'est fait maintenant.", "complete")
+    # A turn that acted is not checked again: one question only.
+    assert len(model.asked) == 1
+
+
+async def test_a_turn_that_acted_is_never_checked(turns: Turns):
+    model = Told([RENAME], [DONE], checks=["yes"])
+    listener = await turns.run(model)
+    assert model.asked == []
+    assert not any(isinstance(event, Withdrawn) for event in listener.events)
+    assert (await turns.kept())[0] == DONE
+
+
+def record_of(action_type: str, status: str, **card: Any) -> ActionRecord:
+    return ActionRecord(
+        tool_name="t",
+        action_type=action_type,
+        status=status,  # pyright: ignore[reportArgumentType]
+        confirmation_id=None,
+        model_result={"status": status},
+        card={"key": "action.card.x", "params": {}, **card},
+    )
+
+
+def live_of(turn: Turn) -> None:
+    turn._live = _Live(Collecting(), _SoFar(), PlainStream(), HeldBack())  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        record_of("program.run", "done"),
+        record_of("tool.change", "done"),
+        record_of("tool.remove", "done"),
+        record_of("made.house", "done"),
+        # Stopped for a yes: the request was made.
+        record_of("made.house", "waiting"),
+        # Given up on because it took too long: whether it happened is unknown.
+        record_of("made.house", "failed", reason="timeout"),
+    ],
+    ids=["program_run", "tool_change", "tool_remove", "launch", "waiting", "timed_out"],
+)
+async def test_what_acts_or_may_have_acted_is_never_checked(turns: Turns, record: ActionRecord):
+    model = Told(checks=["yes"])
+    turn = await turns.prepared(model)
+    live_of(turn)
+    turn._count(record)  # pyright: ignore[reportPrivateUsage]
+    assert await turn._gap(DONE) is None  # pyright: ignore[reportPrivateUsage]
+    assert model.asked == []
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        record_of("plan.set", "done"),
+        record_of("memory.keep", "done"),
+        record_of("household.list", "done"),
+        # Refused, invalid or failed for a known reason: nothing happened.
+        record_of("made.house", "refused"),
+        record_of("made.house", "failed"),
+    ],
+    ids=["plan_set", "memory_keep", "a_read", "refused", "failed"],
+)
+async def test_what_changes_nothing_is_checked_and_told_as_what_took_effect(
+    turns: Turns, record: ActionRecord
+):
+    model = Told(checks=["yes"])
+    turn = await turns.prepared(model)
+    live_of(turn)
+    turn._count(record)  # pyright: ignore[reportPrivateUsage]
+    gap = await turn._gap(DONE)  # pyright: ignore[reportPrivateUsage]
+    assert gap is not None
+    took_effect = [record.action_type] if record.status == "done" else []
+    assert model.asked == [{"answer": DONE, "acted": took_effect, "earlier": []}]
+    assert f"(took effect: {record.action_type if took_effect else 'nothing'})" in gap
+
+
+async def test_a_turn_that_tells_a_decision_is_never_checked(turns: Turns):
+    # What a request just decided did is of this turn, though no call of the answer made it:
+    # "c'est fait" is true there, and nothing is asked about it.
+    decided = JustDecided(
+        request_id="r",
+        description="Invite Dana",
+        outcome="executed",
+        decided_by="the person",
+        via="button",
+        result={"status": "done"},
+        woken=True,
+    )
+    model = Told(["C'est fait, Dana est invitée."], checks=["yes"])
+    listener = await turns.run(model, decided=decided)
+    assert model.asked == []
+    assert listener.events == [Words("C'est fait, Dana est invitée."), Ended("complete")]
+
+
+async def test_an_upkeep_turn_is_not_checked(turns: Turns):
+    # No conversation, a sentence or two on the general key: nothing is asked about it.
+    model = Told(checks=["yes"])
+    turn = await turns.prepared(model)
+    live_of(turn)
+    turn._p = replace(turn._p, main_task="upkeep")  # pyright: ignore[reportPrivateUsage]
+    assert await turn._gap(DONE) is None  # pyright: ignore[reportPrivateUsage]
+    assert model.asked == []
+
+
+async def test_what_he_did_in_earlier_replies_is_told_to_the_check(turns: Turns):
+    await turns.run(Told([LIST], ["Voilà la maison."]), "Qui est là ?")
+    model = Told(["Oui, c'est fait."], checks=["no"])
+    listener = await turns.run(model, "Tu as regardé ?")
+    assert model.asked == [
+        {"answer": "Oui, c'est fait.", "acted": [], "earlier": ["household.list"]}
+    ]
+    assert listener.events == [Words("Oui, c'est fait."), Ended("complete")]
+
+
+def test_the_gap_s_words_never_say_act_now():
+    for spoken in (False, True):
+        said_back = gap_message(DONE, ["plan.set", "plan.set", "memory.keep"], spoken=spoken)
+        low = said_back.lower()
+        for push in ("act now", "do it now", "you must", "you have to", "immediately", "at once"):
+            assert push not in low
+        # What is seen, and the choice left to him.
+        assert "took effect: plan.set, memory.keep" in said_back
+        assert "If it was done in an earlier reply, say so." in said_back
+        assert "you may do it, or say what is true" in said_back
+        assert said_back.endswith("say the correction in a few words.") is spoken
+    # A long answer is quoted by its beginning: the whole of it is the message before.
+    assert len(gap_message("x" * 5000, [], spoken=False)) < 1000
+
+
+@pytest.mark.parametrize(
+    "check",
+    ["maybe", "", ModelCallError("limit_reached"), ModelCallError("upstream"), "slow"],
+    ids=["unreadable", "silent", "key_at_its_limit", "failure", "too_slow"],
+)
+async def test_no_answer_of_the_model_leaves_the_reply_as_it_is(
+    turns: Turns, check: Any, monkeypatch: pytest.MonkeyPatch
+):
+    never = asyncio.Event()
+    if check == "slow":
+        monkeypatch.setattr(done_check, "CHECK_SECONDS", 0.05)
+        check = never
+    model = Told([DONE], ["never asked for"], checks=[check])
+    listener = await turns.run(model)
+    assert listener.events == [Words(DONE), Ended("complete")]
+    assert await turns.kept() == (DONE, "complete")
+    assert len(model.calls) == 1 and await turns.facts() == []
+
+
+async def test_a_gap_that_stays_is_noted_only_when_nothing_was_done_earlier(
+    turns: Turns, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.INFO, logger="domo_core.conversation.turn")
+    model = Told([DONE], ["Si, c'est fait."], checks=["yes", "yes"])
+    await turns.run(model)
+    [fact] = await turns.facts()
+    assert (fact.kind, fact.action_type, fact.of_domo) == ("said_done_nothing_done", "", True)
+    assert fact.about_person_id == turns.owner.id and fact.by_person_id is None
+    assert fact.reason is None
+    # The reply is his second answer, as he wrote it.
+    assert await turns.kept() == ("Si, c'est fait.", "complete")
+    assert gap_lines(caplog) == ["stayed"]
+
+    # He did something in an earlier reply: the code cannot tell a true "it was done before"
+    # from a false "done", and writes no fact.
+    await turns.run(Told([LIST], ["Voilà la maison."]), "Qui est là ?")
+    again = Told([DONE], ["Si, c'est fait."], checks=["yes", "yes"])
+    await turns.run(again)
+    assert again.asked[1]["earlier"] == ["household.list"]
+    assert len(await turns.facts()) == 1
+    assert gap_lines(caplog)[-1] == "stayed"
+
+
+async def test_a_spoken_turn_is_told_it_was_already_said_and_stores_both_answers(turns: Turns):
+    model = Told([DONE], ["Pardon, ce n'était pas fait."], checks=["yes"])
+    listener = await turns.run(model, abilities=replace(EVERYTHING, spoken=True))
+    assert listener.events == [
+        Words(DONE),
+        Withdrawn(),
+        Words("Pardon, ce n'était pas fait."),
+        Ended("complete"),
+    ]
+    # What was heard is kept: the first answer, then the correction.
+    assert await turns.kept() == (f"{DONE}\n\nPardon, ce n'était pas fait.", "complete")
+    gap = model.calls[1][-1]
+    assert isinstance(gap, ChatMessage)
+    assert gap.content.endswith("It was already said aloud: say the correction in a few words.")
+    # The second look reads the correction alone.
+    assert model.asked[1]["answer"] == "Pardon, ce n'était pas fait."
+
+
+async def test_a_turn_read_on_a_page_is_not_told_it_was_said_aloud(turns: Turns):
+    model = Told([DONE], [SORRY], checks=["yes"])
+    await turns.run(model)
+    gap = model.calls[1][-1]
+    assert isinstance(gap, ChatMessage) and "aloud" not in gap.content
+
+
+async def test_words_held_behind_a_failed_attempt_do_not_come_out_after_the_replacement(
+    turns: Turns,
+):
+    # A call refused for its arguments holds what follows it until the next round is over
+    # (``HeldBack``): the words of the first answer were never given, and never are.
+    refused = ToolCall("c1", "profile_rename", "{}")
+    model = Told([refused], [DONE], [SORRY], checks=["yes"])
+    listener = await turns.run(model)
+    words = [event.text for event in listener.events if isinstance(event, Words)]
+    assert words == [SORRY]
+    kinds = [type(event) for event in listener.events]
+    # The card of the attempt stays, in its place before the words that follow it.
+    assert kinds == [Withdrawn, Acted, Words, Ended]
+    assert await turns.kept() == (SORRY, "complete")
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        [ModelCallError("limit_reached")],
+        [ModelCallError("upstream")],
+        [],
+        ["   "],
+    ],
+    ids=["key_at_its_limit", "failed", "empty", "blank"],
+)
+async def test_a_second_call_that_gives_nothing_leaves_a_complete_reply(
+    turns: Turns, second: Sequence[Item], caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.INFO, logger="domo_core.conversation.turn")
+    model = Told([DONE], second, checks=["yes"])
+    listener = await turns.run(model)
+    # The first answer stands, complete, as a finished reply: no failure shown, nothing taken
+    # back.
+    assert listener.events == [Words(DONE), Ended("complete")]
+    assert not any(isinstance(event, Failed | Withdrawn) for event in listener.events)
+    assert await turns.kept() == (DONE, "complete")
+    reply = await stored(turns.server.session_factory, turns.reply.id)
+    assert reply.failure is None
+    # Only the log says the gap had been shown; no fact is written.
+    assert gap_lines(caplog) == ["shown"] and await turns.facts() == []
+
+
+async def test_a_second_answer_cut_short_with_nothing_said_leaves_a_complete_reply(turns: Turns):
+    class Cut(Told):
+        async def stream(self, **given: Any) -> AsyncGenerator[Any]:
+            if given["system"] != done_check_prompt() and len(self.calls) == 1:
+                self.calls.append(list(given["messages"]))
+                yield ChatUsage(10, 32, cut_short=True)
+                return
+            async for item in super().stream(**given):
+                yield item
+
+    model = Cut([DONE], checks=["yes"])
+    listener = await turns.run(model)
+    # Neither the sentence of the code for a cut answer nor a second try with more room.
+    assert listener.events == [Words(DONE), Ended("complete")]
+    assert await turns.kept() == (DONE, "complete") and len(model.calls) == 2
+
+
+async def stopped_once(turn: Turn, listener: Collecting, ready: Any) -> None:
+    """Run ``turn`` and stop it (the core stopping) once ``ready()`` is true."""
+    running = asyncio.ensure_future(turn.run(listener))
+    async with asyncio.timeout(HANG_SECONDS):
+        while not ready():
+            await asyncio.sleep(0.01)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+
+
+async def test_a_turn_stopped_while_the_check_runs_stores_a_complete_reply(
+    turns: Turns, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(done_check, "CHECK_SECONDS", HANG_SECONDS)
+    model = Told(["C'est **fait**"], checks=[asyncio.Event()])
+    turn = await turns.prepared(model)
+    listener = Collecting()
+    await stopped_once(turn, listener, model.checking.is_set)
+    # The answer was over and whole before the check began: it is a finished reply.
+    assert listener.events == [Words("C'est fait")]
+    assert await turns.kept() == ("C'est fait", "complete")
+
+
+async def test_a_turn_stopped_while_he_answers_again_stores_the_first_answer_complete(
+    turns: Turns,
+):
+    waiting = asyncio.Event()
+    model = Told([DONE], [waiting], checks=["yes"])
+    turn = await turns.prepared(model)
+    listener = Collecting()
+    await stopped_once(turn, listener, lambda: len(model.calls) == 2)
+    assert listener.events == [Words(DONE)]
+    assert await turns.kept() == (DONE, "complete")
+
+
+async def test_a_turn_stopped_after_the_replacement_began_stores_what_was_shown_last_as_partial(
+    turns: Turns,
+):
+    model = Told([DONE], ["Pardon, ", asyncio.Event()], checks=["yes"])
+    turn = await turns.prepared(model)
+    listener = Collecting()
+    await stopped_once(turn, listener, lambda: Words("Pardon, ") in listener.events)
+    assert listener.events == [Words(DONE), Withdrawn(), Words("Pardon, ")]
+    content, status = await turns.kept()
+    assert status == "partial" and content.strip() == "Pardon," and "fait" not in content
+
+
+async def test_a_silent_turn_he_started_is_not_checked(turns: Turns):
+    model = Told([], checks=["yes"])
+    listener = await turns.run(model, silent_ok=True)
+    assert model.asked == []
+    assert listener.events == [Ended("complete")]
+
+
+async def test_the_end_of_turn_line_tells_the_gap_and_no_word(
+    turns: Turns, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.INFO, logger="domo_core")
+    await turns.run(Told(["Bonjour PLUM-7713."], checks=["no"]))
+    await turns.run(Told(["C'est fait PLUM-7713."], ["Pardon PLUM-7713."], checks=["yes"]))
+    await turns.run(Told([RENAME], ["Renommé."]))
+    assert gap_lines(caplog) == ["none", "shown", "none"]
+    assert all("PLUM-7713" not in record.getMessage() for record in caplog.records)

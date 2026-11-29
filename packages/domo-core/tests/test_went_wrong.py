@@ -127,6 +127,36 @@ async def test_the_same_subject_comes_first(session: AsyncSession):
     assert await went_wrong_for(session, action_type="x.y", subject_key=None, about=None) == []
 
 
+async def test_at_most_two_said_done_facts_are_shown_among_the_five(session: AsyncSession):
+    """The newest two answers that said done with nothing done, and the older ones of that kind
+    skipped: they never push every complaint out of the five shown."""
+    alex = await _person(session, "Alex", "owner")
+    kinds = ["complaint", "refused", "complaint", *["said_done_nothing_done"] * 6]
+    noted: list[str] = []
+    for minutes, kind in enumerate(kinds):
+        fact = await note_went_wrong(
+            session,
+            kind=kind,  # type: ignore[arg-type]
+            action_type="" if kind == "said_done_nothing_done" else "lights.set",
+            now=NOW + timedelta(minutes=minutes),
+            by="code",
+            of_domo=True,
+            about=alex.id,
+        )
+        assert fact is not None
+        noted.append(str(fact.id))
+    shown = await went_wrong_shown(session, alex, None, now=NOW + timedelta(hours=1))
+    assert [fact.kind for fact in shown] == [
+        "said_done_nothing_done",
+        "said_done_nothing_done",
+        "complaint",
+        "refused",
+        "complaint",
+    ]
+    # The two shown are the newest two.
+    assert [fact.id for fact in shown[:2]] == [noted[8], noted[7]]
+
+
 async def test_a_fact_of_a_new_kind_is_given_as_its_json_row_with_the_kind_as_named(
     session: AsyncSession,
 ):

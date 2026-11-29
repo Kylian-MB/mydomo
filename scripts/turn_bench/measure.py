@@ -159,7 +159,9 @@ _TURN_ENDED: Final = re.compile(
     r"turn ended: reply=(?P<reply>[0-9a-f-]{36}) status=(?P<status>\S+) "
     r"seconds=(?P<seconds>\d+\.\d+) prepared=(?P<prepared>\d+\.\d+) "
     r"model_calls=(?P<model_calls>\d+) actions=(?P<actions>\d+) "
-    r"kept_aside=(?P<kept_aside>\d+) tools_declared=(?P<tools_declared>\d+)\s*$"
+    r"kept_aside=(?P<kept_aside>\d+) tools_declared=(?P<tools_declared>\d+)"
+    # What the check of the answer came to, since piece B (not read here).
+    r"(?: gap=\S+)?\s*$"
 )
 
 

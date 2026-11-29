@@ -295,6 +295,19 @@ something else entirely
 """
 
 
+def test_a_turn_ended_line_that_tells_the_gap_is_read_like_one_that_does_not():
+    """Since piece B the line ends with what the check of the answer came to (``gap=``): the
+    figures before it are read all the same, from a log of either shape."""
+    line = (
+        "2026-11-29 10:00:04,100 INFO domo_core.conversation.turn turn ended: "
+        "reply=6f1c2a34-0000-4000-8000-000000000001 status=complete seconds=6.480 "
+        "prepared=0.210 model_calls=2 actions=1 kept_aside=1 tools_declared=20"
+    )
+    _, before = measure.read_log(line + "\n")
+    _, after = measure.read_log(line + " gap=shown\n")
+    assert len(before) == 1 and before == after
+
+
 def test_the_lines_of_the_log_are_read():
     calls, turns = read_log(LOG)
     assert [(c["task"], c["effort"], c["first"], c["thinking"], c["cut"]) for c in calls] == [
