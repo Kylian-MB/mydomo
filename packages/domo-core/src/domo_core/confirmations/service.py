@@ -207,6 +207,7 @@ from domo_core.confirmations.replan import (
 from domo_core.confirmations.steps import PlannedStep, add_steps, steps_of
 from domo_core.confirmations.store import (
     CANNOT_BE_UNDONE_REASON,
+    about_the_house,
     action_type_of,
     approver_of,
     approves,
@@ -482,7 +483,12 @@ def may_decide(
     if c.concerned_id is not None:
         return is_active(person, now) and person.id == c.concerned_id
     return is_active(person, now) and approves(
-        c.approver_kind, person, requester_of(c), rights=rights, policy=policy
+        c.approver_kind,
+        person,
+        requester_of(c),
+        rights=rights,
+        policy=policy,
+        for_the_house=about_the_house(c),
     )
 
 
@@ -1018,7 +1024,14 @@ def _the_rights_ask_again(
     if for_others:
         return True
     if isinstance(decision, NeedsApproval):
-        return not approves(decision.approver, person, requester_id, rights=rights, policy=policy)
+        return not approves(
+            decision.approver,
+            person,
+            requester_id,
+            rights=rights,
+            policy=policy,
+            for_the_house=about_the_house(c),
+        )
     return _the_requesters_own_yes(asked_of(c), person, requester_id)
 
 
@@ -1074,13 +1087,20 @@ def _yes_of_someone_else(
     *,
     rights: RightsTable,
     policy: PolicyTables,
+    for_the_house: bool = False,
 ) -> NeedsApproval | None:
     """The barrier's decision, replayed for the requester, when it asks for an agreement the
     decider cannot give (the requester was made a child, say, a right gave the yes to the owner):
     the request then waits for that agreement (Ruling R27). ``None`` when the decider's yes is
-    the one it asks for, or it asks for none."""
+    the one it asks for, or it asks for none. ``for_the_house``: the request is about the whole
+    house (``store.about_the_house``)."""
     if isinstance(decision, NeedsApproval) and not approves(
-        decision.approver, decider, requester_id, rights=rights, policy=policy
+        decision.approver,
+        decider,
+        requester_id,
+        rights=rights,
+        policy=policy,
+        for_the_house=for_the_house,
     ):
         return decision
     return None
@@ -1100,7 +1120,13 @@ def _yes_not_covering(
     chain then waits for that agreement (Ruling R27). ``None`` when the decider's yes covers it,
     or it asks for none."""
     if isinstance(decision, NeedsApproval) and not covers(
-        c.approver_kind, decision.approver, decider, requester_id, rights=rights, policy=policy
+        c.approver_kind,
+        decision.approver,
+        decider,
+        requester_id,
+        rights=rights,
+        policy=policy,
+        for_the_house=about_the_house(c),
     ):
         return decision
     return None
@@ -1526,7 +1552,14 @@ async def decide_confirmation(
         need = (
             _yes_not_covering(decision, c, current, asker, rights=in_force, policy=policy)
             if chain
-            else _yes_of_someone_else(decision, current, asker, rights=in_force, policy=policy)
+            else _yes_of_someone_else(
+                decision,
+                current,
+                asker,
+                rights=in_force,
+                policy=policy,
+                for_the_house=about_the_house(c),
+            )
         )
         if need is not None:
             if need.approver == c.approver_kind:
@@ -2254,7 +2287,12 @@ async def amend_confirmation(
         )
         if placed is not None:
             by_the_rights = not _answers(
-                placed, person, requester.id, rights=in_force, policy=ctx.policy
+                placed,
+                person,
+                requester.id,
+                rights=in_force,
+                policy=ctx.policy,
+                for_the_house=about_the_house(c),
             )
         # The judge judges the changed action again, for the one who asked (F22), with the
         # request's history, told before the change marks it decided (F23).
@@ -2571,7 +2609,12 @@ async def _amend_his_own(
             asked = Asked("yes", "judge", None)
         # Whether the answerer's yes is the one it needs now (his own yes is nobody's).
         theirs = answerer is not None and _answers(
-            placed, answerer, requester_of(c), rights=in_force, policy=ctx.policy
+            placed,
+            answerer,
+            requester_of(c),
+            rights=in_force,
+            policy=ctx.policy,
+            for_the_house=about_the_house(c),
         )
         if answerer is None:
             runs = asked is None and isinstance(decision, Allow)
@@ -2957,6 +3000,7 @@ def _presented_by(
     *,
     before: str,
     rights: RightsTable,
+    for_the_house: bool = False,
 ) -> tuple[AmendOutcome, uuid.UUID | None, uuid.UUID | None]:
     """For a change that made a new request waiting for the yes of ``approver``, of a request that
     waited for the yes of ``before`` (its ``approver_kind``): the outcome (``asked_again`` while its
@@ -2965,7 +3009,14 @@ def _presented_by(
     otherwise), and the replies that present it (R74): this turn's to the one who asked when they
     changed it (``message_id``), or to the approver when they did and still are one of its approvers
     (``shown_to_approver``). ``rights`` are those in force, ``ctx.policy`` the catalog."""
-    theirs = approves(approver, person, requester_id, rights=rights, policy=ctx.policy)
+    theirs = approves(
+        approver,
+        person,
+        requester_id,
+        rights=rights,
+        policy=ctx.policy,
+        for_the_house=for_the_house,
+    )
     by_requester = person.id == requester_id
     # The one who asked: their own yes, or that of the approver their request waited for.
     same = theirs or (by_requester and approver == before)
@@ -3039,6 +3090,7 @@ async def _ask_again(
         approver,
         before=c.approver_kind,
         rights=await load_rights(session),
+        for_the_house=about_the_house(c),
     )
     new = await _changed_request(
         session,
@@ -3117,7 +3169,12 @@ async def _ask_again_placed(
     )
     # Shown by this turn's reply where it waits in this very conversation, to whoever answers it.
     answers = _answers(
-        placed, person, actor.person_id, rights=await load_rights(session), policy=ctx.policy
+        placed,
+        person,
+        actor.person_id,
+        rights=await load_rights(session),
+        policy=ctx.policy,
+        for_the_house=about_the_house(c),
     )
     new.last_shown_message_id = ctx.domo_message_id if here and answers else None
     if not here or not answers or placed.concerned_id is not None:
@@ -3162,12 +3219,21 @@ def _answers(
     *,
     rights: RightsTable,
     policy: PolicyTables,
+    for_the_house: bool = False,
 ) -> bool:
     """Whether ``person`` answers a request placed so (``_Placed``): the person it concerns, or
-    an approver of the agreement it waits for, under ``rights`` and ``policy``."""
+    an approver of the agreement it waits for, under ``rights`` and ``policy`` (``for_the_house``:
+    the request is about the whole house, ``store.about_the_house``)."""
     if placed.concerned_id is not None:
         return placed.concerned_id == person.id
-    return approves(placed.approver, person, requester_id, rights=rights, policy=policy)
+    return approves(
+        placed.approver,
+        person,
+        requester_id,
+        rights=rights,
+        policy=policy,
+        for_the_house=for_the_house,
+    )
 
 
 # --- a change of rights, drafted again by the writer (spec 5.3) ----------------------------------
@@ -3591,6 +3657,7 @@ async def _amend_chain(
             requester.id,
             rights=await load_rights(session),
             policy=ctx.policy,
+            for_the_house=about_the_house(c),
         )
     )
 
@@ -3754,6 +3821,7 @@ async def _ask_the_chain_again(
         approver,
         before=c.approver_kind,
         rights=await load_rights(session),
+        for_the_house=about_the_house(c),
     )
     new = await replace_chain_request(
         session,

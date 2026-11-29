@@ -118,6 +118,7 @@ from domo_core.confirmations.service import (
 )
 from domo_core.confirmations.store import (
     CANNOT_BE_UNDONE_REASON,
+    about_the_house,
     action_type_of,
     approves,
     ask_of,
@@ -480,7 +481,14 @@ def _asked(
         return texts(f"{key}.others", to_whom=to_whom)
     speaks_to_them = (viewer.role == "owner" and key in _FOR_THE_OWNER) or (
         key == _AN_ADULT_AGREES
-        and approves("adult", viewer, requester_of(c), rights=rights, policy=policy)
+        and approves(
+            "adult",
+            viewer,
+            requester_of(c),
+            rights=rights,
+            policy=policy,
+            for_the_house=about_the_house(c),
+        )
     )
     if speaks_to_them:
         key = f"{key}.yours"
@@ -651,6 +659,7 @@ def _head_source(c: Confirmation, *, words: str | None, words_before: str | None
     return HeadSource(
         asked_by=requester_of(c),
         approver_kind=c.approver_kind,
+        for_the_house=about_the_house(c),
         action_type=action_type_of(c),
         target=target if isinstance(target, str) else None,
         facts=facts,

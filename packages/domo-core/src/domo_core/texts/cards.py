@@ -122,6 +122,8 @@ class HeadSource:
 
     asked_by: UUID | None = None
     approver_kind: str | None = None
+    # The request is about the whole house (``confirmations.store.about_the_house``).
+    for_the_house: bool = False
     action_type: str | None = None
     target: str | None = None
     facts: Mapping[str, object] = field(default_factory=_nothing)
@@ -197,7 +199,12 @@ def _people_of(
                 person.id
                 for person in people.values()
                 if approves(
-                    source.approver_kind, person, source.asked_by, rights=rights, policy=policy
+                    source.approver_kind,
+                    person,
+                    source.asked_by,
+                    rights=rights,
+                    policy=policy,
+                    for_the_house=source.for_the_house,
                 )
             )
     for value in (source.target, *source.facts.values()):
