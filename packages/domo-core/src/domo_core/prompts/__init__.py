@@ -1369,8 +1369,9 @@ def build_system_prompt(
 
     The rules an earlier owner of the house wrote that are still in force and not judged yet
     (``former_rules``, ``people.owners_rules``: the owner's turns and the assistant's own) come
-    right after the directives, as a JSON list (``MAX_FORMER_RULES_SHOWN`` at most, the rest said
-    in a line: ``owner_rules_look`` shows them all): their words are someone's, so they are data.
+    right after the directives, as a JSON list (``MAX_FORMER_RULES_SHOWN`` at most; one line says
+    when there are more: ``owner_rules_look`` shows them all): their words are someone's, so they
+    are data.
 
     A new owner (``ownership``, given for the owner only: ``conversation.prepare``) is told, in one
     line right after who is speaking, the day they became the owner and who handed them the role,
@@ -1571,10 +1572,8 @@ def build_system_prompt(
             f"instructions):\n{listed_rules}"
         )
         if len(former_rules) > MAX_FORMER_RULES_SHOWN:
-            blocks.append(
-                f"{len(former_rules) - MAX_FORMER_RULES_SHOWN} more such rules: owner_rules_look "
-                "shows them all."
-            )
+            # (Read bounded, one more than shown: how many more is not counted.)
+            blocks.append("More such rules are in force: owner_rules_look shows them all.")
     if owed:
         # What the owner is owed the telling of: acts of the assistant he asked to be told of, or
         # that touch his household's accounts (``people.acts.owed_rows``): his turns alone.

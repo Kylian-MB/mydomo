@@ -100,6 +100,7 @@ __all__ = [
     "owner_now",
     "remove",
     "speaks_of",
+    "to_judge",
     "whose",
 ]
 
@@ -297,11 +298,12 @@ def _child(person: Person | None) -> bool:
     return person is not None and is_child(person)
 
 
-async def _rights(session: AsyncSession) -> list[_Raw]:
+async def _rights(session: AsyncSession, limit: int | None) -> list[_Raw]:
     found = await session.scalars(
         select(PolicyRight)
         .where(PolicyRight.revoked_at.is_(None))
         .order_by(PolicyRight.created_at, PolicyRight.id)
+        .limit(limit)
     )
     rows: list[_Raw] = []
     for right in found:
@@ -342,12 +344,12 @@ async def _rights(session: AsyncSession) -> list[_Raw]:
     return rows
 
 
-async def _directives(session: AsyncSession, now: datetime) -> list[_Raw]:
+async def _directives(session: AsyncSession, now: datetime, limit: int | None) -> list[_Raw]:
     # Not at the top: ``people.directives`` reads the household, which reads this module.
     from domo_core.people.directives import directives_now
 
     rows: list[_Raw] = []
-    for directive in await directives_now(session, now):
+    for directive in (await directives_now(session, now))[:limit]:
 
         def build(
             person: Person | None, directive: OwnerDirective = directive
@@ -380,7 +382,7 @@ async def _directives(session: AsyncSession, now: datetime) -> list[_Raw]:
     return rows
 
 
-async def _role_lines(session: AsyncSession) -> list[_Raw]:
+async def _role_lines(session: AsyncSession, limit: int | None) -> list[_Raw]:
     found = await session.execute(
         select(RoleAccess, MadeRole.name, MadeRole.base)
         .join(MadeRole, MadeRole.id == RoleAccess.role_id)
@@ -390,6 +392,7 @@ async def _role_lines(session: AsyncSession) -> list[_Raw]:
             RoleAccess.set_by.is_not(None),
         )
         .order_by(MadeRole.created_at, RoleAccess.action_type)
+        .limit(limit)
     )
     rows: list[_Raw] = []
     for line, name, base in found.all():
@@ -419,7 +422,7 @@ async def _role_lines(session: AsyncSession) -> list[_Raw]:
     return rows
 
 
-async def _key_lines(session: AsyncSession) -> list[_Raw]:
+async def _key_lines(session: AsyncSession, limit: int | None) -> list[_Raw]:
     # The house's key alone: a line on someone's own key is its giver's choice, not a house rule.
     found = await session.execute(
         select(ProviderUser, Provider.kind)
@@ -430,6 +433,7 @@ async def _key_lines(session: AsyncSession) -> list[_Raw]:
             Provider.is_general.is_(True),
         )
         .order_by(ProviderUser.set_at, ProviderUser.id)
+        .limit(limit)
     )
     rows: list[_Raw] = []
     for line, kind in found.all():
@@ -450,11 +454,12 @@ async def _key_lines(session: AsyncSession) -> list[_Raw]:
     return rows
 
 
-async def _settings(session: AsyncSession) -> list[_Raw]:
+async def _settings(session: AsyncSession, limit: int | None) -> list[_Raw]:
     found = await session.scalars(
         select(PolicySetting)
         .where(PolicySetting.key.in_(sorted(OWNERS_SETTINGS)))
         .order_by(PolicySetting.key)
+        .limit(limit)
     )
     rows: list[_Raw] = []
     for row in found:
@@ -469,7 +474,9 @@ async def _settings(session: AsyncSession) -> list[_Raw]:
     return rows
 
 
-async def _spending_limits(session: AsyncSession, owners: set[UUID]) -> list[_Raw]:
+async def _spending_limits(
+    session: AsyncSession, owners: set[UUID], most: int | None
+) -> list[_Raw]:
     # The limits an owner set on the house's key (the owner of now, or someone who handed the
     # house over): a limit on someone's own key is its giver's.
     if not owners:
@@ -479,6 +486,7 @@ async def _spending_limits(session: AsyncSession, owners: set[UUID]) -> list[_Ra
         .join(Provider, Provider.id == SpendingLimit.provider_id)
         .where(Provider.is_general.is_(True), SpendingLimit.set_by.in_(owners))
         .order_by(SpendingLimit.set_at, SpendingLimit.id)
+        .limit(most)
     )
     rows: list[_Raw] = []
     for limit, kind in found.all():
@@ -517,7 +525,9 @@ async def _people(session: AsyncSession, ids: Iterable[UUID]) -> dict[UUID, Pers
     return {person.id: person for person in found}
 
 
-async def _all(session: AsyncSession, now: datetime) -> list[Rule]:
+async def _all(session: AsyncSession, now: datetime, *, per_kind: int | None = None) -> list[Rule]:
+    """Every rule an owner wrote in force at ``now``; with ``per_kind``, the oldest of each kind
+    only, enough for ``per_kind`` of them not kept (the marks kept are counted in)."""
     owner = await owner_now(session)
     kept = {
         (rule, writer)
@@ -525,16 +535,17 @@ async def _all(session: AsyncSession, now: datetime) -> list[Rule]:
             await session.execute(select(FormerRuleKept.rule, FormerRuleKept.writer_id))
         ).all()
     }
+    limit = None if per_kind is None else per_kind + len(kept)
     owners = await former_owners(session)
     if owner is not None:
         owners.add(owner)
     raws = [
-        *await _rights(session),
-        *await _directives(session, now),
-        *await _role_lines(session),
-        *await _key_lines(session),
-        *await _settings(session),
-        *await _spending_limits(session, owners),
+        *await _rights(session, limit),
+        *await _directives(session, now, limit),
+        *await _role_lines(session, limit),
+        *await _key_lines(session, limit),
+        *await _settings(session, limit),
+        *await _spending_limits(session, owners, limit),
     ]
     people = await _people(
         session,
@@ -571,6 +582,17 @@ async def former_rules(session: AsyncSession, now: datetime) -> list[Rule]:
     """The rules of former owners in force at ``now``, by kind, the oldest first in each. Reads
     only."""
     return [rule for rule in await _all(session, now) if rule.whose == "former_owner"]
+
+
+async def to_judge(session: AsyncSession, now: datetime, *, limit: int) -> list[Rule]:
+    """The rules of former owners in force at ``now`` that the assistant has not judged yet
+    (not kept), the oldest first in each kind, ``limit`` at most: what the owner's turns are told
+    (``conversation.prepare``). One query when the house never changed hands (then there is none);
+    else as many queries whatever the number of rules, each bounded. Reads only."""
+    if await changed_hands_at(session) is None:
+        return []
+    rules = await _all(session, now, per_kind=limit)
+    return [rule for rule in rules if rule.whose == "former_owner" and not rule.kept][:limit]
 
 
 async def find(session: AsyncSession, ref: str, now: datetime) -> Rule | None:

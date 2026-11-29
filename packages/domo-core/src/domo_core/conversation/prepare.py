@@ -169,6 +169,7 @@ from domo_core.policy.rights import load_rights
 from domo_core.policy.roles import Role, as_role
 from domo_core.policy.settings import PolicySettings, load_policy_settings
 from domo_core.prompts import (
+    MAX_FORMER_RULES_SHOWN,
     MAX_OWED_SHOWN,
     AboutToExpire,
     ArrivalNote,
@@ -1271,9 +1272,11 @@ async def prepare_turn(
         # The rules an earlier owner wrote that stay in force and are not judged yet: the owner's
         # turns and his own (data: he judges each, ``people.owners_rules``).
         former = (
-            await owners_rules.former_rules(session, deps.clock()) if owner or on_his_own else []
+            await owners_rules.to_judge(session, deps.clock(), limit=MAX_FORMER_RULES_SHOWN + 1)
+            if owner or on_his_own
+            else []
         )
-        former_rows = tuple(rule.as_json() for rule in former if not rule.kept)
+        former_rows = tuple(rule.as_json() for rule in former)
         # What the owner is owed the telling of, in his own turns (told once a turn said it).
         owed = tuple(await owed_rows(session, MAX_OWED_SHOWN)) if owner and not on_his_own else ()
         owed_more = (await owed_count(session)) - len(owed) if owed else 0

@@ -894,3 +894,70 @@ async def test_the_successors_alex_chose_are_marked_his_until_dana_chooses(sessi
     async with session_factory() as reader:
         [place] = await list_successors(reader, LIVE)
     assert place.as_json().get("former_owner") is None
+
+
+async def _queries_of(session_factory: Any, read: Any) -> tuple[int, Any]:
+    """How many statements ``read(session)`` sends, and what it returns."""
+    from sqlalchemy import event
+
+    sent: list[str] = []
+
+    def seen(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        sent.append(statement)
+
+    async with session_factory() as reading:
+        engine = reading.bind.sync_engine  # type: ignore[union-attr]
+        event.listen(engine, "before_cursor_execute", seen)
+        try:
+            found = await read(reading)
+        finally:
+            event.remove(engine, "before_cursor_execute", seen)
+    return len(sent), found
+
+
+async def test_the_turn_s_block_costs_one_query_before_any_hand_over_and_stays_bounded(
+    session_factory,
+):
+    """Before the house ever changed hands, what an owner's turn reads of a former owner's rules
+    is one query, and nothing. After it, the reading costs as many queries for thirty rules as for
+    one (never one per rule), and gives the block what it shows and one more at most."""
+    from domo_core.prompts import MAX_FORMER_RULES_SHOWN
+
+    people = await _house(session_factory)
+    await _alex_writes(session_factory, people)
+
+    def to_judge(session: Any) -> Any:
+        return owners_rules.to_judge(session, LIVE, limit=MAX_FORMER_RULES_SHOWN + 1)
+
+    assert await _queries_of(session_factory, to_judge) == (1, [])
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    few, found = await _queries_of(session_factory, to_judge)
+    assert len(found) == 5
+    async with session_factory() as writer:
+        writer.add_all(
+            PolicyRight(
+                role="guest",
+                action_type=f"note.kind_{n}",
+                access="deny",
+                summary=f"Guests never leave notes of kind {n}.",
+                owner_words="never",
+                created_by=people["Alex"].id,
+            )
+            for n in range(30)
+        )
+        await writer.commit()
+    many, found = await _queries_of(session_factory, to_judge)
+    assert many == few
+    assert len(found) == MAX_FORMER_RULES_SHOWN + 1
+
+
+def test_the_block_is_absent_when_no_rule_waits_and_says_when_there_are_more() -> None:
+    from domo_core.prompts import MAX_FORMER_RULES_SHOWN
+
+    plain = build_system_prompt(display_name="Dana", role="owner", can_act=True)
+    assert "Rules an earlier owner of the house wrote" not in plain
+    rows = tuple({"rule": f"right:{n}"} for n in range(MAX_FORMER_RULES_SHOWN + 1))
+    told = build_system_prompt(display_name="Dana", role="owner", can_act=True, former_rules=rows)
+    assert "Rules an earlier owner of the house wrote" in told
+    assert f"right:{MAX_FORMER_RULES_SHOWN}" not in told
+    assert "owner_rules_look shows them all" in told
