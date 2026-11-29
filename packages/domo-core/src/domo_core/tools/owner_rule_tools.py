@@ -12,8 +12,9 @@ keeping one himself, in his own words ("yes, keep that one"), makes it his
 (``owners_rules.adopt``): written by him from then on, out of the assistant's reach, without his
 saying it again in full. Removing one lifts it (``owners_rules.remove``): the owner of now removes
 any on his own request; the assistant removes a former owner's on his own judgement, shown and
-judged as any gesture of his, the judge being told whose rule it was and when the house changed
-hands (the facts). A rule of the owner of now is never the assistant's to lift, nor is a rule of
+judged as any gesture of his, the judge being told whose rule it was, when the house changed
+hands, what it says, whom it is about and whether it binds the one whose turn it is (the facts).
+A rule of the owner of now is never the assistant's to lift, nor is a rule of
 the base, whoever wrote it (``owners_rules.closed_to_his_removal``: spending, keys and secrets, a
 proof or another person's yes, a limit on him or on programs, the voice's safety, a child): he
 looks, keeps it or goes over it with the owner, who alone removes it. Whether the owner
