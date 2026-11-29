@@ -127,6 +127,15 @@ async def owner_s_closing(session: AsyncSession, host: str, port: int) -> dateti
     run by hand: no row of it is live, and its last closing, whatever the tool, was the owner's
     (his closing closes them all at once; an opening since, his own first, lifts it). ``None``
     when it is not closed by him."""
+    found = await owner_s_closing_by(session, host, port)
+    return None if found is None else found[0]
+
+
+async def owner_s_closing_by(
+    session: AsyncSession, host: str, port: int
+) -> tuple[datetime, str] | None:
+    """``owner_s_closing`` with who closed it (``closed_by``: the owner of then, whom
+    ``people.owners_rules.whose`` tells from the owner of now)."""
     live = await session.scalar(
         select(OpenAddress.id)
         .where(_same_host_and_port(host, port), OpenAddress.closed_at.is_(None))
@@ -136,14 +145,17 @@ async def owner_s_closing(session: AsyncSession, host: str, port: int) -> dateti
         return None
     last = (
         await session.execute(
-            select(OpenAddress.closed_by_owner, OpenAddress.closed_at)
+            select(OpenAddress.closed_by_owner, OpenAddress.closed_at, OpenAddress.closed_by)
             .where(_same_host_and_port(host, port), OpenAddress.closed_at.is_not(None))
             # At the same instant, the owner's closing counts.
             .order_by(OpenAddress.closed_at.desc(), OpenAddress.closed_by_owner.desc())
             .limit(1)
         )
     ).first()
-    return last[1] if last is not None and last[0] else None
+    if last is None or not last[0]:
+        return None
+    when, who = last[1], last[2]
+    return None if when is None or who is None else (when, who)
 
 
 async def closed_by_the_owner(session: AsyncSession, host: str, port: int) -> bool:
@@ -312,11 +324,24 @@ async def owner_s_removal(
 ) -> datetime | None:
     """When the owner removed the account ``name`` of ``person_id`` (``None``: the house's): its
     last removal was his, and none of that name is live since. ``None`` otherwise."""
+    found = await owner_s_removal_by(session, name=name, person_id=person_id)
+    return None if found is None else found[0]
+
+
+async def owner_s_removal_by(
+    session: AsyncSession, *, name: str, person_id: uuid.UUID | None
+) -> tuple[datetime, str] | None:
+    """``owner_s_removal`` with who removed it (``removed_by``: the owner of then, whom
+    ``people.owners_rules.whose`` tells from the owner of now)."""
     if await live_account(session, name=name, person_id=person_id) is not None:
         return None
     last = (
         await session.execute(
-            select(ServiceAccount.removed_by_owner, ServiceAccount.removed_at)
+            select(
+                ServiceAccount.removed_by_owner,
+                ServiceAccount.removed_at,
+                ServiceAccount.removed_by,
+            )
             .where(
                 ServiceAccount.name == name,
                 _whose(person_id),
@@ -326,7 +351,10 @@ async def owner_s_removal(
             .limit(1)
         )
     ).first()
-    return last[1] if last is not None and last[0] else None
+    if last is None or not last[0]:
+        return None
+    when, who = last[1], last[2]
+    return None if when is None or who is None else (when, who)
 
 
 async def removed_by_the_owner(

@@ -798,6 +798,7 @@ _CALLS: dict[str, Any] = {
             "outward": True,
             # Not closed by the owner: no day.
             "closed_by_owner": False,
+            "closed_by_former_owner": False,
             "closed_on": None,
         },
     ),
@@ -829,6 +830,7 @@ _CALLS: dict[str, Any] = {
             "outward": True,
             # Never removed by the owner: no day (Task 27).
             "removed_by_owner": False,
+            "removed_by_former_owner": False,
             "removed_on": None,
             "removed_at": "",
         },

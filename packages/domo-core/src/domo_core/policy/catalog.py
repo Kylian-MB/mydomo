@@ -914,7 +914,8 @@ _FACTS: dict[str, dict[str, FactType]] = {
     # Domo, its zone as written (``outward.literal.literal_zone``: ``house`` or ``internet``) and
     # whether opening it leaves the house (``outward.literal.open_risks``); whether the owner
     # closed it and on which day (``closed_by_owner``, ``closed_on``: what a reopening is weighed
-    # against, ruling R24; a rule of his may read them). Never a path.
+    # against, ruling R24; a rule of his may read them), or a former owner did, while he owned the
+    # house (``closed_by_former_owner``: it holds the same). Never a path.
     "net.open": {
         "host": "text",
         "port": "number",
@@ -923,6 +924,7 @@ _FACTS: dict[str, dict[str, FactType]] = {
         "zone": "text",
         "outward": "boolean",
         "closed_by_owner": "boolean",
+        "closed_by_former_owner": "boolean",
         "closed_on": "date",
     },
     "net.open_host": {
@@ -933,6 +935,7 @@ _FACTS: dict[str, dict[str, FactType]] = {
         "zone": "text",
         "outward": "boolean",
         "closed_by_owner": "boolean",
+        "closed_by_former_owner": "boolean",
         "closed_on": "date",
     },
     "net.close": {"host": "text", "port": "number", "tool": "text"},
@@ -942,7 +945,7 @@ _FACTS: dict[str, dict[str, FactType]] = {
     # the internet. Never a value, a header's template, a path or a form's link.
     # Whether the owner removed it last, on which day and at which instant (``removed_by_owner``,
     # ``removed_on``, ``removed_at``: what asking it again is weighed against, Task 27; a rule of
-    # his may read the first two).
+    # his may read the first two), or a former owner did (``removed_by_former_owner``).
     "account.ask": {
         "name": "text",
         "place": "text",
@@ -951,6 +954,7 @@ _FACTS: dict[str, dict[str, FactType]] = {
         "hosts": "number",
         "outward": "boolean",
         "removed_by_owner": "boolean",
+        "removed_by_former_owner": "boolean",
         "removed_on": "date",
         "removed_at": "text",
     },
@@ -1088,7 +1092,7 @@ SILENT_ACTIONS: Final[frozenset[str]] = (
 WARNED_FACTS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
     {
         "key.remove": frozenset({"last_key", "general_key_without_heir"}),
-        "account.ask": frozenset({"removed_by_owner"}),
+        "account.ask": frozenset({"removed_by_owner", "removed_by_former_owner"}),
     }
 )
 

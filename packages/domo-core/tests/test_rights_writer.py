@@ -2139,6 +2139,7 @@ OPENING = {
     "zone": "house",
     "outward": False,
     "closed_by_owner": True,
+    "closed_by_former_owner": False,
     "closed_on": "2030-01-01",
 }
 GOING_OUT_FACTS = {
@@ -2152,6 +2153,7 @@ GOING_OUT_FACTS = {
         "hosts": 1,
         "outward": False,
         "removed_by_owner": True,
+        "removed_by_former_owner": False,
         "removed_on": "2030-01-01",
         "removed_at": "2030-01-01T09:00:00+00:00",
     },

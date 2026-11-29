@@ -96,13 +96,15 @@ from domo_core.outward.service import (
     live_account,
     live_addresses,
     open_address,
-    owner_s_closing,
+    owner_s_closing_by,
     owner_s_removal,
+    owner_s_removal_by,
     place_of,
     remove_account,
     who_of,
 )
 from domo_core.outward.service import close_address as close_the_address
+from domo_core.people.owners_rules import owner_now, whose
 from domo_core.policy.actions import DescribedAction, FactValue
 from domo_core.policy.asks import Asked
 from domo_core.policy.catalog import MADE_PREFIX, NET_OPEN_HOST
@@ -455,8 +457,10 @@ class AddressOpen:
         given = _Address(arguments, with_on_host=True)
         async with ctx.session_factory() as session:
             await _tool_open_to_them(session, ctx, given.tool)
-            closed_at = await owner_s_closing(session, given.host, given.port)
+            closing = await owner_s_closing_by(session, given.host, given.port)
+            by_former = await _by_a_former_owner(session, closing)
             action_type = await self._type(session, ctx, given)
+        closed_at = None if closing is None else closing[0]
         outward = _leaves_the_house(given)
         facts: dict[str, FactValue] = {
             "host": given.host,
@@ -465,8 +469,10 @@ class AddressOpen:
             "on_host": given.on_host,
             "zone": _zone_of(given),
             "outward": outward,
-            # The owner's closing, for whoever weighs a reopening (the judge, a rule of his).
-            "closed_by_owner": closed_at is not None,
+            # The owner's closing, for whoever weighs a reopening (the judge, a rule of his): the
+            # owner of now's, or a former owner's (the house changed hands since: it holds).
+            "closed_by_owner": closed_at is not None and not by_former,
+            "closed_by_former_owner": by_former,
             "closed_on": _day_of(closed_at),
         }
         return DescribedAction(
@@ -843,13 +849,26 @@ async def _giver(session: AsyncSession, ctx: ToolContext, given: _Ask) -> Person
     return giver
 
 
+async def _by_a_former_owner(session: AsyncSession, act: tuple[datetime, str] | None) -> bool:
+    """Whether an owner's act on an address or an account (when, by whom: ``owner_s_closing_by``,
+    ``owner_s_removal_by``) is a former owner's: done while he owned the house, which changed
+    hands since (``people.owners_rules.whose``)."""
+    if act is None:
+        return False
+    try:
+        writer = uuid.UUID(act[1])
+    except ValueError:
+        return False
+    return whose(writer, await owner_now(session)) == "former_owner"
+
+
 async def _askable(
     session: AsyncSession, given: _Ask, giver: Person
-) -> tuple[uuid.UUID | None, datetime | None]:
+) -> tuple[uuid.UUID | None, datetime | None, bool]:
     """Whose the account is (``None``: the house's), once what the database alone says allows it
-    (one of that name already there otherwise refuses it), and when the owner removed it, if he
-    was the last to remove it (``None`` otherwise): never a refusal, but what the call is judged
-    with (Task 27)."""
+    (one of that name already there otherwise refuses it), when the owner removed it, if he was
+    the last to remove it (``None`` otherwise), and whether that owner is a former one: never a
+    refusal, but what the call is judged with (Task 27)."""
     person_id = None if given.for_ == "house" else giver.id
     live = await live_account(session, name=given.name, person_id=person_id)
     if live is not None and (
@@ -858,8 +877,9 @@ async def _askable(
         or live.place != PLACE.dump_python(given.place, mode="json")
     ):
         raise InvalidArguments("not_possible", _EXISTS)
-    removed_at = await owner_s_removal(session, name=given.name, person_id=person_id)
-    return person_id, removed_at
+    removal = await owner_s_removal_by(session, name=given.name, person_id=person_id)
+    by_former = await _by_a_former_owner(session, removal)
+    return person_id, None if removal is None else removal[0], by_former
 
 
 def _place_words(place: InjectionLocation) -> dict[str, str]:
@@ -982,7 +1002,7 @@ class AccountAsk:
         given = _Ask(arguments)
         async with ctx.session_factory() as session:
             giver = await _giver(session, ctx, given)
-            _, removed_at = await _askable(session, given, giver)
+            _, removed_at, by_former = await _askable(session, given, giver)
         facts: dict[str, FactValue] = {
             "name": given.name,
             "place": given.place.kind,
@@ -990,8 +1010,10 @@ class AccountAsk:
             "giver": f"person:{giver.id}",
             "hosts": len(given.hosts),
             "outward": any(literal_zone(host) == "internet" for host, _ in given.hosts),
-            # The owner's removal, for whoever weighs asking it again (the judge, a rule of his).
-            "removed_by_owner": removed_at is not None,
+            # The owner's removal, for whoever weighs asking it again (the judge, a rule of his):
+            # the owner of now's, or a former owner's (the house changed hands since).
+            "removed_by_owner": removed_at is not None and not by_former,
+            "removed_by_former_owner": by_former,
             "removed_on": _day_of(removed_at),
             # The instant of that removal: what the yes is held against, so a removal asked
             # again and removed again the same day is not taken as the one that was weighed.
@@ -1039,10 +1061,13 @@ class AccountAsk:
         # other is sent back to be asked again, never run on what nobody weighed.
         described = ctx.described_action
         async with ctx.session_factory() as session:
-            person_id, removed_at = await _askable(session, given, giver)
+            person_id, removed_at, _ = await _askable(session, given, giver)
             weighed = removed_at is None or (
                 described is not None
-                and described.facts.get("removed_by_owner") is True
+                and (
+                    described.facts.get("removed_by_owner") is True
+                    or described.facts.get("removed_by_former_owner") is True
+                )
                 and described.facts.get("removed_at") == removed_at.astimezone(UTC).isoformat()
             )
             try:
