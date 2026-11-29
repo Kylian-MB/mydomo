@@ -467,6 +467,47 @@ async def test_a_deny_on_house_set_keeps_her_yes_out_and_weighs_nothing(session_
     assert (await _row(session_factory, cid)).weighing_since is None
 
 
+async def test_a_guest_the_owner_let_set_the_house_has_her_yes_weighed(session_factory):
+    """Alex wrote that Sam, a guest passing through, may set things for the house: her yes for
+    the house counts, and it is weighed like any yes that is not his before it runs. Without his
+    rule, Tom's yes, a guest too, is not his to give."""
+    people = await _people(
+        session_factory,
+        ("Alex", "owner", {}),
+        ("Sam", "guest", {"standing": "visiting"}),
+        ("Tom", "guest", {}),
+    )
+    alex, sam, tom = people["Alex"], people["Sam"], people["Tom"]
+    async with session_factory() as writer:
+        writer.add(
+            PolicyRight(
+                person_id=sam.id,
+                action_type=HOUSE_SET,
+                access="allow",
+                summary="Sam may set things for the house.",
+                owner_words="Sam may",
+                created_by=alex.id,
+            )
+        )
+        await writer.commit()
+    tool = _house_tool()
+    cid = await _house_request(session_factory, alex, tool)
+    judge = Judge(FakeChatModel(weighing="run"))
+    outcome, _ = await _yes(session_factory, cid, tom, judge, tool)
+    assert outcome == "not_yours"
+    assert judge.asked_for == [] and tool.runs == []
+    outcome, record = await _yes(session_factory, cid, sam, judge, tool)
+    assert outcome == "executed", record
+    assert tool.runs == [{"heating": "eco"}]
+    assert judge.asked_for == [alex.id]
+    [case] = judge.cases()
+    assert case["yes_by"]["name"] == "Sam"
+    assert case["yes_by"]["standing"] == "visiting"
+    assert case["request"]["for_the_house"] is True
+    [weighed] = await _audited(session_factory, "confirmation.yes_weighed")
+    assert weighed["verdict"] == "run"
+
+
 async def test_two_yeses_at_once_weigh_once(session_factory):
     people = await _people(session_factory, *HOUSE)
     tool = _key_tool()

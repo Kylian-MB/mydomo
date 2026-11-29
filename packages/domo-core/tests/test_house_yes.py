@@ -99,6 +99,44 @@ async def test_the_owner_s_rule_on_the_house_comes_first(session, add_person):
     assert await _given_for_the_house(session, _ctx(alex), _stop("owner")) == "owner"
 
 
+async def test_the_owner_s_allow_on_the_house_lets_a_guest_s_yes_count(session, add_person):
+    """Alex wrote that Sam, a guest, may set things for the house: her yes for the house counts,
+    as his rule comes first both ways. Tom, a guest he wrote nothing for, still does not count."""
+    alex = await add_person("Alex", "owner")
+    sam = await add_person("Sam", "guest", standing="visiting")
+    tom = await add_person("Tom", "guest")
+    await _rule(session, alex, HOUSE_SET, person_id=sam.id, access="allow")
+    rights = await load_rights(session)
+    assert approves(
+        "adult", sam, DOMO_SUBJECT_ID, rights=rights, policy=DEFAULT_POLICY, for_the_house=True
+    )
+    assert not approves(
+        "adult", tom, DOMO_SUBJECT_ID, rights=rights, policy=DEFAULT_POLICY, for_the_house=True
+    )
+    assert await _given_for_the_house(session, _ctx(sam), _stop()) == "adult"
+    assert await _given_for_the_house(session, _ctx(tom), _stop()) is None
+
+
+async def test_a_deny_for_her_wins_over_an_allow_for_her_role(session, add_person):
+    """Alex let every guest set things for the house, but wrote that Sam does not: the engine
+    reads her own right first (``RightsTable.resolve``), so her yes for the house does not count;
+    Tom's, a guest with no rule of his own, does."""
+    alex = await add_person("Alex", "owner")
+    sam = await add_person("Sam", "guest")
+    tom = await add_person("Tom", "guest")
+    await _rule(session, alex, HOUSE_SET, role="guest", access="allow")
+    await _rule(session, alex, HOUSE_SET, person_id=sam.id, access="deny")
+    rights = await load_rights(session)
+    assert not rights.resolve(actor_of(sam), HOUSE_SET, DEFAULT_POLICY).allowed
+    assert rights.resolve(actor_of(tom), HOUSE_SET, DEFAULT_POLICY).allowed
+    assert not approves(
+        "adult", sam, DOMO_SUBJECT_ID, rights=rights, policy=DEFAULT_POLICY, for_the_house=True
+    )
+    assert approves(
+        "adult", tom, DOMO_SUBJECT_ID, rights=rights, policy=DEFAULT_POLICY, for_the_house=True
+    )
+
+
 async def _house_request(session: Any, alex: Any, add_conversation: Any, now: Any) -> Any:
     """The assistant's own launch for the house, waiting in Alex's conversation for an adult's
     yes."""

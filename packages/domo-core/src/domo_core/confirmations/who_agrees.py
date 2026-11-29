@@ -15,7 +15,8 @@ the built-in base of the person's role is read here, and in ``accounts.actors``,
 A request about the whole house (the assistant's own, ``Confirmation.by_domo``) that waits for an
 adult's yes is no child's: any adult of the house gives it, whatever was said of the children
 (``agrees_for_the_house``), unless the owner wrote that they set nothing for the house (a deny on
-``catalog.HOUSE_SET``); the assistant is told who gave it and weighs it himself.
+``catalog.HOUSE_SET``); and the yes of someone he wrote may set things for the house (an allow
+on it) counts, a guest's too. The assistant is told who gave it and weighs it himself.
 """
 
 from uuid import UUID
@@ -67,14 +68,19 @@ def agrees_for_the_house(actor: Actor, *, rights: RightsTable, policy: PolicyTab
     """Whether ``actor`` gives an adult's yes to a request about the whole house: never the
     assistant nor a child-marked person (nor an actor the code is not sure of, a guard only, as
     in ``agrees_for_children``: who speaks is weighed by the barrier and the judge); always the
-    owner; else a person whose role's base is an adult, whether they live here or only pass by,
-    and whatever was said of agreeing for a child (``CHILD_AGREE`` is about the children, not the
-    house), unless the owner wrote a deny for them on setting things for the house
-    (``HOUSE_SET``, read like any right: his rule comes first)."""
+    owner; else the owner's explicit rule for them on setting things for the house
+    (``HOUSE_SET``, their own right, else their role's, read in the engine's order,
+    ``RightsTable.written_on_purpose``): his rule comes first both ways, a deny keeps their yes
+    out, an allow makes it count, even for a guest or someone passing by; else a person whose
+    role's base is an adult, whether they live here or only pass by, and whatever was said of
+    agreeing for a child (``CHILD_AGREE`` is about the children, not the house). Any yes that is
+    not the owner's is still weighed before it runs (``weighing``)."""
     if actor.subject == "domo" or not actor.trusted or actor.child:
         return False
     if actor.role == "owner":
         return True
-    if HOUSE_SET in policy.known and rights.denied_on_purpose(actor, HOUSE_SET):
-        return False
+    if HOUSE_SET in policy.known:
+        written = rights.written_on_purpose(actor, HOUSE_SET)
+        if written is not None:
+            return written == "allow"
     return actor.role == "adult"
