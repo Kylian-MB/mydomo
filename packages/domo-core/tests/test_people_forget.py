@@ -917,3 +917,50 @@ async def test_a_refusal_said_in_words_keeps_the_name_too(session, add_person):
     assert await _refusals(session, "Tom", NOW) == (
         {"name": "Tom", "kind": "refuse", "said": "the neighbour who broke the window"},
     )
+
+
+async def test_a_rule_that_only_restrains_is_kept_with_the_name_and_a_grant_goes(
+    session, add_person
+):
+    """Alex wrote three rules for Tom: an adult's yes before Tom leaves a note (no access, an
+    approver), "Tom may set plans" (an allow), and "never ask Tom before a reminder" (no access,
+    nothing that holds him back). Tom says "forget me": the first stays, with the name he had,
+    and is listed for the assistant; the two others go with everything else of his."""
+    alex = await add_person("Alex", "owner")
+    tom = a_record("Tom")
+    session.add(tom)
+    await session.flush()
+    held = PolicyRight(
+        person_id=tom.id,
+        action_type="note.leave",
+        approver="adult",
+        summary="An adult says yes before Tom leaves a note.",
+        owner_words="ask an adult before Tom leaves a note",
+        created_by=alex.id,
+    )
+    given = PolicyRight(
+        person_id=tom.id,
+        action_type="plan.set",
+        access="allow",
+        summary="Tom may set plans.",
+        owner_words="Tom may set plans",
+        created_by=alex.id,
+    )
+    loosened = PolicyRight(
+        person_id=tom.id,
+        action_type="plan.change",
+        ask="never",
+        summary="Never ask Tom before changing a plan.",
+        owner_words="never ask Tom",
+        created_by=alex.id,
+    )
+    session.add_all([held, given, loosened])
+    await session.flush()
+    await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
+    kept = await session.get(PolicyRight, held.id, populate_existing=True)
+    assert kept is not None and kept.forgotten_name == "Tom" and kept.revoked_at is None
+    for gone in (given.id, loosened.id):
+        assert await session.get(PolicyRight, gone, populate_existing=True) is None
+    rows = await forget.kept_for_the_name(session, "Tom", NOW)
+    assert [(row["rule"], row["kind"]) for row in rows] == [(f"right:{held.id}", "condition")]
+    assert await forget.owners_deny_kept(session, tom.id)

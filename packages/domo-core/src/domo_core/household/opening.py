@@ -216,15 +216,16 @@ async def _refusals(session: AsyncSession, name: str, now: datetime) -> tuple[Js
 
 
 async def _kept(session: AsyncSession, name: str, now: datetime) -> tuple[JsonObject, ...]:
-    """The owner's denies kept for someone forgotten of the first name of ``name``
-    (``forget.kept_for_the_name``): the name, the rule in plain words and his own words."""
+    """The owner's rights kept for someone forgotten of the first name of ``name`` (a deny, or a
+    condition that holds them back: ``forget.kept_for_the_name``): the name, the rule in plain
+    words and his own words."""
     # Not at the top: ``people.forget`` reads the household, which this module reads.
     from domo_core.people.forget import kept_for_the_name
 
     return tuple(
         {"name": row["name"], "said": row["said"], "words": row["words"]}
         for row in await kept_for_the_name(session, name, now)
-        if row["kind"] == "deny"
+        if row["kind"] in ("deny", "condition")
     )
 
 
