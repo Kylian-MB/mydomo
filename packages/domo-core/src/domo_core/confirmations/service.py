@@ -158,10 +158,10 @@ like ``decide_confirmation``, owns its transactions.
 import logging
 import re
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, Final, Literal, cast
 
 import anyio
 from sqlalchemy import select
@@ -532,9 +532,15 @@ def may_see(
     rights: RightsTable,
     policy: PolicyTables,
 ) -> bool:
-    """Whether ``person`` may see the request's card: its requester, or someone who may answer
-    it (``may_decide``, under ``rights`` and ``policy``). Anyone else is told nothing about it."""
-    return person.id == c.requester_id or may_decide(c, person, now, rights=rights, policy=policy)
+    """Whether ``person`` may see the request's card: its requester, someone who may answer it
+    (``may_decide``, under ``rights`` and ``policy``), or the one whose yes the assistant weighed
+    and passed on (``weighed_out_id``: they are told what came of it). Anyone else is told nothing
+    about it."""
+    return (
+        person.id == c.requester_id
+        or person.id == c.weighed_out_id
+        or may_decide(c, person, now, rights=rights, policy=policy)
+    )
 
 
 def _refused_yes(
@@ -876,11 +882,13 @@ async def _refuse(
     means: str | None = None,
     said_no: bool = False,
     why: str | None = None,
+    weighed_reason: str | None = None,
 ) -> None:
-    """Make the request ``refused`` and commit, with its audit: the judge's verdict when it
-    refused a change (``judge.verdict``, with the replay's actor and action), why the barrier
-    refused it or what it said when a replay was made (``policy.decision``), then the decision
-    (``confirmation.decided``, with the ``means`` of a proof), last.
+    """Make the request ``refused`` and commit, with its audit (``weighed_reason``: the
+    assistant weighed someone's yes and declined it, his reason, noted as his): the judge's
+    verdict when it refused a change (``judge.verdict``, with the replay's actor and action),
+    why the barrier refused it or what it said when a replay was made (``policy.decision``),
+    then the decision (``confirmation.decided``, with the ``means`` of a proof), last.
 
     The fact of it is noted first, in the same transaction (``_noted_refusal``): who refused it,
     the decider when they said no (``said_no``), the judge when it refused a change, else the
@@ -890,7 +898,15 @@ async def _refuse(
     weighing.release(c)
     await session.flush()
     await _noted_refusal(
-        session, c, decider, now, replay=replay, judged=judged, said_no=said_no, why=why
+        session,
+        c,
+        decider,
+        now,
+        replay=replay,
+        judged=judged,
+        said_no=said_no,
+        why=why,
+        weighed_reason=weighed_reason,
     )
     if replay is not None:
         actor, action, decision = replay
@@ -915,6 +931,7 @@ async def _noted_refusal(
     judged: Judgement | None,
     said_no: bool,
     why: str | None,
+    weighed_reason: str | None = None,
 ) -> None:
     """The fact of the refusal of ``c``: ``refused`` by the decider who said no, with their words
     when they said it in words (``refusal_words``: data, never what the request does); the
@@ -925,6 +942,10 @@ async def _noted_refusal(
         return
     if judged is not None and judged.verdict == "do_not":
         await _note(session, c, "judge_refused", now, by="domo", reason=judged.reason)
+        return
+    if weighed_reason is not None:
+        # The assistant weighed someone else's yes and declined it: his, as a judge's refusal.
+        await _note(session, c, "judge_refused", now, by="domo", reason=weighed_reason)
         return
     decision = None if replay is None else replay[2]
     code = decision.reason if isinstance(decision, Refuse) else why
@@ -1450,17 +1471,18 @@ def _declined_yes(c: Confirmation, reason: str) -> ActionRecord:
 
 
 def _while_weighed(
-    c: Confirmation, decider: Person, now: datetime, *, this_yes: bool
+    c: Confirmation, decider: Person, now: datetime, *, this_yes: bool, approve: bool
 ) -> tuple[DecideOutcome, ActionRecord | None] | None:
     """What an answer to ``c`` comes to while a yes is held on it (``confirmations.weighing``):
     ``None`` when nothing is held, or the yes held is this very one (``this_yes``, weighed now),
-    and the answer goes on. While another yes is being weighed, an answer that is not the owner's
-    changes nothing (``weighing``: two yeses at once weigh once). The owner's answer, or any
+    and the answer goes on. While another yes is being weighed, a second yes that is not the
+    owner's changes nothing (``weighing``: two yeses at once weigh once). A no (``approve``
+    false) of someone who may answer it, the giver's own included, the owner's answer, or any
     answer once that weighing was lost, takes its place: the held yes is let go (on the caller's
-    session, which writes it with the answer)."""
+    session, which writes it with the answer), and its weighing, when it ends, finds it gone."""
     if this_yes or c.weighing_since is None:
         return None
-    if weighing.under_way(c, now) and decider.role != "owner":
+    if approve and weighing.under_way(c, now) and decider.role != "owner":
         return "weighing", weighing_record(c)
     weighing.release(c)
     return None
@@ -1474,13 +1496,19 @@ async def _held_for_weighing(
     via: DecidedVia,
     now: datetime,
     weighed: bool,
+    sure: bool = True,
+    means: str | None = None,
+    change: JsonObject | None = None,
 ) -> weighing.Held | None:
     """The one gate before someone else's yes makes a request run (``decide_confirmation``,
     ``amend_confirmation`` and its changes): ``decider``'s yes to ``c``, given ``via``, every
     check of the code passed, is held and committed instead of run when it is owed a weighing
-    (``weighing.owes``), with the audit entry ``confirmation.yes_held``; nothing is kept of it as
-    a decision yet (``_unmark``). ``weighed``: it is the yes that was just weighed, which runs now
-    (nothing is held any more). ``None``: it runs."""
+    (``weighing.owes``), with whether the code was sure of it and the means of its proof, and,
+    for a "yes, but", the change it asked (``change``: kept apart, the request is written with it
+    only when its weighing lets it run, ``_apply_the_change``), with the audit entry
+    ``confirmation.yes_held``; nothing is kept of it as a decision yet (``_unmark``).
+    ``weighed``: it is the yes that was just weighed, which runs now (nothing is held any more).
+    ``None``: it runs (the caller then writes the change itself)."""
     if weighed:
         weighing.release(c)
         # What came of its weighing: it runs (``_weighed_otherwise`` audits the others).
@@ -1500,7 +1528,7 @@ async def _held_for_weighing(
     if held_via is None or not weighing.owes(c, decider):
         return None
     _unmark(c)
-    held = weighing.hold(c, decider, held_via, now)
+    held = weighing.hold(c, decider, held_via, now, sure=sure, means=means, change=change)
     await session.flush()
     # Last, just before the commit.
     await append_audit(
@@ -1538,8 +1566,8 @@ async def weigh_held_again(
 ) -> tuple[DecideOutcome, ActionRecord | None]:
     """The yes ``held`` again, its weighing lost and claimed by the upkeep
     (``confirmations.weighed_again``): weighed and carried out as at the yes
-    (``_weigh_the_held``), shielded from cancellation. Only a yes given by its button or a proof is
-    one the code is sure of (``sure``): the doubt on a voice is not known any more."""
+    (``_weigh_the_held``), shielded from cancellation, as sure as it was given and with the means
+    of its proof (``Held.sure``, ``Held.means``)."""
     with anyio.CancelScope(shield=True):
         return await _weigh_the_held(
             held,
@@ -1549,8 +1577,8 @@ async def weigh_held_again(
             policy=policy,
             now=now,
             reply_message_id=None,
-            means=None,
-            sure=held.via in ("button", "proof"),
+            means=held.means,
+            sure=held.sure,
         )
     # A shield without a deadline that nobody cancels never stops what it holds.
     raise AssertionError("unreachable")
@@ -1635,6 +1663,7 @@ async def _weigh_the_held(
         session_factory,
         held,
         verdict,
+        policy=policy,
         now=now,
         reply_message_id=reply_message_id,
         means=means,
@@ -1646,6 +1675,7 @@ async def _weighed_otherwise(
     held: weighing.Held,
     verdict: weighing.Verdict,
     *,
+    policy: PolicyTables,
     now: datetime,
     reply_message_id: uuid.UUID | None,
     means: str | None,
@@ -1656,12 +1686,27 @@ async def _weighed_otherwise(
     ``_audit_decided``); ``owner`` makes it wait for the owner's yes, ``adult`` for another
     adult's (theirs no longer answers it: ``weighed_out_id``). The audit entry
     ``confirmation.yes_weighed`` says which (never the reason), committed. ``already_decided``
-    when the yes held is no longer that one."""
+    when the yes held is no longer that one. A yes that no longer counts (its giver gone, or no
+    longer one who may answer it, under the ``policy`` and the rights of now) is let go, and the
+    request waits as before (``not_yours``); a request past its lifetime expires (``expired``):
+    the base decides first, as at any answer. "Another adult" when no other adult but the owner
+    may answer it is the owner. The one who said yes still sees the request
+    (``weighed_out_id``)."""
     async with session_factory() as session:
         c = await _locked(session, held.confirmation_id)
         current = None if c is None else await _person(session, held.decider_id)
         if c is None or current is None or not weighing.is_this(c, held):
             return "already_decided", None
+        settings = await load_policy_settings(session)
+        if is_past_lifetime(c, settings, now):
+            await _expire(session, c, by="lifetime", actor="system", now=now)
+            await session.commit()
+            return "expired", None
+        rights = await load_rights(session)
+        if not may_decide(c, current, now, rights=rights, policy=policy):
+            weighing.release(c)
+            await session.commit()
+            return "not_yours", None
         reason = verdict.reason or ""
         await append_audit(
             session,
@@ -1686,14 +1731,28 @@ async def _weighed_otherwise(
                 answer=None,
             )
             c.result = declined_card(reason)
-            await _refuse(session, c, current, via=via, now=now, means=means, why="weighed")
+            await _refuse(
+                session,
+                c,
+                current,
+                via=via,
+                now=now,
+                means=means,
+                why=_WEIGHED,
+                changed=held.via == "change",
+                weighed_reason=reason,
+            )
             return "refused", _declined_yes(c, reason)
         before = c.approver_kind
         weighing.release(c)
-        if verdict.kind == "owner":
+        kind: Literal["owner", "adult"] = "owner" if verdict.kind == "owner" else "adult"
+        if kind == "adult" and not await _another_adult(session, c, current, now, rights, policy):
+            # Nobody else but the owner may give it: it is his to answer.
+            kind = "owner"
+        if kind == "owner":
             c.approver_kind = "owner"
-        else:
-            c.weighed_out_id = current.id
+        # The one who said yes no longer answers it, and still sees it.
+        c.weighed_out_id = current.id
         await session.flush()
         await append_audit(
             session,
@@ -1707,9 +1766,107 @@ async def _weighed_otherwise(
             },
         )
         await session.commit()
-        return "approver_changed", _passed_on(
-            c, "owner" if verdict.kind == "owner" else "adult", reason
+        return "approver_changed", _passed_on(c, kind, reason)
+
+
+# Why a request was refused when the assistant weighed someone's yes to it and declined it.
+_WEIGHED: Final = "weighed"
+
+
+async def _another_adult(
+    session: AsyncSession,
+    c: Confirmation,
+    current: Person,
+    now: datetime,
+    rights: RightsTable,
+    policy: PolicyTables,
+) -> bool:
+    """Whether someone other than ``current`` and the owner may give ``c`` an adult's yes now:
+    active, and an approver of that kind (``approves``)."""
+    found = await session.scalars(
+        select(Person).where(Person.id != current.id, Person.role != "owner")
+    )
+    return any(
+        is_active(person, now)
+        and approves(
+            "adult",
+            person,
+            requester_of(c),
+            rights=rights,
+            policy=policy,
+            for_the_house=about_the_house(c),
         )
+        for person in found
+    )
+
+
+async def _apply_the_change(session: AsyncSession, c: Confirmation) -> None:
+    """The change a held "yes, but" asked (``Confirmation.weighing_change``), written onto ``c``
+    now that its weighing lets it run: what runs (``amended_arguments``), its action, the note
+    of the one who changed it, and for a chain its steps from where they change. Flushed."""
+    change = c.weighing_change
+    if change is None:
+        return
+    arguments = change.get("arguments")
+    action = change.get("action")
+    if isinstance(arguments, dict):
+        c.amended_arguments = cast(JsonObject, arguments)
+    if isinstance(action, dict):
+        c.action = cast(JsonObject, action)
+    note = change.get("note")
+    c.approver_note = note if isinstance(note, str) else c.approver_note
+    steps = change.get("steps")
+    start = change.get("start")
+    if isinstance(steps, list) and isinstance(start, int):
+        for row in await steps_of(session, c.id):
+            if row.position >= start and row.status != "done":
+                await session.delete(row)
+        await session.flush()
+        planned = [
+            PlannedStep(
+                str(step["tool_name"]),
+                str(step["action_type"]),
+                cast(JsonObject, step["arguments"]),
+                None
+                if step.get("action") is None
+                else DescribedAction.from_json(cast(JsonObject, step["action"])),
+                with_basis=bool(step.get("with_basis", True)),
+                after_arrival_of=cast(str | None, step.get("after_arrival_of")),
+            )
+            for step in cast(list[dict[str, object]], steps)
+        ]
+        await add_steps(session, c.id, planned, start=start)
+    await session.flush()
+
+
+def change_of(
+    arguments: JsonObject,
+    action: DescribedAction,
+    note: str | None,
+    *,
+    steps: Sequence[PlannedStep] | None = None,
+    start: int | None = None,
+) -> JsonObject:
+    """A "yes, but" as it is held (``_held_for_weighing``, ``_apply_the_change``)."""
+    held: JsonObject = {
+        "arguments": dict(arguments),
+        "action": dict(action.as_json()),
+        "note": note,
+    }
+    if steps is not None and start is not None:
+        held["start"] = start
+        held["steps"] = [
+            {
+                "tool_name": step.tool_name,
+                "action_type": step.action_type,
+                "arguments": dict(step.arguments),
+                "action": None if step.action is None else dict(step.action.as_json()),
+                "with_basis": step.with_basis,
+                "after_arrival_of": step.after_arrival_of,
+            }
+            for step in steps
+        ]
+    return held
 
 
 async def decide_confirmation(
@@ -1846,9 +2003,12 @@ async def _decide(
         if weighed is not None and not this_yes:
             # The yes weighed is no longer the one held (another answer took its place).
             return "already_decided", None
-        while_weighed = _while_weighed(c, current, now, this_yes=this_yes)
+        while_weighed = _while_weighed(c, current, now, this_yes=this_yes, approve=approve)
         if while_weighed is not None:
             return while_weighed
+        if this_yes:
+            # The "yes, but" weighed is written onto the request now, and runs.
+            await _apply_the_change(session, c)
         if approve:
             # A second lock on the same door: a yes that does not give what the request asks
             # changes nothing.
@@ -2019,7 +2179,9 @@ async def _decide(
             if raised:
                 await session.commit()
             return not_enough, None
-        held = await _held_for_weighing(session, c, current, via=via, now=now, weighed=this_yes)
+        held = await _held_for_weighing(
+            session, c, current, via=via, now=now, weighed=this_yes, sure=sure, means=means
+        )
         if held is not None:
             return held
         c.status = "executing"
@@ -2621,6 +2783,9 @@ async def _amend(
             _use_grant(ctx, confirmation_id)
             return opened, None, None
         c, person, settings = opened.c, opened.person, opened.settings
+        # What the request kept of an approver's words before: a change held for its weighing
+        # leaves it so (``_apply_the_change`` writes the new one once it runs).
+        note_before = c.approver_note
         tool = ctx.registry.get(c.tool_name)
         if tool is None or tool.action_type != action_type_of(c):
             raise InvalidArguments("invalid", "this request can no longer be changed")
@@ -2874,15 +3039,27 @@ async def _amend(
             return outcome, None, new
 
         # The words of the change give what is asked: it runs now, as the person's yes to it,
-        # unless that yes is someone else's that is weighed first (it is held, with the change).
-        c.amended_arguments = arguments
-        c.action = dict(action.as_json())
+        # unless that yes is someone else's that is weighed first: it is held with the change,
+        # kept apart, and the request stays as it was until the weighing lets it run.
         await audit_judgement(
             session, actor=actor, tool_name=c.tool_name, action=action, judgement=judgement
         )
-        if await _held_for_weighing(session, c, person, via="change", now=now, weighed=False):
+        if weighing.owes(c, person):
+            c.approver_note = note_before
+        if await _held_for_weighing(
+            session,
+            c,
+            person,
+            via="change",
+            now=now,
+            weighed=False,
+            sure=ctx.actor.trusted,
+            change=change_of(arguments, action, kept_note),
+        ):
             _use_grant(ctx, confirmation_id)
             return "weighing", weighing_record(c), c
+        c.amended_arguments = arguments
+        c.action = dict(action.as_json())
         c.status = "executing"
         await _count_for_domo(session, c, actor, action)
         ran, record = await _run_and_settle(
@@ -3223,16 +3400,23 @@ async def _run_his_change(
     if by_domo:
         c.decided_at = now
         c.decided_via = "change"
-    c.amended_arguments = arguments
-    c.action = dict(action.as_json())
     await audit_judgement(
         session, actor=actor, tool_name=c.tool_name, action=action, judgement=judgement
     )
     if not by_domo and await _held_for_weighing(
-        session, c, decider, via="change", now=now, weighed=False
+        session,
+        c,
+        decider,
+        via="change",
+        now=now,
+        weighed=False,
+        sure=run_ctx.actor.trusted,
+        change=change_of(arguments, action, c.approver_note),
     ):
-        # The answerer's yes is weighed first: held, with the change.
+        # The answerer's yes is weighed first: held with the change, kept apart.
         return "weighing", weighing_record(c), c
+    c.amended_arguments = arguments
+    c.action = dict(action.as_json())
     c.status = "executing"
     await _count_for_domo(session, c, actor, action)
     ran, record = await _run_and_settle(
@@ -4038,6 +4222,7 @@ async def _amend_chain(
        buttons, on the card of the request); one that runs up to a step that waits for someone's
        arrival is ``paused``.
     """
+    note_before = c.approver_note
     if not isinstance(tool, PlansSteps):
         raise InvalidArguments("invalid", "this request can no longer be changed")
     if frozenset(new_arguments) != _CHAIN_CHANGE:
@@ -4240,19 +4425,30 @@ async def _amend_chain(
     # The words of the change give what is asked: the changed chain runs now, as planned (the
     # people its steps name by their whole names, spec 6.7).
     arguments: JsonObject = {"steps": [*calls[: len(done)], *plan.calls()]}
+    await audit_judgement(
+        session, actor=actor, tool_name=c.tool_name, action=plan.action, judgement=judgement
+    )
+    if weighing.owes(c, decider):
+        c.approver_note = note_before
+    if await _held_for_weighing(
+        session,
+        c,
+        decider,
+        via="change",
+        now=now,
+        weighed=False,
+        sure=ctx.actor.trusted,
+        change=change_of(arguments, plan.action, note, steps=plan.steps, start=len(done)),
+    ):
+        # Someone else's yes is weighed first: held with the chain as changed, kept apart.
+        _use_grant(ctx, c.id)
+        return "weighing", weighing_record(c), c
     c.amended_arguments = arguments
     c.action = dict(plan.action.as_json())
     for row in to_do:
         await session.delete(row)
     await session.flush()
     await add_steps(session, c.id, plan.steps, start=len(done))
-    await audit_judgement(
-        session, actor=actor, tool_name=c.tool_name, action=plan.action, judgement=judgement
-    )
-    if await _held_for_weighing(session, c, decider, via="change", now=now, weighed=False):
-        # Someone else's yes is weighed first: held, with the chain as changed.
-        _use_grant(ctx, c.id)
-        return "weighing", weighing_record(c), c
     c.status = "executing"
     outcome, record = await _run_and_settle(
         session,

@@ -1188,6 +1188,47 @@ async def test_a_house_request_for_an_adult_is_answered_by_an_adult_or_the_owner
     assert [run.entry["for"] for run in chat_server.sandbox.runs] == [None, None, None]
 
 
+async def test_a_house_request_whose_weighing_was_lost_runs_its_tool_from_the_upkeep(
+    chat_server: ChatServer,
+    owner_chat: ChatPilot,
+    adult_chat: ChatPilot,
+    session_factory,
+    grant,
+    tool_context: ToolContext,
+):
+    """Dana's yes to the house's request for one of Domo's tools is held: the owner's model said
+    nothing. The upkeep weighs it again, finds the tool as a tap does, and runs it."""
+    from dataclasses import replace
+
+    from domo_core.confirmations.weighed_again import weighed_again_pass
+    from domo_core.confirmations.weighing import WEIGHING_HELD
+    from domo_core.web.app import arrival_deps
+
+    async def silent(owner_id: uuid.UUID) -> None:
+        return None
+
+    await add_tool(session_factory, "split")
+    await grant("made.split", for_domo=True, approver="adult")
+    [asked] = await house_turn_asks(chat_server, owner_chat, session_factory, 1)
+    runs = len(chat_server.sandbox.runs)
+    held = await decided_by(
+        chat_server,
+        session_factory,
+        replace(tool_context, owner_judge=silent),
+        asked,
+        adult_chat.person,
+    )
+    assert held == "weighing"
+    assert len(chat_server.sandbox.runs) == runs
+    chat_server.clock.advance(WEIGHING_HELD + timedelta(seconds=1))
+    app = chat_server.app
+    await weighed_again_pass(arrival_deps(app), app.state.wakes)(chat_server.clock())
+    await chat_server.wait_for_wakes()
+    [after] = await requests_made(session_factory)
+    assert after.status == "executed"
+    assert len(chat_server.sandbox.runs) == runs + 1
+
+
 async def test_a_tool_opened_on_his_own_names_nobody(
     chat_server: ChatServer, owner_chat: ChatPilot, session_factory
 ):

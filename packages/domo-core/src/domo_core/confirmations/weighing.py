@@ -118,19 +118,24 @@ class Verdict:
 @dataclass(frozen=True)
 class Held:
     """A yes held on a request while it is weighed: the request, who gave it, how, and since
-    when (``Confirmation.weighing_since``: a yes held again since is another one)."""
+    when (``Confirmation.weighing_since``: a yes held again since is another one); whether the
+    code was sure it was theirs (``sure``) and the means of its proof (``means``), so that its
+    weighing again takes it as it was given."""
 
     confirmation_id: uuid.UUID
     decider_id: uuid.UUID
     via: HeldVia
     since: datetime
+    sure: bool = True
+    means: str | None = None
 
 
 def owes(c: Confirmation, decider: Person) -> bool:
     """Whether ``decider``'s yes to ``c`` is weighed before it runs: someone other than the owner,
-    and other than the one who asked, answering a request that waits for an adult's agreement (a
-    child's, or one about the whole house), and not one that the person it concerns answers
-    alone (their own yes)."""
+    and other than the one who asked, answering a request that waits for an adult's agreement,
+    and not one that the person it concerns answers alone (their own yes). That is a child's
+    request or one about the whole house, and also a request a rule of the owner sends to an
+    adult for someone else (weighed the same way: someone else's yes is never run unweighed)."""
     return (
         c.approver_kind == "adult"
         and decider.role != "owner"
@@ -145,7 +150,8 @@ def held_of(c: Confirmation) -> Held | None:
     via = None if c.weighing_via is None else as_held_via(c.weighing_via)
     if c.weighing_since is None or c.weighing_by is None or via is None:
         return None
-    return Held(c.id, c.weighing_by, via, c.weighing_since)
+    sure = True if c.weighing_sure is None else c.weighing_sure
+    return Held(c.id, c.weighing_by, via, c.weighing_since, sure, c.weighing_means)
 
 
 def is_held(c: Confirmation) -> bool:
@@ -182,13 +188,34 @@ def as_held_via(via: str) -> HeldVia | None:
     return next((one for one in _VIAS if one == via), None)
 
 
-def hold(c: Confirmation, decider: Person, via: HeldVia, now: datetime) -> Held:
-    """Hold ``decider``'s yes on ``c`` while it is weighed, from ``now``: the request stays
+def hold(
+    c: Confirmation,
+    decider: Person,
+    via: HeldVia,
+    now: datetime,
+    *,
+    sure: bool = True,
+    means: str | None = None,
+    change: JsonObject | None = None,
+) -> Held:
+    """Hold ``decider``'s yes on ``c`` while it is weighed, from ``now``, with whether the code
+    was sure of it, the means of its proof and, for a "yes, but", the change it asked (kept apart:
+    the request is written with it only when the weighing lets it run). The request stays
     ``pending``. Not flushed: the caller commits it before the model is asked."""
     c.weighing_by = decider.id
     c.weighing_since = now
     c.weighing_via = via
-    return Held(c.id, decider.id, via, now)
+    c.weighing_sure = sure
+    c.weighing_means = means
+    c.weighing_change = None if change is None else dict(change)
+    return Held(c.id, decider.id, via, now, sure, means)
+
+
+def again(c: Confirmation, held: Held, now: datetime) -> Held:
+    """Hold the same yes ``held`` on ``c`` again from ``now`` (its weighing was lost), as it was
+    given, its change kept. Not flushed."""
+    c.weighing_since = now
+    return Held(c.id, held.decider_id, held.via, now, held.sure, held.means)
 
 
 def release(c: Confirmation) -> None:
@@ -197,6 +224,9 @@ def release(c: Confirmation) -> None:
     c.weighing_by = None
     c.weighing_since = None
     c.weighing_via = None
+    c.weighing_sure = None
+    c.weighing_means = None
+    c.weighing_change = None
 
 
 @dataclass(frozen=True)

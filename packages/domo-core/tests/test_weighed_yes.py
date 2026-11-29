@@ -396,7 +396,7 @@ async def test_a_silent_model_holds_the_yes_then_the_upkeep_weighs_it_again(sess
     later = LIVE + weighing.WEIGHING_HELD + timedelta(seconds=1)
     async with session_factory() as session:
         assert await weighed_again.lost_weighings(session, later) == [cid]
-        claimed = await weighed_again.claim(session, cid, later)
+        claimed = await weighed_again.claim(session, cid, later, policy=DEFAULT_POLICY)
         await session.commit()
     assert claimed is not None
     held, giver = claimed

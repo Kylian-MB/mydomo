@@ -30,9 +30,12 @@ from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
 from domo_core.confirmations import weighing
 from domo_core.confirmations.models import Confirmation
-from domo_core.confirmations.service import requester_context, weigh_held_again
-from domo_core.conversation.prepare import TurnDeps
+from domo_core.confirmations.service import may_decide, requester_context, weigh_held_again
+from domo_core.conversation.prepare import TurnDeps, made_tool_deps, made_tool_finder
 from domo_core.conversation.starts import Wakes, WakeVia, notifier, spawn_wake
+from domo_core.policy.catalog import PolicyTables
+from domo_core.policy.open_catalog import load_policy
+from domo_core.policy.rights import load_rights
 from domo_core.tools.context import ToolContext
 from domo_core.upkeep import UpkeepPass
 
@@ -55,13 +58,14 @@ async def lost_weighings(session: AsyncSession, now: datetime) -> list[uuid.UUID
 
 
 async def claim(
-    session: AsyncSession, confirmation_id: uuid.UUID, now: datetime
+    session: AsyncSession, confirmation_id: uuid.UUID, now: datetime, *, policy: PolicyTables
 ) -> tuple[weighing.Held, Person] | None:
     """Claim the lost weighing of the request ``confirmation_id``, its row locked: its yes is held
-    again from ``now`` (the same giver, the same way), with the one who gave it. ``None`` when its
-    weighing is no longer lost (weighed, answered, claimed by another pass); a yes whose giver is
-    no longer in the household is let go then (the request waits for a yes again). Flushed, not
-    committed."""
+    again from ``now`` (the same giver, the same way, as sure and with the same means and change),
+    with the one who gave it. ``None`` when its weighing is no longer lost (weighed, answered,
+    claimed by another pass); a yes whose giver is no longer in the household, or may no longer
+    answer it (``service.may_decide``, under the catalog ``policy`` and the rights of now), is let
+    go then: the request waits for a yes again. Flushed, not committed."""
     found = await session.execute(
         select(Confirmation)
         .where(Confirmation.id == confirmation_id)
@@ -73,11 +77,16 @@ async def claim(
         return None
     held = weighing.held_of(c)
     giver = None if held is None else await session.get(Person, held.decider_id)
-    if held is None or giver is None or not is_active(giver, now):
+    if (
+        held is None
+        or giver is None
+        or not is_active(giver, now)
+        or not may_decide(c, giver, now, rights=await load_rights(session), policy=policy)
+    ):
         weighing.release(c)
         await session.flush()
         return None
-    again = weighing.hold(c, giver, held.via, now)
+    again = weighing.again(c, held, now)
     await session.flush()
     return again, giver
 
@@ -97,7 +106,10 @@ async def weigh_again(deps: TurnDeps, confirmation_id: uuid.UUID, now: datetime)
     """Claim the lost weighing of ``confirmation_id`` and weigh it again (see the module
     docstring), then wake the assistant for what it decided."""
     async with deps.session_factory() as session:
-        claimed = await claim(session, confirmation_id, now)
+        # The catalog with the kinds of the assistant's tools laid over it, as a tap reads it
+        # (``web.deps.policy_now``): a request of one of his tools is judged as it was asked.
+        policy = await load_policy(session, deps.policy)
+        claimed = await claim(session, confirmation_id, now, policy=policy)
         await session.commit()
     if claimed is None:
         return
@@ -113,12 +125,15 @@ async def weigh_again(deps: TurnDeps, confirmation_id: uuid.UUID, now: datetime)
         gatekeeper=deps.gatekeeper,
         clock=deps.clock,
         registry=deps.registry,
-        policy=deps.policy,
+        policy=policy,
         reply_message_id=None,
         no_reader=True,
         text_writing=deps.text_writing,
         notify=notifier(deps),
         record_listeners=deps.record_listeners,
+        # One of the assistant's tools, or a program run by hand, is found and run as a tap does.
+        made_tool_named=made_tool_finder(deps),
+        launch_deps=made_tool_deps(deps),
         owner_judge=weighing.owner_judge(
             deps.session_factory, lambda: deps.model_factory, deps.clock
         ),
@@ -128,7 +143,7 @@ async def weigh_again(deps: TurnDeps, confirmation_id: uuid.UUID, now: datetime)
         session_factory=deps.session_factory,
         ctx_factory=requester_context(base),
         registry=deps.registry,
-        policy=deps.policy,
+        policy=policy,
         now=now,
     )
     spawn_wake(
