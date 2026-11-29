@@ -147,6 +147,7 @@ from domo_core.tools.context import (
     ToolContext,
     ToolOutcome,
     WaitsForAYes,
+    acts_alone,
     set_on_a_yes,
 )
 from domo_core.tools.plan_tools import (
@@ -456,13 +457,17 @@ async def _opened(
     The status is ``done``, as the opening is; the result says that nothing is in force yet
     (``in_force`` false, and ``now`` in plain words: the tool is as it was, or does not exist).
     With ``replace``, the build in progress takes these words instead of its own
-    (``service.rewrite_build``; the result says ``rewritten``): in a turn nobody asked for its
-    pause is kept, and the result says until when (``not_before``). Commits."""
+    (``service.rewrite_build``; the result says ``rewritten``): its pause is kept, and the
+    result says until when (``not_before``), in a turn nobody asked for and when the person of
+    the turn is not the one who opened it. A build that ended meanwhile takes nothing: these
+    words open a new one. Commits."""
     build = await build_in_progress(session, name)
     if build is not None and replace:
-        # On his own a rewrite never clears the pause: a wake buys no free rounds.
-        keeps = ctx.on_his_own
-        await rewrite_build(
+        # A rewrite clears the pause only for the one who opened the build, in a turn they asked
+        # for. A turn nobody asked for (a wake, a plan that comes due, a turn he started) buys no
+        # free rounds; and the pause is the brake of the one who pays: nobody else clears it.
+        keeps = acts_alone(ctx) or build.opened_by != ctx.person.id
+        taken = await rewrite_build(
             session,
             build,
             purpose=purpose,
@@ -471,16 +476,19 @@ async def _opened(
             keep_the_pace=keeps,
             actor=actor_label(ctx.turn_subject),
         )
-        rewritten: JsonObject = {
-            "status": "done",
-            "build": str(build.id),
-            "rewritten": True,
-            **_stands(build),
-        }
-        if keeps and build.not_before is not None:
-            rewritten["not_before"] = as_local(build.not_before, await household_zone(session))
-        await session.commit()
-        return ToolOutcome(status="done", model_result=rewritten, card=_CARD)
+        if taken is not None:
+            rewritten: JsonObject = {
+                "status": "done",
+                "build": str(build.id),
+                "rewritten": True,
+                **_stands(build),
+            }
+            if keeps and build.not_before is not None:
+                rewritten["not_before"] = as_local(build.not_before, await household_zone(session))
+            await session.commit()
+            return ToolOutcome(status="done", model_result=rewritten, card=_CARD)
+        # It ended between the look and its lock: nothing of it was touched.
+        build = None
     already = build is not None
     if build is None:
         build = await open_build(
@@ -1029,9 +1037,11 @@ async def _change_in_progress(
     it (``None`` without one): its id, its state, its rounds, how many made no tool in a row, why
     the last one did not (``last_refusal``: the check and the reason in one line,
     ``checks.refusal_of``, read from the build's newest refused version; what it had before its
-    words were replaced is not read; with refused rounds and no such version, nothing was
-    submitted), and from when its next round may come when it is paced (``not_before``). And
-    whether that reason quotes a program (a dry run's error)."""
+    words were replaced is not read: after a rewrite it is ``None`` until a version is refused
+    under the new words, which says less and never something false; with refused rounds and no
+    refused version at all, nothing was submitted), and from when its next round may come when
+    it is paced (``not_before``). And whether that reason quotes a program (a dry run's
+    error)."""
     building = await build_in_progress(session, tool.name)
     if building is None:
         return None, False
@@ -1040,11 +1050,12 @@ async def _change_in_progress(
         .where(MadeToolVersion.build_id == building.id, MadeToolVersion.state == "refused")
         .order_by(MadeToolVersion.created_at.desc(), MadeToolVersion.id.desc())
     )
-    newest = next((checks for checks in kept.all() if not checks.get(BEFORE_REWRITE)), None)
+    refused = kept.all()
+    newest = next((checks for checks in refused if not checks.get(BEFORE_REWRITE)), None)
     refusal = None
     if newest is not None:
         refusal = refusal_of(newest)
-    elif building.refused_in_a_row > 0:
+    elif building.refused_in_a_row > 0 and not refused:
         refusal = refusal_of(None)
     shown: JsonObject = {
         "build": str(building.id),

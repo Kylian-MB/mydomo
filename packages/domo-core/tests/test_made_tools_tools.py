@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import Any
 
+import domo_core.tools.made_tools as made_tools_module
 import pytest
 from chat_support import ChatPilot
 from domo_common.i18n import t
@@ -1686,10 +1687,10 @@ async def test_replace_gives_the_build_in_progress_the_new_words(session_factory
     first = await run("tool_change", context(sam, session_factory), **change)
     paced = NOW + timedelta(minutes=5)
     await in_progress(session_factory, rounds=7, refused_in_a_row=6, not_before=paced)
-    # Someone else corrects it, in their own turn: who opened it still pays.
+    # The one who opened it corrects it, in their own turn.
     result = await run(
         "tool_change",
-        context(alex, session_factory),
+        context(sam, session_factory),
         name="tally",
         purpose="Keep the total, from zero.",
         examples=NEW_EXAMPLES,
@@ -1704,8 +1705,83 @@ async def test_replace_gives_the_build_in_progress_the_new_words(session_factory
     assert (build.rounds, build.opened_by, build.tool_id) == (7, sam.id, tool_id)
     assert len(await audit_entries(session_factory, "madetool.build_opened")) == 1
     (entry,) = await audit_entries(session_factory, "madetool.build_rewritten")
-    assert entry.actor == f"person:{alex.id}"
+    assert entry.actor == f"person:{sam.id}"
     assert entry.details == {"tool": "tally", "examples": 1}
+    assert alex.id != sam.id
+
+
+async def test_someone_else_s_replace_keeps_the_pause_of_the_one_who_opened_it(
+    session_factory: SessionFactory,
+):
+    """Who opened the build pays its rounds: its pause is their brake, and another person's
+    correction never clears it. The words are taken; who opened it does not move."""
+    alex, sam, *_ = await household(session_factory)
+    first = await run("tool_build", context(sam, session_factory), **build_arguments())
+    paced = NOW + timedelta(minutes=5)
+    await in_progress(session_factory, rounds=7, refused_in_a_row=6, not_before=paced)
+    result = await run(
+        "tool_build",
+        context(alex, session_factory),
+        **build_arguments(examples=NEW_EXAMPLES),
+        replace=True,
+    )
+    assert result["build"] == first["build"] and result["rewritten"] is True
+    assert datetime.fromisoformat(result["not_before"]) == paced
+    (build,) = await rows(session_factory, ToolBuild)
+    assert build.examples == NEW_EXAMPLES and build.opened_by == sam.id
+    assert (build.state, build.refused_in_a_row, build.not_before) == ("waiting", 6, paced)
+    (entry,) = await audit_entries(session_factory, "madetool.build_rewritten")
+    assert entry.actor == f"person:{alex.id}"
+
+
+async def test_in_a_turn_nobody_asked_for_a_rewrite_keeps_the_pause(
+    session_factory: SessionFactory,
+):
+    """A plan that comes due without their words, a turn he started: nobody asked, though the
+    turn is not a wake for the house. The pause stands there too, or a plan of his would buy
+    the free rounds a wake cannot."""
+    _, sam, *_ = await household(session_factory)
+    first = await run("tool_build", context(sam, session_factory), **build_arguments())
+    paced = NOW + timedelta(minutes=5)
+    await in_progress(session_factory, rounds=5, refused_in_a_row=5, not_before=paced)
+    due = replace(context(sam, session_factory), reply_message_id=None)
+    assert not due.on_his_own and not due.they_asked
+    result = await run("tool_build", due, **build_arguments(examples=NEW_EXAMPLES), replace=True)
+    assert result["build"] == first["build"] and result["rewritten"] is True
+    assert datetime.fromisoformat(result["not_before"]) == paced
+    (build,) = await rows(session_factory, ToolBuild)
+    assert (build.state, build.refused_in_a_row, build.not_before) == ("waiting", 5, paced)
+
+
+async def test_a_build_that_ended_meanwhile_is_not_set_back_to_waiting(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    """The build ended between the look and its lock: a rewrite touches nothing of it, and the
+    corrected words open a new build."""
+    _, sam, *_ = await household(session_factory)
+    ctx = context(sam, session_factory)
+    first = await run("tool_build", ctx, **build_arguments())
+    found = made_tools_module.build_in_progress
+
+    async def then_it_ends(session: Any, name: str) -> ToolBuild | None:
+        build = await found(session, name)
+        if build is not None:
+            async with session_factory() as other:
+                ended = await other.get(ToolBuild, build.id)
+                assert ended is not None
+                ended.state = "abandoned"
+                await other.commit()
+        return build
+
+    monkeypatch.setattr(made_tools_module, "build_in_progress", then_it_ends)
+    result = await run("tool_build", ctx, **build_arguments(examples=NEW_EXAMPLES), replace=True)
+    assert result["status"] == "done" and "rewritten" not in result
+    assert result["build"] != first["build"]
+    builds = {str(build.id): build for build in await rows(session_factory, ToolBuild)}
+    assert builds[first["build"]].state == "abandoned"
+    assert builds[first["build"]].examples == EXAMPLES
+    assert builds[result["build"]].examples == NEW_EXAMPLES
+    assert await audit_entries(session_factory, "madetool.build_rewritten") == []
 
 
 async def test_on_his_own_a_rewrite_keeps_the_pause_and_says_until_when(
@@ -1923,15 +1999,8 @@ async def test_a_build_whose_rounds_submitted_nothing_says_no_submission(
 ):
     _, sam, *_ = await household(session_factory)
     tool_id = await add_tool(session_factory, "tally")
-    # What it had before its words were corrected is not what its rounds are refused for now.
-    await changing(
-        session_factory,
-        tool_id,
-        {**DRY_RUNS_REFUSED, "before_rewrite": True},
-        state="building",
-        rounds=4,
-        refused_in_a_row=2,
-    )
+    # Rounds refused and no version at all: nothing was ever submitted.
+    await changing(session_factory, tool_id, state="building", rounds=4, refused_in_a_row=2)
     seen = await run("tool_look", context(sam, session_factory), name="tally")
     change = seen["change_in_progress"]
     assert (change["state"], change["rounds"], change["refused_in_a_row"]) == ("building", 4, 2)
@@ -1940,6 +2009,44 @@ async def test_a_build_whose_rounds_submitted_nothing_says_no_submission(
         "why": "the writer submitted nothing",
     }
     assert "not_before" not in change
+
+
+async def test_after_a_rewrite_the_look_says_no_refusal_until_a_new_one(
+    session_factory: SessionFactory,
+):
+    """Five rounds refused on their dry runs, then the words corrected with the pace kept: the
+    count stands, and what refused them is no longer what the build is made from. The look says
+    nothing of it (never "nothing was submitted", which is false), until a version is refused
+    under the new words."""
+    _, sam, *_ = await household(session_factory)
+    tool_id = await add_tool(session_factory, "tally")
+    build = await changing(
+        session_factory,
+        tool_id,
+        {**DRY_RUNS_REFUSED, "before_rewrite": True},
+        rounds=5,
+        refused_in_a_row=5,
+    )
+    seen = await run("tool_look", context(sam, session_factory), name="tally")
+    change = seen["change_in_progress"]
+    assert (change["rounds"], change["refused_in_a_row"]) == (5, 5)
+    assert change["last_refusal"] is None
+    # A version refused since is told.
+    async with session_factory() as writer:
+        writer.add(
+            MadeToolVersion(
+                tool_id=tool_id,
+                build_id=build.id,
+                fingerprint=fingerprint("refused since"),
+                code="refused since",
+                state="refused",
+                checks=REVIEW_REFUSED,
+                created_at=datetime(2033, 1, 1, tzinfo=UTC),
+            )
+        )
+        await writer.commit()
+    seen = await run("tool_look", context(sam, session_factory), name="tally")
+    assert seen["change_in_progress"]["last_refusal"]["check"] == "review"
 
 
 async def test_a_round_that_could_not_be_settled_says_unsettled(session_factory: SessionFactory):

@@ -196,20 +196,25 @@ async def rewrite_build(
     now: datetime,
     keep_the_pace: bool,
     actor: str,
-) -> ToolBuild:
+) -> ToolBuild | None:
     """The build in progress ``build`` takes ``purpose`` and ``examples`` instead of its own,
-    under its row's lock. It is ``waiting`` again with ``now`` as its progress, so that the worker
+    under its row's lock; ``None``, and nothing is touched, when it is no longer in progress
+    once the lock is held (it became ready or was abandoned meanwhile: an ended build is never
+    set back to waiting). It is ``waiting`` again with ``now`` as its progress, so that the worker
     that held it loses it at its next write (``build_writes``) and the next pass takes it (a build
     left ``building`` would wait until it is stale). Its rounds, its waits, its tool, the run it
     started from and who opened it stay (meant: whoever corrects it, the one who opened it still
     pays). Its run of refusals and its pause start again, unless ``keep_the_pace`` (a turn nobody
-    asked for: a wake buys no free rounds). Its version waiting for its checks is refused
+    asked for: a wake buys no free rounds; or someone who did not open it: the pause is the
+    brake of the one who pays). Its version waiting for its checks is refused
     (``refuse_unchecked``), and every version it has so far is marked ``BEFORE_REWRITE``: the
     next round is sent no report of the old words, and the same code may be submitted again
     (``build._last_report``). Audited (``REWRITTEN``, by ``actor``): the tool's name and how many
     examples, never a word of them. Flushed, not committed."""
     await session.flush()
     await session.refresh(build, with_for_update=True)
+    if build.state not in IN_PROGRESS:
+        return None
     build.purpose = purpose
     build.examples = examples
     build.state = "waiting"
