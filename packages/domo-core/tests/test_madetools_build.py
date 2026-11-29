@@ -67,6 +67,7 @@ from domo_core.madetools.models import (
 from domo_core.madetools.offered import set_aside_for
 from domo_core.madetools.service import fingerprint, open_build, rewrite_build
 from domo_core.madetools.settings import SETTINGS, set_house, starts
+from domo_core.madetools.troubles import Trouble
 from domo_core.madetools.upkeep import toolmaking_pass
 from domo_core.madetools.yes import digest_of
 from domo_core.outward.models import OpenAddress
@@ -2072,3 +2073,171 @@ async def test_the_next_round_is_sent_where_the_last_dry_run_differed(
     for told in (maker.making[1].messages[0], refused.checks):
         assert "tools' base" not in str(told)
     assert "differs: the path, the kind of each side" in toolmaking_prompt()
+
+
+# --- refused rounds in a row wake him with the reason (piece B, Task 4) -------------------------
+
+
+@pytest.fixture
+def troubles(monkeypatch: pytest.MonkeyPatch) -> list[Trouble]:
+    """What the builds of the test would have woken Domo with, in order."""
+    told: list[Trouble] = []
+
+    async def noted(deps: Any, trouble: Trouble) -> None:
+        told.append(trouble)
+
+    monkeypatch.setattr(building, "wake_for_trouble", noted)
+    return told
+
+
+def stopping(request: RunRequest) -> RunResult:
+    """A sandbox whose dry runs all stop on an error of the program."""
+    return RunResult(status="error", error="KeyError: 'do'", seconds=0.1)
+
+
+def tries(count: int, start: int = 0) -> list[ToolCall]:
+    """As many submissions, each one's code its own."""
+    return [submit(CODE + f"# try {i}\n") for i in range(start, start + count)]
+
+
+async def test_the_round_that_brings_the_first_pause_wakes_him_with_the_reason(
+    chat_server: ChatServer, alex: Person, troubles: list[Trouble]
+):
+    chat_server.sandbox = FakeSandbox(stopping)
+    maker = use(chat_server, Maker(*tries(6)))
+    build_id = await opened(chat_server, alex)
+    await run_the_pass(chat_server)
+    build = await build_of(chat_server, build_id)
+    assert (build.state, build.refused_in_a_row, len(maker.making)) == ("waiting", 5, 5)
+    # The fifth refused round in a row brings the pause, and with it the wake: which check, why.
+    [trouble] = troubles
+    assert (trouble.kind, trouble.name) == ("build_refused", "add")
+    assert (trouble.build_id, trouble.tool_id) == (build_id, None)
+    assert (trouble.check, trouble.refused_in_a_row) == ("dry_runs", 5)
+    # What the code says of it, and the program's own words apart.
+    assert (trouble.reason, trouble.error) == ("example 1 ended error", "KeyError: 'do'")
+    # The sixth is refused too, at its pace: he was told once.
+    chat_server.clock.advance(FIRST_PAUSE + timedelta(seconds=1))
+    await run_the_pass(chat_server)
+    build = await build_of(chat_server, build_id)
+    assert (build.refused_in_a_row, len(maker.making), len(troubles)) == (6, 6, 1)
+    # Nothing went wrong that is noted: the build goes on.
+    assert build.state == "waiting" and await audit_of(chat_server, ABANDONED) == []
+
+
+async def test_five_rounds_with_nothing_submitted_wake_him_with_no_submission(
+    chat_server: ChatServer, sandbox: FakeSandbox, alex: Person, troubles: list[Trouble]
+):
+    use(chat_server, Maker(*(["Let me think about it."] * 5)))
+    build_id = await opened(chat_server, alex)
+    await run_the_pass(chat_server)
+    assert await versions_of(chat_server, build_id) == []
+    [trouble] = troubles
+    assert (trouble.kind, trouble.check, trouble.refused_in_a_row) == (
+        "build_refused",
+        "no_submission",
+        5,
+    )
+    assert (trouble.reason, trouble.error) == (NOTHING_SUBMITTED, None)
+
+
+async def test_a_fifth_round_that_could_not_be_settled_wakes_him_with_unsettled(
+    chat_server: ChatServer,
+    sandbox: FakeSandbox,
+    alex: Person,
+    troubles: list[Trouble],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    real = build_writes.digest
+    settled: list[bool] = []
+
+    def fifth_fails(given: Any) -> str:
+        settled.append(True)
+        if len(settled) == 5:
+            raise RuntimeError("settling failed")
+        return real(given)
+
+    monkeypatch.setattr(build_writes, "digest", fifth_fails)
+    use(chat_server, Maker(*(submit(f"import os\n# try {i}\n" + CODE) for i in range(5))))
+    build_id = await opened(chat_server, alex)
+    await run_the_pass(chat_server)
+    build = await build_of(chat_server, build_id)
+    assert (build.state, build.rounds, build.refused_in_a_row) == ("waiting", 5, 5)
+    [trouble] = troubles
+    assert (trouble.kind, trouble.check) == ("build_refused", "unsettled")
+    assert (trouble.reason, trouble.error) == (UNSETTLED, None)
+
+
+async def test_with_free_rounds_at_zero_the_first_refusal_wakes_him(
+    chat_server: ChatServer, sandbox: FakeSandbox, alex: Person, troubles: list[Trouble]
+):
+    async with chat_server.session_factory() as writer:
+        await set_house(writer, {"free_rounds": 0})
+        await writer.commit()
+    maker = use(
+        chat_server,
+        Maker(submit(), submit(CODE + "# again\n"), reviews=["alert: it keeps the date"] * 2),
+    )
+    build_id = await opened(chat_server, alex)
+    await run_the_pass(chat_server)
+    [trouble] = troubles
+    assert (trouble.check, trouble.refused_in_a_row) == ("review", 1)
+    assert (trouble.reason, trouble.error) == ("it keeps the date", None)
+    # The second refusal of the run says nothing more.
+    build = await build_of(chat_server, build_id)
+    assert build.not_before is not None
+    chat_server.clock.advance(build.not_before - chat_server.clock() + timedelta(seconds=1))
+    await run_the_pass(chat_server)
+    assert (len(maker.making), len(troubles)) == (2, 1)
+
+
+async def test_a_build_that_passes_wakes_nobody(
+    chat_server: ChatServer, sandbox: FakeSandbox, alex: Person, troubles: list[Trouble]
+):
+    # Four refused rounds, under the pace, then one that passes.
+    failing = [submit(f"import os\n# try {i}\n" + CODE) for i in range(4)]
+    use(chat_server, Maker(*failing, submit()))
+    build_id = await opened(chat_server, alex)
+    await run_the_pass(chat_server)
+    build = await build_of(chat_server, build_id)
+    assert (build.state, build.rounds, build.refused_in_a_row) == ("ready", 5, 0)
+    assert troubles == []
+
+
+async def test_after_a_rewrite_in_a_person_s_turn_a_new_run_of_refusals_wakes_him_again(
+    chat_server: ChatServer, alex: Person, troubles: list[Trouble]
+):
+    chat_server.sandbox = FakeSandbox(stopping)
+    use(chat_server, Maker(*tries(5)))
+    build_id = await opened(chat_server, alex)
+    await run_the_pass(chat_server)
+    assert [t.refused_in_a_row for t in troubles] == [5]
+    # Corrected in a person's turn: the run of refusals starts again, and so may the wake.
+    await rewrite(chat_server, build_id, EXAMPLES)
+    maker = use(chat_server, Maker(*tries(6, start=10)))
+    await run_the_pass(chat_server)
+    build = await build_of(chat_server, build_id)
+    assert (build.rounds, build.refused_in_a_row, len(maker.making)) == (10, 5, 5)
+    assert [(t.kind, t.check, t.refused_in_a_row) for t in troubles] == [
+        ("build_refused", "dry_runs", 5)
+    ] * 2
+    # Corrected on his own, the pause and the count stay: the next refusal wakes nobody.
+    async with chat_server.session_factory() as session:
+        row = await session.get(ToolBuild, build_id)
+        assert row is not None
+        await rewrite_build(
+            session,
+            row,
+            purpose=PURPOSE,
+            examples=EXAMPLES,
+            now=chat_server.clock(),
+            keep_the_pace=True,
+            actor="domo",
+        )
+        await session.commit()
+    build = await build_of(chat_server, build_id)
+    assert build.not_before is not None
+    chat_server.clock.advance(build.not_before - chat_server.clock() + timedelta(seconds=1))
+    await run_the_pass(chat_server)
+    build = await build_of(chat_server, build_id)
+    assert (build.refused_in_a_row, len(maker.making), len(troubles)) == (6, 6, 2)

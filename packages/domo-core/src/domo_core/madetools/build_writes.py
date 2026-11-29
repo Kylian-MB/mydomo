@@ -12,8 +12,13 @@ refused, a round not settled) adds to ``ToolBuild.refused_in_a_row``; from the `
 in a row on (the first, when it is 0), the build pauses before its next round (``pause_after``:
 ``first_pause_seconds``, twice as long at each one more, ``longest_pause_seconds`` at most): it is
 ``waiting`` again, not taken before ``ToolBuild.not_before`` (the upkeep's pass respects it;
-nothing sleeps, and a restart keeps it). A version that passes makes the tool, and the count is
-reset. A wait (a model, the sandbox or the reviewer out of reach) neither counts nor resets it.
+nothing sleeps, and a restart keeps it). The round that brings that first pause, and that one
+alone, carries what Domo is woken with on his own (``Trouble.build_refused``: which check refused
+it and why, ``checks.refusal_of``), from each of the three places a round makes no tool
+(``settle``, ``unsettled``, ``count``); the rounds refused after it wake nobody, until a version
+passes or the build's words are replaced in a person's turn (``service.rewrite_build``). A
+version that passes makes the tool, and the count is reset. A wait (a model, the sandbox or the
+reviewer out of reach) neither counts nor resets it.
 Those three, and ``give_up_hours`` (how long a build may wait in all before it is abandoned), are
 settings of Domo's (``madetools.settings``), read by each write that needs them.
 
@@ -56,7 +61,7 @@ from domo_core.audit.log import append_audit
 from domo_core.conversation.prepare import TurnDeps
 from domo_core.learning.record import note_went_wrong
 from domo_core.llm.picker import ModelPicker
-from domo_core.madetools.checks import CheckReport
+from domo_core.madetools.checks import CheckReport, Refusal, refusal_of
 from domo_core.madetools.launch import action_type_of
 from domo_core.madetools.models import (
     ActionKind,
@@ -139,7 +144,8 @@ class RoundOutcome:
     end: RoundEnd
     note: str | None = None
     # What Domo is woken with on his own once the round ended, when it abandoned the build
-    # (``madetools.troubles``; none when it was abandoned because he removed its tool).
+    # (``madetools.troubles``; none when it was abandoned because he removed its tool) or brought
+    # it to its first pause after refused rounds in a row (``_made_no_tool``).
     trouble: Trouble | None = None
 
 
@@ -214,16 +220,24 @@ def pause_after(refused_in_a_row: int, settings: Mapping[str, int]) -> timedelta
     return span(min(seconds, settings["longest_pause_seconds"]))
 
 
-async def _made_no_tool(session: AsyncSession, build: ToolBuild, now: datetime) -> bool:
-    """Count a round of ``build`` that made no tool; whether it now pauses (``waiting`` until
-    ``not_before``), by the pace of the settings of now."""
+async def _made_no_tool(
+    session: AsyncSession, build: ToolBuild, now: datetime, refusal: Refusal | None
+) -> tuple[bool, Trouble | None]:
+    """Count a round of ``build`` that made no tool, refused for ``refusal``; whether it now
+    pauses (``waiting`` until ``not_before``), by the pace of the settings of now, and what Domo
+    is woken with when this round is the one that brings the first pause of this run of refusals
+    (``free_rounds`` in a row exactly, 1 when there is no free round): once for each run."""
     build.refused_in_a_row += 1
-    pause = pause_after(build.refused_in_a_row, await all_values(session))
+    values = await all_values(session)
+    pause = pause_after(build.refused_in_a_row, values)
     if pause is None:
-        return False
+        return False, None
     build.state = "waiting"
     build.not_before = now + pause
-    return True
+    if build.refused_in_a_row != max(values["free_rounds"], 1):
+        return True, None
+    why = refusal or Refusal("unsettled", "the round made no tool")
+    return True, Trouble.build_refused(build, why.check, why.said[:MAX_OUTCOME], error=why.error)
 
 
 async def _claimed(
@@ -326,9 +340,10 @@ async def count(
             return RoundOutcome("waits")
         build.rounds += 1
         build.waits = 0
-        paced = await _made_no_tool(session, build, now)
+        # No version was kept: nothing was submitted, and the round's own note says why.
+        paced, trouble = await _made_no_tool(session, build, now, refusal_of(None, note=note))
         await session.commit()
-    return RoundOutcome("paced" if paced else "again", note)
+    return RoundOutcome("paced" if paced else "again", note, trouble)
 
 
 async def keep(
@@ -445,8 +460,9 @@ async def unsettled(deps: TurnDeps, reading: Reading, version_id: uuid.UUID | No
         if len(last) == UNSETTLED_MOST and all("unsettled" in checks for checks in last):
             trouble = await _abandon_in(session, build, UNSETTLED_TOO_OFTEN, now)
             end = "abandoned"
-        elif await _made_no_tool(session, build, now):
-            end = "paced"
+        else:
+            paced, trouble = await _made_no_tool(session, build, now, refusal_of(unsettled))
+            end = "paced" if paced else end
         await session.commit()
     return RoundOutcome(end, None if end == "abandoned" else UNSETTLED, trouble)
 
@@ -474,6 +490,7 @@ async def settle(
         await session.flush()
         checked: JsonObject = {"tool": given.name, "round": build.rounds, **report.audited()}
         end: RoundEnd = "again"
+        trouble: Trouble | None = None
         if report.passed:
             # The tool's row before the audit's lock, as at the end of a run (``launch``): the
             # two never wait on each other.
@@ -519,11 +536,11 @@ async def settle(
             end = "ready"
         else:
             await append_audit(session, actor="system", action=CHECKED, details=checked)
-            if await _made_no_tool(session, build, now):
-                end = "paced"
+            paced, trouble = await _made_no_tool(session, build, now, refusal_of(version.checks))
+            end = "paced" if paced else end
         build.last_progress_at = now
         await session.commit()
-    return RoundOutcome(end)
+    return RoundOutcome(end, trouble=trouble)
 
 
 def _risks_shown(risks: Risks | ActionKind | OpenKind) -> JsonObject:

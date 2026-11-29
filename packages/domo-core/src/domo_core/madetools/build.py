@@ -66,7 +66,8 @@ model (read without recursion). An abandoned build, like one whose tool was remo
 submission waiting for its checks refused (``service.refuse_unchecked``). A build abandoned for
 any reason but its tool removed wakes Domo on his own with it once its round ended
 (``madetools.troubles``: its name, why, the setting that caused it, the last error of its dry
-runs).
+runs). So does the round that brings a build to its first pause after refused rounds in a row
+(``build_writes``: which check refused it and why), while the build goes on at its pace.
 
 A version that passed is made, in one transaction: for a new tool, its kind ``made.<name>``
 (``policy.open_catalog.add_kind``, or ``replace_kind`` for a name a removed tool freed), whose four
@@ -359,7 +360,7 @@ async def run_build(deps: TurnDeps, build_id: uuid.UUID) -> None:
             logger.error("A round of a tool's build failed (%s)", type(error).__name__)
             return
         if outcome.trouble is not None:
-            # Abandoned: Domo is woken on his own with it.
+            # Abandoned, or paused after refused rounds in a row: Domo is woken on his own with it.
             await wake_for_trouble(made_tool_deps(deps), outcome.trouble)
         if outcome.end != "again":
             return
