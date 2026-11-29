@@ -118,6 +118,7 @@ from domo_core.confirmations.store import paused_chains_of, pending_for_others
 from domo_core.conversation.changes import changes_for
 from domo_core.conversation.channel import Abilities, Listener
 from domo_core.conversation.kept import KeptMessages
+from domo_core.conversation.seen import SEEN_ACTIONS, SEEN_BLOCK, SEEN_REPLIES
 from domo_core.conversation.shelf import Recent, Shelf, Shelves
 from domo_core.conversation.speaker import Speaker, actor_of, heeded_proofs, standing
 from domo_core.conversation.turn import Answer, CardHeads, News, Prepared, Prompt, Turn
@@ -643,19 +644,72 @@ def _timed_out(card: Mapping[str, object] | None) -> bool:
     return card is not None and card.get("reason") == "timeout"
 
 
-def action_line(action: MessageAction) -> str:
+# How the part of a line that a program gave is labelled: the tool's data, never the system's
+# words nor an instruction (ruling B3: the turn that reads it is not marked by it).
+TOOL_GAVE: Final = "the tool gave (data): "
+
+
+def _on_one_line(part: object) -> str:
+    """A part kept of an action (``MessageAction.seen``), as a line may hold it: a text, without
+    a line break whatever the row holds (what the code keeps has none: it is compact JSON of
+    values already cleaned); anything else is no part."""
+    if not isinstance(part, str):
+        return ""
+    return "".join(ch for ch in part if ch.isprintable())
+
+
+def action_line(action: MessageAction, *, detailed: bool = False) -> str:
     """The line that sums up an action in the history sent to the model (decision D7). An action
     given up on because it took too long reads ``failed (outcome unknown)``. A note told, or whose
     exact words were shown, names the note (its card does: ``tools.notes``), never its words:
-    ``[action note.told: done; note <id>]``."""
+    ``[action note.told: done; note <id>]``, always.
+
+    ``detailed``, for an action that kept what its call was on and what it gave
+    (``MessageAction.seen``, ``conversation.seen``: short values, reduced and bounded where they
+    were kept): ``[action <type>: <status>; on <on>; gave <gave>]``, a part with nothing in it
+    left out; what a program gave (a tool he made, a program run by hand) is labelled as the
+    tool's data, ``TOOL_GAVE``. Both parts are compact JSON on one line: a name a device gives
+    stays inside its quotes and cannot end the line nor begin another."""
     status = action.status
     if status == "failed" and _timed_out(action.summary):
         status = _OUTCOME_UNKNOWN
     told = f"{action.action_type or 'unknown'}: {status}"
-    note = (action.summary or {}).get("note") if action.action_type in _NOTE_ACTIONS else None
-    if isinstance(note, str) and _NOTE_ID.fullmatch(note):
-        return f"[action {told}; note {note}]"
-    return f"[action {told}]"
+    if action.action_type in _NOTE_ACTIONS:
+        note = (action.summary or {}).get("note")
+        if isinstance(note, str) and _NOTE_ID.fullmatch(note):
+            return f"[action {told}; note {note}]"
+        return f"[action {told}]"
+    seen = action.seen if detailed else None
+    if not seen:
+        return f"[action {told}]"
+    parts = [told]
+    if on := _on_one_line(seen.get("on")):
+        parts.append(f"on {on}")
+    if gave := _on_one_line(seen.get("gave")):
+        parts.append(f"{TOOL_GAVE}{gave}" if seen.get("from_tool") is True else f"gave {gave}")
+    return f"[action {'; '.join(parts)}]"
+
+
+def detailed_replies(acted: Sequence[tuple[uuid.UUID, int]]) -> frozenset[uuid.UUID]:
+    """The replies of the history whose action lines are detailed, among ``acted``: the replies
+    that kept something of an action, the newest first, each with how many actions it kept
+    something of.
+
+    The newest ``SEEN_REPLIES`` of them, and as many more as their count goes over a multiple of
+    ``SEEN_BLOCK`` (ten to fourteen): the oldest detailed reply is then the same one for
+    ``SEEN_BLOCK`` such replies in a row, so an old message of the history changes one turn in
+    five and not at every turn (a history whose old lines change is written to a provider's
+    cache again). Fewer when ``SEEN_ACTIONS`` detailed actions are reached first: the reply that
+    would go over ends the detail, and a reply is never detailed in part (ruling B1)."""
+    most = SEEN_REPLIES + len(acted) % SEEN_BLOCK
+    chosen: list[uuid.UUID] = []
+    actions = 0
+    for reply_id, kept in acted[:most]:
+        if actions + kept > SEEN_ACTIONS:
+            break
+        actions += kept
+        chosen.append(reply_id)
+    return frozenset(chosen)
 
 
 @dataclass(frozen=True)
@@ -669,14 +723,16 @@ class _HistoryRequests:
     now: datetime
     noted_by: Mapping[uuid.UUID, str] = field(default_factory=lambda: {})
 
-    def line(self, action: MessageAction) -> str:
-        """``action_line``, but for the action that asked for a yes, or a chain the judge let
-        through that keeps a request for the upkeep (both stored ``waiting``, with their request):
-        the request's type, and what became of it since (R73), however it was decided, with the
-        note of the approver who decided it, if they left one (F23), as a quoted string (data)."""
+    def line(self, action: MessageAction, *, detailed: bool = False) -> str:
+        """``action_line`` (``detailed``: with what the call was on and what it gave), but for
+        the action that asked for a yes, or a chain the judge let through that keeps a request
+        for the upkeep (both stored ``waiting``, with their request): the request's type, and
+        what became of it since (R73), however it was decided, with the note of the approver who
+        decided it, if they left one (F23), as a quoted string (data). The line of a request is
+        its own: nothing of the call is beside it."""
         request = self.by_id.get(action.confirmation_id) if action.confirmation_id else None
         if request is None or action.status != "waiting":
-            return action_line(action)
+            return action_line(action, detailed=detailed)
         state = request_state(request, self.settings, self.now)
         if state == "failed" and _timed_out(request.result):
             state = _OUTCOME_UNKNOWN
@@ -720,19 +776,33 @@ async def _who_noted(
 
 
 def _as_the_model_sees_it(
-    message: Message, actions: Sequence[MessageAction], requests: _HistoryRequests
+    message: Message,
+    actions: Sequence[MessageAction],
+    requests: _HistoryRequests,
+    *,
+    detailed: bool = False,
 ) -> ChatMessage | None:
     """The message as the model is shown it; none for one it must not see: a message without
     text (providers refuse them) and a reply that failed (what it said before is not an answer).
     A reply cut short is an answer, as far as it went. A reply starts with one line per action it
-    took, in order (``_HistoryRequests.line``): those stay even when the reply failed. An action
-    that is never shown (Domo's memory, ``policy.catalog.SILENT_ACTIONS``) has no line."""
+    took, in order (``_HistoryRequests.line``): those stay even when the reply failed.
+
+    An action has a line when it is shown (``policy.catalog.shown``) or kept something of its
+    call (``MessageAction.seen``): a launch of one of his own tools, a program run by hand, a
+    change of a tool are silent on the page and had no line at all, so a reply that switched a
+    thing stood alone in the history with nothing of what was done; they have their line from
+    now on, with what the call was on and what it gave when the reply is ``detailed``
+    (``detailed_replies``), short otherwise. His own mind (his memory, what he learns:
+    ``conversation.seen.NO_SEEN``) keeps nothing and still has no line, and neither has a silent
+    action stored before anything was kept."""
     if message.role == "user":
         return ChatMessage("user", message.content) if message.content else None
     if message.role != "assistant":
         return None
     lines = [
-        requests.line(action) for action in actions if shown(action.action_type, action.status)
+        requests.line(action, detailed=detailed)
+        for action in actions
+        if shown(action.action_type, action.status) or action.seen is not None
     ]
     if message.content and message.status != "error":
         lines.append(message.content)
@@ -1205,10 +1275,28 @@ async def prepare_turn(
             news_seen = None
         # The conversation up to the reply: what the person wrote after it was opened is read by
         # the turn as it runs (``conversation.kept``), or by the turn after it.
+        before = list(takewhile(lambda m: m.id != reply.id, messages))
+        # The replies whose action lines tell what each act was on and what it gave: the newest
+        # that kept something of an action (``detailed_replies``).
+        detailed = detailed_replies(
+            [
+                (message.id, kept)
+                for message in reversed(before)
+                if message.role == "assistant"
+                and (kept := sum(a.seen is not None for a in actions.get(message.id, ())))
+            ]
+        )
         conversation = [
             seen
-            for message in takewhile(lambda m: m.id != reply.id, messages)
-            if (seen := _as_the_model_sees_it(message, actions.get(message.id, ()), requests))
+            for message in before
+            if (
+                seen := _as_the_model_sees_it(
+                    message,
+                    actions.get(message.id, ()),
+                    requests,
+                    detailed=message.id in detailed,
+                )
+            )
             is not None
         ]
         if decided is not None:

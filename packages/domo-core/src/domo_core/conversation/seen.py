@@ -177,8 +177,19 @@ NO_SEEN: Final[frozenset[str]] = (
     | NAME_ACTIONS
     | {"shelf.look", "tools.open", "models.think_more", MANNER_NOTE}
 )
-# A note told or shown names the note on its line, never its words: no ``seen`` either.
-NOTE_WORDS: Final = frozenset({"note.told", "note.show", "note.list_sent"})
+# A note's words never come back in a later turn (its line names the note at most): every
+# action on notes carries them, in what it is given (a note left: its text) or in what it gives
+# (a note told, shown, listed), so none leaves a ``seen``. Told by the prefix of the type, so
+# that an action on notes added later is covered too.
+NOTE_PREFIX: Final = "note."
+NOTE_WORDS: Final = frozenset(
+    {"note.told", "note.show", "note.list_sent", "note.leave", "note.keep", "note.withdraw"}
+)
+
+
+def _is_about_a_note(action_type: str) -> bool:
+    return action_type in NOTE_WORDS or action_type.startswith(NOTE_PREFIX)
+
 
 # The argument that carries a yes already given to a launch: not what the call was on.
 _YES_FOR: Final = "yes_for"
@@ -272,14 +283,14 @@ def seen_of(
     ``SEEN_GAVE_CHARS``), a part with nothing in it left empty; and whether what it gave is a
     program's (``from_tool``: the line of the history labels it as the tool's data).
 
-    ``None`` (nothing is kept) for his own mind (``NO_SEEN``), for a note's words
-    (``NOTE_WORDS``) and for a call whose name is no tool's.
+    ``None`` (nothing is kept) for his own mind (``NO_SEEN``), for every action on notes
+    (``NOTE_WORDS``: their words never come back) and for a call whose name is no tool's.
 
     What a launch of a tool he made, or a program run by hand, gives the model is wrapped by the
     code (``{"launch": ..., "result": ..., "from": ...}``, and ``run``): ``gave`` is what the
     program returned, with how the launch ended before it only when it did not end done. A
     program run by hand was on what it was given (its own ``arguments``), not on its code."""
-    if not action_type or action_type in NO_SEEN or action_type in NOTE_WORDS:
+    if not action_type or action_type in NO_SEEN or _is_about_a_note(action_type):
         return None
     from_tool = _from_a_program(action_type)
     given: JsonValue = {name: item for name, item in (arguments or {}).items() if name != _YES_FOR}

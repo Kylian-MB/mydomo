@@ -365,11 +365,18 @@ def test_his_memory_leaves_no_seen(action_type: str):
     )
 
 
-@pytest.mark.parametrize("action_type", ["note.told", "note.show", "note.list_sent"])
+@pytest.mark.parametrize(
+    "action_type",
+    ["note.told", "note.show", "note.list_sent", "note.leave", "note.keep", "note.withdraw"],
+)
 def test_a_note_s_words_leave_no_seen(action_type: str):
+    """A note's words are in what the call is given (a note left) or in what it gives (a note
+    told, shown, listed): short as they may be, nothing of an action on notes is kept."""
     assert action_type in NOTE_WORDS
     result = {"status": "done", "words": "buy milk", "notes": [{"text": "buy milk"}]}
-    assert seen_of({"note": REQUEST}, result, action_type) is None
+    assert seen_of({"note": REQUEST, "text": "buy milk"}, result, action_type) is None
+    # An action on notes added later is covered by its type.
+    assert seen_of({"text": "buy milk"}, result, "note.read_aloud") is None
 
 
 def test_a_call_of_no_tool_leaves_no_seen():

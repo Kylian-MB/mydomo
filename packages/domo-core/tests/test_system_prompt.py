@@ -159,6 +159,12 @@ def test_the_fixed_text_stays_under_9000():
     assert len(fixed_text()) < 9000
 
 
+def test_the_record_of_his_acts_made_the_fixed_text_shorter():
+    """The sentence about the action lines was exchanged for a shorter one (18 characters
+    fewer): nothing else of that piece went into the fixed text."""
+    assert len(fixed_text()) <= FIXED_TEXT_BEFORE_THE_PEOPLE - 18
+
+
 # The length of the fixed text when the people of the house became the assistant's to keep (Task
 # 0 of that chantier, measured on the merged tree): what he must know of his gestures on people is
 # in his tools' descriptions and the context, never more fixed text. Measured again at the merge
@@ -636,7 +642,7 @@ def test_every_identifier_in_the_text_is_a_tool_or_a_field_of_a_pending_request(
         # owner's first real try of the voice, 2026-11-27: his own setting refused twice).
         "the person may explain or insist: then call it again, your judge weighs it",
         # The summary lines of earlier actions (decision D7) are the system's, never Domo's.
-        "never write such lines yourself",
+        "the system's record of what you did and got. never write them.",
     ],
 )
 def test_the_sentences_that_bind_domo_are_in_the_text(sentence):
@@ -751,11 +757,24 @@ def test_the_fixed_text_is_short_and_plain():
     assert "\r" not in prompt
 
 
-def test_the_example_of_an_action_line_is_the_one_the_history_uses():
-    """The text shows Domo what the history's summary of an action looks like: it must be the
-    exact format the chat writes, or Domo would not recognise the real lines."""
-    action = MessageAction(action_type="household.list", status="done")
-    assert action_line(action) in fixed_text()
+def test_the_fixed_text_names_the_record_of_his_acts():
+    """The text tells him what the lines at the start of his earlier replies are: the system's
+    record of what he did and got, which he never writes himself. (This proves the edit: that he
+    reads them is proven by the live proofs.) The lines start as the text says they do."""
+    said = (
+        "Earlier replies start with [action ...] lines, the system's record of what you did "
+        "and got. Never write them."
+    )
+    assert said in fixed_text()
+    assert "Earlier replies may start with lines like" not in fixed_text()
+    short = MessageAction(action_type="household.list", status="done")
+    detailed = MessageAction(
+        action_type="made.house",
+        status="done",
+        seen={"on": '{"ids":["r07"]}', "gave": '{"after":[]}', "from_tool": True},
+    )
+    for line in (action_line(short), action_line(detailed, detailed=True)):
+        assert line.startswith("[action ") and line.endswith("]")
 
 
 def test_the_fixed_text_is_the_same_for_everyone():

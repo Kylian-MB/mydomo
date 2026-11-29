@@ -77,8 +77,8 @@ async def test_a_failed_then_successful_attempt_shows_one_card(
     adult_chat.use_model(model := FakeChatModel(["ok"]))
     await adult_chat.say("Thanks")
     history = json.dumps([str(m) for m in model.calls[0].messages])
-    assert "[action profile.rename: invalid]" in history
-    assert "[action profile.rename: done]" in history
+    assert "[action profile.rename: invalid; " in history
+    assert "[action profile.rename: done; " in history
 
 
 async def test_a_failed_attempt_alone_still_shows(adult_chat: ChatPilot, chat_server, adult_member):

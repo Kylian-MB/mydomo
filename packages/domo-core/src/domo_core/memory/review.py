@@ -472,7 +472,7 @@ def _action_line(
             why = _cut(said) if code == "judge" and said else code
         elif status == "failed":
             why = code
-    return {
+    line: JsonObject = {
         "type": action.action_type,
         "status": status,
         "decided_by": decided_by,
@@ -481,6 +481,13 @@ def _action_line(
         "of_yours": action.by_domo or action.idea_reason is not None,
         "subject": _cut(action.subject_key),
     }
+    on = (action.seen or {}).get("on")
+    if isinstance(on, str) and on:
+        # What the call was on, as the turn kept it (``conversation.seen``: ids, states, short
+        # values, already reduced; never a text, never a secret). What it gave is never read
+        # here: a tool's data stays out of the review.
+        line["on"] = on
+    return line
 
 
 async def _actions_of(
@@ -494,7 +501,9 @@ async def _actions_of(
     was said on the card (the reason his judge said, the words the person gave when they refused,
     never what was noted for the journal nor what another person said); whether it was undone;
     whether it was his idea; ``subject``, what it was about (its subject key, for
-    ``lesson_subject``). All of it is data, and none of it holds anything but a short line."""
+    ``lesson_subject``); and ``on``, what the call was on, when the turn kept it (short values
+    reduced where they were kept, ``conversation.seen``; never what it gave). All of it is data,
+    and none of it holds anything but a short line."""
     ids = [m.id for m in messages if m.role == "assistant"]
     if not ids:
         return {}

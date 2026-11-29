@@ -106,7 +106,7 @@ async def test_keeping_shows_no_card_anywhere(owner_chat: ChatPilot, chat_server
     model = owner_chat.use_model(FakeChatModel(["ok"]))
     await owner_chat.say("and now?")
     sent = json.dumps([[str(m) for m in call.messages] for call in model.calls])
-    assert "[action household.list: done]" in sent
+    assert "[action household.list: done; gave " in sent
     assert "memory." not in sent
 
 
