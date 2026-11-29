@@ -120,6 +120,49 @@ async def test_a_merge_into_the_owner_never_gives_him_the_other_persons_voice(se
     assert await _count(session, VoicePrint) == 1
 
 
+async def test_a_split_gives_a_moved_voice_back(session, add_person):
+    """Between two records that are not the owner's, the voice moves with the merge, and a split
+    puts it back on the record it came from, prints and moment with it."""
+    await add_person("Alex", "owner")
+    sam, tom = a_record("Sam"), a_record("Tom")
+    session.add_all([sam, tom])
+    await session.flush()
+    await _voice_of(session, tom, "v-tom")
+    trace = await merge.merge(
+        session, kept=sam, absorbed=tom, by="domo", reason=MERGE_WHY, turn_of=None, now=NOW
+    )
+    on = await session.scalar(select(VoiceRef.person_id).where(VoiceRef.reference == "v-tom"))
+    assert on == sam.id
+    assert set(await session.scalars(select(VoiceMoment.person_id))) == {sam.id}
+    await merge.split(session, trace, by="domo", reason=MERGE_WHY, turn_of=None, now=NOW)
+    back = await session.scalar(select(VoiceRef.person_id).where(VoiceRef.reference == "v-tom"))
+    assert back == tom.id
+    assert set(await session.scalars(select(VoiceMoment.person_id))) == {tom.id}
+    assert await _count(session, VoicePrint) == 1
+
+
+async def test_a_record_that_holds_a_voice_is_never_erased(session, add_person):
+    """Erasing deletes no voice: a voice is learnt only for someone who had an access, and a
+    record that absorbed one keeps that access in its past (``first_access_at``), so neither may
+    be erased; the voice is never left on an emptied row."""
+    await add_person("Alex", "owner")
+    tom = a_record("Tom")
+    sam = a_record("Sam", state="known", standing="visiting", role="guest", first_access_at=None)
+    session.add_all([tom, sam])
+    await session.flush()
+    await _voice_of(session, tom, "v-tom")
+    with pytest.raises(records.NotPossible, match="has_been_here"):
+        await records.erase(session, tom, by="domo", reason=MERGE_WHY, turn_of=None, now=NOW)
+    await merge.merge(
+        session, kept=sam, absorbed=tom, by="domo", reason=MERGE_WHY, turn_of=None, now=NOW
+    )
+    with pytest.raises(records.NotPossible, match="has_been_here"):
+        await records.erase(session, sam, by="domo", reason=MERGE_WHY, turn_of=None, now=NOW)
+    on = await session.scalar(select(VoiceRef.person_id).where(VoiceRef.reference == "v-tom"))
+    assert on == sam.id
+    assert await _count(session, VoicePrint) == 1
+
+
 # --- the prints a merge leaves behind ------------------------------------------------------------
 
 KITCHEN = "kitchen"
