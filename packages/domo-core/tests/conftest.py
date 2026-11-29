@@ -215,7 +215,8 @@ STALL_SECONDS = 120.0
 # (``confirmations.chain``), the request for the rest of a chain that ran at once
 # (``tools.chain``), what came of a request (``confirmations.service``), the end of a turn
 # (``conversation.turn``), taking back a wake's reply (``conversation.starts``), the steps of the
-# rights writer (``tools.rights_tools``) and what a model call cost (``llm.metered``).
+# rights writer (``tools.rights_tools``), what a model call cost (``llm.metered``),
+# and the time of an element of the case for the judge (``confirmations.case``).
 STALL_BOUNDS: tuple[tuple[str, str], ...] = (
     ("domo_core.conversation.execution", "_CHECK_SECONDS"),
     ("domo_core.conversation.execution", "_STORE_SECONDS"),
@@ -227,6 +228,7 @@ STALL_BOUNDS: tuple[tuple[str, str], ...] = (
     ("domo_core.conversation.starts", "_TAKE_BACK_SECONDS"),
     ("domo_core.tools.rights_tools", "_STEP_SECONDS"),
     ("domo_core.llm.metered", "_SETTLE_SECONDS"),
+    ("domo_core.confirmations.case", "CASE_SECONDS"),
 )
 
 
