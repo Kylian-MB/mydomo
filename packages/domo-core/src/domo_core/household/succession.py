@@ -72,6 +72,7 @@ from domo_core.accounts.sessions import is_active
 from domo_core.household.models import Successor
 from domo_core.household.service import SUCCESSORS_LOCK_KEY, left_on, resolve_person
 from domo_core.llm.types import JsonObject
+from domo_core.people.owners_rules import changed_hands_at
 from domo_core.policy.roles import Role, as_role
 from domo_core.text import InvalidDisplayName, display_name_value, is_plain_line, name_key
 from domo_core.texts.view import Texts
@@ -108,7 +109,9 @@ class SuccessorShown:
 
     ``rank`` is ``None`` once the successor died. ``role`` is the role of a person who is in the
     household, ``left_on`` the day (``YYYY-MM-DD``, UTC) a person of the household left it, and
-    ``deceased_on`` the day the death was noted."""
+    ``deceased_on`` the day the death was noted. ``former_owner``: the place was chosen by whoever
+    owned the house before the last hand-over (``people.owners_rules``): the list passed to the
+    owner of now as it was, until he says it again."""
 
     rank: int | None
     name: str
@@ -118,10 +121,12 @@ class SuccessorShown:
     deceased_on: str | None
     relation: str | None
     access_way: AccessWay | None
+    former_owner: bool = False
 
     def as_json(self) -> JsonObject:
-        """The place as the model reads it (and the owner's context holds it)."""
-        return {
+        """The place as the model reads it (and the owner's context holds it); ``former_owner``
+        only when it is true."""
+        shown: JsonObject = {
             "rank": self.rank,
             "name": self.name,
             "in_household": self.in_household,
@@ -131,6 +136,9 @@ class SuccessorShown:
             "relation": self.relation,
             "access_way": self.access_way,
         }
+        if self.former_owner:
+            shown["former_owner"] = True
+        return shown
 
 
 # --- reading the list ----------------------------------------------------------------------------
@@ -189,10 +197,14 @@ def _day(moment: datetime) -> str:
 
 
 def _shown_of(
-    rows: Sequence[Successor], persons: Mapping[UUID, Person], now: datetime
+    rows: Sequence[Successor],
+    persons: Mapping[UUID, Person],
+    now: datetime,
+    handed: datetime | None = None,
 ) -> list[SuccessorShown]:
     """The places as they are read at ``now``: ranks count the living only, in the order of
-    ``rows``."""
+    ``rows``; a place made before the house last changed hands (``handed``) is a former
+    owner's choice."""
     shown: list[SuccessorShown] = []
     alive = 0
     for row in rows:
@@ -212,6 +224,7 @@ def _shown_of(
                 deceased_on=None if row.deceased_at is None else _day(row.deceased_at),
                 relation=row.relation,
                 access_way=_access_way_of(row.access_way),
+                former_owner=handed is not None and row.created_at < handed,
             )
         )
     return shown
@@ -220,7 +233,8 @@ def _shown_of(
 async def list_successors(session: AsyncSession, now: datetime) -> list[SuccessorShown]:
     """The list as the owner reads it at ``now``, in its order. Reads only."""
     rows = await _rows(session)
-    return _shown_of(rows, await _persons_of(session, _person_ids(rows)), now)
+    handed = await changed_hands_at(session)
+    return _shown_of(rows, await _persons_of(session, _person_ids(rows)), now, handed)
 
 
 # --- checking and writing the list ---------------------------------------------------------------

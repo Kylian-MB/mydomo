@@ -867,3 +867,30 @@ async def test_a_removal_locks_what_it_writes_in_the_house_s_order(session_facto
     kept = await _run(ctx, reply_id, _call("owner_rule_keep", rule=refs["setting"]))
     assert kept.status == "done", kept.model_result
     assert taken == [refs["right"], refs["setting"]]
+
+
+async def test_the_successors_alex_chose_are_marked_his_until_dana_chooses(session_factory):
+    """Alex put Sam first on the list of successors, then gave the house to Dana: Dana's turns
+    read that place as chosen by whoever owned the house before; once she says the list again it
+    is hers."""
+    from domo_core.household.succession import (
+        SuccessorEntry,
+        list_successors,
+        replace_successors,
+    )
+
+    people = await _house(session_factory)
+    sam = SuccessorEntry(person_id=people["Sam"].id, name=None, relation=None, access_way=None)
+    async with session_factory() as writer:
+        await replace_successors(writer, [sam], LIVE)
+        await writer.commit()
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    async with session_factory() as reader:
+        [place] = await list_successors(reader, LIVE)
+    assert place.as_json().get("former_owner") is True
+    async with session_factory() as writer:
+        await replace_successors(writer, [sam], LIVE)
+        await writer.commit()
+    async with session_factory() as reader:
+        [place] = await list_successors(reader, LIVE)
+    assert place.as_json().get("former_owner") is None
