@@ -203,6 +203,8 @@ class OwnerRuleKeep:
         ref = _ref(arguments)
         by = whose.by(arguments, ctx)
         async with ctx.session_factory() as session:
+            # What keeping it writes is locked first, then the rule is read again.
+            await owners_rules.lock(session, ref)
             rule = await _found(session, ref, ctx.clock())
             if rule.whose == "owner":
                 raise InvalidArguments("invalid", _NOT_A_FORMER_ONE)
@@ -282,6 +284,8 @@ class OwnerRuleRemove:
         ref = _ref(arguments)
         by = whose.by(arguments, ctx)
         async with ctx.session_factory() as session:
+            # What removing it writes is locked first, then the rule is read again.
+            await owners_rules.lock(session, ref)
             rule = await _found(session, ref, now)
             _the_owner_or_his_own(arguments, ctx.acting, rule)
             await owners_rules.remove(session, rule, by=by, now=now)

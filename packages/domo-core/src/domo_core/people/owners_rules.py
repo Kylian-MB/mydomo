@@ -46,7 +46,7 @@ from typing import Final, Literal
 from uuid import UUID
 
 from pydantic import JsonValue
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.actors import is_child
@@ -96,6 +96,7 @@ __all__ = [
     "former_rules",
     "is_the_owner_now",
     "keep",
+    "lock",
     "owner_now",
     "remove",
     "speaks_of",
@@ -587,6 +588,57 @@ def speaks_of(rule: Rule, speaker: Person | None) -> bool:
     if speaker.made_role_id is not None:
         marks.add(f"made_role:{speaker.made_role_id}")
     return bool(rule.binds & marks)
+
+
+async def lock(session: AsyncSession, ref: str) -> None:
+    """Lock what removing or keeping the rule ``ref`` writes, before it is read again (``find``,
+    in the same transaction): the rights' table, as a change of the rights takes it
+    (``tools.rights_tools``); a made role, then the record a directive is on, then the directive,
+    in ``people.made_roles.LOCK_ORDER`` (roles, then records), each ``FOR NO KEY UPDATE``; the row
+    of a key's line, a setting or a spending limit. Called first in the transaction, so a lock
+    taken after a wait is read again. A reference that names nothing locks nothing."""
+    kind, _, rest = ref.partition(":")
+    if kind == "right":
+        await session.execute(text("LOCK TABLE policy_rights IN SHARE ROW EXCLUSIVE MODE"))
+        return
+    if kind == "setting":
+        await session.execute(
+            select(PolicySetting.key)
+            .where(PolicySetting.key == rest)
+            .with_for_update(key_share=True)
+        )
+        return
+    try:
+        ident = UUID(rest.partition(":")[0])
+    except ValueError:
+        return
+    if kind == "role_line":
+        await session.execute(
+            select(MadeRole.id).where(MadeRole.id == ident).with_for_update(key_share=True)
+        )
+    elif kind == "directive":
+        person_id = await session.scalar(
+            select(OwnerDirective.person_id).where(OwnerDirective.id == ident)
+        )
+        if person_id is not None:
+            await session.execute(
+                select(Person.id).where(Person.id == person_id).with_for_update(key_share=True)
+            )
+        await session.execute(
+            select(OwnerDirective.id)
+            .where(OwnerDirective.id == ident)
+            .with_for_update(key_share=True)
+        )
+    elif kind == "key_line":
+        await session.execute(
+            select(ProviderUser.id).where(ProviderUser.id == ident).with_for_update(key_share=True)
+        )
+    elif kind == "spending_limit":
+        await session.execute(
+            select(SpendingLimit.id)
+            .where(SpendingLimit.id == ident)
+            .with_for_update(key_share=True)
+        )
 
 
 async def keep(session: AsyncSession, rule: Rule, *, by: str) -> None:

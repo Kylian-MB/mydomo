@@ -826,3 +826,44 @@ async def test_the_journal_of_a_removal_names_the_rule_and_a_right_s_change(
             }
         ]
     ]
+
+
+async def test_a_removal_locks_what_it_writes_in_the_house_s_order(session_factory, monkeypatch):
+    """Before it reads the rule again, a removal takes the locks a change of the rights and a change
+    of a role take (the rights' table; the role, ``FOR NO KEY UPDATE``): another writer waits."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    role_id = refs["role_line"].split(":")[1]
+    for kind, other in (
+        ("right", "LOCK TABLE policy_rights IN SHARE ROW EXCLUSIVE MODE NOWAIT"),
+        ("role_line", f"SELECT id FROM roles WHERE id = '{role_id}' FOR NO KEY UPDATE NOWAIT"),
+        (
+            "directive",
+            f"SELECT id FROM persons WHERE id = '{people['Paul'].id}' FOR NO KEY UPDATE NOWAIT",
+        ),
+    ):
+        async with session_factory() as holder:
+            await owners_rules.lock(holder, refs[kind])
+            async with session_factory() as waiter:
+                with pytest.raises(DBAPIError):
+                    await waiter.execute(text(other))
+            await holder.rollback()
+    taken: list[str] = []
+    real = owners_rules.lock
+
+    async def spied(session: Any, ref: str) -> None:
+        taken.append(ref)
+        await real(session, ref)
+
+    monkeypatch.setattr(owners_rules, "lock", spied)
+    dana = await _fresh(session_factory, people["Dana"])
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    done = await _run(ctx, reply_id, _call("owner_rule_remove", rule=refs["right"]))
+    assert done.status == "done", done.model_result
+    kept = await _run(ctx, reply_id, _call("owner_rule_keep", rule=refs["setting"]))
+    assert kept.status == "done", kept.model_result
+    assert taken == [refs["right"], refs["setting"]]
