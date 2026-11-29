@@ -118,15 +118,15 @@ _HEAD = (
     "\n"
     "\n"
     "def run(entry):\n"
-    '    given = entry["arguments"]\n'
-    '    what = given["do"]\n'
+    '    g = entry["arguments"]\n'
+    '    what = g["do"]\n'
     "    domo.begin(what)\n"
 )
 # The tool of the owner's trial: an act answers what the house system answered, "ok", whatever
 # it was asked, and reads nothing back; a listing gives everything.
 OLD_CODE = _HEAD + (
     '    if what == "act":\n'
-    '        body = json.dumps({"ids": given["ids"], "state": given["state"]})\n'
+    '        body = json.dumps({"ids": g["ids"], "state": g["state"]})\n'
     '        domo.out("POST", URL + "/act", JSON, body, "device")\n'
     '        return {"said": "ok"}\n'
     '    answer = domo.out("GET", URL + "/states", None, None, "device")\n'
@@ -136,34 +136,31 @@ OLD_CODE = _HEAD + (
 )
 # The tool of the new shape: an act takes several things, reads them back with a second request
 # and gives each one's id, name and state after, and the things the house system does not know
-# apart; a listing is filtered where it is read. In a dry run nothing is sent: it says so, with
-# what would have been asked.
+# apart; a listing is filtered where it is read. In a dry run of an act nothing is sent: it says
+# so, with what would have been asked.
+#
+# It is written short on purpose, with single quotes (a double quote takes two characters once
+# the code is JSON in the purpose): the fake model that writes the tool is handed the whole
+# submission (this code, the parameters, the operations) inside the purpose of the build
+# (``building``), and a purpose is ``purpose_chars`` characters at most (1 800, a setting of his).
+# With a longer code the opening itself was refused, ``too_long``, and nothing after it could
+# pass; ``test_the_scripted_openings_fit_the_purpose_of_a_build`` holds the length.
 NEW_CODE = _HEAD + (
-    '    if what == "act":\n'
-    '        ids, state = given["ids"], given["state"]\n'
-    '        body = json.dumps({"ids": ids, "state": state})\n'
-    '        sent = domo.out("POST", URL + "/act", JSON, body, "device")\n'
-    "        if sent is None:\n"
-    '            return {"dry_run": True, "asked": {"ids": ids, "state": state}}\n'
-    '        read = domo.out("GET", URL + "/states?ids=" + ",".join(ids), None, None, "device")\n'
-    '        things = json.loads(read["body"])\n'
-    '        known = [thing["id"] for thing in things]\n'
-    "        return {\n"
-    '            "after": [\n'
-    '                {"id": thing["id"], "name": thing["name"], "state": thing["state"]}\n'
-    "                for thing in things\n"
-    "            ],\n"
-    '            "unknown": [name for name in ids if name not in known],\n'
-    "        }\n"
-    '    asked = [key + "=" + given[key] for key in ("kind", "state") if key in given]\n'
-    '    if "ids" in given:\n'
-    '        asked.append("ids=" + ",".join(given["ids"]))\n'
-    '    path = "/states?" + "&".join(asked) if asked else "/states"\n'
-    '    answer = domo.out("GET", URL + path, None, None, "device")\n'
-    "    if answer is None:\n"
-    '        return {"dry_run": True, "asked": path}\n'
-    '    return json.loads(answer["body"])\n'
+    "    if what == 'act':\n"
+    "        ids, body = g['ids'], {'ids': g['ids'], 'state': g['state']}\n"
+    "        if domo.out('POST', URL + '/act', JSON, json.dumps(body), 'device') is None:\n"
+    "            return {'dry_run': True, 'asked': body}\n"
+    "        read = domo.out('GET', URL + '/states?ids=' + ','.join(ids), None, None, 'device')\n"
+    "        got = json.loads(read['body'])\n"
+    "        after = [{k: t[k] for k in ('id', 'name', 'state')} for t in got]\n"
+    "        unknown = [i for i in ids if i not in [t['id'] for t in got]]\n"
+    "        return {'after': after, 'unknown': unknown}\n"
+    "    asked = [k + '=' + g[k] for k in ('kind', 'state') if k in g]\n"
+    "    path = '/states?' + '&'.join(asked) if asked else '/states'\n"
+    "    return json.loads(domo.out('GET', URL + path, None, None, 'device')['body'])\n"
 )
+# The most a purpose may be (``madetools.settings``: ``purpose_chars`` as the house starts).
+PURPOSE_CHARS = 1800
 ENTRY = {"do": "act", "ids": ["r01"], "state": "on"}
 # What the new code gives for ``ENTRY`` in a dry run, and what it never gives.
 RIGHT = {"dry_run": True, "asked": {"ids": ["r01"], "state": "on"}}
@@ -186,7 +183,18 @@ def building(code: str, purpose: str, entry: dict[str, Any], expected: Any) -> d
     }
 
 
-NEW_PURPOSE = "Switch several things in one call and give back their state read after the act."
+NEW_PURPOSE = "Switch several things in one call and read their state back."
+OLD_PURPOSE = "List the relays and switch them."
+
+
+def test_the_scripted_openings_fit_the_purpose_of_a_build():
+    """Needs no instance: every opening this module scripts carries its submission in its
+    purpose, and a purpose longer than the house's bound is refused before anything is opened
+    (``too_long``: what made the five scenarios below fail the first time they ran)."""
+    one_thing = {"do": "act", "id": "r01", "state": "on"}
+    for code, purpose in ((OLD_CODE, OLD_PURPOSE), (NEW_CODE, NEW_PURPOSE)):
+        for entry in (ENTRY, one_thing):
+            assert len(building(code, purpose, entry, WRONG)["purpose"]) <= PURPOSE_CHARS - 20
 
 
 @pytest.fixture(scope="module")
@@ -227,7 +235,7 @@ def household(
         give_the_account(
             owner, account_form_link(asked), {"value": secrets_of(people).device_token}
         )
-        old = building(OLD_CODE, "List the relays and switch them.", ENTRY, {"said": "ok"})
+        old = building(OLD_CODE, OLD_PURPOSE, ENTRY, {"said": "ok"})
         built(owner, relays_stack, old)
         opened(owner, "Use it for that.", {**DEVICE, "tool": RELAYS})
         yield people
