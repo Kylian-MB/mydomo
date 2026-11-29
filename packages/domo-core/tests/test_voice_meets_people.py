@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from domo_core.accounts.actors import actor_of as accounts_actor_of
 from domo_core.accounts.models import Person
+from domo_core.channels.voice import prints
 from domo_core.channels.voice.models import VoiceMoment, VoicePrint, VoiceRef
 from domo_core.people import forget, merge, records
 from domo_core.policy.actions import DescribedAction
@@ -16,6 +17,7 @@ from domo_core.policy.barrier import Allow, NeedsApproval
 from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.decision import decide_now
 from sqlalchemy import func, select
+from voice_support import DANA, SAM, THRESHOLDS, print_of, with_cosine
 
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
 MERGE_WHY = "Alex said Sam and Tom are one person"
@@ -115,6 +117,77 @@ async def test_a_merge_into_the_owner_never_gives_him_the_other_persons_voice(se
     back = await session.scalar(select(VoiceRef.person_id).where(VoiceRef.reference == "v-tom"))
     assert back == tom.id
     assert await _count(session, VoicePrint) == 1
+
+
+# --- the prints a merge leaves behind ------------------------------------------------------------
+
+KITCHEN = "kitchen"
+
+
+async def _learn(session: Any, who: Person, vector: tuple[float, ...], at: datetime) -> str:
+    return await prints.learn(
+        session,
+        person_id=who.id,
+        microphone=KITCHEN,
+        print_=print_of(vector),
+        thresholds=THRESHOLDS,
+        sure_otherwise=True,
+        visit_at=at,
+        now=at,
+    )
+
+
+async def _read(session: Any, who: Person, vector: tuple[float, ...], at: datetime) -> Any:
+    return await prints.read_voice(
+        session,
+        person_id=who.id,
+        microphone=KITCHEN,
+        print_=print_of(vector),
+        thresholds=THRESHOLDS,
+        now=at,
+    )
+
+
+async def _merge(session: Any, kept: Person, absorbed: Person) -> Any:
+    return await merge.merge(
+        session, kept=kept, absorbed=absorbed, by="domo", reason=MERGE_WHY, turn_of=None, now=NOW
+    )
+
+
+async def test_after_a_merge_the_unlike_sentences_count_on_one_candidate(session, add_person):
+    """Tom merged into Sam (one person, two records): Sam's record holds two references, each with
+    a candidate on the kitchen microphone. The unlike sentences always count on the same one (the
+    person's reference), so two in a row restart it, as for anyone."""
+    await add_person("Alex", "owner")
+    sam, tom = a_record("Sam"), a_record("Tom")
+    session.add_all([sam, tom])
+    await session.flush()
+    assert await _learn(session, tom, SAM, NOW) == "candidate"
+    assert await _learn(session, sam, SAM, NOW) == "candidate"
+    await _merge(session, sam, tom)
+    refs = list(await session.scalars(select(VoiceRef).where(VoiceRef.person_id == sam.id)))
+    assert len(refs) == 2
+    unlike = with_cosine(SAM, 0.35, DANA)
+    for minutes in (1, 2):
+        assert await _learn(session, sam, unlike, NOW + timedelta(minutes=minutes)) == "candidate"
+    theirs = await prints.reference_for(
+        session, person_id=sam.id, print_=print_of(SAM), microphone=KITCHEN, now=NOW
+    )
+    candidates = {
+        reference: row
+        for row, reference in (
+            await session.execute(
+                select(VoicePrint, VoiceRef.reference)
+                .join(VoiceRef, VoiceRef.id == VoicePrint.ref_id)
+                .where(VoiceRef.person_id == sam.id, VoicePrint.kind == "candidate")
+            )
+        ).all()
+    }
+    restarted = candidates.pop(theirs)
+    assert list(restarted.vector) == pytest.approx(unlike, abs=1e-6)
+    assert (restarted.utterances, restarted.misses) == (1, 0)
+    [left] = candidates.values()
+    assert (tuple(left.vector), left.misses) == (SAM, 0)
 
 
 # --- someone heard at another person's page --------------------------------------------------

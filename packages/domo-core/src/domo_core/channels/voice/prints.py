@@ -776,6 +776,10 @@ async def _hear_unknown(
 async def _person_rows(
     session: AsyncSession, person_id: UUID, microphone: str, model: str
 ) -> list[VoicePrint]:
+    """The person's prints of this microphone and model, those of their reference
+    (``_person_ref``, the oldest) first: a record that absorbed another holds two references,
+    and each kind is always read from the same row (a candidate's ``misses`` never spread over
+    two rows)."""
     rows = await session.scalars(
         select(VoicePrint)
         .join(VoiceRef, VoiceRef.id == VoicePrint.ref_id)
@@ -784,6 +788,7 @@ async def _person_rows(
             VoicePrint.microphone == microphone,
             VoicePrint.model == model,
         )
+        .order_by(VoiceRef.created_at, VoiceRef.id, VoicePrint.id)
     )
     return list(rows)
 
