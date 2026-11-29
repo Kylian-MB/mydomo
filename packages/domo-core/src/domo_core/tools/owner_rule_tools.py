@@ -79,16 +79,28 @@ async def _found(session: AsyncSession, ref: str, now: datetime) -> Rule:
     return rule
 
 
-async def _facts(session: AsyncSession, rule: Rule) -> dict[str, object]:
-    """The facts of a gesture on ``rule``: its kind, who wrote it, whether a former owner did, and
-    the day the house last changed hands (``None`` if never)."""
+# The longest the owner's words reach the judge (``says``).
+_MOST_WORDS: Final = 300
+
+
+async def _facts(session: AsyncSession, rule: Rule, ctx: ToolContext) -> dict[str, object]:
+    """The facts of a gesture on ``rule``: its kind, who wrote it, whether a former owner did, the
+    day the house last changed hands (``None`` if never), whom it is about, its action type and
+    access (for a directive, its kind), the words it was written with (data, its writer's), and
+    whether it binds the one whose turn it is (none in a turn of the assistant's own)."""
     handed = await owners_rules.changed_hands_at(session)
+    speaker = None if ctx.on_his_own else ctx.person
     return {
         "kind": rule.kind,
         "written_by": f"person:{rule.writer}",
         "former_owner": rule.whose == "former_owner",
         "kept": rule.kept,
         "changed_hands_on": None if handed is None else handed.date().isoformat(),
+        "about": rule.about,
+        "action_type": rule.bearing.action_type,
+        "access": rule.bearing.access,
+        "says": rule.words[:_MOST_WORDS],
+        "about_the_speaker": owners_rules.speaks_of(rule, speaker),
     }
 
 
@@ -253,7 +265,7 @@ class OwnerRuleRemove:
         async with ctx.session_factory() as session:
             rule = await _found(session, ref, ctx.clock())
             _the_owner_or_his_own(arguments, actor, rule)
-            facts = await _facts(session, rule)
+            facts = await _facts(session, rule, ctx)
         return DescribedAction(
             connector="core",
             action_type=self.action_type,

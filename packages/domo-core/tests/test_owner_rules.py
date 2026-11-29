@@ -311,7 +311,44 @@ def test_the_removal_is_described_with_its_facts() -> None:
         "former_owner",
         "kept",
         "changed_hands_on",
+        "about",
+        "action_type",
+        "access",
+        "says",
+        "about_the_speaker",
     }
+
+
+async def test_the_judge_is_told_what_the_rule_says_and_that_it_is_about_the_one_asking(
+    session_factory, judged
+):
+    """Tom: "remove that old rule about me". The assistant takes it as his own idea in Tom's turn;
+    the judge is told the rule is about Tom, the one whose turn it is, and what Alex wrote. In
+    Dana's turn the same rule is not about the one speaking."""
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    tom = await _fresh(session_factory, people["Tom"])
+    ctx, reply_id, _ = await _turn(session_factory, tom)
+    remove = _call("owner_rule_remove", rule=refs["right"], reason=REASON)
+    done = await _run(ctx, reply_id, mark(REASON), remove)
+    assert done.status == "done", done.model_result
+    [case] = [c for c in judged.cases if c.action["type"] == "people.owner_rule_remove"]  # type: ignore[index]
+    facts = case.action["facts"]  # type: ignore[index]
+    assert facts.get("about") == f"person:{tom.id}"  # type: ignore[index]
+    assert facts.get("about_the_speaker") is True  # type: ignore[index]
+    assert facts.get("action_type") == "note.leave"  # type: ignore[index]
+    assert facts.get("access") == "deny"  # type: ignore[index]
+    assert facts.get("says") == "Tom never leaves notes"  # type: ignore[index]
+    dana = await _fresh(session_factory, people["Dana"])
+    ctx, _, _ = await _turn(session_factory, dana)
+    tool = owner_rule_tool("owner_rule_remove")
+    described = await tool.describe(
+        {"rule": refs["directive"], "reason": REASON}, domo_actor(), ctx
+    )
+    assert described.facts.get("about_the_speaker") is False
+    assert described.facts.get("about") == f"person:{people['Paul'].id}"
+    assert described.facts.get("access") == "withdraw"
 
 
 async def _tom_forgotten(session_factory: Any, people: dict[str, Person]) -> str:
@@ -627,3 +664,39 @@ async def test_a_former_owner_s_spending_limit_is_told_and_only_the_new_owner_re
     assert done.status == "done", done.model_result
     async with session_factory() as reader:
         assert await owners_rules.find(reader, ref, LIVE) is None
+
+
+def test_the_example_of_a_removal_says_plain_words_in_both_languages() -> None:
+    """The owner reads the example of a removal in words: never "role_line", "person:<id>",
+    "deny" nor "note.leave"."""
+    from domo_core.confirmations.describe import describe_example
+    from domo_core.texts.view import CatalogTexts
+
+    tom = uuid.uuid4()
+    facts = {
+        "kind": "role_line",
+        "written_by": f"person:{tom}",
+        "former_owner": True,
+        "kept": False,
+        "changed_hands_on": "2026-11-20",
+        "about": f"person:{tom}",
+        "action_type": "note.leave",
+        "access": "deny",
+        "says": "Tom never leaves notes",
+        "about_the_speaker": True,
+    }
+    generic = {
+        lang: CatalogTexts(lang)("rights.example.generic", who="Alex") for lang in ("en", "fr")
+    }
+    for lang in ("en", "fr"):
+        sentence = describe_example(
+            "people.owner_rule_remove",
+            facts,
+            who="Alex",
+            names={str(tom): "Tom"},
+            texts=CatalogTexts(lang),
+        )
+        assert sentence != generic[lang]
+        for raw in ("role_line", "person:", "deny", "note.leave", "{"):
+            assert raw not in sentence, (lang, raw, sentence)
+        assert "Tom" in sentence

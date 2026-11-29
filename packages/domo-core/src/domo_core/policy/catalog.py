@@ -541,10 +541,20 @@ RETURNS_FACT: Final = "returns"
 # The fact that says what an owner ruled for someone of that name who asked to be forgotten
 # (``people.forget.kept_for_the_name``): the judge weighs whether it is the same person.
 KEPT_RULES_FACT: Final = "kept_rules_of_the_name"
+# The words a rule of an owner was written with, when it is removed (``people.owners_rules``):
+# data, its writer's, for the judge to weigh what the rule says.
+RULE_WORDS_FACT: Final = "says"
 # The facts of an action that are the assistant's and his judge's to weigh, never what an owner's
 # right is about: the rights writer leaves them out of the facts of an example.
 JUDGED_FACTS: Final[frozenset[str]] = frozenset(
-    {EXCEPTION_FACT, SERVES_THE_SPEAKER_FACT, GIVEN_BY_DOMO_FACT, RETURNS_FACT, KEPT_RULES_FACT}
+    {
+        EXCEPTION_FACT,
+        SERVES_THE_SPEAKER_FACT,
+        GIVEN_BY_DOMO_FACT,
+        RETURNS_FACT,
+        KEPT_RULES_FACT,
+        RULE_WORDS_FACT,
+    }
 )
 # Going out (step 2, spec 13.3 to 13.5). Domo's own acts on the addresses and the accounts, like
 # his acts on his tools: opening and closing an address, his look at what is open, asking someone
@@ -789,14 +799,23 @@ _FACTS: dict[str, dict[str, FactType]] = {
     "people.forget_me": {"loses_access": "boolean"},
     # A rule an owner wrote, removed: its kind (``people.owners_rules.RuleKind``), who wrote it,
     # whether that is a former owner (the house changed hands since: the assistant may lift it by
-    # his judgement), whether he judged to keep it before, and the day the house last changed
-    # hands (``None``: never).
+    # his judgement, unless it is of the base), whether he judged to keep it before, and the day
+    # the house last changed hands (``None``: never). Whom it is about (``about``: ``person:<id>``,
+    # ``role:<role>``, ``domo``, ``everyone`` or ``house``), the action type it bears on and its
+    # access (``allow``, ``deny``; for a directive, its kind; empty when it has none), the words it
+    # was written with (``says``: its writer's, data, cut at 300) and whether it binds the one
+    # whose turn it is (``about_the_speaker``: "remove that old rule about me").
     "people.owner_rule_remove": {
         "kind": "text",
         "written_by": "person",
         "former_owner": "boolean",
         "kept": "boolean",
         "changed_hands_on": "date",
+        "about": "text",
+        "action_type": "text",
+        "access": "text",
+        RULE_WORDS_FACT: "text",
+        "about_the_speaker": "boolean",
     },
     # Whose record is looked at, and whether it is the person's own: a right the owner gives to
     # look at others' records may name one, and leaves one's own look alone unless he says so.

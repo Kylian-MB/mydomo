@@ -917,7 +917,36 @@ def _fact_words(
     if name == "date_from":
         # Where a date of birth comes from, in words (``catalog.DATE_FROM``).
         return texts(f"rights.example.date_from.{value}")
+    if name in _RULE_FACTS:
+        return _rule_words(name, str(value), names, texts)
     return _shown(str(value))
+
+
+# The facts of a rule an owner wrote that is removed (``people.owner_rule_remove``), told in plain
+# words, never as the code's own words.
+_RULE_FACTS: Final = frozenset({"kind", "about", "access", "action_type"})
+_ROLE_PREFIX: Final = "role:"
+
+
+def _rule_words(name: str, value: str, names: Mapping[str, str], texts: Texts) -> str:
+    """A fact of a rule an owner wrote, in words: its kind, whom it is about (a person by their
+    name, a role by its name), its access, and the action it bears on (as the rights name it);
+    ``KeyError`` for a word the texts lack (the example then says the general sentence)."""
+    if name == "kind":
+        return texts(f"rights.example.rule_kind.{value}")
+    if name == "access":
+        return texts(f"rights.example.rule_access.{value or 'none'}")
+    if name == "action_type":
+        if not value:
+            return texts("rights.example.not_set")
+        label = texts(f"household.right.{value}").rstrip(".")
+        return label[:1].lower() + label[1:]
+    if value.startswith(_PERSON_PREFIX):
+        return names.get(value.removeprefix(_PERSON_PREFIX)) or texts("rights.example.someone")
+    if value.startswith(_ROLE_PREFIX):
+        role = value.removeprefix(_ROLE_PREFIX)
+        return texts(f"household.role.{role}") if role in ROLES else _shown(role)
+    return texts(f"rights.example.rule_about.{value}")
 
 
 def describe_example(

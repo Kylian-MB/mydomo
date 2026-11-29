@@ -373,8 +373,15 @@ def test_a_fact_never_holds_a_free_text_of_any_length():
         ("people.split", "made_role"),
         # Where the date a child's mark is lifted on comes from: one of four fixed words.
         ("people.child_mark_lift", "date_from"),
-        # The kind of a rule an owner wrote: one of five fixed words (``owners_rules.RuleKind``).
+        # The kind of a rule an owner wrote: one of six fixed words (``owners_rules.RuleKind``);
+        # whom it is about (a reference: ``person:<id>``, ``role:<role>``, or one fixed word), the
+        # action type it bears on and its access (fixed words), and the words it was written with
+        # (its writer's, data for the judge alone, cut at 300: ``catalog.RULE_WORDS_FACT``).
         ("people.owner_rule_remove", "kind"),
+        ("people.owner_rule_remove", "about"),
+        ("people.owner_rule_remove", "action_type"),
+        ("people.owner_rule_remove", "access"),
+        ("people.owner_rule_remove", "says"),
         # The names of a tool of Domo's and of one of its declared operations (never what a
         # program wrote: an operation it does not declare is refused before it is described), and
         # the period of an agreement (day, week or month).
