@@ -2544,6 +2544,86 @@ async def test_0079_marks_what_the_owner_of_now_wrote_and_takes_it_back(scratch_
     assert await schema_of(scratch_database_url) == before
 
 
+async def test_0080_keeps_a_yes_being_weighed_and_takes_it_back(scratch_database_url):
+    """``confirmations`` gets whose yes is being weighed, since when and how it was given
+    (``weighing_by``, ``weighing_since``, ``weighing_via``), and whose yes the assistant passed
+    over (``weighed_out_id``): empty on the rows that exist, a time always with its way and a
+    way among those of a yes. Going back down keeps the request and brings the schema of 0079
+    back."""
+    config = alembic_config(scratch_database_url)
+    await asyncio.to_thread(command.upgrade, config, "0079")
+    before = await schema_of(scratch_database_url)
+    alex, dana = (f"00000000-0000-0000-0000-00000000000{n}" for n in (1, 2))
+    engine = create_async_engine(scratch_database_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "INSERT INTO persons (id, display_name, role, state) VALUES "
+                    f"('{alex}', 'Alex', 'owner', 'has_access'), "
+                    f"('{dana}', 'Dana', 'adult', 'has_access')"
+                )
+            )
+            await connection.execute(
+                text(f"INSERT INTO conversations (id, person_id) VALUES ('{alex}', '{alex}')")
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO confirmations (requester_id, approver_kind, conversation_id, "
+                    "tool_name, arguments, action, ask, asked_by, status) VALUES "
+                    f"('{alex}', 'adult', '{alex}', 'note_leave', '{{}}', '{{}}', 'yes', "
+                    "'approver', 'pending')"
+                )
+            )
+        await asyncio.to_thread(command.upgrade, config, "0080")
+        after = await schema_of(scratch_database_url)
+        columns = {(table, column) for table, column, *_ in after["columns"]}
+        assert {
+            ("confirmations", "weighing_by"),
+            ("confirmations", "weighing_since"),
+            ("confirmations", "weighing_via"),
+            ("confirmations", "weighed_out_id"),
+        } <= columns
+        async with engine.begin() as connection:
+            assert (
+                await connection.execute(
+                    text(
+                        "SELECT weighing_by, weighing_since, weighing_via, weighed_out_id "
+                        "FROM confirmations"
+                    )
+                )
+            ).all() == [(None, None, None, None)]
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as connection:
+                await connection.execute(text("UPDATE confirmations SET weighing_since = now()"))
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text("UPDATE confirmations SET weighing_since = now(), weighing_via = 'nod'")
+                )
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as connection:
+                await connection.execute(text(f"UPDATE confirmations SET weighing_by = '{dana}'"))
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    f"UPDATE confirmations SET weighing_by = '{dana}', weighing_since = now(), "
+                    f"weighing_via = 'button', weighed_out_id = '{dana}'"
+                )
+            )
+        await asyncio.to_thread(command.downgrade, config, "0079")
+        async with engine.begin() as connection:
+            assert (
+                await connection.execute(text("SELECT count(*) FROM confirmations"))
+            ).scalar() == 1
+            await connection.execute(text("DELETE FROM confirmations"))
+            await connection.execute(text("DELETE FROM conversations"))
+            await connection.execute(text("DELETE FROM persons"))
+    finally:
+        await engine.dispose()
+    assert await schema_of(scratch_database_url) == before
+
+
 def test_the_line_logged_for_each_migration_quotes_no_word_the_voice_trial_says():
     """Alembic logs every step at start ("Running upgrade 0074 -> 0075, <first paragraph of the
     docstring>"). The voice trial checks that none of the words it says out loud reaches the

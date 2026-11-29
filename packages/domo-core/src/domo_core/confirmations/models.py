@@ -104,6 +104,19 @@ class Confirmation(Base):
             name="decided_via_values",
         ),
         CheckConstraint("expired_by IN ('domo', 'lifetime')", name="expired_by_values"),
+        # How the yes being weighed was given (``confirmations.weighing``): a time always with
+        # its way, a person with a time.
+        CheckConstraint(
+            "weighing_via IN ('button', 'explicit_phrase', 'phrase', 'classifier', 'change', "
+            "'proof')",
+            name="weighing_via_values",
+        ),
+        CheckConstraint(
+            "(weighing_since IS NULL) = (weighing_via IS NULL)", name="weighing_since_with_its_way"
+        ),
+        CheckConstraint(
+            "weighing_by IS NULL OR weighing_since IS NOT NULL", name="weighing_by_with_a_time"
+        ),
         # A right's question (``policy_rights.judge_question``) is 300 characters at most.
         CheckConstraint("char_length(ask_reason) <= 300", name="ask_reason_length"),
         # An approver's note (``confirmations.service.MAX_APPROVER_NOTE_LENGTH``).
@@ -205,6 +218,15 @@ class Confirmation(Base):
     # owner answers it, and it is replayed in that turn, for that person, never on his own
     # (``store.replayed_on_his_own``).
     in_their_turn: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
+    # Someone else's yes (an adult's for a child's request, or for one about the whole house)
+    # that the assistant weighs before it runs (``confirmations.weighing``): whose, since when and
+    # how it was given; ``None`` while no yes is being weighed. The request stays ``pending``.
+    weighing_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("persons.id"))
+    weighing_since: Mapped[datetime | None]
+    weighing_via: Mapped[str | None]
+    # The adult whose yes the assistant passed over for another adult's: the request waits for
+    # another one, and theirs no longer answers it.
+    weighed_out_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("persons.id"))
 
 
 class ConfirmationStep(Base):

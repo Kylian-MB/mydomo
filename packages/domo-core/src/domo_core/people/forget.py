@@ -180,6 +180,10 @@ WHAT_FORGETTING_DOES: Final[Mapping[str, Fate]] = {
     "confirmations.requester_id": "deleted",
     "confirmations.decided_by": "emptied",
     "confirmations.concerned_id": "emptied",
+    # A yes of theirs being weighed is let go (``confirmations.weighing``: the request waits for
+    # a yes again), and the one passed over no longer names them.
+    "confirmations.weighing_by": "emptied",
+    "confirmations.weighed_out_id": "emptied",
     "deliveries.person_id": "deleted",
     # Numbers only: what the house and each role spent stays right.
     "model_calls.person_id": "kept",
