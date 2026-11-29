@@ -5,7 +5,7 @@ free text."""
 
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -16,7 +16,10 @@ from domo_core.chat.models import MessageAction
 from domo_core.confirmations.judge import Judgement, fallback
 from domo_core.confirmations.models import Confirmation
 from domo_core.conversation.execution import handle_tool_call
+from domo_core.conversation.visits import what_is_new
+from domo_core.household.models import Invitation
 from domo_core.household.nicknames import PersonNickname
+from domo_core.household.service import create_invitation
 from domo_core.llm.types import ToolCall
 from domo_core.madetools.asks import ActAsk, read_ask
 from domo_core.madetools.program_actions import PROGRAM_HANDLERS
@@ -52,6 +55,17 @@ from test_own_idea import LIVE, mark
 
 NOW = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
 WHY = "Paul says his friend Tom comes on Saturday"
+
+
+class Ticking:
+    """A live clock as in production (``web.deps.get_clock``): each reading is a little later."""
+
+    def __init__(self, start: datetime) -> None:
+        self._now = start
+
+    def __call__(self) -> datetime:
+        self._now += timedelta(microseconds=1)
+        return self._now
 
 
 def call(name: str, arguments: dict[str, Any]) -> ToolCall:
@@ -467,6 +481,194 @@ async def test_the_mark_is_lifted_by_the_owner_or_by_a_known_age(session, add_pe
     assert not paul.is_child
 
 
+async def _marked_tom_who_said_his_age(session_factory: Any, alex: Person) -> tuple[Person, str]:
+    """Tom, a guest with the mark of a child, said in his own turn that he was born nineteen
+    years ago: kept as his word."""
+    adult = NOW.date().replace(year=NOW.year - 19).isoformat()
+    async with session_factory() as writer:
+        tom = await _tom(writer, alex)
+        await records.complete(
+            writer,
+            tom,
+            born_on=date.fromisoformat(adult),
+            by="domo",
+            reason="Tom says he is nineteen",
+            turn_of=tom.id,
+            now=NOW,
+        )
+        await writer.commit()
+    return tom, adult
+
+
+async def test_lifting_a_child_s_mark_on_his_own_idea_is_judged(session_factory, monkeypatch):
+    """Tom said "I'm nineteen"; in Alex's turn the assistant lifts the mark from that date: the
+    judge weighs it, told the date is Tom's own word."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    tom, adult = await _marked_tom_who_said_his_age(session_factory, people["Alex"])
+    judged = _judge(monkeypatch)
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    lift = call(
+        "record_complete",
+        {"person": "Tom", "is_child": False, "born_on": adult, "reason": "Tom is nineteen"},
+    )
+    await handle_tool_call(mark("Tom is nineteen"), ctx=ctx, reply_id=reply_id)
+    done = await handle_tool_call(lift, ctx=ctx, reply_id=reply_id)
+    assert done.status == "done", done.model_result
+    [case] = judged.cases
+    facts = case.action["facts"]
+    assert isinstance(facts, dict)
+    assert (facts["person"], facts["born_on"], facts["age"]) == (f"person:{tom.id}", adult, 19)
+    assert facts["date_from"] == "their_word"
+    async with session_factory() as reader:
+        found = await reader.get(Person, tom.id)
+        assert found is not None and not found.is_child
+
+
+async def _marked_tom(session_factory: Any, alex: Person) -> Person:
+    async with session_factory() as writer:
+        tom = await _tom(writer, alex)
+        await writer.commit()
+    return tom
+
+
+async def _lift_facts(session_factory: Any, monkeypatch: Any, speaker: Person, **more: Any):
+    """The facts the judge reads when the assistant lifts Tom's mark in ``speaker``'s turn."""
+    judged = _judge(monkeypatch)
+    ctx, reply_id, _ = await _turn(session_factory, speaker)
+    await handle_tool_call(mark("Tom is nineteen"), ctx=ctx, reply_id=reply_id)
+    arguments = {"person": "Tom", "is_child": False, "reason": "Tom is nineteen", **more}
+    await handle_tool_call(call("record_complete", arguments), ctx=ctx, reply_id=reply_id)
+    [case] = judged.cases
+    facts = case.action["facts"]
+    assert isinstance(facts, dict)
+    return facts
+
+
+async def test_a_date_given_in_the_call_is_told_as_given_now(session_factory, monkeypatch):
+    """Dana relays "Tom is nineteen" (or it was kept in free text): the date given in the call
+    is told as given now, never as a sure one."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    await _marked_tom(session_factory, people["Alex"])
+    adult = NOW.date().replace(year=NOW.year - 19).isoformat()
+    facts = await _lift_facts(session_factory, monkeypatch, people["Dana"], born_on=adult)
+    assert (facts["born_on"], facts["date_from"]) == (adult, "this_call")
+
+
+async def test_a_date_already_on_the_record_is_told_as_such(session_factory, monkeypatch):
+    """Sam, passing by, said Tom's date in Dana's turn: it is on the record; a later lift with
+    no date in the call says the date comes from the record."""
+    people = await _people(
+        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "guest"), grants=False
+    )
+    tom = await _marked_tom(session_factory, people["Alex"])
+    adult = NOW.date().replace(year=NOW.year - 19)
+    async with session_factory() as writer:
+        record = await writer.get(Person, tom.id)
+        assert record is not None
+        await records.complete(
+            writer,
+            record,
+            born_on=adult,
+            by="domo",
+            reason="Sam says Tom is nineteen",
+            turn_of=people["Dana"].id,
+            now=NOW,
+        )
+        await writer.commit()
+    facts = await _lift_facts(session_factory, monkeypatch, people["Alex"])
+    assert (facts["born_on"], facts["date_from"]) == (adult.isoformat(), "the_record")
+
+
+async def test_a_lift_with_no_date_known_says_so(session_factory, monkeypatch):
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    await _marked_tom(session_factory, people["Alex"])
+    facts = await _lift_facts(session_factory, monkeypatch, people["Alex"])
+    assert (facts["born_on"], facts["age"], facts["date_from"]) == (None, None, "none")
+
+
+async def test_in_the_child_s_own_turn_the_judge_reads_the_date_the_lift_rests_on(
+    session_factory, monkeypatch
+):
+    """In Tom's own turn the date he gives is kept as his word, never lifted on: the judge is told
+    the date the lift would rest on (none here), not the one of the call."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Tom", "guest"), grants=False)
+    async with session_factory() as writer:
+        tom = await writer.get(Person, people["Tom"].id)
+        assert tom is not None
+        tom.is_child = True
+        await writer.commit()
+    adult = NOW.date().replace(year=NOW.year - 19).isoformat()
+    facts = await _lift_facts(session_factory, monkeypatch, people["Tom"], born_on=adult)
+    assert (facts["born_on"], facts["age"], facts["date_from"]) == (None, None, "none")
+
+
+async def test_his_own_lift_tells_the_owner_when_he_judges_so(session_factory, monkeypatch):
+    """On a clock that moves at each reading, as in production."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    tom, adult = await _marked_tom_who_said_his_age(session_factory, people["Alex"])
+    _judge(monkeypatch)
+    ctx, reply_id, notified = await _turn(session_factory, people["Dana"], clock=Ticking(LIVE))
+    await handle_tool_call(mark("Tom is nineteen"), ctx=ctx, reply_id=reply_id)
+    arguments = {
+        "person": "Tom",
+        "is_child": False,
+        "born_on": adult,
+        "reason": "Tom is nineteen",
+        "tell_owner": True,
+    }
+    done = await handle_tool_call(call("record_complete", arguments), ctx=ctx, reply_id=reply_id)
+    assert done.status == "done", done.model_result
+    assert notified == [people["Alex"].id]
+    [act] = [
+        a
+        for a in await _acts(session_factory)
+        if a.act == "completed" and a.by == "domo" and a.person_id == tom.id and a.owed_to_owner
+    ]
+    assert act.reason == "Tom is nineteen"
+    # A person's own call never says it: it is the assistant's judgement.
+    refused = await handle_tool_call(
+        call("record_complete", {"person": "Tom", "name": "Tomás", "tell_owner": True}),
+        ctx=ctx,
+        reply_id=reply_id,
+    )
+    assert refused.status == "invalid", refused.model_result
+
+
+async def test_a_mark_lift_his_judge_is_silent_on_is_left_undone(session_factory, monkeypatch):
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    tom, adult = await _marked_tom_who_said_his_age(session_factory, people["Alex"])
+    _judge(monkeypatch, fallback("no_model", they_asked=False))
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    await handle_tool_call(mark("Tom is nineteen"), ctx=ctx, reply_id=reply_id)
+    done = await handle_tool_call(
+        call(
+            "record_complete",
+            {"person": "Tom", "is_child": False, "born_on": adult, "reason": "Tom is nineteen"},
+        ),
+        ctx=ctx,
+        reply_id=reply_id,
+    )
+    assert done.status != "done", done.model_result
+    async with session_factory() as reader:
+        found = await reader.get(Person, tom.id)
+        assert found is not None and found.is_child
+
+
+async def test_the_owner_s_own_order_to_lift_the_mark_is_not_judged(session_factory, monkeypatch):
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    tom, _ = await _marked_tom_who_said_his_age(session_factory, people["Alex"])
+    judged = _judge(monkeypatch)
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    done = await handle_tool_call(
+        call("record_complete", {"person": "Tom", "is_child": False}), ctx=ctx, reply_id=reply_id
+    )
+    assert done.status == "done", done.model_result
+    assert judged.cases == []
+    async with session_factory() as reader:
+        found = await reader.get(Person, tom.id)
+        assert found is not None and not found.is_child
+
+
 async def test_the_age_of_a_grown_up_is_the_owner_s_to_set(session, add_person):
     alex = await add_person("Alex", "owner")
     assert (await load_policy_settings(session)).adult_age == 18
@@ -540,6 +742,28 @@ async def test_the_built_in_child_role_keeps_its_mark(session, add_person):
 
 
 # --- giving and taking an access -----------------------------------------------------------------
+
+
+async def test_the_door_never_turns_an_end_passed_into_an_access_for_good(session, add_person):
+    """An end kept (``until``) that is not still to come is a malformed call of the code."""
+    alex = await add_person("Alex", "owner")
+    tom = await _tom(session, alex, is_child=False)
+    with pytest.raises(ValueError):
+        await records.give_access(
+            session,
+            tom,
+            role="adult",
+            made_role=None,
+            standing=None,
+            guest_days=None,
+            by="domo",
+            by_owner=False,
+            reason="he is back",
+            turn_of=None,
+            now=NOW,
+            until=NOW - timedelta(hours=1),
+        )
+    assert tom.state == "known"
 
 
 async def test_giving_access_is_the_one_place_a_record_gets_it(session, add_person):
@@ -677,8 +901,8 @@ async def test_erasing_gives_the_memories_back_to_free_text(session, add_person)
         ]
     )
     await session.flush()
-    freed = await records.erase(session, tom, by="domo", reason="a mistake", turn_of=None, now=NOW)
-    assert freed == [memory.id]
+    done = await records.erase(session, tom, by="domo", reason="a mistake", turn_of=None, now=NOW)
+    assert (done.freed, done.links) == ([memory.id], ())
     await session.refresh(memory)
     assert memory.about_id is None and memory.content == "Tom likes tea"
     assert await session.scalar(select(func.count()).select_from(PersonLink)) == 0
@@ -691,6 +915,27 @@ async def test_erasing_gives_the_memories_back_to_free_text(session, add_person)
     assert [(a.act, a.reason) for a in acts] == [("opened", None), ("erased", None)]
     # The row stays, emptied: the journal and every column that names it keep standing.
     assert (await session.scalars(select(Person.id).where(Person.id == tom.id))).all() == [tom.id]
+
+
+async def test_erasing_a_record_cancels_the_links_that_wait_for_it(session, add_person):
+    """The assistant opened Tom by mistake and made him a link; erasing Tom cancels the link: it
+    no longer waits, listed under a name that is gone."""
+    alex = await add_person("Alex", "owner")
+    tom = await _tom(session, alex, is_child=False)
+    invitation, _ = await create_invitation(
+        session,
+        display_name="Tom",
+        role="guest",
+        guest_days=3,
+        created_by=None,
+        now=NOW,
+        record=tom,
+        link_for=alex.id,
+        reason="Alex asked for Tom",
+    )
+    await records.erase(session, tom, by="domo", reason="a mistake", turn_of=None, now=NOW)
+    await session.refresh(invitation)
+    assert invitation.cancelled_at == NOW
 
 
 async def test_someone_who_had_access_is_not_erased(session, add_person):
@@ -748,6 +993,98 @@ async def test_the_erase_tool_is_the_assistant_s_own_gesture(session_factory, mo
         row = await reader.get(Person, tom.id)
     assert row is not None and (row.display_name, row.forgotten_at is not None) == ("", True)
     assert sorted(a.act for a in await _acts(session_factory)) == ["erased", "opened"]
+
+
+async def test_erasing_a_record_says_whose_links_it_cancelled_and_they_hear_of_it(
+    session_factory, monkeypatch
+):
+    """The assistant made a link for Tom, a record he knows, and it waits on Dana's card. On his
+    own idea he erases Tom (a mistake: two Toms): the link dies, the result says it and for whom,
+    an act is kept, and Dana has news of it (a count, never the link)."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
+    _judge(monkeypatch)
+    async with session_factory() as writer:
+        tom = await _tom(writer, people["Alex"], is_child=False)
+        invitation, _ = await create_invitation(
+            writer,
+            display_name="Tom",
+            role="guest",
+            guest_days=3,
+            created_by=None,
+            now=LIVE,
+            record=tom,
+            link_for=people["Dana"].id,
+            reason="Dana asked for Tom",
+        )
+        await writer.commit()
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    await handle_tool_call(mark("Tom was a mistake"), ctx=ctx, reply_id=reply_id)
+    erase = call("record_erase", {"person": f"person:{tom.id}", "reason": "Tom was a mistake"})
+    done = await handle_tool_call(erase, ctx=ctx, reply_id=reply_id)
+    assert done.status == "done", done.model_result
+    assert done.model_result["links_cancelled"] == [
+        {
+            "invitation": f"invitation:{invitation.id}",
+            "made_by": "domo",
+            "for": f"person:{people['Dana'].id}",
+        }
+    ]
+    async with session_factory() as reader:
+        [act] = (
+            await reader.scalars(
+                select(PersonAct).where(
+                    PersonAct.act == "invitation_cancelled",
+                    PersonAct.invitation_id == invitation.id,
+                )
+            )
+        ).all()
+        assert (act.by, act.reason) == ("domo", None)
+        dana = await reader.get(Person, people["Dana"].id)
+        assert dana is not None
+        news = await what_is_new(reader, dana, since=LIVE - timedelta(hours=1))
+    assert news["links_cancelled"] == 1
+    assert "link" not in json.dumps(done.model_result).replace("links_cancelled", "")
+
+
+async def test_a_link_dana_made_is_never_cancelled_by_an_erasure(session_factory, monkeypatch):
+    """Dana made a link for Tom, a record the assistant knows. The assistant, on his own idea,
+    erases Tom: not while Dana's link waits (cancelling it is a judged gesture of its own), and
+    the result says how. Tom's record and Dana's link stay as they were."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
+    _judge(monkeypatch)
+    async with session_factory() as writer:
+        tom = await _tom(writer, people["Alex"], is_child=False)
+        invitation, token = await create_invitation(
+            writer,
+            display_name="Tom",
+            role="guest",
+            guest_days=3,
+            created_by=people["Dana"].id,
+            now=LIVE,
+            record=tom,
+        )
+        await writer.commit()
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    await handle_tool_call(mark("Tom was a mistake"), ctx=ctx, reply_id=reply_id)
+    erase = call("record_erase", {"person": f"person:{tom.id}", "reason": "Tom was a mistake"})
+    refused = await handle_tool_call(erase, ctx=ctx, reply_id=reply_id)
+    assert refused.status == "invalid", refused.model_result
+    assert refused.model_result["reason"] == "not_possible"
+    detail = refused.model_result["detail"]
+    # What to do at once, with nobody asked: which link, whose, the judged gesture that cancels it
+    # and the name to give it, then the erasure again. Never the link's token.
+    assert "household_cancel_invitation" in detail
+    assert f"invitation:{invitation.id}" in detail
+    assert f"made by person:{people['Dana'].id}" in detail
+    assert 'display_name "Tom"' in detail
+    assert "without asking anyone" in detail
+    assert "then call record_erase again" in detail
+    assert str(token) not in json.dumps(refused.model_result)
+    async with session_factory() as reader:
+        link = await reader.get(Invitation, invitation.id)
+        row = await reader.get(Person, tom.id)
+    assert link is not None and link.cancelled_at is None
+    assert row is not None and row.forgotten_at is None
 
 
 # --- never a program -----------------------------------------------------------------------------
@@ -901,6 +1238,88 @@ async def test_a_right_to_look_at_records_the_owner_gave_works(session_factory, 
         call("record_look", {"person": "Tom"}), ctx=ctx, reply_id=reply_id
     )
     assert looked.status == "done", looked.model_result
+
+
+async def test_the_owner_s_planned_turn_looks_at_a_record(session_factory, monkeypatch):
+    """Alex: "tomorrow at eight, tell me what you know of Tom". At eight the plan keeps his words
+    (``asked_before``), no message of his is answered: the look at Tom is his request still."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    async with session_factory() as writer:
+        writer.add(
+            Person(
+                display_name="Tom",
+                role="guest",
+                state="known",
+                origin="domo",
+                origin_reason="Alex spoke of him",
+                standing="visiting",
+            )
+        )
+        await writer.commit()
+    ctx, reply_id, _ = await _turn(
+        session_factory, people["Alex"], reply_message_id=None, asked_before=True
+    )
+    looked = await handle_tool_call(
+        call("record_look", {"person": "Tom"}), ctx=ctx, reply_id=reply_id
+    )
+    assert looked.status == "done", looked.model_result
+    assert looked.model_result["name"] == "Tom"
+    # His planned promise is his order too.
+    assert whose.is_an_order({}, ctx)
+
+
+async def test_a_right_to_look_at_one_record_is_read_with_its_condition(
+    session_factory, monkeypatch
+):
+    """Alex wrote "Dana may look at Paul's record": Dana sees Paul's, not Tom's, and still her
+    own (the right is about others' records: written as the rights writer is told to)."""
+    people = await _people(
+        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "child"), grants=False
+    )
+    paul = people["Paul"]
+    async with session_factory() as writer:
+        writer.add(
+            Person(
+                display_name="Tom",
+                role="guest",
+                state="known",
+                origin="domo",
+                origin_reason="Dana spoke of him",
+                standing="visiting",
+            )
+        )
+        writer.add(
+            PolicyRight(
+                person_id=people["Dana"].id,
+                action_type="people.look",
+                access="allow",
+                limit_expression=(
+                    "action.facts.own_record || "
+                    f'action.facts.person == "person:{paul.id}" ? "allow" : "refuse"'
+                ),
+                summary="Dana may look at Paul's record.",
+                owner_words="she may see Paul's record",
+                created_by=people["Alex"].id,
+            )
+        )
+        await writer.commit()
+    ctx, reply_id, _ = await _turn(session_factory, people["Dana"])
+    looked = await handle_tool_call(
+        call("record_look", {"person": "Paul"}), ctx=ctx, reply_id=reply_id
+    )
+    assert looked.status == "done", looked.model_result
+    refused = await handle_tool_call(
+        call("record_look", {"person": "Tom"}), ctx=ctx, reply_id=reply_id
+    )
+    assert refused.status != "done", refused.model_result
+    assert "Dana spoke of him" not in json.dumps(refused.model_result)
+    own = await handle_tool_call(call("record_look", {}), ctx=ctx, reply_id=reply_id)
+    assert own.status == "done", own.model_result
+    # Naming herself is her own look too.
+    named = await handle_tool_call(
+        call("record_look", {"person": "Dana"}), ctx=ctx, reply_id=reply_id
+    )
+    assert named.status == "done", named.model_result
 
 
 async def test_whether_the_owner_is_told_of_his_own_removal_is_his_judgement(

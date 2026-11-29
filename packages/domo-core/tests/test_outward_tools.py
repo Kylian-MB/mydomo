@@ -427,6 +427,7 @@ async def test_an_account_is_asked_for_good_and_its_form_shown_once_to_whoever_g
         "hosts": 1,
         "outward": False,
         "removed_by_owner": False,
+        "removed_by_former_owner": False,
         "removed_on": None,
         "removed_at": "",
     }
@@ -1257,3 +1258,63 @@ async def test_the_facts_the_subject_rules_read_are_the_outward_tools_own(
             found = subject_of(action, None, uuid.uuid4())
             assert found == subject, action.action_type
             assert await concerned_of(reader, found, action, LIVE) == answers
+
+
+async def _hand_over(session_factory: SessionFactory, old: Person, new: Person) -> None:
+    """The house changes hands, as ``household.service.transfer_ownership`` leaves the roles."""
+    async with session_factory() as writer:
+        for person, role in ((old, "adult"), (new, "owner")):
+            found = await writer.get(Person, person.id)
+            assert found is not None
+            found.role = role
+            await writer.flush()
+        await writer.commit()
+
+
+async def test_a_former_owner_s_closing_and_removal_are_told_as_his(
+    session_factory: SessionFactory,
+):
+    """Alex closed an address and removed an account, then gave the house to Dana: both still
+    hold as the owner's (``closed_by_owner``, ``removed_by_owner``: the facts the judge is warned
+    of), and the judge reads that a former owner did them (``closed_by_former_owner``,
+    ``removed_by_former_owner``), not the owner of now."""
+    alex, sam, dana, _ = await household(session_factory)
+    await add_tool(session_factory, "lights")
+    owner = context(alex, session_factory)
+    await run("address_open", owner, **ADDRESS)
+    await run("address_close", later(owner, 1), **ADDRESS)
+    await run("account_ask", later(owner, 2), **ACCOUNT)
+    await run("account_remove", later(owner, 3), name="lights", **{"for": "house"})
+    await _hand_over(session_factory, alex, dana)
+    theirs = later(context(sam, session_factory), 4)
+    opening = await TOOLS["address_open"].describe(ADDRESS, theirs.actor, theirs)
+    assert (opening.facts["closed_by_owner"], opening.facts["closed_by_former_owner"]) == (
+        True,
+        True,
+    )
+    asking = await TOOLS["account_ask"].describe(ACCOUNT, theirs.actor, theirs)
+    assert (asking.facts["removed_by_owner"], asking.facts["removed_by_former_owner"]) == (
+        True,
+        True,
+    )
+
+
+async def test_a_tool_s_look_tells_a_former_owner_s_closing_as_the_facts_do(
+    session_factory: SessionFactory,
+):
+    """Alex closed the address of "lights", then gave the house to Dana: the look at the tool says
+    it is closed by the owner's rules, and by whoever owned the house before, as the facts of
+    opening it again say."""
+    from domo_core.tools.made_tools import _addresses_of  # pyright: ignore[reportPrivateUsage]
+
+    alex, _, dana, _ = await household(session_factory)
+    await add_tool(session_factory, "lights")
+    owner = context(alex, session_factory)
+    await run("address_open", owner, **ADDRESS)
+    await run("address_close", later(owner, 1), **ADDRESS)
+    await _hand_over(session_factory, alex, dana)
+    async with session_factory() as reader:
+        looked = await _addresses_of(reader, "lights", {})
+    [closed] = looked["closed"]  # type: ignore[misc]
+    assert closed["closed_by_the_owner"] is True  # type: ignore[index]
+    assert closed.get("closed_by_former_owner") is True  # type: ignore[union-attr]

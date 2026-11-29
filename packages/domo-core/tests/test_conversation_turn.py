@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+import uuid
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -32,6 +33,7 @@ from domo_core.llm import picker as picker_module
 from domo_core.llm.models import ModelChoices, ModelLesson
 from domo_core.llm.types import ChatUsage, Thinking, ToolCall
 from domo_core.memory.models import Memory
+from domo_core.people import owners_rules
 from domo_core.prompts import JustDecided
 from domo_core.tools.context import OutsideSource
 from domo_core.tools.families import CORE, FAMILIES
@@ -597,6 +599,35 @@ async def test_a_build_in_progress_brings_his_tools_and_going_out(owner_chat: Ch
     assert names[len(CORE_NAMES) :] == [*of_family("my_tools"), *of_family("going_out")]
     # The core is the stable head; what the turn needs comes after it.
     assert [tool.stable for tool in call.tools] == [tool.name in CORE for tool in call.tools]
+
+
+async def test_a_former_owner_s_rule_to_judge_brings_the_household_family(
+    owner_chat: ChatPilot, monkeypatch: pytest.MonkeyPatch
+):
+    """A rule an earlier owner wrote is shown to be judged: keeping it or removing it must not
+    cost him an opening."""
+    rule = owners_rules.Rule(
+        ref="setting:guests.own_key",
+        kind="setting",
+        writer=uuid.uuid4(),
+        whose="former_owner",
+        kept=False,
+        says={"setting": "guests.own_key", "value": True},
+        writer_name="Alex",
+    )
+
+    async def to_judge(*_: object, **__: object) -> list[owners_rules.Rule]:
+        return [rule]
+
+    monkeypatch.setattr(owners_rules, "to_judge", to_judge)
+    model = owner_chat.use_model(FakeChatModel(["ok"]))
+
+    await owner_chat.say("hello")
+
+    [call] = model.calls
+    assert "Rules an earlier owner of the house wrote" in call.system
+    assert families_in(call) == ["household"]
+    assert {"owner_rules_look", "owner_rule_keep", "owner_rule_remove"} <= set(declared_in(call))
 
 
 async def test_a_waiting_request_brings_the_requests_family(adult_chat: ChatPilot):

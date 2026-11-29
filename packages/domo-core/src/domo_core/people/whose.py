@@ -33,6 +33,7 @@ __all__ = [
     "is_an_order",
     "is_his_own",
     "may_see_every_record",
+    "reads_the_owner_s_words",
     "reason_of",
     "seen",
     "tells_the_owner",
@@ -166,15 +167,16 @@ def by(arguments: JsonObject, ctx: ToolContext) -> str:
 
 def is_an_order(arguments: JsonObject, ctx: ToolContext) -> bool:
     """Whether the act is the owner's own order: not the assistant's idea, in the owner's turn, in
-    answer to their words."""
+    answer to their words (now, or kept by a plan of theirs that is due)."""
     return not is_his_own(arguments, ctx) and ctx.person.role == "owner" and _answers_the_owner(ctx)
 
 
 def _answers_the_owner(ctx: ToolContext) -> bool:
-    """Whether the turn answers the owner's own message (``reply_message_id``): words from
-    outside in the same turn (a note told, someone's request waiting for his yes) do not make his
-    request someone else's; the assistant judges what is his."""
-    return ctx.person.role == "owner" and ctx.reply_message_id is not None
+    """Whether the turn answers the owner's own message (``reply_message_id``), or a plan of his
+    that is due keeps the words he asked it with (``asked_before``): words from outside in the
+    same turn (a note told, someone's request waiting for his yes) do not make his request
+    someone else's; the assistant judges what is his."""
+    return ctx.person.role == "owner" and (ctx.reply_message_id is not None or ctx.asked_before)
 
 
 def by_the_owner(arguments: JsonObject, ctx: ToolContext) -> bool:
@@ -218,3 +220,12 @@ def may_see_every_record(ctx: ToolContext, actor: Actor) -> bool:
     ``act_on_my_own``, in anyone's turn: to check for a duplicate before opening a record), or the
     owner asked for it. What it shows is data for the assistant, never for the person."""
     return ctx.on_his_own or actor.subject == "domo" or _answers_the_owner(ctx)
+
+
+def reads_the_owner_s_words(ctx: ToolContext) -> bool:
+    """Whether what this call gives back may hold an owner's own words about someone, or that he
+    ruled anything for a name: the owner's turns and the assistant's own, as the turn's block of
+    the owner's directives (``conversation.prepare``). In anyone else's turn the result is read
+    there, and the owner's words stay his: nothing of them is given (his judge still weighs them,
+    as a fact)."""
+    return ctx.on_his_own or ctx.person.role == "owner"

@@ -18,10 +18,11 @@ from chat_support import ChatPilot
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person
 from domo_core.audit.models import AuditEntry
+from domo_core.plans import service as plans_service
 from domo_core.plans.models import Plan
 from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.tools.context import InvalidArguments, ToolContext
-from domo_core.tools.plan_tools import PAST, SECRET_REFUSED
+from domo_core.tools.plan_tools import PAST, SECRET_REFUSED, plain_reason
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel
 from sqlalchemy import select
@@ -481,6 +482,51 @@ async def test_a_plan_needs_a_time_a_rule_or_a_return(session_factory):
     # No zone set: the household's clock is UTC.
     assert weekly["when"] == "2030-01-07T19:00:00+00:00"
     assert weekly["repeat"] == "FREQ=WEEKLY;BYDAY=MO;BYHOUR=19"
+
+
+async def test_a_plan_for_someone_nothing_reaches_says_the_true_reason(session_factory):
+    """Dana is heard by voice and has no account; Tom's stay is over. "Remind me at eight": no
+    plan is kept for either, and the reason is the true one (nothing reaches them when it comes
+    due), never a rule with no time to come."""
+    async with session_factory() as writer:
+        dana = Person(display_name="Dana", role="adult")
+        tom = Person(display_name="Tom", role="guest", expires_at=NOW - timedelta(days=1))
+        writer.add_all((dana, tom))
+        await writer.flush()
+        writer.add(Account(person_id=tom.id, username="tom", password_hash="hash"))
+        await writer.commit()
+    when = {"why": "Call the plumber.", "when": "2030-01-07T20:00:00+00:00"}
+    no_account = await refused("plan_set", when, dana, session_factory)
+    assert no_account.code == "not_possible"
+    assert no_account.detail is not None and "no account" in no_account.detail
+    stay_over = await refused("plan_set", when, tom, session_factory)
+    assert stay_over.code == "not_possible"
+    assert stay_over.detail is not None and "no access" in stay_over.detail
+    for error in (no_account, stay_over):
+        assert "no time to come" not in error.detail  # type: ignore[operator]
+    assert await stored(session_factory) == []
+
+
+@pytest.mark.parametrize(
+    ("error", "code", "words"),
+    [
+        (plans_service.TooLong("why"), "too_long", "why"),
+        (plans_service.TooLong("their_words"), "too_long", "their_words"),
+        (plans_service.Blank("why"), "invalid", "why"),
+        (plans_service.Blank("their_words"), "invalid", "their_words"),
+        (plans_service.NotLater(), "invalid", PAST),
+        (plans_service.NoMoment(), "invalid", "a time (when)"),
+        (plans_service.NotARule(), "invalid", "RRULE"),
+        (plans_service.NoTimeToCome(), "invalid", "no time to come"),
+        (plans_service.NotWaiting(), "not_found", "no plan"),
+    ],
+)
+def test_each_way_a_plan_is_out_of_bounds_has_its_own_words(error, code, words):
+    """What the plans refuse, each in its own true words for the assistant (never one reason
+    for all)."""
+    given = plain_reason(error)
+    assert given.code == code
+    assert given.detail is not None and words in given.detail
 
 
 async def test_a_secret_is_never_kept_in_a_plan(session_factory):

@@ -26,7 +26,8 @@ class Invitation(Base):
     invitation is open until it is accepted (``accepted_at``, with the person it created in
     ``accepted_person_id``), cancelled
     (``cancelled_at``) or past ``expires_at``. ``guest_days`` is how long a guest may stay once
-    they have joined (empty for a guest: no end); only a guest has one.
+    they have joined (empty for a guest: no end), or, for anyone else, when their access ends
+    (empty: they stay for good).
 
     What the link does is its ``kind``. ``new`` makes a new person. ``return`` is a return link
     (``person_id``): it does not make a new person, it brings that person, who left the household,
@@ -46,8 +47,8 @@ class Invitation(Base):
         CheckConstraint("role IN ('adult', 'child', 'guest')", name="role_values"),
         # A stay is a day at least, with no ceiling (audit POL-5); empty, for a guest, no end.
         CheckConstraint("guest_days >= 1", name="guest_days_range"),
-        CheckConstraint("guest_days IS NULL OR role = 'guest'", name="guest_days_only_for_guests"),
         CheckConstraint("(created_by IS NULL) = by_domo", name="by_domo_has_no_maker"),
+        CheckConstraint("NOT as_owner OR created_by IS NOT NULL", name="as_owner_has_a_maker"),
         CheckConstraint("(reason IS NOT NULL) = by_domo", name="reason_of_domo"),
         CheckConstraint("char_length(reason) BETWEEN 1 AND 300", name="reason_length"),
         CheckConstraint("kind IN ('new', 'return', 'record')", name="kind_values"),
@@ -65,6 +66,9 @@ class Invitation(Base):
     # ``None``: the assistant made it (``by_domo``).
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("persons.id"))
     by_domo: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
+    # Made by the owner of then (``created_by``): the end of access it sets is his, a former
+    # owner's once the house changed hands (``people.owners_rules``).
+    as_owner: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
     reason: Mapped[str | None]
     kind: Mapped[InvitationKind] = mapped_column(server_default=text("'new'"), default="new")
     proposed_username: Mapped[str | None]
@@ -80,6 +84,13 @@ class Invitation(Base):
     # who made the invitation.
     link_for_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("persons.id", ondelete="SET NULL")
+    )
+    # The role made for the household a return link gives (``household_bring_back``: the one it
+    # named, else the one the record carries and keeps for a return): put on the record only once
+    # the link is used, while it exists and its base is ``role``
+    # (``household.service.accept_return``). ``None``: no made role comes back with the link.
+    made_role_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("roles.id", ondelete="SET NULL")
     )
 
 

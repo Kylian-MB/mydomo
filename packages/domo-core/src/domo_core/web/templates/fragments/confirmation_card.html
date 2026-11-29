@@ -36,6 +36,11 @@
     address), and htmx puts the card that comes back in the place of this one. What is typed or
     given here never reaches the conversation: the assistant never sees it. "Refuse" stays.
 
+    While someone's yes is being weighed (``data-confirmation-status="weighing"``,
+    confirmations.weighing), the card of a viewer who has nothing to answer on it asks for itself
+    again (``GET /confirmations/{id}``, every ``card.poll_seconds``) until it is done, waits for
+    someone else or is declined; a viewer who may answer it keeps their form as it is.
+
     Every value is output through autoescaping: the description holds what someone wrote. -#}
 {%- macro draft_lines(draft) %}
   <div class="confirmation-draft">
@@ -57,7 +62,7 @@
   <p class="confirmation-successors-before">{{ t("confirmation.successors.before", list=successors.before) }}</p>
   <p class="confirmation-successors-after">{{ t("confirmation.successors.after", list=successors.after) }}</p>
 {% endmacro %}
-<div class="confirmation-card" role="group" aria-label="{{ t('confirmation.label') }}" data-confirmation-id="{{ card.id }}"{% if card.status %} data-confirmation-status="{{ card.status }}"{% endif %}{% if card.outcome %} data-outcome="{{ card.outcome }}"{% endif %}>
+<div class="confirmation-card" role="group" aria-label="{{ t('confirmation.label') }}" data-confirmation-id="{{ card.id }}"{% if card.status %} data-confirmation-status="{{ card.status }}"{% endif %}{% if card.outcome %} data-outcome="{{ card.outcome }}"{% endif %}{% if card.poll_seconds %} hx-get="/confirmations/{{ card.id }}" hx-trigger="every {{ card.poll_seconds }}s" hx-swap="outerHTML"{% endif %}>
 {% if card.action %}
 {% with action = card.action %}
 {% include "fragments/action_card.html" %}

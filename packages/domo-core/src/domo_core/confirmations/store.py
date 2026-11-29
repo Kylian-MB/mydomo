@@ -43,7 +43,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Final
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, not_, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.actors import actor_of
@@ -51,7 +51,11 @@ from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at, is_active
 from domo_core.chat.models import Conversation, Message
 from domo_core.confirmations.models import Confirmation
-from domo_core.confirmations.who_agrees import agrees_for_children, may_agree_for_a_child
+from domo_core.confirmations.who_agrees import (
+    agrees_for_children,
+    agrees_for_the_house,
+    may_agree_for_a_child,
+)
 from domo_core.llm.types import JsonObject
 from domo_core.naming import name_shown
 from domo_core.people import reach
@@ -297,6 +301,16 @@ def replayed_on_his_own(c: Confirmation) -> bool:
     return c.by_domo and not made_in_a_turn(c) and not c.in_their_turn
 
 
+def about_the_house(c: Confirmation) -> bool:
+    """Whether ``c`` is a request about the whole house: one of the assistant's own made in a turn
+    of his own and replayed so (``replayed_on_his_own``). Its adult's yes is any adult's of the
+    house (``who_agrees.agrees_for_the_house``, the coordinator's ruling in the owner's name,
+    2026-11-28). An idea of his in a person's turn (``made_in_a_turn``, ``in_their_turn``) is for
+    that person, and a yes for a child stays the children's rule
+    (``who_agrees.agrees_for_children``, ``child.agree``)."""
+    return replayed_on_his_own(c)
+
+
 def made_in_a_turn(c: Confirmation) -> bool:
     """Whether ``c`` is a request of Domo's (``by_domo``) born of his explicit mark
     (``act_on_my_own``) in a person's turn: judged again and run as his in that person's turn
@@ -361,14 +375,22 @@ def approves(
     *,
     rights: RightsTable,
     policy: PolicyTables,
+    for_the_house: bool = False,
 ) -> bool:
     """Whether ``person`` is an approver of that kind for a request of ``requester_id``, under
     the ``rights`` in force and the catalog ``policy``: the requester for ``self``; someone who
-    may agree for them (``who_agrees.may_agree_for_a_child``) for ``adult``; the owner, not the
-    requester, for ``owner``. Any other kind has no approver."""
+    may agree for them (``who_agrees.may_agree_for_a_child``) for ``adult``, or, for a request of
+    the assistant's own about the whole house (``for_the_house``: ``about_the_house``, his and
+    nobody's, whoever ``requester_id`` names), any adult of the house
+    (``who_agrees.agrees_for_the_house``); the owner, not the requester, for ``owner``. Any other
+    kind has no approver."""
     match approver_kind:
         case "self":
             return person.id == requester_id
+        case "adult" if for_the_house:
+            # A request about the whole house, the assistant's own: any adult's, whatever was
+            # said of the children, unless the owner's rule on the house says otherwise.
+            return agrees_for_the_house(actor_of(person), rights=rights, policy=policy)
         case "adult":
             # The single rule of who may agree for a child (the judge's case marks by it too).
             return may_agree_for_a_child(
@@ -378,6 +400,18 @@ def approves(
             return person.role == "owner" and person.id != requester_id
         case _:
             return False
+
+
+def approver_facts(
+    actor: Actor, person: Person, *, rights: RightsTable, policy: PolicyTables
+) -> JsonObject:
+    """Who the adult who said yes for the house is, as the assistant is told it to weigh that yes
+    himself: where they stand towards the house, and whether they may say yes for the children
+    (``who_agrees.agrees_for_children``: the owner may have taken it from them)."""
+    return {
+        "standing": person.standing,
+        "may_say_yes_for_children": agrees_for_children(actor, rights=rights, policy=policy),
+    }
 
 
 # Who says yes, from the least demanding to the most.
@@ -392,6 +426,7 @@ def covers(
     *,
     rights: RightsTable,
     policy: PolicyTables,
+    for_the_house: bool = False,
 ) -> bool:
     """Whether the yes ``person`` gave to a chain of ``requester_id``, as an approver of the kind
     ``given`` (the one the request waited for), covers a step for which the barrier now asks for
@@ -401,12 +436,14 @@ def covers(
     ``given`` and
     ``person`` is still an approver of that kind (a yes is not covered by someone who no longer
     could give it). ``rights`` and ``policy`` are those in force (``approves``)."""
-    if approves(needed, person, requester_id, rights=rights, policy=policy):
+    if approves(
+        needed, person, requester_id, rights=rights, policy=policy, for_the_house=for_the_house
+    ):
         return True
     if given not in _APPROVERS:
         return False
     return _APPROVERS.index(needed) < _APPROVERS.index(given) and approves(
-        given, person, requester_id, rights=rights, policy=policy
+        given, person, requester_id, rights=rights, policy=policy, for_the_house=for_the_house
     )
 
 
@@ -611,6 +648,14 @@ async def paused_chains_of(
     return list(result.scalars())
 
 
+# ``about_the_house`` as a query reads it.
+_ABOUT_THE_HOUSE: Final = and_(
+    Confirmation.by_domo,
+    Confirmation.idea_reason.is_(None),
+    Confirmation.in_their_turn.is_(False),
+)
+
+
 async def awaiting_approval(
     session: AsyncSession, approver: Person, settings: PolicySettings, now: datetime, *, limit: int
 ) -> tuple[list[tuple[Confirmation, str]], int]:
@@ -620,27 +665,42 @@ async def awaiting_approval(
     (``nudged_at``, spec 5.2), then the oldest first. The first ``limit`` of them, each with the
     requester's display name, and how many there are in all.
 
-    Only who may agree for a child has any (``who_agrees.agrees_for_children``), and
-    only the owner has the owner's; the approver's own requests are never among them (nobody
-    approves their own), but a request Domo made on his own is never the approver's own, even
-    in their conversation: its name is Domo's, as the approver reads it. A child or a guest gets an
-    empty list."""
+    Only who may agree for a child (``who_agrees.agrees_for_children``) or for the house
+    (``who_agrees.agrees_for_the_house``: the house's own requests only, ``about_the_house``)
+    has any, and only the owner has the owner's; the approver's own requests are never among
+    them (nobody approves their own), but a request Domo made on his own is never the
+    approver's own, even in their conversation: its name is Domo's, as the approver reads it. A
+    child or a guest gets an empty list (a guest the owner let say yes for the children, only
+    the requests that are no house's)."""
+    rights, policy = await load_rights(session), await load_policy(session)
+    for_children = agrees_for_children(actor_of(approver), rights=rights, policy=policy)
+    for_the_house = agrees_for_the_house(actor_of(approver), rights=rights, policy=policy)
     if (
         not is_active(approver, now)
-        or not agrees_for_children(
-            actor_of(approver),
-            rights=await load_rights(session),
-            policy=await load_policy(session),
-        )
+        or not (for_children or for_the_house)
         or not await reach.can_answer(session, approver.id, now)
     ):
         return [], 0
     kinds = ("adult", "owner") if approver.role == "owner" else ("adult",)
     waiting = (
         Confirmation.approver_kind.in_(kinds),
+        # Someone who may not say yes for the children still answers the house's own requests
+        # (``who_agrees.agrees_for_the_house``, ``about_the_house``); one the owner's rule keeps
+        # from the house, only the others (an idea of the assistant's in a person's turn is
+        # that person's, as any of theirs).
+        true()
+        if for_children and for_the_house
+        else (_ABOUT_THE_HOUSE if for_the_house else not_(_ABOUT_THE_HOUSE)),
         Confirmation.status == "pending",
         Confirmation.created_at > now - settings.max_lifetime,
         or_(Confirmation.by_domo, Confirmation.requester_id != approver.id),
+        # Never one whose yes the assistant passed over theirs for another adult's
+        # (``confirmations.weighing``).
+        or_(
+            Confirmation.weighed_out_id.is_(None),
+            Confirmation.weighed_out_id != approver.id,
+            Confirmation.approver_kind != "adult",
+        ),
         active_at(now),
     )
     found = await session.execute(
@@ -713,6 +773,7 @@ async def pending_to_approve(
         c is None
         or c.approver_kind == "self"
         or c.status != "pending"
+        or (c.approver_kind == "adult" and c.weighed_out_id == approver.id)
         or not is_active(approver, now)
         or not await reach.can_answer(session, approver.id, now)
         or not approves(
@@ -721,6 +782,7 @@ async def pending_to_approve(
             requester_of(c),
             rights=await load_rights(session),
             policy=await load_policy(session),
+            for_the_house=about_the_house(c),
         )
         or is_past_lifetime(c, await load_policy_settings(session), now)
     ):

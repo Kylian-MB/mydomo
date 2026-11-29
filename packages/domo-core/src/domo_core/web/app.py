@@ -24,9 +24,8 @@ deliver the runs of his tools a restart left (``conversation.tool_wakes.tool_wak
 same), build the tools he opened a build of (``madetools.upkeep.toolmaking_pass``, the same) and
 launch his tools whose time came or that wait for someone to join
 (``madetools.triggers.triggers_pass``, the same), give the sandbox how many programs it runs at
-once (``madetools.places.places_pass``, Domo's setting), sweep the voice prints past their end and
-mend the voice references a missed notice of the record left (``channels.voice.people``);
-the catalog of models and the euro's
+once (``madetools.places.places_pass``, Domo's setting), sweep the voice prints past their end
+(``channels.voice.people``); the catalog of models and the euro's
 rate are read again only when Domo judges it useful (``models_refresh``); and, for a house whose
 language has no default phrases of its own, it writes again the texts missing from the house's
 version (``texts.upkeep.text_gaps_pass``): at once when the core starts (the texts whose meaning a
@@ -95,18 +94,24 @@ from domo_core.config import CoreSettings
 from domo_core.confirmations import routes as confirmation_routes
 from domo_core.confirmations.arrivals import arrivals_pass
 from domo_core.confirmations.expiring import expiring_pass
+from domo_core.confirmations.weighed_again import weighed_again_pass
 from domo_core.conversation.kept import KeptMessages
 from domo_core.conversation.listeners import Listeners
 from domo_core.conversation.prepare import TurnDeps
 from domo_core.conversation.shelf import Shelves
-from domo_core.conversation.starts import Wakes
+from domo_core.conversation.starts import Wakes, notifier
 from domo_core.conversation.tool_wakes import tool_wakes_pass
 from domo_core.conversation.visits import ArrivalTurns
 from domo_core.db import SessionFactory, create_engine, load_models, make_session_factory
 from domo_core.deliveries.service import DeliveryNotes
 from domo_core.gatekeeper_client import GatekeeperClient, load_core_token, new_http_client
 from domo_core.household import routes as household_routes
-from domo_core.household.upkeep import departures_pass, merge_traces_pass, unused_roles_pass
+from domo_core.household.upkeep import (
+    departures_pass,
+    lost_weighings_pass,
+    merge_traces_pass,
+    unused_roles_pass,
+)
 from domo_core.llm.speech.at_home import AtHome
 from domo_core.llm.speech.client import SpeechClient
 from domo_core.llm.speech.home import speech_home_pass
@@ -336,8 +341,12 @@ def create_app(settings: CoreSettings) -> FastAPI:
             departures_pass(app.state.session_factory),
             unused_roles_pass(app.state.session_factory),
             merge_traces_pass(app.state.session_factory),
+            # The links whose judgement at their opening lost its verdict: the owner is told.
+            lost_weighings_pass(app.state.session_factory, notifier(turns.app_turn_deps(app))),
             corners_pass(app.state.session_factory, tools_admin),
             arrivals_pass(arrival_deps(app), app.state.wakes),
+            # The yeses whose weighing was lost are weighed again: each in a task of the wakes.
+            weighed_again_pass(arrival_deps(app), app.state.wakes),
             # The requests past their lifetime are expired as they lapse, and the assistant
             # is woken once for those about to: each wake runs in a task of the wakes.
             expiring_pass(arrival_deps(app), app.state.wakes),
@@ -377,8 +386,7 @@ def create_app(settings: CoreSettings) -> FastAPI:
                 lambda: model_lister_of(app),
                 url=settings.speech_url,
             ),
-            # The voice prints: what is past its end swept, and the references of the people
-            # the record no longer holds mended (at once, then hourly).
+            # The voice prints: what is past its end swept.
             voice_upkeep_pass(app.state.session_factory),
             # The reads of the world come last: they wait on the network.
             model_lists_pass(

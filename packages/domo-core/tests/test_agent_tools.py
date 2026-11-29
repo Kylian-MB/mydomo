@@ -869,7 +869,12 @@ def test_every_people_gesture_ends_with_the_same_sentence_on_his_own_ideas():
     gestures = {
         name: tool for name, tool in REGISTRY.items() if tool.action_type in PEOPLE_GESTURES
     }
-    assert {tool.action_type for tool in gestures.values()} == PEOPLE_GESTURES
+    # The assistant's lifting of a child's mark has no tool of its own: record_complete, a
+    # gesture whose closing sentence is read below, describes it so.
+    assert "record_complete" in gestures
+    assert "people.child_mark_lift" not in {tool.action_type for tool in REGISTRY.values()}
+    described = {tool.action_type for tool in gestures.values()} | {"people.child_mark_lift"}
+    assert described == PEOPLE_GESTURES
     assert "act_on_my_own" in whose.HIS_OWN_IDEA
     wrong = [
         name

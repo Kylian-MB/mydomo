@@ -142,23 +142,15 @@ async def household_people(session: AsyncSession) -> dict[UUID, Person]:
     return {someone.id: someone for someone in (await session.execute(select(Person))).scalars()}
 
 
-def _the_owner_lets(
-    users: Sequence[ProviderUser], person: Person, people: Mapping[UUID, Person]
-) -> bool:
-    """Whether the owner himself wrote a line that lets ``person`` use the key whose lines are
-    ``users``: his word for that person, which wins over his rule that guests bring their own
-    key."""
-    for line in users:
-        writer = people.get(line.set_by)
-        if (
-            line.scope == "person"
-            and line.person_id == person.id
-            and line.allowed
-            and writer is not None
-            and writer.role == "owner"
-        ):
-            return True
-    return False
+def _the_owner_lets(users: Sequence[ProviderUser], person: Person) -> bool:
+    """Whether an owner himself wrote a line that lets ``person`` use the key whose lines are
+    ``users``: his word for that person (``as_owner``: written by the owner of then, who may have
+    given the house away since: it keeps its force, ``people.owners_rules``), which wins over the
+    rule that guests bring their own key."""
+    return any(
+        line.scope == "person" and line.person_id == person.id and line.allowed and line.as_owner
+        for line in users
+    )
 
 
 async def usable_keys(session: AsyncSession, person: Person) -> list[Provider]:
@@ -181,7 +173,7 @@ async def usable_keys(session: AsyncSession, person: Person) -> list[Provider]:
             for key in permitted
             if not key.is_general
             or key.given_by == person.id
-            or _the_owner_lets(lines[key.id], person, people)
+            or _the_owner_lets(lines[key.id], person)
         ]
     own = [key for key in permitted if key.given_by == person.id]
     general = [key for key in permitted if key.is_general and key.given_by != person.id]

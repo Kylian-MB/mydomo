@@ -688,6 +688,7 @@ async def test_a_look_shows_where_a_tool_goes_out_and_with_which_accounts(
                 "opened_by": "you",
                 "closed_by": "Alex",
                 "closed_by_the_owner": True,
+                "closed_by_former_owner": False,
             }
         ],
         # What its operations name and is not open for it: nothing opens it but an act of yours.
@@ -697,6 +698,7 @@ async def test_a_look_shows_where_a_tool_goes_out_and_with_which_accounts(
                 "port": 80,
                 "operations": ["switch"],
                 "closed_by_the_owner": True,
+                "closed_by_former_owner": False,
             }
         ],
     }
@@ -734,12 +736,14 @@ async def test_a_look_names_a_missing_address_the_owner_closed_for_another_tool(
             "port": 8080,
             "operations": ["read_state", "switch"],
             "closed_by_the_owner": True,
+            "closed_by_former_owner": False,
         },
         {
             "host": "lamps.home.arpa",
             "port": 80,
             "operations": ["switch"],
             "closed_by_the_owner": False,
+            "closed_by_former_owner": False,
         },
     ]
 

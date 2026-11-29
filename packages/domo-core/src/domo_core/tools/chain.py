@@ -3,7 +3,7 @@
 (spec 4.4).
 
 Domo uses it only when the steps depend on each other: one changes what the next one needs
-("hand my role to Justine, then remove me"). For actions that do not depend on each other, it
+("hand my role to Dana, then remove me"). For actions that do not depend on each other, it
 calls the tools one by one, as usual.
 
 When the chain is asked for (``DoInOrder.plan``, which ``conversation.execution`` uses in place of
@@ -193,6 +193,7 @@ from domo_core.confirmations.store import (
     how_to_answer,
     is_past_lifetime,
 )
+from domo_core.confirmations.weighing import owes
 from domo_core.conversation.execution import (
     JUDGE_REFUSED_DETAIL,
     WHO_SAYS_YES,
@@ -712,7 +713,7 @@ class DoInOrder:
         description=(
             f"Do {MIN_STEPS} to {MAX_STEPS} of your tools in order, in one request with one yes, "
             "only when the steps depend on each other: one changes what the next one needs "
-            '("hand my role to Justine, then remove me"). For actions that do not depend on each '
+            '("hand my role to Dana, then remove me"). For actions that do not depend on each '
             "other, call the tools one by one, as usual. Give each step as you would call its "
             "tool; a do_in_order given as a step is flattened (its steps take its place, and "
             f"count in the {MAX_STEPS}). For more steps, make several chains, one after the "
@@ -1543,7 +1544,13 @@ async def _the_rest_planned(
         yes_already_given=True,
         yes_gave=what_the_yes_gave(via_of(c)),
     )
-    if asked is None and covered:
+    # A rest changed that still needs someone else's agreement is never run on the yes given to
+    # the chain before: that yes was weighed for its steps (``confirmations.weighing``), and the
+    # new request's yes is weighed in its turn. A rest as it was goes on under it.
+    weighed_for_other_steps = (
+        not as_it_was and isinstance(decision, NeedsApproval) and owes(c, decider)
+    )
+    if asked is None and covered and not weighed_for_other_steps:
         return await _under_the_same_yes(
             session,
             c,

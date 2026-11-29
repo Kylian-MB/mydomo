@@ -85,6 +85,8 @@ ALL_TABLES = {
     "voice_refs",
     "voice_prints",
     "voice_moments",
+    # A former owner's rule the assistant judged to keep as it is (0079).
+    "former_rules_kept",
 }
 # The tables of iteration 1a: what the database holds one revision before the household.
 TABLES_OF_1A = {
@@ -2300,6 +2302,330 @@ async def test_0069_lets_a_memory_come_from_an_unsure_voice_and_takes_it_back(
                 "external": "external",
                 "unsure_voice": "others_words",
             }
+            await connection.execute(text("DELETE FROM persons"))
+    finally:
+        await engine.dispose()
+    assert await schema_of(scratch_database_url) == before
+
+
+async def test_0077_puts_the_made_role_on_the_return_link_and_back_on_the_record(
+    scratch_database_url,
+):
+    """``invitations.made_role_id`` comes empty; going back down, the made role an open return
+    link names goes back on the record it is for (where it was kept before). Not the role of a
+    link used (Tom), cancelled or expired (Paul), nor a role deleted since (Dana); and the schema
+    of 0076 comes back."""
+    config = alembic_config(scratch_database_url)
+    await asyncio.to_thread(command.upgrade, config, "0076")
+    before = await schema_of(scratch_database_url)
+    await asyncio.to_thread(command.upgrade, config, "0077")
+    after = await schema_of(scratch_database_url)
+    columns = {(table, column) for table, column, *_ in after["columns"]}
+    assert ("invitations", "made_role_id") in columns
+    owner, sam, tom, paul, dana = (f"00000000-0000-0000-0000-00000000000{n}" for n in range(1, 6))
+    nanny = "00000000-0000-0000-0000-0000000000aa"
+    cook = "00000000-0000-0000-0000-0000000000bb"
+    engine = create_async_engine(scratch_database_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "INSERT INTO persons (id, display_name, role, state, disabled_at) VALUES "
+                    f"('{owner}', 'Alex', 'owner', 'has_access', NULL), "
+                    f"('{sam}', 'Sam', 'adult', 'gone', now()), "
+                    f"('{tom}', 'Tom', 'adult', 'gone', now()), "
+                    f"('{paul}', 'Paul', 'adult', 'gone', now()), "
+                    f"('{dana}', 'Dana', 'adult', 'gone', now())"
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO roles (id, name, name_key, base, created_by, reason, deleted_at) "
+                    f"VALUES ('{nanny}', 'Nanny', 'nanny', 'adult', 'domo', 'x', NULL), "
+                    f"('{cook}', 'Cook', 'cook', 'adult', 'domo', 'x', now())"
+                )
+            )
+            links = (
+                ("s", sam, nanny, "now() + interval '1 day'", "NULL", "NULL"),
+                ("t", tom, nanny, "now() + interval '1 day'", "now()", "NULL"),
+                ("p1", paul, nanny, "now() + interval '1 day'", "NULL", "now()"),
+                ("p2", paul, nanny, "now() - interval '1 day'", "NULL", "NULL"),
+                ("d", dana, cook, "now() + interval '1 day'", "NULL", "NULL"),
+            )
+            for token, who, role, expires, used, cancelled in links:
+                await connection.execute(
+                    text(
+                        "INSERT INTO invitations (token_hash, display_name, role, created_by, "
+                        "expires_at, kind, person_id, made_role_id, accepted_at, cancelled_at) "
+                        f"VALUES ('{token}', 'x', 'adult', '{owner}', {expires}, 'return', "
+                        f"'{who}', '{role}', {used}, {cancelled})"
+                    )
+                )
+        await asyncio.to_thread(command.downgrade, config, "0076")
+        async with engine.begin() as connection:
+            rows = await connection.execute(
+                text("SELECT display_name, made_role_id FROM persons ORDER BY display_name")
+            )
+            carried = {name: None if role is None else str(role) for name, role in rows}
+            assert carried == {"Alex": None, "Dana": None, "Paul": None, "Sam": nanny, "Tom": None}
+            await connection.execute(text("DELETE FROM invitations"))
+            await connection.execute(text("UPDATE persons SET made_role_id = NULL"))
+            await connection.execute(text("DELETE FROM roles"))
+            await connection.execute(text("DELETE FROM persons"))
+    finally:
+        await engine.dispose()
+    assert await schema_of(scratch_database_url) == before
+
+
+async def test_0078_lets_a_promise_say_no_end_and_takes_it_back(scratch_database_url):
+    """``access_promises.no_end`` comes false on the rows that exist, never with days, and
+    ``agreed_as`` empty (nobody was asked), only an adult's or the owner's; going back down brings
+    the schema of 0077 back, the promise kept."""
+    config = alembic_config(scratch_database_url)
+    await asyncio.to_thread(command.upgrade, config, "0077")
+    before = await schema_of(scratch_database_url)
+    engine = create_async_engine(scratch_database_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "INSERT INTO access_promises (description, role, standing, guest_days, "
+                    "asked_by, is_order, reason) VALUES ('Sam', 'guest', 'visiting', 3, 'domo', "
+                    "false, 'x')"
+                )
+            )
+        await asyncio.to_thread(command.upgrade, config, "0078")
+        after = await schema_of(scratch_database_url)
+        columns = {(table, column) for table, column, *_ in after["columns"]}
+        assert ("access_promises", "no_end") in columns
+        assert ("access_promises", "agreed_as") in columns
+        async with engine.begin() as connection:
+            assert (
+                await connection.execute(text("SELECT no_end, agreed_as FROM access_promises"))
+            ).all() == [(False, None)]
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as connection:
+                await connection.execute(text("UPDATE access_promises SET agreed_as = 'child'"))
+        async with engine.begin() as connection:
+            await connection.execute(text("UPDATE access_promises SET agreed_as = 'owner'"))
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as connection:
+                await connection.execute(text("UPDATE access_promises SET no_end = true"))
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE access_promises SET guest_days = NULL, no_end = true")
+            )
+        await asyncio.to_thread(command.downgrade, config, "0077")
+        async with engine.begin() as connection:
+            assert (
+                await connection.execute(text("SELECT description FROM access_promises"))
+            ).all() == [("Sam",)]
+            await connection.execute(text("DELETE FROM access_promises"))
+    finally:
+        await engine.dispose()
+    assert await schema_of(scratch_database_url) == before
+
+
+async def test_0079_marks_what_the_owner_of_now_wrote_and_takes_it_back(scratch_database_url):
+    """``role_accesses.set_by``, ``provider_users.as_owner`` and ``invitations.as_owner`` come
+    marked as written by the owner of now (Alex) where he wrote them, and as nobody's elsewhere
+    (Dana's); ``forgotten_name`` (rights, directives, key lines, spending limits) comes empty
+    and ``former_rules_kept`` empty. Going back down keeps the rows and brings the schema of 0078
+    back."""
+    config = alembic_config(scratch_database_url)
+    await asyncio.to_thread(command.upgrade, config, "0078")
+    before = await schema_of(scratch_database_url)
+    alex, dana = (f"00000000-0000-0000-0000-00000000000{n}" for n in (1, 2))
+    nanny = "00000000-0000-0000-0000-0000000000aa"
+    engine = create_async_engine(scratch_database_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "INSERT INTO persons (id, display_name, role, state) VALUES "
+                    f"('{alex}', 'Alex', 'owner', 'has_access'), "
+                    f"('{dana}', 'Dana', 'adult', 'has_access')"
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO roles (id, name, name_key, base, created_by, reason) "
+                    f"VALUES ('{nanny}', 'Nanny', 'nanny', 'adult', 'domo', 'x')"
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO role_accesses (role_id, action_type, access, by_owner) VALUES "
+                    f"('{nanny}', 'device.entrust', 'deny', true), "
+                    f"('{nanny}', 'note.leave', 'allow', false)"
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO providers (id, kind, base_url, given_by) VALUES "
+                    f"('p-00000001', 'anthropic', 'https://a.example', '{alex}')"
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO provider_users (provider_id, scope, person_id, allowed, set_by) "
+                    f"VALUES ('p-00000001', 'person', '{dana}', true, '{alex}'), "
+                    f"('p-00000001', 'household', NULL, true, '{dana}')"
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO invitations (token_hash, display_name, role, created_by, "
+                    "expires_at) VALUES "
+                    f"('a', 'Sam', 'guest', '{alex}', now() + interval '1 day'), "
+                    f"('d', 'Tom', 'guest', '{dana}', now() + interval '1 day')"
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO owner_directives (kind, person_id, description, set_by) VALUES "
+                    f"('refuse', '{dana}', 'the one at the door', '{alex}')"
+                )
+            )
+        await asyncio.to_thread(command.upgrade, config, "0079")
+        after = await schema_of(scratch_database_url)
+        columns = {(table, column) for table, column, *_ in after["columns"]}
+        assert {
+            ("role_accesses", "set_by"),
+            ("provider_users", "as_owner"),
+            ("invitations", "as_owner"),
+            ("policy_rights", "forgotten_name"),
+            ("owner_directives", "forgotten_name"),
+            ("provider_users", "forgotten_name"),
+            ("spending_limits", "forgotten_name"),
+            ("former_rules_kept", "rule"),
+        } <= columns
+        async with engine.begin() as connection:
+            lines = await connection.execute(
+                text("SELECT action_type, set_by FROM role_accesses ORDER BY action_type")
+            )
+            assert [(kind, None if by is None else str(by)) for kind, by in lines] == [
+                ("device.entrust", alex),
+                ("note.leave", None),
+            ]
+            keys = await connection.execute(
+                text("SELECT scope, as_owner FROM provider_users ORDER BY scope")
+            )
+            assert keys.all() == [("household", False), ("person", True)]
+            made = await connection.execute(
+                text("SELECT display_name, as_owner FROM invitations ORDER BY display_name")
+            )
+            assert made.all() == [("Sam", True), ("Tom", False)]
+            ruled = await connection.execute(
+                text("SELECT description, forgotten_name FROM owner_directives")
+            )
+            assert ruled.all() == [("the one at the door", None)]
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text(f"UPDATE role_accesses SET set_by = '{alex}' WHERE NOT by_owner")
+                )
+        await asyncio.to_thread(command.downgrade, config, "0078")
+        async with engine.begin() as connection:
+            assert (
+                await connection.execute(text("SELECT count(*) FROM role_accesses"))
+            ).scalar() == 2
+            assert (
+                await connection.execute(text("SELECT count(*) FROM owner_directives"))
+            ).scalar() == 1
+            await connection.execute(text("DELETE FROM owner_directives"))
+            await connection.execute(text("DELETE FROM invitations"))
+            await connection.execute(text("DELETE FROM provider_users"))
+            await connection.execute(text("DELETE FROM providers"))
+            await connection.execute(text("DELETE FROM role_accesses"))
+            await connection.execute(text("DELETE FROM roles"))
+            await connection.execute(text("DELETE FROM persons"))
+    finally:
+        await engine.dispose()
+    assert await schema_of(scratch_database_url) == before
+
+
+async def test_0080_keeps_a_yes_being_weighed_and_takes_it_back(scratch_database_url):
+    """``confirmations`` gets whose yes is being weighed, since when and how it was given
+    (``weighing_by``, ``weighing_since``, ``weighing_via``), and whose yes the assistant passed
+    over (``weighed_out_id``): empty on the rows that exist, a time always with its way and a
+    way among those of a yes. Going back down keeps the request and brings the schema of 0079
+    back."""
+    config = alembic_config(scratch_database_url)
+    await asyncio.to_thread(command.upgrade, config, "0079")
+    before = await schema_of(scratch_database_url)
+    alex, dana = (f"00000000-0000-0000-0000-00000000000{n}" for n in (1, 2))
+    engine = create_async_engine(scratch_database_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "INSERT INTO persons (id, display_name, role, state) VALUES "
+                    f"('{alex}', 'Alex', 'owner', 'has_access'), "
+                    f"('{dana}', 'Dana', 'adult', 'has_access')"
+                )
+            )
+            await connection.execute(
+                text(f"INSERT INTO conversations (id, person_id) VALUES ('{alex}', '{alex}')")
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO confirmations (requester_id, approver_kind, conversation_id, "
+                    "tool_name, arguments, action, ask, asked_by, status) VALUES "
+                    f"('{alex}', 'adult', '{alex}', 'note_leave', '{{}}', '{{}}', 'yes', "
+                    "'approver', 'pending')"
+                )
+            )
+        await asyncio.to_thread(command.upgrade, config, "0080")
+        after = await schema_of(scratch_database_url)
+        columns = {(table, column) for table, column, *_ in after["columns"]}
+        assert {
+            ("confirmations", "weighing_by"),
+            ("confirmations", "weighing_since"),
+            ("confirmations", "weighing_via"),
+            ("confirmations", "weighing_sure"),
+            ("confirmations", "weighing_means"),
+            ("confirmations", "weighing_change"),
+            ("confirmations", "weighed_out_id"),
+        } <= columns
+        async with engine.begin() as connection:
+            assert (
+                await connection.execute(
+                    text(
+                        "SELECT weighing_by, weighing_since, weighing_via, weighed_out_id "
+                        "FROM confirmations"
+                    )
+                )
+            ).all() == [(None, None, None, None)]
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as connection:
+                await connection.execute(text("UPDATE confirmations SET weighing_since = now()"))
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text("UPDATE confirmations SET weighing_since = now(), weighing_via = 'nod'")
+                )
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as connection:
+                await connection.execute(text(f"UPDATE confirmations SET weighing_by = '{dana}'"))
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as connection:
+                await connection.execute(text("UPDATE confirmations SET weighing_sure = true"))
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    f"UPDATE confirmations SET weighing_by = '{dana}', weighing_since = now(), "
+                    f"weighing_via = 'button', weighed_out_id = '{dana}', weighing_sure = true, "
+                    "weighing_means = 'password', weighing_change = '{\"arguments\": {}}'"
+                )
+            )
+        await asyncio.to_thread(command.downgrade, config, "0079")
+        async with engine.begin() as connection:
+            assert (
+                await connection.execute(text("SELECT count(*) FROM confirmations"))
+            ).scalar() == 1
+            await connection.execute(text("DELETE FROM confirmations"))
+            await connection.execute(text("DELETE FROM conversations"))
             await connection.execute(text("DELETE FROM persons"))
     finally:
         await engine.dispose()

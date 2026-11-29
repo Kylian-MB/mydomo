@@ -177,6 +177,7 @@ _FIVE_FIELDS: dict[str, Any] = {
                 "owner_first": "boolean",
                 "exception_of": "text",
                 "serves_the_speaker": "boolean",
+                "owner_s_own_words_about_someone_of_this_name": "text",
             },
         ),
         (
@@ -191,6 +192,8 @@ _FIVE_FIELDS: dict[str, Any] = {
                 "comes_to_live": "boolean",
                 "off_the_guests_key_rule": "boolean",
                 "may_then_agree_for_a_child": "boolean",
+                "end_set_by_owner": "boolean",
+                "end_set_by_former_owner": "boolean",
                 "has_account": "boolean",
                 "state": "text",
                 "made_role": "text",
@@ -232,19 +235,58 @@ _FIVE_FIELDS: dict[str, Any] = {
             {
                 "role": "role",
                 "days": "number",
+                "no_end": "boolean",
+                "asked_by": "person",
+                "as_promised": "boolean",
+                "agreed_as": "text",
+                "has_account": "boolean",
+                "state": "text",
                 "exception_of": "text",
                 "serves_the_speaker": "boolean",
             },
         ),
+        # A promise names the role and the stay it will give, as an invitation does.
+        ("access.promise", {"role": "role", "days": "number", "no_end": "boolean"}),
         ("people.open", {"exception_of": "text"}),
+        # The assistant lifting a child's mark: the date it rests on, and whose word it is.
+        (
+            "people.child_mark_lift",
+            {"person": "person", "born_on": "date", "age": "number", "date_from": "text"},
+        ),
+        # Whose record is looked at: a right to look may name it.
+        ("people.look", {"person": "person", "own_record": "boolean"}),
         ("people.link", {"from": "person", "to": "person"}),
         ("people.unlink", {"from": "person", "to": "person"}),
         # The two records a merge makes one, and splits again.
         ("people.merge", {"kept": "person", "absorbed": "person"}),
-        ("people.split", {"kept": "person", "absorbed": "person"}),
+        # A split also says what access it gives back (the judge weighs it).
+        (
+            "people.split",
+            {
+                "kept": "person",
+                "absorbed": "person",
+                "gives_access_back": "boolean",
+                "role": "role",
+                "made_role": "text",
+                "days_left": "number",
+                "stay_over": "boolean",
+                "removed_since_merge": "boolean",
+                "kept_access_back": "boolean",
+                "owner_withdrew": "boolean",
+                "plain_role_instead": "boolean",
+                "kept_plain_role_instead": "boolean",
+            },
+        ),
         (
             "household.transfer_ownership",
-            {"from": "person", "to": "person", "requester_role": "role", "to_role": "role"},
+            {
+                "from": "person",
+                "to": "person",
+                "requester_role": "role",
+                "to_role": "role",
+                "to_has_account": "boolean",
+                "to_child": "boolean",
+            },
         ),
         ("household.cancel_invitation", {"role": "role", "given_by_domo": "boolean"}),
         # Whether forgetting takes away the access of someone who lives here: the judge weighs
@@ -261,6 +303,8 @@ _FIVE_FIELDS: dict[str, Any] = {
             {
                 "person": "person",
                 "person_role": "role",
+                # Their record's child mark, whatever the role (``voice_tools``).
+                "child": "boolean",
                 "is_self": "boolean",
                 "invited_them": "boolean",
             },
@@ -310,6 +354,9 @@ def test_a_fact_never_holds_a_free_text_of_any_length():
     }
     assert texts == {
         ("household.invite", "display_name"),
+        # What an owner ruled for someone of that name who was forgotten: his words, cut to a
+        # fact's length.
+        ("household.invite", "owner_s_own_words_about_someone_of_this_name"),
         # The id of the owner's directive whose words let a call of the assistant's through
         # (``people.directives``): on every type that gives an access or makes someone new.
         *(
@@ -326,6 +373,20 @@ def test_a_fact_never_holds_a_free_text_of_any_length():
         ("spending.limit", "key_kind"),
         ("key.admin", "key_of"),
         ("key.admin", "key_kind"),
+        # The name of the made role a split gives back with an access.
+        ("people.split", "made_role"),
+        # Where the date a child's mark is lifted on comes from: one of four fixed words.
+        ("people.child_mark_lift", "date_from"),
+        # The kind of a rule an owner wrote: one of six fixed words (``owners_rules.RuleKind``);
+        # whom it is about (a reference: ``person:<id>``, ``role:<role>``, or one fixed word), the
+        # action type it bears on and its access (fixed words), and the words it was written with
+        # (its writer's, data for the judge alone, cut to a fact's length:
+        # ``catalog.RULE_WORDS_FACT``).
+        ("people.owner_rule_remove", "kind"),
+        ("people.owner_rule_remove", "about"),
+        ("people.owner_rule_remove", "action_type"),
+        ("people.owner_rule_remove", "access"),
+        ("people.owner_rule_remove", "says"),
         # The names of a tool of Domo's and of one of its declared operations (never what a
         # program wrote: an operation it does not declare is refused before it is described), and
         # the period of an agreement (day, week or month).
@@ -334,6 +395,9 @@ def test_a_fact_never_holds_a_free_text_of_any_length():
         ("agreement.keep", "tool"),
         ("agreement.keep", "operation"),
         ("agreement.keep", "per"),
+        # Whose yes a promise kept was made with, when it waited for someone else's: adult or
+        # owner.
+        ("access.promise_keep", "agreed_as"),
         # A program run by hand that carries a yes: the operation it is for, and whose yes
         # (self, adult or owner).
         ("program.run", "operation"),
@@ -364,6 +428,8 @@ def test_a_fact_never_holds_a_free_text_of_any_length():
             for action_type in ("household.change_role", "household.remove", "household.bring_back")
             for fact in ("state", "made_role")
         ),
+        # Where the record a promise is kept for stands (one closed word).
+        ("access.promise_keep", "state"),
     }
 
 
@@ -518,6 +584,7 @@ _CALLS: dict[str, Any] = {
             "owner_first": False,
             "exception_of": None,
             "serves_the_speaker": False,
+            "owner_s_own_words_about_someone_of_this_name": None,
         },
     ),
     "household.change_role": (
@@ -538,6 +605,8 @@ _CALLS: dict[str, Any] = {
             "comes_to_live": False,
             "off_the_guests_key_rule": False,
             "may_then_agree_for_a_child": False,
+            "end_set_by_owner": False,
+            "end_set_by_former_owner": False,
         },
     ),
     "access.promise_keep": (
@@ -546,9 +615,22 @@ _CALLS: dict[str, Any] = {
         lambda s: {
             "role": "adult",
             "days": None,
+            "no_end": False,
+            # The owner asked for it.
+            "asked_by": f"person:{s.owner.id}",
+            "as_promised": True,
+            "agreed_as": None,
+            # Dana's record in this house: she left.
+            "state": "gone",
+            "has_account": False,
             "exception_of": None,
             "serves_the_speaker": False,
         },
+    ),
+    "access.promise": (
+        "access_promise",
+        {"description": "Alex's cousin", "role": "guest", "standing": "visiting", "no_end": True},
+        lambda s: {"role": "guest", "days": None, "no_end": True},
     ),
     "household.remove": (
         "household_remove",
@@ -589,6 +671,8 @@ _CALLS: dict[str, Any] = {
             "to": f"person:{s.alex.id}",
             "requester_role": "owner",
             "to_role": "adult",
+            "to_has_account": True,
+            "to_child": False,
         },
     ),
     "household.cancel_invitation": (
@@ -635,6 +719,11 @@ _CALLS: dict[str, Any] = {
         "note_keep",
         lambda s: {"note": str(s.guest_note.id), "until": s.in_ten_days},
         lambda s: {"recipient": f"person:{s.tom.id}", "days": 10},
+    ),
+    "people.look": (
+        "record_look",
+        {},
+        lambda s: {"person": f"person:{s.owner.id}", "own_record": True},
     ),
     "people.link": (
         "link_note",
@@ -730,6 +819,7 @@ _CALLS: dict[str, Any] = {
             "outward": True,
             # Not closed by the owner: no day.
             "closed_by_owner": False,
+            "closed_by_former_owner": False,
             "closed_on": None,
         },
     ),
@@ -761,6 +851,7 @@ _CALLS: dict[str, Any] = {
             "outward": True,
             # Never removed by the owner: no day (Task 27).
             "removed_by_owner": False,
+            "removed_by_former_owner": False,
             "removed_on": None,
             "removed_at": "",
         },
@@ -795,9 +886,17 @@ def _the_kind_is_respected(kind: str, value: object, name: str = "") -> bool:
     match kind:
         case "text":
             # The exception of a directive is none for a call that is no exception, and so is a
-            # made role for a built-in role alone.
+            # made role for a built-in role alone, the rules kept for a name nobody forgotten
+            # had, and whose yes a promise was made with when nobody else's was asked.
             return isinstance(value, str) or (
-                name in ("exception_of", "made_role") and value is None
+                name
+                in (
+                    "exception_of",
+                    "made_role",
+                    "owner_s_own_words_about_someone_of_this_name",
+                    "agreed_as",
+                )
+                and value is None
             )
         case "number":
             return value is None or (isinstance(value, int) and not isinstance(value, bool))
@@ -833,6 +932,12 @@ _DESCRIBED_ELSEWHERE: Final = frozenset(
         "people.split",
         # Described with a speaker and the person's words (``test_voice_tools``).
         "proof.phrase_remove",
+        # The assistant's own lifting of a child's mark, described by record_complete
+        # (``test_people_records.py``): never the owner's call.
+        "people.child_mark_lift",
+        # A rule a former owner wrote needs a hand-over of the house first
+        # (``test_owner_rules.py``, where the facts are read).
+        "people.owner_rule_remove",
     }
 )
 

@@ -17,7 +17,7 @@ from domo_core.confirmations.service import decide_confirmation, requester_conte
 from domo_core.conversation import execution as execution_module
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.llm.types import ToolCall
-from domo_core.people import directives
+from domo_core.people import directives, made_roles
 from domo_core.people.models import OwnerDirective, PersonAct
 from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.prompts import MAX_DIRECTIVES_SHOWN, build_system_prompt
@@ -110,6 +110,35 @@ async def test_the_assistant_cannot_set_or_lift_a_directive_on_his_own(session_f
     unasked = await run(alone, alone_reply, call("directive_set", kind="no_new_people"))
     assert unasked.status == "invalid"
     assert await directives_in_force(session_factory) == []
+
+
+async def test_a_withdrawal_that_deletes_a_made_role_says_which(session_factory, judged):
+    """Alex withdraws Tom, the only one carrying "neighbour": the role goes as unused, and the
+    result tells Alex which role went."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    async with session_factory() as writer:
+        role = await made_roles.create(
+            writer,
+            name="neighbour",
+            base="guest",
+            allow=(),
+            deny=(),
+            by="domo",
+            reason="Alex wants a role for neighbours",
+            now=LIVE,
+        )
+        await writer.commit()
+    await a_record(
+        session_factory, "Tom", state="has_access", first_access_at=LIVE, made_role_id=role.id
+    )
+    await a_record(session_factory, "Sam", state="has_access", first_access_at=LIVE)
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    done = await run(ctx, reply_id, call("directive_set", kind="withdraw", person="Tom"))
+    assert done.status == "done", done.model_result
+    assert done.model_result["made_role_deleted"] == "neighbour"
+    other = await run(ctx, reply_id, call("directive_set", kind="withdraw", person="Sam"))
+    assert other.status == "done", other.model_result
+    assert "made_role_deleted" not in other.model_result
 
 
 async def test_another_adult_cannot_stop_new_people_nor_lift(session_factory, judged):

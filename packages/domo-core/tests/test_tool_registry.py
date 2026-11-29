@@ -110,6 +110,9 @@ HOUSEHOLD_TOOLS = [
     "directive_set",
     "directive_lift",
     "directives_look",
+    "owner_rules_look",
+    "owner_rule_keep",
+    "owner_rule_remove",
     "household_transfer_ownership",
 ]
 # The tools of each member's own keys: give one again (task 13), add one, remove one, say who
@@ -308,6 +311,9 @@ def test_every_tool_is_an_action_of_the_catalog():
         "people.directive_set",
         "people.directive_lift",
         "people.directives_look",
+        "people.owner_rules_look",
+        "people.owner_rule_keep",
+        "people.owner_rule_remove",
         "household.transfer_ownership",
         "model.rekey",
         "key.add",
@@ -656,6 +662,8 @@ def test_the_registry_cannot_be_changed():
                 *RECEIVED_NOTE_TOOLS,
                 "act_on_my_own",
                 "asking_agreed",
+                # The link that waits for them (one they made with the right to invite).
+                "invitation_link_show",
                 "record_look",
                 "forget_me",
                 *GUEST_KEY_TOOLS,
@@ -775,6 +783,7 @@ def test_a_right_of_a_role_shows_or_hides_a_tool_to_the_whole_role():
         *RECEIVED_NOTE_TOOLS,
         "act_on_my_own",
         "asking_agreed",
+        "invitation_link_show",
         "record_look",
         "forget_me",
         *GUEST_KEY_TOOLS,

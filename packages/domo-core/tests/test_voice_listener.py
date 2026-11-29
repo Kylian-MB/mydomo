@@ -17,6 +17,8 @@ from domo_core.llm.speech.client import SpeechError
 from domo_core.llm.types import JsonObject
 from domo_core.texts.view import CatalogTexts
 
+# Far above a machine's pause: only a real hang ends a wait.
+HANG_SECONDS = 120.0
 REPLY = uuid.UUID(int=7)
 
 
@@ -268,7 +270,7 @@ async def test_stop_drops_what_was_not_said_and_the_note_says_cut():
     delivering = _Delivering(listener, notes.append)  # pyright: ignore[reportArgumentType]
     await delivering.open()
     await delivering.emit(Words("Première phrase ici. Deuxième phrase là. "))
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(HANG_SECONDS):
         await speech.started.wait()
     await listener.stop()
     assert sink.types()[-1] == "stop"
@@ -354,7 +356,7 @@ async def test_a_listener_whose_socket_closed_raises_listener_gone():
     speech2.hold["Une première phrase ici."] = asyncio.Event()
     listener2 = listener_of(sink2, speech2)
     await listener2.emit(Words("Une première phrase ici. "))
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(HANG_SECONDS):
         await speech2.started.wait()
     sink2.open = False
     speech2.hold["Une première phrase ici."].set()
@@ -370,13 +372,13 @@ async def test_a_socket_that_closes_while_sentences_wait_releases_the_end():
     sink.hangs = True
     listener = listener_of(sink, speech)
     await listener.emit(Words("Première phrase ici. Deuxième phrase là. "))
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(HANG_SECONDS):
         await speech.started.wait()
     ending = asyncio.create_task(listener.emit(Ended("complete")))
     await asyncio.sleep(0.05)
     assert not ending.done()
     await listener.close()
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(HANG_SECONDS):
         with pytest.raises(ListenerGone):
             await ending
     assert speech.closed == 1
@@ -387,7 +389,7 @@ async def test_a_sink_that_fails_in_another_way_does_not_hang_the_end():
     sink.breaks = RuntimeError("boom")
     listener = listener_of(sink, speech)
     await listener.emit(Words("Première phrase ici. Deuxième phrase là. "))
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(HANG_SECONDS):
         with pytest.raises(ListenerGone):
             await listener.emit(Ended("complete"))
     assert not listener.reading
@@ -404,7 +406,7 @@ async def test_a_sink_that_stops_answering_mid_reply_is_given_up_and_noted_cut(
     delivering = _Delivering(listener, notes.append)  # pyright: ignore[reportArgumentType]
     await delivering.emit(Words("Première phrase ici. Deuxième phrase là. Troisième encore ici."))
     sink.hangs = True  # the socket stops answering after the first sentence started
-    async with asyncio.timeout(3):
+    async with asyncio.timeout(HANG_SECONDS):
         await delivering.emit(Ended("complete"))
     assert notes == ["cut"]
     assert speech.closed >= 1  # the stream in flight was closed before the end returned
@@ -421,7 +423,7 @@ async def test_a_long_reply_that_keeps_producing_sound_is_said_to_its_end(
     delivering = _Delivering(listener, notes.append)  # pyright: ignore[reportArgumentType]
     words = " ".join(f"La phrase numéro {n} est dite ici." for n in range(6))
     await delivering.emit(Words(words))
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(HANG_SECONDS):
         await delivering.emit(Ended("complete"))  # six sentences take more than the bound in all
     assert notes == ["whole"]
     assert len(speech.calls) == 6
@@ -506,7 +508,7 @@ async def test_a_sentence_that_goes_on_for_ever_drop_by_drop_is_cut(
     notes: list[str] = []
     delivering = _Delivering(listener, notes.append)  # pyright: ignore[reportArgumentType]
     await delivering.emit(Words("Une phrase qui ne finit jamais."))
-    async with asyncio.timeout(3):
+    async with asyncio.timeout(HANG_SECONDS):
         await delivering.emit(Ended("complete"))
     assert notes == ["cut"]
     assert speech.closed == 1

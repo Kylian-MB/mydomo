@@ -61,9 +61,56 @@ MAX_OUTCOME: Final = 300
 ENDED: Final = ("ready", "abandoned")
 
 
+class NobodyToAnswer(ValueError):
+    """A plan for someone who cannot answer now (``people.reach.can_answer``): nothing would
+    reach them when it comes due. Its own reason, apart from a plan out of bounds."""
+
+
+# Each way a plan is out of bounds has its own error, so that each is told in its own words
+# (``tools.plan_tools.plain_reason``). All are ``ValueError``.
+
+
+class Blank(ValueError):
+    """``what`` (``why`` or ``their_words``) holds nothing but spaces."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(f"{what} is empty.")
+        self.what = what
+
+
+class TooLong(ValueError):
+    """``what`` (``why`` or ``their_words``) is longer than a plan keeps."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(f"{what} is too long.")
+        self.what = what
+
+
+class NotLater(ValueError):
+    """A time that is not later than now."""
+
+
+class NotARule(ValueError):
+    """A rule a plan does not repeat by."""
+
+
+class NoTimeToCome(ValueError):
+    """A rule that gives no time to come."""
+
+
+class NoMoment(ValueError):
+    """A plan with no time, no rule, no return and no build (or one a change would leave so)."""
+
+
+class NotWaiting(ValueError):
+    """A plan that no longer waits, to be changed."""
+
+
 def _check_why(why: str) -> None:
-    if not why.strip() or len(why) > MAX_WHY:
-        raise ValueError(f"Why a plan is set is 1 to {MAX_WHY} characters.")
+    if not why.strip():
+        raise Blank("why")
+    if len(why) > MAX_WHY:
+        raise TooLong("why")
     # Why a plan is set may name the thing to act on: its identifier is no secret here.
     if refuses_secrets_beside_thing_ids(why):
         raise SecretRefused
@@ -72,23 +119,25 @@ def _check_why(why: str) -> None:
 def _check_their_words(their_words: str | None) -> None:
     if their_words is None:
         return
-    if not their_words.strip() or len(their_words) > MAX_THEIR_WORDS:
-        raise ValueError(f"The exact words of a plan are 1 to {MAX_THEIR_WORDS} characters.")
+    if not their_words.strip():
+        raise Blank("their_words")
+    if len(their_words) > MAX_THEIR_WORDS:
+        raise TooLong("their_words")
     if refuses_secret_shapes(their_words):
         raise SecretRefused
 
 
 def _check_due(due_at: datetime | None, now: datetime) -> None:
     if due_at is not None and due_at <= now:
-        raise ValueError("A plan is due later than now.")
+        raise NotLater("A plan is due later than now.")
 
 
 def _first_due(repeat: str, now: datetime, zone: ZoneInfo) -> datetime:
     if not valid_repeat(repeat):
-        raise ValueError("Not a rule a plan repeats by.")
+        raise NotARule("Not a rule a plan repeats by.")
     due = next_after(repeat, now, zone)
     if due is None:
-        raise ValueError("The rule gives no time to come.")
+        raise NoTimeToCome("The rule gives no time to come.")
     return due
 
 
@@ -110,16 +159,16 @@ async def make(
     (a rule ``plans.schedule.valid_repeat`` accepts), ``on_return`` or ``after_build_id`` (the
     build of a tool it waits for: the caller checked that the person may wait for it); with
     ``repeat`` and no ``due_at`` it is first due at the rule's first time after ``now``. Raises
-    ``SecretRefused`` for a ``why`` or exact words with the shape of a secret and ``ValueError``
-    for anything else out of bounds, and for a person who cannot answer (no access now, or no
-    account: a plan is kept for someone the assistant can speak to); nothing is written then.
-    Flushed."""
+    ``SecretRefused`` for a ``why`` or exact words with the shape of a secret, ``NobodyToAnswer``
+    (a ``ValueError``) for a person who cannot answer (no access now, or no account: a plan is
+    kept for someone the assistant can speak to), and ``ValueError`` for anything else out of
+    bounds; nothing is written then. Flushed."""
     if not await reach.can_answer(session, person_id, now):
-        raise ValueError("A plan is kept for someone who can answer.")
+        raise NobodyToAnswer("A plan is kept for someone who can answer.")
     _check_why(why)
     _check_their_words(their_words)
     if due_at is None and repeat is None and not on_return and after_build_id is None:
-        raise ValueError("A plan needs a time, a rule, a return or a build.")
+        raise NoMoment("A plan needs a time, a rule, a return or a build.")
     _check_due(due_at, now)
     if repeat is not None:
         first = await to_thread.run_sync(_first_due, repeat, now, zone)
@@ -171,7 +220,7 @@ async def change(
     that no longer waits or would be left with no time, no rule, no return and no build.
     Flushed."""
     if plan.state != "waiting":
-        raise ValueError("Only a plan that waits is changed.")
+        raise NotWaiting("Only a plan that waits is changed.")
     if why is not None:
         _check_why(why)
     _check_their_words(their_words)
@@ -185,7 +234,7 @@ async def change(
     new_return = plan.on_return if on_return is None else on_return
     new_build = plan.after_build_id if isinstance(after_build_id, EllipsisType) else after_build_id
     if new_due is None and new_repeat is None and not new_return and new_build is None:
-        raise ValueError("A plan needs a time, a rule, a return or a build.")
+        raise NoMoment("A plan needs a time, a rule, a return or a build.")
     if why is not None:
         plan.why = why
     if their_words is not None:

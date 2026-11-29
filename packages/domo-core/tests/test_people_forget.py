@@ -72,6 +72,14 @@ def a_record(name: str, **columns: Any) -> Person:
     return Person(display_name=name, **values)
 
 
+async def hand_over(session: Any, old: Person, new: Person) -> None:
+    """The house changes hands, as ``household.service.transfer_ownership`` leaves the roles."""
+    old.role = "adult"
+    await session.flush()
+    new.role = "owner"
+    await session.flush()
+
+
 async def _count(session: Any, table: Any, *where: Any) -> int:
     return await session.scalar(select(func.count()).select_from(table).where(*where)) or 0
 
@@ -778,3 +786,385 @@ async def test_the_owner_s_deny_for_someone_survives_their_forgetting(session, a
     assert trace.kept_id == again.id
     await session.refresh(kept)
     assert kept.person_id == again.id
+
+
+async def test_a_former_owner_s_deny_survives_a_forgetting_after_the_hand_over(session, add_person):
+    """Alex wrote "Tom never leaves notes", then gave the house to Dana. Tom says "forget me":
+    the rule stays, as it would have while Alex owned the house (what he wrote as owner keeps its
+    force after a hand-over)."""
+    alex = await add_person("Alex", "owner")
+    dana = await add_person("Dana", "adult")
+    tom = a_record("Tom")
+    session.add(tom)
+    await session.flush()
+    deny = PolicyRight(
+        person_id=tom.id,
+        action_type="note.leave",
+        access="deny",
+        summary="Tom never leaves notes.",
+        owner_words="Tom never leaves notes",
+        created_by=alex.id,
+    )
+    session.add(deny)
+    await session.flush()
+    await hand_over(session, alex, dana)
+    await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
+    kept = await session.get(PolicyRight, deny.id, populate_existing=True)
+    assert kept is not None and kept.person_id == tom.id and kept.revoked_at is None
+    assert await forget.owners_deny_kept(session, tom.id)
+
+
+async def test_a_kept_deny_keeps_the_owner_s_words_and_the_name_alone(session, add_person):
+    """Alex wrote "Tom never leaves notes". Tom says "forget me": the rule keeps Alex's own words
+    and the name Tom had, and nothing else of him (the record is emptied). Someone who comes later
+    under that name is shown it, for the assistant to judge whether it is the same Tom; another
+    name is shown nothing."""
+    alex = await add_person("Alex", "owner")
+    tom = a_record("Tom")
+    session.add(tom)
+    await session.flush()
+    deny = PolicyRight(
+        person_id=tom.id,
+        action_type="note.leave",
+        access="deny",
+        summary="Tom never leaves notes.",
+        owner_words="Tom never leaves notes",
+        created_by=alex.id,
+    )
+    session.add(deny)
+    await session.flush()
+    await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
+    kept = await session.get(PolicyRight, deny.id, populate_existing=True)
+    assert kept is not None
+    assert (kept.forgotten_name, kept.summary, kept.owner_words) == (
+        "Tom",
+        "Tom never leaves notes.",
+        "Tom never leaves notes",
+    )
+    assert tom.display_name == "" and tom.forgotten_at is not None
+    assert await forget.kept_for_the_name(session, "Tom Martin", NOW) == (
+        {
+            "person": f"person:{tom.id}",
+            "name": "Tom",
+            "kind": "deny",
+            "rule": f"right:{deny.id}",
+            "said": "Tom never leaves notes.",
+            "words": "Tom never leaves notes",
+        },
+    )
+    assert await forget.kept_for_the_name(session, "Sam", NOW) == ()
+
+
+async def test_a_kept_refusal_is_known_again_by_the_name_it_kept(session, add_person):
+    """Alex refused Tom; Tom is forgotten: the refusal keeps the name Tom had (its description),
+    and the same reader gives it under that name."""
+    alex = await add_person("Alex", "owner")
+    tom = a_record("Tom")
+    session.add(tom)
+    await session.flush()
+    directive = await set_directive(
+        session,
+        kind="refuse",
+        person=tom,
+        description=None,
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
+    assert await forget.kept_for_the_name(session, "tom", NOW) == (
+        {
+            "person": f"person:{tom.id}",
+            "name": "Tom",
+            "kind": "refuse",
+            "rule": f"directive:{directive.id}",
+            "said": "Tom",
+        },
+    )
+
+
+async def test_a_refusal_said_in_words_keeps_the_name_too(session, add_person):
+    """Alex refused Tom as "the neighbour who broke the window"; Tom is forgotten: the refusal
+    keeps the name Tom had beside Alex's words, and both readers find it under "Tom" (the judged
+    opening's too)."""
+    from domo_core.household.opening import _refusals  # pyright: ignore[reportPrivateUsage]
+
+    alex = await add_person("Alex", "owner")
+    tom = a_record("Tom")
+    session.add(tom)
+    await session.flush()
+    directive = await set_directive(
+        session,
+        kind="refuse",
+        person=tom,
+        description="the neighbour who broke the window",
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
+    assert await forget.kept_for_the_name(session, "Tom", NOW) == (
+        {
+            "person": f"person:{tom.id}",
+            "name": "Tom",
+            "kind": "refuse",
+            "rule": f"directive:{directive.id}",
+            "said": "the neighbour who broke the window",
+        },
+    )
+    assert await _refusals(session, "Tom", NOW) == (
+        {"name": "Tom", "kind": "refuse", "said": "the neighbour who broke the window"},
+    )
+
+
+async def test_a_rule_that_only_restrains_is_kept_with_the_name_and_a_grant_goes(
+    session, add_person
+):
+    """Alex wrote three rules for Tom: an adult's yes before Tom leaves a note (no access, an
+    approver), "Tom may set plans" (an allow), and "never ask Tom before a reminder" (no access,
+    nothing that holds him back). Tom says "forget me": the first stays, with the name he had,
+    and is listed for the assistant; the two others go with everything else of his."""
+    alex = await add_person("Alex", "owner")
+    tom = a_record("Tom")
+    session.add(tom)
+    await session.flush()
+    held = PolicyRight(
+        person_id=tom.id,
+        action_type="note.leave",
+        approver="adult",
+        summary="An adult says yes before Tom leaves a note.",
+        owner_words="ask an adult before Tom leaves a note",
+        created_by=alex.id,
+    )
+    given = PolicyRight(
+        person_id=tom.id,
+        action_type="plan.set",
+        access="allow",
+        summary="Tom may set plans.",
+        owner_words="Tom may set plans",
+        created_by=alex.id,
+    )
+    loosened = PolicyRight(
+        person_id=tom.id,
+        action_type="plan.change",
+        ask="never",
+        summary="Never ask Tom before changing a plan.",
+        owner_words="never ask Tom",
+        created_by=alex.id,
+    )
+    session.add_all([held, given, loosened])
+    await session.flush()
+    await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
+    kept = await session.get(PolicyRight, held.id, populate_existing=True)
+    assert kept is not None and kept.forgotten_name == "Tom" and kept.revoked_at is None
+    for gone in (given.id, loosened.id):
+        assert await session.get(PolicyRight, gone, populate_existing=True) is None
+    rows = await forget.kept_for_the_name(session, "Tom", NOW)
+    assert [(row["rule"], row["kind"]) for row in rows] == [(f"right:{held.id}", "condition")]
+    assert await forget.owners_deny_kept(session, tom.id)
+
+
+async def test_a_kept_name_is_found_whatever_its_accents_case_and_punctuation(session, add_person):
+    """Alex refused "Théo," (as he wrote it); Théo is forgotten: "theo", "THEO" and "Théo Martin"
+    all find the refusal (it only feeds facts); "Theodore" does not."""
+    alex = await add_person("Alex", "owner")
+    theo = a_record("Théo")
+    session.add(theo)
+    await session.flush()
+    await set_directive(
+        session,
+        kind="refuse",
+        person=theo,
+        description="Théo, the one who shouted",
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    theo.display_name = "Théo,"
+    await session.flush()
+    await forget.forget(session, theo, by="domo", turn_of=None, now=NOW)
+    for name in ("theo", "THEO", "Théo Martin"):
+        assert len(await forget.kept_for_the_name(session, name, NOW)) == 1, name
+    assert await forget.kept_for_the_name(session, "Theodore", NOW) == ()
+
+
+async def test_the_owner_s_key_line_and_limit_on_them_stay_with_their_name(session, add_person):
+    """Alex wrote "Tom does not use the house's key" and "Tom: 5 a month at most" on it; he had
+    also let Tom use his own key, and Sam had set a limit for Tom on the key she gave. Tom says
+    "forget me": Alex's line that holds him back and his limit stay on the emptied record, with
+    the name Tom had, and the assistant is shown them for that name (the owner's answer of
+    2026-11-28, "avec son nom"); what only gave, and what someone else set on her own key, go."""
+    from decimal import Decimal
+
+    from domo_core.llm.models import ProviderUser
+    from domo_core.llm.spending_models import SpendingLimit
+
+    alex = await add_person("Alex", "owner")
+    sam = await add_person("Sam", "guest", standing="visiting")
+    tom = a_record("Tom")
+    session.add(tom)
+    general = Provider(
+        id=new_provider_id(),
+        kind="openai_compatible",
+        base_url="http://127.0.0.1:8080",
+        given_by=alex.id,
+        is_general=True,
+    )
+    own = Provider(
+        id=new_provider_id(),
+        kind="openai_compatible",
+        base_url="http://127.0.0.1:8081",
+        given_by=alex.id,
+        is_general=False,
+    )
+    hers = Provider(
+        id=new_provider_id(),
+        kind="openai_compatible",
+        base_url="http://127.0.0.1:8082",
+        given_by=sam.id,
+        is_general=False,
+    )
+    session.add_all([general, own, hers])
+    await session.flush()
+    denied = ProviderUser(
+        provider_id=general.id,
+        scope="person",
+        person_id=tom.id,
+        allowed=False,
+        set_by=alex.id,
+        as_owner=True,
+    )
+    let = ProviderUser(
+        provider_id=own.id,
+        scope="person",
+        person_id=tom.id,
+        allowed=True,
+        set_by=alex.id,
+        as_owner=True,
+    )
+    limit = SpendingLimit(
+        provider_id=general.id,
+        person_id=tom.id,
+        amount=Decimal(5),
+        currency="EUR",
+        period="month",
+        set_by=alex.id,
+    )
+    her_limit = SpendingLimit(
+        provider_id=hers.id,
+        person_id=tom.id,
+        amount=Decimal(2),
+        currency="EUR",
+        period="month",
+        set_by=sam.id,
+    )
+    session.add_all([denied, let, limit, her_limit])
+    await session.flush()
+    ids = denied.id, let.id, limit.id, her_limit.id
+    await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
+    line = await session.get(ProviderUser, ids[0], populate_existing=True)
+    assert line is not None and line.person_id == tom.id and line.forgotten_name == "Tom"
+    assert await session.get(ProviderUser, ids[1], populate_existing=True) is None
+    kept = await session.get(SpendingLimit, ids[2], populate_existing=True)
+    assert kept is not None and kept.person_id == tom.id and kept.forgotten_name == "Tom"
+    assert await session.get(SpendingLimit, ids[3], populate_existing=True) is None
+    shown = {row["rule"]: row for row in await forget.kept_for_the_name(session, "Tom", NOW)}
+    assert shown[f"key_line:{ids[0]}"]["name"] == "Tom"
+    assert shown[f"key_line:{ids[0]}"]["kind"] == "key_line"
+    assert shown[f"spending_limit:{ids[2]}"]["name"] == "Tom"
+    assert shown[f"spending_limit:{ids[2]}"]["amount"] == "5.0000"
+    # The judge of an invitation of a new Tom reads them in one fact, in plain words.
+    from domo_core.tools.household_admin import kept_rules_text
+
+    told = kept_rules_text(list(shown.values()))
+    assert told is not None
+    assert "Tom (key_line): may not use the openai_compatible key, general" in told
+    assert "Tom (spending_limit): at most 5.0000 EUR a month" in told
+
+
+async def test_a_refusal_on_a_record_merged_into_them_keeps_their_name(session, add_person):
+    """Alex refused a "Sam" record the assistant later found to be Tom and merged into him. Tom
+    says "forget me": that refusal stays with the name Tom had, as one on his own record does."""
+    alex = await add_person("Alex", "owner")
+    tom = a_record("Tom")
+    sam = a_record("Sam")
+    session.add_all([tom, sam])
+    await session.flush()
+    refusal = await set_directive(
+        session,
+        kind="refuse",
+        person=sam,
+        description=None,
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    sam.merged_into_id = tom.id
+    await session.flush()
+    await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
+    await session.refresh(refusal)
+    assert refusal.lifted_at is None and refusal.forgotten_name == "Tom"
+    assert refusal.description == "Tom"
+    shown = await forget.kept_after_forgetting(session, NOW)
+    assert [row["name"] for row in shown if row["rule"] == f"directive:{refusal.id}"] == ["Tom"]
+
+
+async def test_a_new_tom_merged_into_a_record_that_keeps_only_a_limit_is_under_it(
+    session, add_person
+):
+    """Alex wrote only "Tom: 5 a month at most" on the house's key. Tom says "forget me", and
+    comes back weeks later: the assistant judges it is the same Tom and merges the new record with
+    the emptied one, which the limit keeps as its anchor; the limit then holds for him. A record
+    that keeps only Alex's line keeping him off the key is an anchor too."""
+    from decimal import Decimal
+
+    from domo_core.llm.models import ProviderUser
+    from domo_core.llm.spending_models import SpendingLimit
+
+    alex = await add_person("Alex", "owner")
+    tom = a_record("Tom")
+    sam = a_record("Sam")
+    session.add_all([tom, sam])
+    general = Provider(
+        id=new_provider_id(),
+        kind="openai_compatible",
+        base_url="http://127.0.0.1:8080",
+        given_by=alex.id,
+        is_general=True,
+    )
+    session.add(general)
+    await session.flush()
+    limit = SpendingLimit(
+        provider_id=general.id,
+        person_id=tom.id,
+        amount=Decimal(5),
+        currency="EUR",
+        period="month",
+        set_by=alex.id,
+    )
+    line = ProviderUser(
+        provider_id=general.id,
+        scope="person",
+        person_id=sam.id,
+        allowed=False,
+        set_by=alex.id,
+        as_owner=True,
+    )
+    session.add_all([limit, line])
+    await session.flush()
+    await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
+    await forget.forget(session, sam, by="domo", turn_of=None, now=NOW)
+    assert await forget.owners_deny_kept(session, tom.id)
+    assert await forget.owners_deny_kept(session, sam.id)
+    again = a_record("Tom")
+    session.add(again)
+    await session.flush()
+    trace = await merge.merge(
+        session, kept=tom, absorbed=again, by="domo", reason=WHY, turn_of=None, now=NOW
+    )
+    held = await session.get(SpendingLimit, limit.id, populate_existing=True)
+    assert held is not None and held.person_id == trace.kept_id == again.id

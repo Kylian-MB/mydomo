@@ -8,7 +8,7 @@ model's one question about an answer) and ``went_wrong.kind`` takes ``corrected_
 assistant is not installed anywhere yet: this is for a development database).
 
 Revision ID: 0081
-Revises: 0075
+Revises: 0080
 Create Date: 2026-11-29
 """
 
@@ -19,9 +19,9 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0081"
-# The head of this tree. The revisions 0076 to 0080 come to main from another branch first:
-# when main is taken into this branch, this is re-pointed to "0080".
-down_revision: str | None = "0075"
+# The revisions 0076 to 0080 came to main from another branch first; they add no task and no
+# kind of what went wrong.
+down_revision: str | None = "0080"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -30,7 +30,7 @@ _OLD_TASKS = (
     "'writing', 'checking', 'arrival', 'memory', 'toolmaking', 'tool_review', "
     "'hear', 'say', 'voice_print', 'attention', 'heard_sorting')"
 )
-# Merged with the task kinds other branches added (none up to 0075): never drop one.
+# Merged with the task kinds other branches added (none up to 0080): never drop one.
 _NEW_TASKS = _OLD_TASKS[:-1] + ", 'done_check')"
 
 _OLD_KINDS = (

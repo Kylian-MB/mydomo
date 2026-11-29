@@ -59,14 +59,14 @@ async def _refused(session, name: str, **more) -> InvalidArguments:
 
 async def test_my_mother_means_the_record_the_link_says(session, add_person):
     alex = await add_person("Alex", "owner")
-    dana = await _known(session, "Dana Roy")
-    await _known(session, "Mina")
+    dana = await _known(session, "Dana")
+    await _known(session, "Sam")
     await _link(session, dana, "mother of", alex, said_by=alex)
     for words in ("my mother", "My  Mother", "mother"):
         found = await resolve_person(session, words, now=NOW, speaker=alex.id, among="records")
         assert found.id == dana.id, words
     # In French the relation reads "mère de": "ma mère" is that record too.
-    mere = await _known(session, "Lou")
+    mere = await _known(session, "Tom")
     await _link(session, mere, "mère de", alex, said_by=alex)
     found = await resolve_person(session, "ma mère", now=NOW, speaker=alex.id, among="records")
     assert found.id == mere.id
@@ -119,7 +119,8 @@ async def test_an_unconfirmed_link_never_resolves_a_name(session, add_person):
     await _known(session, "Sam")
     error = await _refused(session, "Sam", among="records", detailed=True)
     assert error.code == "ambiguous" and "brother" not in error.detail
-    await links.confirm(session, link, by_person=alex, now=NOW)
+    await _link(session, sam, "brother of", alex, said_by=alex)
+    assert link.confirmed_at == NOW
     found = await resolve_person(session, "my brother", now=NOW, speaker=alex.id, among="records")
     assert found.id == sam.id
 
@@ -132,7 +133,7 @@ async def test_my_parents_gives_both_records(session, add_person):
     await _link(session, dana, "mother of", alex, said_by=alex)
     await _link(session, sam, "father of", alex, said_by=alex)
     await _link(session, pal, "friend of", alex, said_by=alex)
-    unconfirmed = await _known(session, "Mina")
+    unconfirmed = await _known(session, "Paul")
     await _link(session, unconfirmed, "sister of", alex, said_by=dana)
     # The assistant chooses among the records linked to the speaker by a confirmed link.
     meant = await records_meant(session, "my parents", speaker=alex.id, now=NOW)
@@ -152,18 +153,18 @@ async def test_my_parents_gives_both_records(session, add_person):
 async def test_a_forgotten_or_merged_record_is_never_meant(session, add_person):
     alex = await add_person("Alex", "owner")
     gone = await _known(session, "Tom")
-    kept = await _known(session, "Lou")
-    twin = await _known(session, "Mina")
+    kept = await _known(session, "Dana")
+    twin = await _known(session, "Sam")
     for record in (gone, twin):
         await _link(session, record, "friend of", alex, said_by=alex)
     await session.execute(update(Person).where(Person.id == gone.id).values(forgotten_at=NOW))
     await session.execute(update(Person).where(Person.id == twin.id).values(merged_into_id=kept.id))
     await session.refresh(gone)
     await session.refresh(twin)
-    for name in ("Tom", "Mina"):
+    for name in ("Tom", "Sam"):
         error = await _refused(session, name, among="records")
         assert error.code == "not_found", name
-    assert (await resolve_person(session, "Lou", now=NOW, among="records")).id == kept.id
+    assert (await resolve_person(session, "Dana", now=NOW, among="records")).id == kept.id
     assert await records_meant(session, "my friends", speaker=alex.id, now=NOW) == []
 
 

@@ -685,12 +685,12 @@ def reader_models(
         payer = reader.person_id if reader.person_id is not None else host
         if payer is None:
             return await house()
-        return await _person_models(session_factory, model_factory, clock, payer)
+        return await person_models(session_factory, model_factory, clock, payer)
 
     return models
 
 
-async def _person_models(
+async def person_models(
     session_factory: SessionFactory,
     model_factory: Callable[[], ModelFactory],
     clock: Callable[[], datetime],

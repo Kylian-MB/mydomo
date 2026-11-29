@@ -671,8 +671,15 @@ async def test_the_owner_is_shown_a_link_that_waits_for_someone_else(session_fac
 
 def test_the_on_request_cards_are_said_in_words():
     expires = datetime(2030, 1, 5, 12, tzinfo=UTC).isoformat()
-    for action in ("invite", "invite_again"):
-        key = f"action.card.done.household.{action}.on_request"
+    # The links that wait for the one who asked: an invitation's, a new link for it, a return
+    # link, and a return link that took the place of an older one.
+    for card in (
+        "invite.on_request",
+        "invite_again.on_request",
+        "bring_back.on_request",
+        "bring_back.on_request.replaced",
+    ):
+        key = f"action.card.done.household.{card}"
         assert key in api_render.CARDS_IN_WORDS
         assert group_of(f"{key}.in_words") in written_groups()
         for language in ("en", "fr"):
@@ -1597,6 +1604,93 @@ async def test_a_link_shown_in_a_chain_waits_behind_the_card_for_its_holder(sess
     assert shown.status == "done", shown.model_result
     assert shown.model_result["link"] == "waits_for_them"
     assert shown.card_once is None and shown.card["invitation"]
+
+
+async def test_the_owner_s_chain_step_takes_a_link_that_waits_for_someone_else(session_factory):
+    """Alex, in a chain: "invite Sam, and show me the link that waits for Dana". The step is not
+    refused: Dana's waiting link now waits behind his step's button, and Dana has news of it."""
+    people = await _people(
+        session_factory, ("Alex", "owner"), ("Dana", "adult"), inviters=("Dana",)
+    )
+    alex, dana = people["Alex"], people["Dana"]
+    async with session_factory() as writer:
+        await create_invitation(
+            writer,
+            display_name="Tom",
+            role="guest",
+            guest_days=1,
+            created_by=dana.id,
+            now=LIVE,
+            with_token=False,
+        )
+        await writer.commit()
+    ctx, reply_id, told = await _turn(session_factory, alex, in_a_chain=True)
+    shown = await handle_tool_call(
+        _call("invitation_link_show", display_name="Tom"), ctx=ctx, reply_id=reply_id
+    )
+    assert shown.status == "done", shown.model_result
+    assert shown.model_result["link"] == "waits_for_them"
+    assert shown.model_result["waited_for"] == "Dana"
+    assert shown.card_once is None and shown.card["invitation"]
+    invitation = await _invitation(session_factory, "Tom")
+    assert (invitation.token_hash, invitation.link_for_id) == (None, alex.id)
+    assert told == [dana.id]
+    # The trace says the link was taken by Alex, for Dana's; it was shown to nobody yet.
+    async with session_factory() as reader:
+        [taken] = await reader.scalars(
+            select(AuditEntry).where(AuditEntry.action == "household.link_taken")
+        )
+        shown_count = await reader.scalar(
+            select(func.count())
+            .select_from(AuditEntry)
+            .where(AuditEntry.action == "household.link_shown")
+        )
+        hers_now = await reader.get(Person, dana.id)
+        assert hers_now is not None
+        new = await what_is_new(reader, hers_now, since=None)
+    assert taken.actor == f"person:{alex.id}"
+    assert taken.details == {"invitation_id": str(invitation.id), "waited_for": str(dana.id)}
+    assert shown_count == 0
+    assert hers_now.news_at == LIVE
+    assert new["links_taken_by_the_owner"] == 1 and "links_shown_to_the_owner" not in new
+    # What her card's button then says: Alex has it, it waits for him.
+    said = render_fragment(
+        create_templates(),
+        "fragments/invitation_link.html",
+        CatalogTexts("en"),
+        link=None,
+        once=None,
+        shown_to=None,
+        taken_by="Alex",
+    )
+    assert "Alex asked for this link: it waits for Alex now" in said
+    # Dana's own request for it finds nothing now: it waits for Alex.
+    hers, hers_reply, _ = await _turn(session_factory, dana)
+    none = await handle_tool_call(
+        _call("invitation_link_show", display_name="Tom"), ctx=hers, reply_id=hers_reply
+    )
+    assert none.card_once is None and none.model_result["reason"] == "not_found"
+
+
+async def test_a_guest_who_may_invite_asks_for_the_link_that_waits_for_him(
+    session_factory, monkeypatch
+):
+    """Sam, a guest Alex let invite: Alex said yes to his invitation of Tom, whose link waits for
+    Sam; "show me Tom's link" gives it to him once, in words."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Sam", "guest"), inviters=("Sam",))
+    alex, sam = people["Alex"], people["Sam"]
+    _judge(monkeypatch)
+    ctx, reply_id, _ = await _turn(session_factory, sam)
+    asked = await handle_tool_call(invite_tom(owner_first=True), ctx=ctx, reply_id=reply_id)
+    assert asked.status == "waiting", asked.model_result
+    [request] = await _requests(session_factory)
+    await _yes(ctx, request, alex)
+    ctx, reply_id, _ = await _turn(session_factory, sam)
+    shown = await handle_tool_call(
+        _call("invitation_link_show", display_name="Tom"), ctx=ctx, reply_id=reply_id
+    )
+    assert shown.status == "done", shown.model_result
+    assert shown.card_once is not None and _token_of(shown) in shown.card_once["link"]
 
 
 async def test_a_bring_back_at_once_of_his_own_idea_is_told_to_the_owner(

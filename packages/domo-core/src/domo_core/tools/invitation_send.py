@@ -49,6 +49,7 @@ from domo_core.people.acts import note_act
 from domo_core.people.directives import under_directive
 from domo_core.people.sealed import SealedLinks
 from domo_core.policy.actions import DescribedAction
+from domo_core.policy.rights import load_rights
 from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.household_admin import has_an_account, person_named, record_locked
@@ -105,7 +106,8 @@ async def _waiting(
     """The open invitation that gives ``record`` an account or brings it back; ``not_found`` when
     there is none, or when it gives an account to a record that has one already (a record merged
     or forgotten is never named: ``record_named``). The owner's withdrawal or refusal is not read
-    here: the barrier applies it before any judgement, and ``execute`` before any launch."""
+    here: ``describe`` looks for it only once none is in force (the barrier applies it before any
+    judgement), and ``execute`` before any launch."""
     query = (
         select(Invitation)
         .where(
@@ -117,7 +119,7 @@ async def _waiting(
         .limit(1)
     )
     if lock:
-        query = query.with_for_update().execution_options(populate_existing=True)
+        query = query.with_for_update(key_share=True).execution_options(populate_existing=True)
     invitation = (await session.execute(query)).scalar_one_or_none()
     if invitation is None or (
         invitation.kind == "record" and await has_an_account(session, record)
@@ -195,9 +197,19 @@ class InvitationSend:
         whose.check(arguments, actor)
         name, _, _, _ = _read(arguments)
         async with ctx.session_factory() as session:
-            # Its invitation is looked for when it runs: the owner's withdrawal or refusal of the
-            # record, which ends its invitations, is the barrier's to refuse first.
             record = await record_named(session, name, ctx)
+            # No link that waits: said at once, before any judgement of a send that cannot run,
+            # to the assistant on his own idea or to whoever may send links. Anyone else is
+            # refused on their right first, learning nothing of a link; and under the owner's
+            # withdrawal or refusal (which ends its invitations) the barrier refuses first,
+            # saying why.
+            now = ctx.clock()
+            may_send = (
+                actor.subject == "domo"
+                or (await load_rights(session)).resolve(actor, self.action_type, ctx.policy).allowed
+            )
+            if may_send and await under_directive(session, record.id, now) is None:
+                await _waiting(session, record, now)
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
@@ -306,7 +318,7 @@ async def _unmade(
     locked = await session.execute(
         select(Invitation)
         .where(Invitation.id == invitation_id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     invitation = locked.scalar_one_or_none()

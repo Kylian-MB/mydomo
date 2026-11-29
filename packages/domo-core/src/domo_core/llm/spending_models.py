@@ -101,6 +101,9 @@ class SpendingLimit(Base):
             name="uq_spending_limits_provider_whom",
             postgresql_nulls_not_distinct=True,
         ),
+        CheckConstraint(
+            "char_length(forgotten_name) BETWEEN 1 AND 300", name="forgotten_name_length"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=func.gen_random_uuid())
@@ -116,6 +119,9 @@ class SpendingLimit(Base):
     set_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
     warned_at: Mapped[datetime | None]
     domo_warned_at: Mapped[datetime | None]
+    # The name the person had when they were forgotten, kept beside an owner's limit on them
+    # while it stays on their emptied record (``people.forget``).
+    forgotten_name: Mapped[str | None]
 
 
 class KeyNewcomer(Base):

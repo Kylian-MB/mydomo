@@ -445,6 +445,44 @@ async def test_a_childs_chain_taken_up_again_is_changed_by_the_child_not_by_the_
     assert changed_by("confirmation.changed.by_adult") not in approvals
 
 
+async def test_a_childs_changed_rest_never_runs_on_the_adults_earlier_yes(
+    child_chat, adult_chat, owner_member, grant, monkeypatch, confirmation_status
+):
+    """Alex's yes to Sam's chain was weighed for its steps, not for others: the rest Sam's Domo
+    changes, which still needs an adult's yes, is a new request for an adult, whose yes is
+    weighed in its turn, even when the judge asks nothing more (``confirmations.weighing``)."""
+    await grant("household.invite", person=child_chat.person, access="allow", approver="adult")
+    tom = {"display_name": "Tom", "role": "guest", "guest_days": 7}
+    reply = await child_chat.say_with_tool(
+        TOOL, chain(("household_invite", tom), ("note_leave", {"recipient": "Owner", "text": "x"}))
+    )
+    cid = reply.pending_confirmation_id
+    with monkeypatch.context() as patched:
+        unknown_at(patched, 1)
+        answer = await adult_chat.post(f"/confirmations/{cid}/approve")
+    assert answer.status_code == 200 and await confirmation_status(cid) == "failed"
+    continued = await child_chat.say_with_tool(
+        CONTINUE,
+        {
+            "request_id": str(cid),
+            "steps": [
+                call("household_invite", **{**tom, "guest_days": 3}),
+                call("note_leave", recipient="Owner", text="x"),
+            ],
+        },
+        judge="do",
+    )
+    result = continued.model_results[-1]
+    assert "request_id" in result, result
+    new = uuid.UUID(result["request_id"])
+    assert await confirmation_status(new) == "pending"
+    async with child_chat.server.session_factory() as reader:
+        made = list(
+            await reader.scalars(select(Invitation).where(Invitation.display_name == "Tom"))
+        )
+    assert made == []
+
+
 async def test_chain_continue_with_changed_steps_asks_the_person_again(
     owner_chat,
     adult_member,

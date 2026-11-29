@@ -20,8 +20,10 @@ of the core's upkeep (``upkeep.run_upkeep``) that does it in a session of its ow
 when the core starts and every minute after (``web.app``).
 """
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Final
+from uuid import UUID
 
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -29,9 +31,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at
 from domo_core.devices.service import forget_devices_of_those_who_left
+from domo_core.household.opening import tell_of_lost_weighings
 from domo_core.people.directives import end_expired
 from domo_core.people.forget import finish_the_forgotten
-from domo_core.people.made_roles import UNUSED, delete, unused
+from domo_core.people.made_roles import UNUSED, delete, lock_if_free, unused
 from domo_core.people.merge import purge
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import pause_rights_and_audit
@@ -88,15 +91,19 @@ UNUSED_ROLE_GRACE: Final = timedelta(days=7)
 
 def unused_roles_pass(session_factory: async_sessionmaker[AsyncSession]) -> UpkeepPass:
     """The pass of the upkeep that deletes the roles made for the household that nobody carries
-    and no waiting promise names, once they are ``UNUSED_ROLE_GRACE`` old
+    and no waiting promise nor open return link names, once they are ``UNUSED_ROLE_GRACE`` old
     (``people.made_roles.unused``), by the assistant, with the reason ``unused``, in a session of
     its own, committed. A role nobody carries any more is deleted at once, where its last bearer
-    leaves it (``people.records.leave_role``): this one is for a role never given."""
+    leaves it (``people.records.leave_role``); this pass is for a role never given, and for one
+    whose deletion was left at that moment (another act held it then). A role another act holds
+    now is left for the next pass, never waited for (``people.made_roles.LOCK_ORDER``: this pass
+    takes several roles); one wanted again by the time it is locked stays (``delete``)."""
 
     async def clean_up(now: datetime) -> None:
         async with session_factory() as session:
-            for role in await unused(session, before=now - UNUSED_ROLE_GRACE):
-                await delete(session, role, by=DOMO_LABEL, reason=UNUSED, turn_of=None, now=now)
+            for role in await unused(session, before=now - UNUSED_ROLE_GRACE, now=now):
+                if await lock_if_free(session, role.id):
+                    await delete(session, role, by=DOMO_LABEL, reason=UNUSED, turn_of=None, now=now)
             await session.commit()
 
     return clean_up
@@ -113,3 +120,18 @@ def merge_traces_pass(session_factory: async_sessionmaker[AsyncSession]) -> Upke
             await session.commit()
 
     return purge_the_traces
+
+
+def lost_weighings_pass(
+    session_factory: async_sessionmaker[AsyncSession], notify: Callable[[UUID], None]
+) -> UpkeepPass:
+    """The pass of the upkeep that tells the owner of the links whose judgement at their opening
+    was claimed and never got its verdict, the core having stopped during the call
+    (``household.opening.tell_of_lost_weighings``): each stays stopped, the owner is told once and
+    woken (``notify``, ``Conversation.notify``) once it is committed."""
+
+    async def tell(now: datetime) -> None:
+        for owner in await tell_of_lost_weighings(session_factory, now):
+            notify(owner)
+
+    return tell

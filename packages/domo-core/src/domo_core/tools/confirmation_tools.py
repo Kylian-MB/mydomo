@@ -710,7 +710,13 @@ def _amend_outcome(
             reason = record.model_result.get("reason")
             result["reason"] = reason
             # The judge's refusal says why, and what Domo is to do (spec 4.6).
-            for told in ("step", "why", "detail") if reason == "judge" else ("step",):
+            for told in ("step", "why", "detail") if reason in ("judge", "weighed") else ("step",):
+                value = record.model_result.get(told)
+                if value is not None:
+                    result[told] = value
+        elif record.model_result.get("reason") in ("weighing", "weighed"):
+            # The assistant weighs, or weighed, the yes of the change (``confirmations.weighing``).
+            for told in ("detail", "by", "why"):
                 value = record.model_result.get(told)
                 if value is not None:
                     result[told] = value

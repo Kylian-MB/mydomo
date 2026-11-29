@@ -421,6 +421,8 @@ async def _whose_phrase(
     facts: JsonObject = {
         "person": f"person:{whose.id}",
         "person_role": whose.role,
+        # Read as the code read it: a record marked as a child is a child whatever its role.
+        "child": is_child(whose),
         "is_self": is_self,
         "invited_them": not is_self and whose.invited_by == asker.id,
     }

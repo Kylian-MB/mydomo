@@ -309,13 +309,42 @@ async def test_the_rule_holds_at_each_turn_whenever_it_was_set(session_factory, 
 
 
 async def _line(session_factory: Any, key: str, person: Person, set_by: Person) -> None:
+    """A line on ``key`` letting ``person`` use it, written by ``set_by`` (the owner's when he is
+    the owner then, as the key tools write it)."""
     async with session_factory() as writer:
         writer.add(
             ProviderUser(
-                provider_id=key, scope="person", person_id=person.id, allowed=True, set_by=set_by.id
+                provider_id=key,
+                scope="person",
+                person_id=person.id,
+                allowed=True,
+                set_by=set_by.id,
+                as_owner=set_by.role == "owner",
             )
         )
         await writer.commit()
+
+
+async def test_a_former_owner_s_word_for_a_visitor_still_counts_after_the_hand_over(
+    session_factory,
+):
+    """Alex let Sam use the house's key despite "guests bring their own", then gave the house to
+    Dana: his line still counts (what he wrote as owner keeps its force), until someone changes
+    it."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "guest"))
+    alex, dana, sam = people["Alex"], people["Dana"], people["Sam"]
+    await _rule(session_factory, alex, True)
+    general = await add_key(session_factory, alex.id, general=True)
+    await _line(session_factory, general.id, sam, alex)
+    assert await _usable(session_factory, sam) == [general.id]
+    async with session_factory() as writer:
+        for person, role in ((alex, "adult"), (dana, "owner")):
+            found = await writer.get(Person, person.id)
+            assert found is not None
+            found.role = role
+            await writer.flush()
+        await writer.commit()
+    assert await _usable(session_factory, sam) == [general.id]
 
 
 async def test_the_owner_s_own_word_for_a_visitor_wins_over_his_rule(session_factory):

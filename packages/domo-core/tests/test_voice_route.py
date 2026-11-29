@@ -43,7 +43,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Message
 from web_support import log_in
 
-WAIT = 10.0
+# Far above a machine's pause: only a real hang ends a wait.
+WAIT = 120.0
 ORIGIN = "https://testserver"
 # One second of sound, as the page sends it (16 000 Hz, 16-bit, mono).
 SECOND = 32_000

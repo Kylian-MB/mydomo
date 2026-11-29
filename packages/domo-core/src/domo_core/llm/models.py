@@ -96,6 +96,9 @@ class ProviderUser(Base):
             name="uq_provider_users_provider_scope_person",
             postgresql_nulls_not_distinct=True,
         ),
+        CheckConstraint(
+            "char_length(forgotten_name) BETWEEN 1 AND 300", name="forgotten_name_length"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=func.gen_random_uuid())
@@ -104,7 +107,13 @@ class ProviderUser(Base):
     person_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("persons.id"))
     allowed: Mapped[bool]
     set_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("persons.id"))
+    # Written by the owner of then (``set_by``): his line, which outlives a hand-over of the house
+    # (``people.owners_rules``).
+    as_owner: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
     set_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
+    # The name the person had when they were forgotten, kept beside the owner's line that holds
+    # them back while it stays on their emptied record (``people.forget``).
+    forgotten_name: Mapped[str | None]
 
 
 class ModelLevel(Base):

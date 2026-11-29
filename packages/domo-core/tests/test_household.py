@@ -296,7 +296,7 @@ async def test_domo_is_told_the_invitation_is_made_and_the_link_was_shown(owner_
         {"display_name": "Alex"},
         {"display_name": "Alex", "role": "owner"},
         {"display_name": "Alex", "role": "Adult"},
-        {"display_name": "Alex", "role": "adult", "guest_days": 2},
+        {"display_name": "Alex", "role": "adult", "guest_days": 0},
         {"display_name": "Alex", "role": "guest", "guest_days": 0},
         {"display_name": "Alex", "role": "guest", "guest_days": 5, "no_end": True},  # both
         {"display_name": "Alex", "role": "guest", "guest_days": "2"},
@@ -348,6 +348,8 @@ async def test_an_invitation_is_described_as_a_change_of_the_household(session_f
             "no_end": False,
             "display_name": "Alex",
             "owner_first": False,
+            # Nobody of that name was forgotten.
+            "owner_s_own_words_about_someone_of_this_name": None,
             "exception_of": None,
             "serves_the_speaker": False,
         },
@@ -438,6 +440,8 @@ async def test_someone_with_an_account_made_a_guest_stays_thirty_days_then_loses
         "old_role": "child",
         "new_role": "guest",
         "guest_days": GUEST_DAYS_DEFAULT,
+        # The end it set is the owner's (``end_set_by``).
+        "as_owner": True,
     }
     assert (await live_child_client.get("/chat")).status_code == 200
     clock.advance(timedelta(days=GUEST_DAYS_DEFAULT, seconds=1))
@@ -488,6 +492,8 @@ async def test_a_guests_stay_is_extended_or_shortened_as_a_change_of_role(
         "person_id": str(guest_member.person.id),
         "name": "Robin",
         "guest_days": 5,
+        # The end it set is the owner's (``end_set_by``).
+        "as_owner": True,
     }
     # Shorter: "Robin leaves tomorrow".
     card = await owner_chat.confirm_last(
@@ -1425,13 +1431,15 @@ async def test_setting_the_guest_role_gives_an_end_of_stay(session, add_person, 
     await _give(session, sam, "guest", clock(), 400)
     await session.refresh(sam)
     assert sam.expires_at == clock() + timedelta(days=400)
-    # The days a call may give: from 1, with no ceiling, only for a guest, and never with no_end.
-    assert guest_days_from({"guest_days": 400}, "guest") == 400
-    for role, days in (("guest", 0), ("guest", -1), ("adult", 2)):
+    # The days a call may give: from 1, with no ceiling, and never with no_end (for someone who
+    # is not a guest, when their access ends).
+    assert guest_days_from({"guest_days": 400}) == 400
+    assert guest_days_from({"guest_days": 2}) == 2
+    for days in (0, -1):
         with pytest.raises(InvalidArguments):
-            guest_days_from({"guest_days": days}, role)  # type: ignore[arg-type]
+            guest_days_from({"guest_days": days})
     with pytest.raises(InvalidArguments):
-        guest_days_from({"guest_days": 5, "no_end": True}, "guest")
+        guest_days_from({"guest_days": 5, "no_end": True})
 
 
 async def test_the_service_never_makes_an_owner_by_invitation(session, add_person, clock):

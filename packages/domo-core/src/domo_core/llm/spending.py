@@ -72,6 +72,7 @@ from domo_core.llm.router import Route, key_label
 from domo_core.llm.speech.catalog import SpeechPrices
 from domo_core.llm.spending_models import ExchangeRate, ModelCall, SpendingLimit
 from domo_core.llm.types import ChatUsage, ModelCallError
+from domo_core.people.owners_rules import former_owners, owner_now
 
 # How long a reservation may stay open before the upkeep settles it at its maximum.
 RESERVATION_TTL: Final = timedelta(minutes=10)
@@ -524,7 +525,21 @@ async def limit_notes(
     himself on the limit's key: ``own_thresholds``, by key id (``choices.warn_thresholds``: the
     key's own choice, else the household's); a key that is not in it has none. Without ``mark``,
     nothing is written: a turn that may say nothing (an arrival, ``conversation.starts``) marks
-    the thresholds told only once it said something (``mark_thresholds_told``)."""
+    the thresholds told only once it said something (``mark_thresholds_told``).
+
+    A limit a former owner set on the house's key (``people.owners_rules``: a rule of his, which
+    kept its force after the hand-over) is told to the owner of now, who can act on it, and no
+    longer to him."""
+    owner = await owner_now(session)
+    formers = await former_owners(session) - ({owner} if owner is not None else set())
+    mine = SpendingLimit.set_by == person_id
+    of_a_former_owner = Provider.is_general.is_(True) & SpendingLimit.set_by.in_(formers)
+    if person_id == owner and formers:
+        whose_limits = mine | of_a_former_owner
+    elif person_id in formers:
+        whose_limits = mine & ~of_a_former_owner
+    else:
+        whose_limits = mine
     giver = aliased(Person)
     subject = aliased(Person)
     rows = await session.execute(
@@ -532,7 +547,7 @@ async def limit_notes(
         .join(Provider, Provider.id == SpendingLimit.provider_id)
         .join(giver, giver.id == Provider.given_by)
         .outerjoin(subject, subject.id == SpendingLimit.person_id)
-        .where(SpendingLimit.set_by == person_id)
+        .where(whose_limits)
         .order_by(SpendingLimit.set_at, SpendingLimit.id)
     )
     notes: list[LimitNote] = []

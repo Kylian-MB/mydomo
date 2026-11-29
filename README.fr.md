@@ -270,7 +270,10 @@ remplir.
   l'accès à ma compagne et ses enfants » : s'il ne les connaît pas encore, il
   note une **promesse**, et la tient le jour où il les reconnaît, sans
   redemander ; s'il doute, il attend. Seule ta promesse est un ordre : celle d'un
-  autre est une demande qu'il juge le moment venu.
+  autre est une demande qu'il juge le moment venu. Une promesse peut dire
+  combien de temps (« quand Sam viendra, il pourra rester autant qu'il veut ») :
+  elle est tenue comme elle a été dite, et tes règles sur les séjours passent
+  quand même avant.
 - **Les rôles.** Au départ, il y en a quatre : propriétaire, adulte, enfant et
   invité. Tu peux tout faire dans cette liste. Les adultes et les enfants
   peuvent demander qui fait partie de la maison et laisser des mots, à qui ils
@@ -281,7 +284,10 @@ remplir.
   cela, comme le dit le point suivant.
 - **Les rôles que crée l'assistant.** Quand il en a besoin (« meilleur ami »,
   « voisin », « nounou »), l'assistant crée un rôle, lui donne un nom, le change,
-  et le supprime quand plus personne ne l'a. Chacun part d'un adulte de la
+  et le supprime : qui l'avait revient à ce dont le rôle partait. Un rôle que
+  plus personne n'a s'en va tout seul. Un rôle nommé par une promesse qui attend
+  reste, et un rôle qui porte une ligne que tu as dite toi-même ne s'en va que
+  si tu le demandes. Chacun part d'un adulte de la
   maison, d'un enfant ou de quelqu'un de passage, et ajoute ou retire ce qu'il
   juge bon. Il ne contient jamais ce qui n'est qu'à toi (les règles et les
   droits, tes successeurs, transmettre ton rôle, le niveau des modèles, partager
@@ -301,7 +307,14 @@ remplir.
   l'heure ou le jour de la semaine, un nombre de fois dans la semaine. Le
   propriétaire choisit aussi de qui une demande a besoin de l'accord : un adulte
   ou le propriétaire, et ce que l'assistant doit toujours demander d'abord (« demande-moi
-  toujours avant de… »). Une demande qui attend le
+  toujours avant de… »). Une demande sur toute la maison qui attend le oui d'un
+  adulte prend le oui de n'importe quel adulte de la maison, qu'il vive ici ou
+  ne fasse que passer, même celui que tu as empêché de dire oui pour les
+  enfants ; seule une règle de toi qui lui interdit de régler les choses de la
+  maison l'arrête, et l'assistant apprend qui a dit oui. Quand quelqu'un d'autre que toi dit
+  oui pour un enfant ou pour la maison, l'assistant pèse ce oui avant que rien ne soit fait :
+  c'est fait, ça attend plutôt ton oui ou celui d'un autre adulte, ou c'est refusé avec sa
+  raison, et rien n'est fait tant qu'il ne peut pas le peser. Une demande qui attend le
   oui du propriétaire apparaît dans sa zone « À valider ». Quand la demande du
   propriétaire est claire, l'assistant écrit le nouveau droit et l'applique tout de
   suite, puis dit ce qui a changé en mots simples, avec un **exemple** (« Alex
@@ -373,6 +386,10 @@ remplir.
   longtemps que prévu : « Sam reste finalement jusqu'à dimanche », « Sam part
   demain ». Le nouveau séjour compte à partir de maintenant, avec les mêmes
   règles, et la carte dit la nouvelle date de fin.
+- **Une fin pour un adulte aussi.** L'accès de n'importe qui peut finir à une
+  date, pas seulement celui d'un invité : « invite Dana comme adulte pour trois
+  jours », « l'accès de Dana finit dans trois jours ». Cette fin peut être levée
+  avant qu'elle arrive (« finalement Dana reste ») : elle reste alors sans fin.
 - **Changer un rôle, retirer quelqu'un.** Demande-le à l'assistant. Retirer quelqu'un
   ferme son compte tout de suite et le déconnecte partout ; ce qu'il a écrit est
   gardé. Une invitation encore en attente peut être annulée : son lien ne marche
@@ -415,6 +432,10 @@ remplir.
   soit ; ça marche aussi pour quelqu'un qu'il ne connaît pas encore, d'après une
   description. Une consigne peut avoir une fin (« pendant la fête de samedi »)
   ou une exception en mots (« sauf la famille »), que l'assistant juge.
+  Quelqu'un invité avant que tu dises « ne crée plus de nouvelles personnes » ouvre son lien
+  après : l'assistant regarde tout de suite si ton exception le couvre, d'après
+  ce que la maison sait de lui (un nom seul ne dit rien, et dans le doute le
+  lien reste arrêté). Dans les deux cas, tu es prévenu tout de suite.
   Tu peux aussi lui dire « accepte », « donne l'accès à », « crée un compte
   pour », « envoie-lui le lien » : il le fait avec ce qu'il a.
 - **Tes deux règles.** « Préviens-moi chaque fois que tu donnes un accès à
@@ -425,7 +446,10 @@ remplir.
 - **Quand il se trompe.** L'assistant réunit deux fiches d'une même personne dès
   qu'il le comprend (« Mamie et ma mère, c'est la même »), et peut les séparer
   de nouveau pendant **90 jours** : c'est le temps qu'il garde ce qui venait de
-  chacune. Il efface une fiche ouverte par erreur. Quand quelqu'un n'est pas
+  chacune. Une séparation est jugée comme tout geste de lui, et ne rend jamais un
+  accès que tu as retiré. Quand une fiche est réunie à la tienne, ce qu'il a
+  appris de sa voix reste à part : quelqu'un réuni à toi par erreur n'est jamais
+  entendu comme toi. Il efface une fiche ouverte par erreur. Quand quelqu'un n'est pas
   celui qu'il croyait, il reprend tout de suite l'accès donné par erreur et te
   dit ce qui était ouvert, depuis quand, et ce que la personne a fait pendant ce
   temps. Une phrase suffit pour le corriger (« ce n'est pas mon frère, c'est le
@@ -436,7 +460,10 @@ remplir.
   fiche, ses liens, ses surnoms et sa confiance, les souvenirs à son propos, ses
   discussions et son compte sont effacés. Tu es prévenu après. Toi, tu n'es
   jamais oublié. Si tu avais refusé quelqu'un ou retiré ses accès, cette
-  consigne reste, avec une courte description pour le reconnaître.
+  consigne reste, avec une courte description pour le reconnaître. Une règle
+  que tu avais écrite pour lui (« Tom n'ouvre jamais le garage ») reste aussi,
+  avec tes propres mots et son nom : si quelqu'un de ce nom vient plus tard,
+  l'assistant la voit et juge si c'est la même personne.
 - **Pas encore : la voix.** Tant que l'assistant ne peut pas entendre les gens,
   quelqu'un sans compte n'a aucun endroit où lui parler : il passe par quelqu'un
   de la maison (« mets de la musique pour Tom »). C'est alors la demande de cette
@@ -501,7 +528,17 @@ remplir.
   seul sont mis en pause, comme pour quelqu'un qui revient (l'assistant dit lesquels, et
   il peut les reprendre), et ses demandes qui attendaient le propriétaire
   attendent maintenant son propre oui. L'assistant dit au nouveau propriétaire qu'il
-  l'est devenu.
+  l'est devenu. Ce que tu as écrit comme propriétaire (droits, consignes,
+  réglages, limites de dépense, lignes sur les rôles et les clés) reste en place
+  après la transmission, marqué comme venant de toi, jusqu'à ce que quelqu'un le
+  change. Le nouveau propriétaire peut tout changer, et en garder un lui-même le
+  fait sien. L'assistant regarde chaque règle laissée par un ancien propriétaire
+  et juge : il la garde, en parle avec le nouveau propriétaire, ou l'enlève
+  lui-même, jugé comme tout geste de lui. Certaines, il ne les enlève jamais
+  seul : celles sur l'argent et les clés de la maison, les secrets, une preuve
+  ou le oui de quelqu'un d'autre, les limites sur lui ou sur ses outils, la
+  sûreté de la voix et le fait que ce qui est entendu sorte de la maison, et ce
+  qui protège un enfant. Celles-là, seul le nouveau propriétaire les enlève.
 - **La liste des successeurs.** Le propriétaire, et lui seul, tient une liste
   ordonnée (10 au plus) de ceux qui prendraient son rôle : des personnes de la maison,
   ou des personnes de l'extérieur, avec ce que le propriétaire dit d'elles

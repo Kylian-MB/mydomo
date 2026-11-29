@@ -21,6 +21,7 @@ functions here flush and do not commit: the caller does.
 """
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Final
 from uuid import UUID
@@ -30,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Account, Person, Standing
 from domo_core.accounts.sessions import is_active
+from domo_core.household.models import Invitation
 from domo_core.household.nicknames import PersonNickname
 from domo_core.household.service import MemberRole, Removed, disable
 from domo_core.memory.models import Memory
@@ -86,6 +88,25 @@ class NotPossible(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+@dataclass(frozen=True)
+class WaitingLink:
+    """A link someone made that waits for a record (``erase``): its invitation, who made it and
+    the name it was made for, the one ``household_cancel_invitation`` is given. Never its token."""
+
+    invitation_id: UUID
+    made_by: UUID
+    name: str
+
+
+class LinksWait(NotPossible):
+    """``NotPossible("a_link_waits")``: the links someone other than the eraser made that wait for
+    the record (``links``), each to be cancelled first by the judged gesture of its own."""
+
+    def __init__(self, links: tuple[WaitingLink, ...]) -> None:
+        super().__init__("a_link_waits")
+        self.links = links
 
 
 def age_on(born_on: date, now: datetime) -> int:
@@ -343,7 +364,14 @@ async def leave_role(session: AsyncSession, person: Person, *, now: datetime) ->
     role = await made_roles.by_id(session, old_id)
     if role is None or role.deleted_at is not None:
         return
-    if not await made_roles.is_wanted(session, role, besides=person.id):
+    # Lock order: a made role before the records (``made_roles.LOCK_ORDER``). This record is held
+    # already, so the role is never waited for here: when another act holds it (a deletion under
+    # way, a return link being used), its deletion as unused is left to that act or to the upkeep
+    # (``household.upkeep.unused_roles_pass``). Locked, it is read again: one deleted meanwhile is
+    # not deleted twice.
+    if not await made_roles.lock_if_free(session, role.id):
+        return
+    if not await made_roles.is_wanted(session, role, now=now, besides=person.id):
         await made_roles.delete(
             session, role, by=DOMO_LABEL, reason=made_roles.UNUSED, turn_of=None, now=now
         )
@@ -364,13 +392,16 @@ async def give_access(
     now: datetime,
     seen: bool = True,
     no_end: bool = False,
+    until: datetime | None = None,
 ) -> Person:
     """The record has access from now: the single place ``state`` becomes ``has_access``. It
     carries ``role`` (and ``made_role``, whose base is that role), and the mark of a child stays
     whatever the role (it is lifted by ``complete`` alone). A guest stays ``guest_days`` from now,
     with no end (``no_end``), or keeps the end of stay the record already has when it is still to
-    come (none otherwise); any other role stays for good. No length is refused here. A record whose
-    access sleeps (its stay is over; not one removed) and wakes at the next visit
+    come (none otherwise); any other role stays for good. ``until`` keeps, for any role, the end
+    an access already had (a split gives it back as it was): it is still to come (``ValueError``
+    otherwise, a malformed call), and its last review is owed. No length is refused here. A record
+    whose access sleeps (its stay is over; not one removed) and wakes at the next visit
     (``access_returns``) is given a new stay: the act says it (``returns``).
 
     ``UnderDirective`` when the owner's withdrawal or refusal is in force for the record, unless
@@ -383,6 +414,9 @@ async def give_access(
     _needs_a_reason(by, reason)
     if made_role is not None and made_role.base != role:
         raise ValueError("a made role is given with its base role")
+    if until is not None and until <= now:
+        # The caller gives back an end still to come: one passed would read as no end at all.
+        raise ValueError("an end kept is still to come")
     directive = await directives.under_directive(session, person.id, now)
     if directive is not None:
         owner = await _owner_of(session, by) if by_owner else None
@@ -396,6 +430,11 @@ async def give_access(
         # unchanged: the owner's answer of 2026-11-27).
         person.expires_at = now + timedelta(days=guest_days)
         # A stay ends by itself: the last review it is owed once it is over (``memory.review``).
+        person.last_review_due = True
+    elif until is not None and not no_end:
+        # The end the access had, kept as it was, whatever the role; its last review is owed
+        # once it is over, as for any stay that ends by itself.
+        person.expires_at = until
         person.last_review_due = True
     elif role != "guest" or no_end or person.expires_at is None or person.expires_at <= now:
         person.expires_at = None
@@ -581,6 +620,25 @@ async def remove(
     return removed
 
 
+@dataclass(frozen=True)
+class CancelledLink:
+    """A link that waited for an erased record, cancelled with it: the invitation, who made it
+    (``None``: the assistant) and whom its link waited for (``household.service.link_holder``)."""
+
+    invitation_id: UUID
+    made_by: UUID | None
+    waited_for: UUID | None
+
+
+@dataclass(frozen=True)
+class Erased:
+    """What ``erase`` did: the memories about the record that became free text, and the links
+    that waited for it, cancelled."""
+
+    freed: list[UUID]
+    links: tuple[CancelledLink, ...]
+
+
 async def erase(
     session: AsyncSession,
     person: Person,
@@ -589,14 +647,29 @@ async def erase(
     reason: str | None,
     turn_of: UUID | None,
     now: datetime,
-) -> list[UUID]:
+) -> Erased:
     """A record opened by mistake, or that nothing comes of, goes: the memories about them become
-    free text again (kept, ``about_id`` empty: their ids are returned), their links, nicknames,
-    trust facts, channel references and the reasons of the acts done on them are deleted (the act
-    of erasing keeps none either), and the row is emptied (``forget.empty_row``). Only a record
-    that never had access and has no account: ``NotPossible("has_been_here")`` otherwise (that is
-    forgetting, ``people.forget``), and ``NotPossible("under_directive")`` while the owner's
-    withdrawal or refusal is in force for it (erasing would hide it). Flushed."""
+    free text again (kept, ``about_id`` empty: their ids are returned, ``Erased.freed``), their
+    links, nicknames, trust facts, channel references and the reasons of the acts done on them are
+    deleted (the act of erasing keeps none either), the links that wait for them are cancelled (each
+    with its act, and news for the one it waited for), and the row is emptied
+    (``forget.empty_row``). Only a record that never had access and has no account:
+    ``NotPossible("has_been_here")`` otherwise (that is forgetting, ``people.forget``), and
+    ``NotPossible("under_directive")`` while the owner's withdrawal or refusal is in force for it
+    (erasing would hide it), and ``NotPossible("holds_a_voice")`` for a record a voice reference
+    names (it never should: a voice is learnt for someone who had an access; forgetting it is the
+    way, and deletes the voice). ``NotPossible("a_link_waits")`` while a link someone else made
+    waits for it: cancelling a person's link is a judged gesture of its own
+    (``household.cancel_invitation``), never a silent part of an erasure; a link the assistant
+    made, or the eraser, is cancelled with it. Flushed."""
+    # The record before the links that wait for it (``made_roles.LOCK_ORDER``), as a link being
+    # used takes them.
+    await session.execute(
+        select(Person)
+        .where(Person.id == person.id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
     _a_record(person)
     _needs_a_reason(by, reason)
     if await directives.under_directive(session, person.id, now) is not None:
@@ -604,6 +677,30 @@ async def erase(
     has_account = await session.scalar(select(Account.id).where(Account.person_id == person.id))
     if person.first_access_at is not None or person.state != "known" or has_account is not None:
         raise NotPossible("has_been_here")
+    from domo_core.channels.voice.models import VoiceRef
+
+    if await session.scalar(select(VoiceRef.id).where(VoiceRef.person_id == person.id).limit(1)):
+        # Erasing deletes no voice: forgetting does, with its prints (``forget``).
+        raise NotPossible("holds_a_voice")
+    theirs = select(Invitation.id, Invitation.created_by, Invitation.display_name).where(
+        Invitation.person_id == person.id,
+        Invitation.accepted_at.is_(None),
+        Invitation.cancelled_at.is_(None),
+        Invitation.expires_at > now,
+        Invitation.created_by.is_not(None),
+    )
+    if by.startswith("person:"):
+        theirs = theirs.where(Invitation.created_by != UUID(by.removeprefix("person:")))
+    waiting = (await session.execute(theirs.order_by(Invitation.created_at, Invitation.id))).all()
+    if waiting:
+        # Someone's act: undone only by the judged gesture that cancels a link. Which links, whose
+        # and the name each was made for (never a token), for the assistant to cancel them first.
+        raise LinksWait(
+            tuple(
+                WaitingLink(invitation_id=row.id, made_by=row.created_by, name=row.display_name)
+                for row in waiting
+            )
+        )
     freed = list(
         await session.scalars(
             update(Memory)
@@ -631,6 +728,37 @@ async def erase(
         .values(reason=None)
         .execution_options(synchronize_session=False)
     )
+    # A link that waits for the record opens nothing once it is erased: cancelled, as for a
+    # withdrawal (``directives``). Each leaves its act (no reason: it would name them), and the
+    # one it waited for, when not the one erasing, has news of it (``conversation.visits``).
+    cancelled = (
+        await session.execute(
+            update(Invitation)
+            .where(
+                Invitation.person_id == person.id,
+                Invitation.accepted_at.is_(None),
+                Invitation.cancelled_at.is_(None),
+            )
+            .values(cancelled_at=now)
+            .returning(Invitation.id, Invitation.created_by, Invitation.link_for_id)
+            .execution_options(synchronize_session=False)
+        )
+    ).all()
+    links: list[CancelledLink] = []
+    for invitation_id, made_by, link_for in cancelled:
+        holder = link_for or made_by
+        links.append(CancelledLink(invitation_id, made_by, holder))
+        await note_act(
+            session,
+            act="invitation_cancelled",
+            by=by,
+            reason=None,
+            turn_of=turn_of,
+            invitation_id=invitation_id,
+            now=now,
+        )
+        if holder is not None and by != f"person:{holder}":
+            await news_for(session, holder, now=now)
     await leave_role(session, person, now=now)
     # Not at the top: ``people.forget`` builds on this module.
     from domo_core.people.forget import empty_row
@@ -640,4 +768,4 @@ async def erase(
     await note_act(
         session, act="erased", by=by, reason=None, turn_of=turn_of, person_id=person.id, now=now
     )
-    return freed
+    return Erased(freed, tuple(links))

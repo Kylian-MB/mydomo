@@ -29,6 +29,7 @@ from domo_core.household.service import (
     tell_the_owner_nobody_new_came,
 )
 from domo_core.llm.types import ToolCall
+from domo_core.people import made_roles
 from domo_core.people.directives import (
     GIVES_ACCESS,
     MAKES_SOMEONE_NEW,
@@ -38,7 +39,7 @@ from domo_core.people.directives import (
     set_directive,
     under_directive,
 )
-from domo_core.people.models import AccessPromise, OwnerDirective, PersonAct
+from domo_core.people.models import AccessPromise, OwnerDirective, PersonAct, RoleAccess
 from domo_core.people.reach import can_answer
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Asked
@@ -99,6 +100,99 @@ async def _owner_gives_the_assistant(session, owner: Person, action_types) -> No
         for action_type in action_types
     )
     await session.flush()
+
+
+async def test_a_refusal_lifted_leaves_someone_who_had_an_access_gone(session, add_person):
+    """Sam had an access; Alex refuses him, then lifts it: Sam stands as someone who left (his
+    leaving dated), so that giving him an access again goes through bringing him back, not his
+    old password."""
+    alex = await add_person("Alex", "owner")
+    sam = await add_person("Sam", "adult")
+    sam.first_access_at = NOW - timedelta(days=10)
+    await session.flush()
+    refused = await set_directive(
+        session,
+        kind="refuse",
+        person=sam,
+        description=None,
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    assert (await session.get(Person, sam.id)).disabled_at == NOW
+    await lift(session, refused, owner=alex, now=NOW + timedelta(hours=1))
+    back = await session.get(Person, sam.id)
+    assert (back.state, back.disabled_at) == ("gone", NOW)
+
+
+async def test_a_refusal_lifted_without_a_leaving_date_dates_it_at_the_lift(session, add_person):
+    """A refusal set before leaving was dated (a development database): lifting it leaves Sam
+    gone, his leaving dated at the lift, never a row the database refuses."""
+    alex = await add_person("Alex", "owner")
+    sam = await add_person("Sam", "adult")
+    sam.first_access_at = NOW - timedelta(days=10)
+    await session.flush()
+    refused = await set_directive(
+        session,
+        kind="refuse",
+        person=sam,
+        description=None,
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    sam.disabled_at = None
+    await session.flush()
+    later = NOW + timedelta(hours=1)
+    await lift(session, refused, owner=alex, now=later)
+    back = await session.get(Person, sam.id)
+    assert (back.state, back.disabled_at) == ("gone", later)
+
+
+@pytest.mark.parametrize(("kind", "state"), [("withdraw", "withdrawn"), ("refuse", "refused")])
+@pytest.mark.parametrize("owners_line", [False, True])
+async def test_a_withdrawal_takes_the_steps_of_a_removal(
+    session, add_person, kind, state, owners_line
+):
+    """Alex: "Tom must never come back" (or refuses him). Tom had an access with a role made for
+    the house: he leaves that role, and the assistant owes him one last review, as for a removal.
+    The role goes once nobody carries it, unless Alex wrote a line on it: then it stays."""
+    alex = await add_person("Alex", "owner")
+    await add_person("Dana", "adult")
+    role = await made_roles.create(
+        session,
+        name="neighbour",
+        base="guest",
+        allow=(),
+        deny=(),
+        by="domo",
+        reason="Alex wants a role for neighbours",
+        now=NOW,
+    )
+    if owners_line:
+        session.add(
+            RoleAccess(role_id=role.id, action_type="plan.set", access="allow", by_owner=True)
+        )
+    tom = await add_person("Tom", "guest")
+    tom.made_role_id = role.id
+    tom.last_review_due = False
+    await session.flush()
+    await set_directive(
+        session,
+        kind=kind,
+        person=tom,
+        description=None,
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    gone = await session.get(Person, tom.id)
+    assert (gone.state, gone.made_role_id, gone.last_review_due) == (state, None, True)
+    await session.refresh(role)
+    assert (role.deleted_at is None) is owners_line
 
 
 async def test_the_assistant_never_gives_back_an_access_the_owner_withdrew(session, add_person):
@@ -874,3 +968,43 @@ async def test_no_new_people_said_between_the_check_and_the_joining_stops_it(ses
     with pytest.raises(InvitationUnavailable):
         await accept_invitation(session, joining, "hash", now=NOW + timedelta(minutes=2))
     del invitation
+
+
+async def test_a_link_given_again_to_someone_who_had_an_access_is_not_someone_new(
+    session, add_person
+):
+    """Dana has an access, heard by her voice, and no account: the link that gives her one may be
+    given again while Alex wants nobody new; Tom's link to join is still for someone new."""
+    alex = await add_person("Alex", "owner")
+    dana = await add_person("Dana", "adult", first_access_at=NOW - timedelta(days=30))
+    hers, _ = await create_invitation(
+        session,
+        display_name="Dana",
+        role="adult",
+        guest_days=None,
+        created_by=alex.id,
+        now=NOW - timedelta(days=1),
+        record=dana,
+    )
+    toms, _ = await create_invitation(
+        session,
+        display_name="Tom",
+        role="guest",
+        guest_days=3,
+        created_by=alex.id,
+        now=NOW - timedelta(days=1),
+    )
+    await set_directive(
+        session,
+        kind="no_new_people",
+        person=None,
+        description=None,
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    again = act("household.invite_again", f"invitation:{hers.id}")
+    assert not _directive_refusal(await _decide(session, domo_actor(), again))
+    new = act("household.invite_again", f"invitation:{toms.id}")
+    assert _directive_refusal(await _decide(session, domo_actor(), new))

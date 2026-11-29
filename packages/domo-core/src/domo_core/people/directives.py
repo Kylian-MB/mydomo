@@ -2,7 +2,9 @@
 
 The owner has four: no new people, nobody kept, someone's access withdrawn, someone refused. The
 code applies them (``refusal_for``, called first by ``policy.decision.decide_now``): the assistant
-does not weigh a directive, he is refused. Only the owner sets one and lifts one.
+does not weigh a directive, he is refused. Only the owner sets one and lifts one; a directive a
+former owner set (the house changed hands since) stays in force, and the assistant may lift it by
+his judgement, judged and shown (``people.owners_rules``, ``end_one``).
 
 A time limit is the code's (``in_force``). An exception the owner said in words ("except the
 family") is the assistant's to judge: the code lets through the call that names the directive it
@@ -19,7 +21,7 @@ from datetime import datetime
 from typing import Final, Literal
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, func, select, update
+from sqlalchemy import ColumnElement, case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
@@ -28,6 +30,7 @@ from domo_core.devices.service import forget_devices_of
 from domo_core.household.models import Invitation
 from domo_core.llm.types import JsonObject
 from domo_core.people.models import OwnerDirective
+from domo_core.people.owners_rules import owner_now
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import Refuse
 from domo_core.policy.catalog import GIVES_ACCESS, MAKES_SOMEONE_NEW
@@ -41,7 +44,9 @@ __all__ = [
     "apply_in_force",
     "directives_now",
     "end_expired",
+    "end_one",
     "for_others",
+    "for_someone_new",
     "in_force",
     "lets_through",
     "lift",
@@ -57,6 +62,7 @@ Kind = Literal["no_new_people", "no_keeping", "withdraw", "refuse"]
 _ABOUT_A_PERSON: Final = ("withdraw", "refuse")
 _ABOUT_NEW_PEOPLE: Final = ("no_new_people", "no_keeping")
 _PERSON: Final = "person:"
+_INVITATION: Final = "invitation:"
 
 
 def in_force(now: datetime) -> ColumnElement[bool]:
@@ -93,11 +99,16 @@ async def under_directive(
 
 async def shown(session: AsyncSession, now: datetime) -> list[JsonObject]:
     """The directives in force at ``now``, as data for the assistant: what each is, the record it
-    is about (its name and identifier) or what the owner said, the words that let some through and
-    when it ends."""
+    is about (its name and identifier) or what the owner said, the words that let some through,
+    when it ends, and, for one a former owner set, that it is his (``former_owner``, with when it
+    was set: the house changed hands since)."""
+    owner = await owner_now(session)
     found: list[JsonObject] = []
     for directive in await directives_now(session, now):
         row: JsonObject = {"id": str(directive.id), "kind": directive.kind}
+        if owner is not None and directive.set_by != owner:
+            row["former_owner"] = True
+            row["set_at"] = directive.set_at.isoformat()
         if directive.person_id is not None:
             name = await session.scalar(
                 select(Person.display_name).where(Person.id == directive.person_id)
@@ -139,8 +150,9 @@ async def set_directive(
     """The owner's directive, in force from ``now``. One in force exists per kind and record: a
     new word on the same one replaces what it said. A withdrawal moves the record to ``withdrawn``
     and a refusal to ``refused``; either cuts the person's sessions and devices as a removal
-    does, and pauses the rights the owner gave them themselves. A promise kept for them stays as it
-    is (a promise ends once): only the access it gave is taken back.
+    does, and pauses the rights the owner gave them themselves; they leave the role made for the
+    household they carried, and someone who had an access is owed one last review. A promise kept
+    for them stays as it is (a promise ends once): only the access it gave is taken back.
     ``ValueError`` unless ``owner`` is the owner, the record is named for a withdrawal or a
     refusal and for no other kind, and it is not the owner's. Flushed, not committed."""
     _only_the_owner(owner)
@@ -180,6 +192,12 @@ async def set_directive(
         directive.set_at = now
     await session.flush()
     if person is not None:
+        # The owner's own act takes the steps of a removal (``records.remove``): the role made for
+        # the household is left, and deleted once nobody wants it (``records.leave_role``).
+        # Not at the top: ``people.records`` reads the directives.
+        from domo_core.people.records import leave_role
+
+        await leave_role(session, person, now=now)
         await _take_the_access_away(session, person, kind, owner=owner, now=now)
     return directive
 
@@ -187,7 +205,11 @@ async def set_directive(
 async def _take_the_access_away(
     session: AsyncSession, person: Person, kind: Kind, *, owner: Person, now: datetime
 ) -> None:
-    """What a withdrawal or a refusal does to the record at once (``set_directive``)."""
+    """What a withdrawal or a refusal does to the record at once (``set_directive``,
+    ``apply_in_force``): it carries no role made for the household any more (the role itself is
+    deleted here by nobody: the owner's ``set_directive`` leaves it through ``records.leave_role``
+    first; a merge or a split deletes none, so that a split can give it back), and someone who had
+    an access is owed one last review (``memory.review``)."""
     # Not at the top: ``household.service`` reads the directives to bring someone back.
     from domo_core.household.service import refuse_requests_of
 
@@ -199,7 +221,18 @@ async def _take_the_access_away(
             "disabled_at": func.coalesce(Person.disabled_at, now),
         }
     else:
-        values = {"state": "refused"}
+        # Someone who had an access leaves by it too: their leaving is dated, as for a withdrawal.
+        values = {
+            "state": "refused",
+            "disabled_at": case(
+                (Person.first_access_at.is_not(None), func.coalesce(Person.disabled_at, now)),
+                else_=Person.disabled_at,
+            ),
+        }
+    values["made_role_id"] = None
+    values["last_review_due"] = case(
+        (Person.state == "has_access", True), else_=Person.last_review_due
+    )
     await session.execute(
         update(Person)
         .where(Person.id == person.id)
@@ -229,7 +262,9 @@ async def _take_the_access_away(
 async def apply_in_force(session: AsyncSession, person: Person, now: datetime) -> None:
     """What the withdrawal and the refusal in force for the record do to it, as when the owner set
     them (``set_directive``): a record merged with one under a directive ends as that directive
-    says (``people.merge``). A refusal is applied last: it is the stricter. Flushed."""
+    says (``people.merge``). A refusal is applied last: it is the stricter. The record leaves its
+    role made for the household and is owed its last review, but the role is never deleted here
+    (a merge deletes none by itself: a split gives it back). Flushed."""
     for kind in _ABOUT_A_PERSON:
         directive = (
             await session.execute(
@@ -251,7 +286,8 @@ async def lift(
     session: AsyncSession, directive: OwnerDirective, *, owner: Person, now: datetime
 ) -> None:
     """The owner lifts a directive at ``now``. Nothing is given back: a withdrawn record becomes
-    ``gone`` (the assistant may bring them back), a refused one ``known``. ``ValueError`` unless
+    ``gone`` (the assistant may bring them back), a refused one ``known`` (``gone`` when it had an
+    access). ``ValueError`` unless
     ``owner`` is the owner. Flushed, not committed."""
     _only_the_owner(owner)
     if directive.lifted_at is not None:
@@ -288,7 +324,8 @@ async def lift_all_on(
 
 async def _settle(session: AsyncSession, directive: OwnerDirective, now: datetime) -> None:
     """Where a record stands once ``directive`` ended: as the other withdrawal or refusal still in
-    force says, else ``gone`` (a withdrawal) or ``known`` (a refusal). Nothing is given back."""
+    force says, else ``gone`` (a withdrawal, or a refusal of someone who had an access) or
+    ``known`` (a refusal of anyone else). Nothing is given back."""
     if directive.person_id is None:
         return
     person = await session.get(Person, directive.person_id)
@@ -309,8 +346,27 @@ async def _settle(session: AsyncSession, directive: OwnerDirective, now: datetim
         person.state = "withdrawn"
     elif "refuse" in kinds:
         person.state = "refused"
+    elif directive.kind == "withdraw" or person.first_access_at is not None:
+        # Someone who had an access is someone who left: given one again, they are brought back
+        # (``household_bring_back``: a return link and a new password for an account), never
+        # let in again on their old password. Someone who left has a date they left: one refused
+        # before a refusal dated it leaves at the lift.
+        person.state = "gone"
+        person.disabled_at = person.disabled_at or now
     else:
-        person.state = "gone" if directive.kind == "withdraw" else "known"
+        person.state = "known"
+
+
+async def end_one(session: AsyncSession, directive: OwnerDirective, now: datetime) -> None:
+    """End ``directive`` at ``now`` as a lift does, by no owner (``lifted_by`` stays empty): a
+    former owner's directive the assistant lifted on his judgement (``people.owners_rules``).
+    Nothing is given back. Flushed, not committed."""
+    if directive.lifted_at is not None:
+        return
+    directive.lifted_at = now
+    await session.flush()
+    await _settle(session, directive, now)
+    await session.flush()
 
 
 async def end_expired(session: AsyncSession, now: datetime) -> int:
@@ -352,9 +408,31 @@ def _records_of(action: DescribedAction) -> list[UUID]:
     return [record for record in named if record is not None]
 
 
+async def for_someone_new(session: AsyncSession, invitation: Invitation) -> bool:
+    """Whether an invitation's link lets in someone who never had an access: a link to join
+    (kind ``new``), or one that gives an account to a record whose first access is still to come.
+    A return link never does. Reads only."""
+    if invitation.kind == "return":
+        return False
+    if invitation.kind == "record":
+        first = await session.scalar(
+            select(Person.first_access_at).where(Person.id == invitation.person_id)
+        )
+        return first is None
+    return True
+
+
 async def _is_someone_new(session: AsyncSession, action: DescribedAction) -> bool:
-    """Whether what the action gives an access to is someone who never had one: no record, or a
-    record whose first access is still to come."""
+    """Whether what the action gives an access to is someone who never had one: no record, a
+    record whose first access is still to come, or an invitation's link for such a person
+    (``for_someone_new``)."""
+    target = action.target or ""
+    if target.startswith(_INVITATION):
+        try:
+            invitation = await session.get(Invitation, UUID(target.removeprefix(_INVITATION)))
+        except ValueError:
+            invitation = None
+        return invitation is None or await for_someone_new(session, invitation)
     records = _records_of(action)
     if not records:
         return True

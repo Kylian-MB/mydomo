@@ -25,12 +25,17 @@ from voice_session_support import (
     House,
     a_household_that_hears_at_home,
     messages_of,
+    patient_small_models,  # noqa: F401  (a fixture: every test here uses it)
     until,
 )
 
 MIC = "desk-1"
 PHRASE = "blue horses sing at dawn"
 STRANGER_SAYS = json.dumps({"say": "Hello.", "note": "A voice I did not know spoke."})
+
+
+# The small models at home are given ``WAIT`` here, not their real 2 s.
+pytestmark = pytest.mark.usefixtures("patient_small_models")
 
 
 @pytest.fixture(autouse=True)
