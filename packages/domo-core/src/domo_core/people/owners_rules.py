@@ -46,7 +46,7 @@ from typing import Final, Literal
 from uuid import UUID
 
 from pydantic import JsonValue
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.actors import is_child
@@ -564,10 +564,19 @@ async def _all(session: AsyncSession, now: datetime, *, per_kind: int | None = N
     """Every rule an owner wrote in force at ``now``; with ``per_kind``, the oldest of each kind
     only, enough for ``per_kind`` of them not kept (the marks kept are counted in)."""
     owner = await owner_now(session)
+    # A mark counts for the hand-over it was made after only: a later one puts the rule before
+    # the assistant again (for the owner of then).
+    handed = (
+        select(func.max(AuditEntry.ts)).where(AuditEntry.action == HANDED_OVER).scalar_subquery()
+    )
     kept = {
         (rule, writer)
         for rule, writer in (
-            await session.execute(select(FormerRuleKept.rule, FormerRuleKept.writer_id))
+            await session.execute(
+                select(FormerRuleKept.rule, FormerRuleKept.writer_id).where(
+                    FormerRuleKept.kept_at >= handed
+                )
+            )
         ).all()
     }
     limit = None if per_kind is None else per_kind + len(kept)
@@ -704,11 +713,20 @@ async def lock(session: AsyncSession, ref: str) -> None:
 
 async def keep(session: AsyncSession, rule: Rule, *, by: str) -> None:
     """Mark a former owner's ``rule`` kept as it is, by ``by`` (``domo`` or ``person:<id>``): it
-    stays his and in force, and is no longer among those to judge. Kept already, nothing changes.
+    stays his and in force, and is no longer among those to judge. Kept already, nothing changes;
+    kept before the last hand-over (a mark that no longer counts), the mark is made again.
     Flushed."""
     if rule.kept:
         return
-    session.add(FormerRuleKept(rule=rule.ref, writer_id=rule.writer, by=by))
+    again = await session.scalar(
+        update(FormerRuleKept)
+        .where(FormerRuleKept.rule == rule.ref, FormerRuleKept.writer_id == rule.writer)
+        .values(by=by, kept_at=func.clock_timestamp())
+        .returning(FormerRuleKept.id)
+        .execution_options(synchronize_session=False)
+    )
+    if again is None:
+        session.add(FormerRuleKept(rule=rule.ref, writer_id=rule.writer, by=by))
     await session.flush()
 
 

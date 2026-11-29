@@ -1226,3 +1226,39 @@ async def test_the_assistant_never_lifts_alex_s_rules_on_the_house_s_yes_or_on_t
     for ref in refs:
         done = await _run(ctx, reply_id, _call("owner_rule_remove", rule=ref))
         assert done.status == "done", (ref, done.model_result)
+
+
+async def test_a_mark_kept_for_one_hand_over_is_not_kept_for_the_next(session_factory):
+    """Alex gives the house to Dana; the assistant keeps Alex's withdrawal of Paul (a mark, still
+    Alex's). Dana gives the house back to Alex, who gives it to Dana again: the withdrawal is a
+    former owner's rule again, and the mark made for the first hand-over no longer keeps it out of
+    the rules to judge."""
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    alex, dana = people["Alex"], people["Dana"]
+    await _hand_over(session_factory, alex, dana)
+    async with session_factory() as writer:
+        rule = await owners_rules.find(writer, refs["directive"], LIVE)
+        assert rule is not None
+        await owners_rules.keep(writer, rule, by="domo")
+        await writer.commit()
+    async with session_factory() as reader:
+        waiting = await owners_rules.to_judge(reader, LIVE, limit=20)
+    assert refs["directive"] not in {rule.ref for rule in waiting}
+    await _hand_over(session_factory, await _fresh(session_factory, dana), alex)
+    await _hand_over(
+        session_factory,
+        await _fresh(session_factory, alex),
+        await _fresh(session_factory, dana),
+    )
+    async with session_factory() as reader:
+        waiting = await owners_rules.to_judge(reader, LIVE, limit=20)
+        again = await owners_rules.find(reader, refs["directive"], LIVE)
+    assert again is not None and again.whose == "former_owner" and not again.kept
+    assert refs["directive"] in {rule.ref for rule in waiting}
+    async with session_factory() as writer:
+        await owners_rules.keep(writer, again, by="domo")
+        await writer.commit()
+    async with session_factory() as reader:
+        kept = await owners_rules.find(reader, refs["directive"], LIVE)
+    assert kept is not None and kept.kept
