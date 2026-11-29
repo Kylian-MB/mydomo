@@ -2428,7 +2428,7 @@ async def test_0078_lets_a_promise_say_no_end_and_takes_it_back(scratch_database
 async def test_0079_marks_what_the_owner_of_now_wrote_and_takes_it_back(scratch_database_url):
     """``role_accesses.set_by``, ``provider_users.as_owner`` and ``invitations.as_owner`` come
     marked as written by the owner of now (Alex) where he wrote them, and as nobody's elsewhere
-    (Dana's); ``policy_rights.forgotten_name`` and ``owner_directives.forgotten_name`` come empty
+    (Dana's); ``forgotten_name`` (rights, directives, key lines, spending limits) comes empty
     and ``former_rules_kept`` empty. Going back down keeps the rows and brings the schema of 0078
     back."""
     config = alembic_config(scratch_database_url)
@@ -2495,6 +2495,8 @@ async def test_0079_marks_what_the_owner_of_now_wrote_and_takes_it_back(scratch_
             ("invitations", "as_owner"),
             ("policy_rights", "forgotten_name"),
             ("owner_directives", "forgotten_name"),
+            ("provider_users", "forgotten_name"),
+            ("spending_limits", "forgotten_name"),
             ("former_rules_kept", "rule"),
         } <= columns
         async with engine.begin() as connection:

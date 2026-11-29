@@ -989,3 +989,90 @@ async def test_a_kept_name_is_found_whatever_its_accents_case_and_punctuation(se
     for name in ("theo", "THEO", "Théo Martin"):
         assert len(await forget.kept_for_the_name(session, name, NOW)) == 1, name
     assert await forget.kept_for_the_name(session, "Theodore", NOW) == ()
+
+
+async def test_the_owner_s_key_line_and_limit_on_them_stay_with_their_name(session, add_person):
+    """Alex wrote "Tom does not use the house's key" and "Tom: 5 a month at most" on it; he had
+    also let Tom use his own key, and Sam had set a limit for Tom on the key she gave. Tom says
+    "forget me": Alex's line that holds him back and his limit stay on the emptied record, with
+    the name Tom had, and the assistant is shown them for that name (the owner's answer of
+    2026-11-28, "avec son nom"); what only gave, and what someone else set on her own key, go."""
+    from decimal import Decimal
+
+    from domo_core.llm.models import ProviderUser
+    from domo_core.llm.spending_models import SpendingLimit
+
+    alex = await add_person("Alex", "owner")
+    sam = await add_person("Sam", "guest", standing="visiting")
+    tom = a_record("Tom")
+    session.add(tom)
+    general = Provider(
+        id=new_provider_id(),
+        kind="openai_compatible",
+        base_url="http://127.0.0.1:8080",
+        given_by=alex.id,
+        is_general=True,
+    )
+    own = Provider(
+        id=new_provider_id(),
+        kind="openai_compatible",
+        base_url="http://127.0.0.1:8081",
+        given_by=alex.id,
+        is_general=False,
+    )
+    hers = Provider(
+        id=new_provider_id(),
+        kind="openai_compatible",
+        base_url="http://127.0.0.1:8082",
+        given_by=sam.id,
+        is_general=False,
+    )
+    session.add_all([general, own, hers])
+    await session.flush()
+    denied = ProviderUser(
+        provider_id=general.id,
+        scope="person",
+        person_id=tom.id,
+        allowed=False,
+        set_by=alex.id,
+        as_owner=True,
+    )
+    let = ProviderUser(
+        provider_id=own.id,
+        scope="person",
+        person_id=tom.id,
+        allowed=True,
+        set_by=alex.id,
+        as_owner=True,
+    )
+    limit = SpendingLimit(
+        provider_id=general.id,
+        person_id=tom.id,
+        amount=Decimal(5),
+        currency="EUR",
+        period="month",
+        set_by=alex.id,
+    )
+    her_limit = SpendingLimit(
+        provider_id=hers.id,
+        person_id=tom.id,
+        amount=Decimal(2),
+        currency="EUR",
+        period="month",
+        set_by=sam.id,
+    )
+    session.add_all([denied, let, limit, her_limit])
+    await session.flush()
+    ids = denied.id, let.id, limit.id, her_limit.id
+    await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
+    line = await session.get(ProviderUser, ids[0], populate_existing=True)
+    assert line is not None and line.person_id == tom.id and line.forgotten_name == "Tom"
+    assert await session.get(ProviderUser, ids[1], populate_existing=True) is None
+    kept = await session.get(SpendingLimit, ids[2], populate_existing=True)
+    assert kept is not None and kept.person_id == tom.id and kept.forgotten_name == "Tom"
+    assert await session.get(SpendingLimit, ids[3], populate_existing=True) is None
+    shown = {row["rule"]: row for row in await forget.kept_for_the_name(session, "Tom", NOW)}
+    assert shown[f"key_line:{ids[0]}"]["name"] == "Tom"
+    assert shown[f"key_line:{ids[0]}"]["kind"] == "key_line"
+    assert shown[f"spending_limit:{ids[2]}"]["name"] == "Tom"
+    assert shown[f"spending_limit:{ids[2]}"]["amount"] == "5.0000"

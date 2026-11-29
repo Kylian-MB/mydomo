@@ -26,7 +26,9 @@ What the code holds here, whoever asks:
   theirs (the owner's answer of 2026-11-28, "avec son nom"): a withdrawal or a refusal in force
   (beside what the owner said, ``OwnerDirective.forgotten_name``; its description too, when it had
   none), and a deny of an owner's, present or former (beside his own words,
-  ``PolicyRight.forgotten_name``); the row keeps its state. The emptied row's id stays as
+  ``PolicyRight.forgotten_name``), and an owner's line that keeps them off a key or a spending
+  limit he set on them (``ProviderUser.forgotten_name``, ``SpendingLimit.forgotten_name``); the
+  row keeps its state. The emptied row's id stays as
   their anchor: a merge into it ties them to someone who comes back (``people.merge``). When
   someone comes under that name, the assistant is shown them (``kept_for_the_name``) and judges
   whether it is the same person; nothing in the code refuses on a name. The references a channel
@@ -53,6 +55,8 @@ from domo_core.db import Base, SessionFactory, load_models
 from domo_core.household.models import Invitation
 from domo_core.household.service import off_the_successors
 from domo_core.learning.models import WentWrong
+from domo_core.llm.models import Provider, ProviderUser
+from domo_core.llm.spending_models import SpendingLimit
 from domo_core.llm.types import JsonObject
 from domo_core.memory.models import Memory
 from domo_core.people import directives, made_roles, records
@@ -161,10 +165,12 @@ WHAT_FORGETTING_DOES: Final[Mapping[str, Fate]] = {
     # Their rights go with their words (``summary``, ``owner_words``).
     "policy_rights.person_id": "deleted",
     "policy_rights.created_by": "kept",
+    # Their lines on keys go, but an owner's that keeps them off one (``_owners_key_line``).
     "provider_users.person_id": "deleted",
     "provider_users.set_by": "kept",
     # A line an owner said for a made role stays his rule, whoever he is now.
     "role_accesses.set_by": "kept",
+    # Their limits go, but those an owner set (``_owners_limit``).
     "spending_limits.person_id": "deleted",
     "spending_limits.set_by": "kept",
     "tool_builds.opened_by": "emptied",
@@ -189,6 +195,8 @@ WHAT_FORGETTING_DOES: Final[Mapping[str, Fate]] = {
 
 _PERSON: Final = "person:"
 _RIGHTS: Final = "policy_rights.person_id"
+_KEY_LINES: Final = "provider_users.person_id"
+_LIMITS: Final = "spending_limits.person_id"
 # The references a channel holds for a person (``people.hooks``).
 _CHANNEL_REFS: Final = "person_channel_refs.person_id"
 # Whether a channel keeps what it needs to know again someone the owner refused or withdrew, once
@@ -280,9 +288,9 @@ async def _keep_what_the_owner_ruled(
 ) -> None:
     """What an owner ruled for them stays, with the name they had to know them again: a
     withdrawal or a refusal in force (``forgotten_name``, beside what he said; its description too,
-    when it had none), and each deny of an owner's in force (``forgotten_name``, beside his own
-    words); the directives about them that
-    ended go."""
+    when it had none), each deny of an owner's in force (``forgotten_name``, beside his own
+    words), his line that keeps them off a key and the spending limits he set on them; the
+    directives about them that ended go."""
     name = person.display_name[:300] if person.display_name else None
     found = await directives.under_directive(session, person.id, now)
     if found is not None and name:
@@ -298,6 +306,26 @@ async def _keep_what_the_owner_ruled(
                 PolicyRight.person_id.in_(ids),
                 _owners_restraint(),
                 PolicyRight.forgotten_name.is_(None),
+            )
+            .values(forgotten_name=name)
+            .execution_options(synchronize_session=False)
+        )
+        await session.execute(
+            update(ProviderUser)
+            .where(
+                ProviderUser.person_id.in_(ids),
+                _owners_key_line(),
+                ProviderUser.forgotten_name.is_(None),
+            )
+            .values(forgotten_name=name)
+            .execution_options(synchronize_session=False)
+        )
+        await session.execute(
+            update(SpendingLimit)
+            .where(
+                SpendingLimit.person_id.in_(ids),
+                await _owners_limit(session),
+                SpendingLimit.forgotten_name.is_(None),
             )
             .values(forgotten_name=name)
             .execution_options(synchronize_session=False)
@@ -477,6 +505,27 @@ def _owners_restraint() -> ColumnElement[bool]:
     return (denies | (gives_nothing & holds)) & PolicyRight.revoked_at.is_(None)
 
 
+def _owners_key_line() -> ColumnElement[bool]:
+    """A line an owner wrote as owner (``as_owner``) that keeps the person off a key: what
+    forgetting keeps on the emptied record, with the name they had (keys are of the base); a
+    line that lets them use one goes with them."""
+    return ProviderUser.as_owner.is_(True) & ProviderUser.allowed.is_(False)
+
+
+async def _owners_limit(session: AsyncSession) -> ColumnElement[bool]:
+    """A spending limit an owner set, the owner of now or one who handed the house over
+    (``people.owners_rules``): what forgetting keeps on the emptied record, with the name they
+    had (spending is of the base); one someone else set on a key they gave goes with them."""
+    # Not at the top: ``people.owners_rules`` reads the people, which read this module.
+    from domo_core.people.owners_rules import former_owners, owner_now
+
+    owners = await former_owners(session)
+    owner = await owner_now(session)
+    if owner is not None:
+        owners.add(owner)
+    return SpendingLimit.set_by.in_(owners)
+
+
 async def owners_deny_kept(session: AsyncSession, person_id: UUID) -> bool:
     """Whether a rule the owner wrote that holds that record back (a deny, or a condition:
     ``_owners_restraint``) is in force on it (kept when it was forgotten: what lets a forgotten
@@ -495,7 +544,9 @@ async def kept_after_forgetting(session: AsyncSession, now: datetime) -> list[Js
     had, the kind (``withdraw``, ``refuse``, ``deny``, or ``condition``: a right that gives nothing
     and holds back, by a yes or a proof asked first, someone's yes first or a limit), the rule's
     reference (``people.owners_rules``), what was said (a directive's description, a right's
-    summary) and, for a right, the owner's own words. The oldest first. Reads only."""
+    summary) and, for a right, the owner's own words; then each line of an owner's that keeps
+    them off a key (``key_line``: which key) and each spending limit an owner set on them
+    (``spending_limit``: how much, in what, per what). The oldest first. Reads only."""
     rows: list[JsonObject] = []
     found = await session.execute(
         select(OwnerDirective)
@@ -532,6 +583,42 @@ async def kept_after_forgetting(session: AsyncSession, now: datetime) -> list[Js
                 "rule": f"right:{right.id}",
                 "said": right.summary,
                 "words": right.owner_words,
+            }
+        )
+    lines = await session.execute(
+        select(ProviderUser, Provider.kind, Provider.is_general)
+        .join(Provider, Provider.id == ProviderUser.provider_id)
+        .join(Person, Person.id == ProviderUser.person_id)
+        .where(Person.forgotten_at.is_not(None), _owners_key_line())
+        .order_by(ProviderUser.set_at, ProviderUser.id)
+    )
+    for line, kind, general in lines.all():
+        rows.append(
+            {
+                "person": f"{_PERSON}{line.person_id}",
+                "name": line.forgotten_name,
+                "kind": "key_line",
+                "rule": f"key_line:{line.id}",
+                "key": f"{kind} key" + (", general" if general else ""),
+                "may_use_it": False,
+            }
+        )
+    limits = await session.execute(
+        select(SpendingLimit)
+        .join(Person, Person.id == SpendingLimit.person_id)
+        .where(Person.forgotten_at.is_not(None), await _owners_limit(session))
+        .order_by(SpendingLimit.set_at, SpendingLimit.id)
+    )
+    for limit in limits.scalars():
+        rows.append(
+            {
+                "person": f"{_PERSON}{limit.person_id}",
+                "name": limit.forgotten_name,
+                "kind": "spending_limit",
+                "rule": f"spending_limit:{limit.id}",
+                "amount": str(limit.amount),
+                "currency": limit.currency,
+                "period": limit.period,
             }
         )
     return rows
@@ -572,6 +659,14 @@ async def _the_rest(session: AsyncSession, ids: list[UUID], *, skip: frozenset[s
                 .where(PolicyRight.person_id.in_(ids), _owners_restraint())
                 .values(paused_at=None)
                 .execution_options(synchronize_session=False)
+            )
+        elif fate == "deleted" and where == _KEY_LINES:
+            # An owner's line that keeps them off a key stays (keys are of the base).
+            await session.execute(delete(column.table).where(column.in_(ids), ~_owners_key_line()))
+        elif fate == "deleted" and where == _LIMITS:
+            # A limit an owner set on them stays (spending is of the base).
+            await session.execute(
+                delete(column.table).where(column.in_(ids), ~await _owners_limit(session))
             )
         elif fate == "deleted":
             await session.execute(delete(column.table).where(column.in_(ids)))

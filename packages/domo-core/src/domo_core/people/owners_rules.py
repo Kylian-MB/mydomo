@@ -478,7 +478,7 @@ async def _key_lines(session: AsyncSession, limit: int | None) -> list[_Raw]:
         ) -> tuple[JsonObject, Bearing, str, frozenset[str], str]:
             says: JsonObject = {
                 "key": f"{kind} key, general",
-                "person": _named(person),
+                "person": _named(person) or line.forgotten_name,
                 "may_use_it": line.allowed,
             }
             about = f"person:{line.person_id}"
@@ -537,7 +537,7 @@ async def _spending_limits(
             }
             if limit.person_id is not None:
                 about = f"person:{limit.person_id}"
-                says["person"] = _named(person)
+                says["person"] = _named(person) or limit.forgotten_name
             elif limit.role is not None:
                 about = f"role:{limit.role}"
                 says["role"] = limit.role

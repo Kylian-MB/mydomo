@@ -3,9 +3,10 @@
 * ``role_accesses.set_by``: the owner who said a line of his for a made role (``by_owner``);
 * ``provider_users.as_owner``: a line on a key written by the owner of then;
 * ``invitations.as_owner``: an invitation made by the owner of then (the end of access it sets);
-* ``policy_rights.forgotten_name`` and ``owner_directives.forgotten_name``: the name someone had
-  when they were forgotten, kept beside a deny, a withdrawal or a refusal of the owner's that
-  stays on their emptied record;
+* ``policy_rights.forgotten_name``, ``owner_directives.forgotten_name``,
+  ``provider_users.forgotten_name`` and ``spending_limits.forgotten_name``: the name someone had
+  when they were forgotten, kept beside a deny, a withdrawal, a refusal, a line on a key or a
+  spending limit of the owner's that stays on their emptied record;
 * ``former_rules_kept``: a rule of a former owner the assistant judged to keep as it is.
 
 How the rows that exist read after this step: a line an owner said for a made role is marked as
@@ -16,7 +17,7 @@ is read from their writer at every reading: a former owner's reads as his. Alemb
 first paragraph of this docstring when it runs the step.
 
 Going back down drops the columns and the table: a former owner's lines and keys are again read
-as nobody's, and the names kept beside a deny, a withdrawal or a refusal go.
+as nobody's, and the names kept beside a deny, a withdrawal, a refusal, a line or a limit go.
 
 Revision ID: 0079
 Revises: 0078
@@ -81,6 +82,13 @@ def upgrade() -> None:
         "owner_directives",
         "char_length(forgotten_name) BETWEEN 1 AND 300",
     )
+    for table in ("provider_users", "spending_limits"):
+        op.add_column(table, sa.Column("forgotten_name", sa.Text(), nullable=True))
+        op.create_check_constraint(
+            op.f(f"ck_{table}_forgotten_name_length"),
+            table,
+            "char_length(forgotten_name) BETWEEN 1 AND 300",
+        )
     op.create_table(
         "former_rules_kept",
         sa.Column("id", sa.Uuid(), server_default=sa.text("gen_random_uuid()"), nullable=False),
@@ -107,6 +115,9 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_index("uq_former_rules_kept_rule_writer", table_name="former_rules_kept")
     op.drop_table("former_rules_kept")
+    for table in ("spending_limits", "provider_users"):
+        op.drop_constraint(op.f(f"ck_{table}_forgotten_name_length"), table, type_="check")
+        op.drop_column(table, "forgotten_name")
     op.drop_constraint(
         op.f("ck_policy_rights_forgotten_name_length"), "policy_rights", type_="check"
     )
