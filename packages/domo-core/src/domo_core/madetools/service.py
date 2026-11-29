@@ -16,6 +16,8 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.accounts.models import Person
+from domo_core.accounts.sessions import is_active
 from domo_core.audit.log import append_audit
 from domo_core.madetools.models import (
     MadeTool,
@@ -185,6 +187,20 @@ NOT_CHECKED: Final = "its build ended before its checks could run"
 # (``rewrite_build``): its report and its digest are of the old words, no round reads them.
 BEFORE_REWRITE: Final = "before_rewrite"
 REWRITTEN: Final = "madetool.build_rewritten"
+
+
+async def payer_of(session: AsyncSession, build: ToolBuild, now: datetime) -> Person | None:
+    """Who pays the rounds of ``build`` at ``now``, as the build pass reads it: the one who
+    opened it while they are of the house; else (a build the assistant opened on his own, or
+    whose opener left) the one the house's builds are paid by, the active holder of the house;
+    ``None`` when there is nobody. The pause of a build is that person's brake
+    (``tools.made_tools``: only their own correction clears it)."""
+    if build.opened_by is not None:
+        opener = await session.get(Person, build.opened_by)
+        if opener is not None and is_active(opener, now):
+            return opener
+    found = await session.scalars(select(Person).where(Person.role == "owner"))
+    return next((person for person in found.all() if is_active(person, now)), None)
 
 
 async def rewrite_build(

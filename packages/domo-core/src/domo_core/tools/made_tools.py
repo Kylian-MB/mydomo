@@ -123,6 +123,7 @@ from domo_core.madetools.service import (
     build_in_progress,
     cancel_triggers_of,
     open_build,
+    payer_of,
     ready_tools,
     refuse_unchecked,
     rewrite_build,
@@ -461,14 +462,17 @@ async def _opened(
     With ``replace``, the build in progress takes these words instead of its own
     (``service.rewrite_build``; the result says ``rewritten``): its pause is kept, and the
     result says until when (``not_before``), in a turn nobody asked for and when the person of
-    the turn is not the one who opened it. A build that ended meanwhile takes nothing: these
-    words open a new one. Commits."""
+    the turn is not the one who pays its rounds (``service.payer_of``). A build that ended
+    meanwhile takes nothing: these words open a new one. Commits."""
     build = await build_in_progress(session, name)
     if build is not None and replace:
-        # A rewrite clears the pause only for the one who opened the build, in a turn they asked
-        # for. A turn nobody asked for (a wake, a plan that comes due, a turn he started) buys no
-        # free rounds; and the pause is the brake of the one who pays: nobody else clears it.
-        keeps = acts_alone(ctx) or build.opened_by != ctx.person.id
+        # A rewrite clears the pause only for the one who pays the build's rounds, in a turn they
+        # asked for. A turn nobody asked for (a wake, a plan that comes due, a turn he started)
+        # buys no free rounds; and the pause is the brake of the one who pays, as the build pass
+        # reads who that is (``payer_of``: the opener while of the house, else the one the
+        # house's builds are paid by): nobody else clears it.
+        payer = await payer_of(session, build, ctx.clock())
+        keeps = acts_alone(ctx) or payer is None or payer.id != ctx.person.id
         taken = await rewrite_build(
             session,
             build,

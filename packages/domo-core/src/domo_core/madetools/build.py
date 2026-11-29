@@ -111,7 +111,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
-from domo_core.accounts.sessions import is_active
 from domo_core.conversation.prepare import TurnDeps, made_tool_deps
 from domo_core.llm.costs import estimate_tokens
 from domo_core.llm.person_picker import person_picker
@@ -166,6 +165,7 @@ from domo_core.madetools.schema import unsupported
 from domo_core.madetools.service import (
     BEFORE_REWRITE,
     build_in_progress,
+    payer_of,
     tool_named,
 )
 from domo_core.madetools.settings import all_values, own_values, told, wait_for
@@ -441,20 +441,6 @@ async def _picker(
     )
 
 
-async def _active(
-    session: AsyncSession, person_id: uuid.UUID | None, now: datetime
-) -> Person | None:
-    if person_id is None:
-        return None
-    person = await session.get(Person, person_id)
-    return person if person is not None and is_active(person, now) else None
-
-
-async def _owner(session: AsyncSession, now: datetime) -> Person | None:
-    found = await session.scalars(select(Person).where(Person.role == "owner"))
-    return next((person for person in found.all() if is_active(person, now)), None)
-
-
 def _pending_of(version: MadeToolVersion) -> "tuple[uuid.UUID, Submission] | None":
     """The submission a version that waits for its checks keeps (``keep``)."""
     kept = version.checks.get(PENDING)
@@ -536,8 +522,9 @@ async def _read_in(
         tool = None if build.tool_id is None else await session.get(MadeTool, build.tool_id)
         if build.tool_id is not None and (tool is None or tool.state == "removed"):
             return progress, TOOL_REMOVED
-        opener = await _active(session, build.opened_by, now)
-        payer = opener or await _owner(session, now)
+        payer = await payer_of(session, build, now)
+        # The one whose turn opened it, while they are of the house (none: the house's).
+        opener = payer if payer is not None and payer.id == build.opened_by else None
         picker = None if payer is None else await _picker(session, deps, payer, now, build)
         if picker is None:
             return _Waits(progress)

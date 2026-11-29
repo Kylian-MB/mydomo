@@ -1803,6 +1803,87 @@ async def test_on_his_own_a_rewrite_keeps_the_pause_and_says_until_when(
     assert entry.actor == "domo"
 
 
+async def _opened_on_his_own(session_factory: SessionFactory, alex: Person) -> dict[str, Any]:
+    """A build he opened in a turn of his own (nobody's: the house's, on the key of the one
+    who pays for the house), paced after five refused rounds."""
+    alone = replace(context(alex, session_factory), on_his_own=True)
+    first = await run("tool_build", alone, **build_arguments())
+    build = await in_progress(
+        session_factory, rounds=5, refused_in_a_row=5, not_before=NOW + timedelta(minutes=5)
+    )
+    assert build.opened_by is None
+    return first
+
+
+async def test_the_one_who_pays_clears_the_pause_of_a_build_he_opened_on_his_own(
+    session_factory: SessionFactory,
+):
+    """The pause is the brake of the one who pays, as the build pass reads who that is: the
+    one who opened it while they are of the house, else the one who pays for the house. A build
+    he opened on his own is paid by the house: the one who pays for it corrects it in their own
+    turn, and it starts again at once."""
+    alex, *_ = await household(session_factory)
+    first = await _opened_on_his_own(session_factory, alex)
+    result = await run(
+        "tool_build",
+        context(alex, session_factory),
+        **build_arguments(examples=NEW_EXAMPLES),
+        replace=True,
+    )
+    assert result["build"] == first["build"] and result["rewritten"] is True
+    assert "not_before" not in result
+    (build,) = await rows(session_factory, ToolBuild)
+    assert build.examples == NEW_EXAMPLES and build.opened_by is None
+    assert (build.state, build.refused_in_a_row, build.not_before) == ("waiting", 0, None)
+
+
+async def test_anyone_else_s_correction_of_a_build_he_opened_on_his_own_keeps_the_pause(
+    session_factory: SessionFactory,
+):
+    alex, sam, *_ = await household(session_factory)
+    first = await _opened_on_his_own(session_factory, alex)
+    paced = NOW + timedelta(minutes=5)
+    result = await run(
+        "tool_build",
+        context(sam, session_factory),
+        **build_arguments(examples=NEW_EXAMPLES),
+        replace=True,
+    )
+    # The words are taken; the rounds are on someone else's key, so the brake stays.
+    assert result["build"] == first["build"] and result["rewritten"] is True
+    assert datetime.fromisoformat(result["not_before"]) == paced
+    (build,) = await rows(session_factory, ToolBuild)
+    assert build.examples == NEW_EXAMPLES
+    assert (build.state, build.refused_in_a_row, build.not_before) == ("waiting", 5, paced)
+
+
+async def test_when_the_one_who_opened_it_is_gone_the_one_who_pays_now_clears_the_pause(
+    session_factory: SessionFactory,
+):
+    """The build pass takes the house's key once the opener is no longer of the house: the
+    brake is then that person's, and the opener's own correction would keep it."""
+    alex, sam, *_ = await household(session_factory)
+    first = await run("tool_build", context(sam, session_factory), **build_arguments())
+    await in_progress(
+        session_factory, rounds=5, refused_in_a_row=5, not_before=NOW + timedelta(minutes=5)
+    )
+    async with session_factory() as writer:
+        gone = await writer.get(Person, sam.id)
+        assert gone is not None
+        gone.disabled_at = NOW - timedelta(days=1)
+        gone.state = "gone"
+        await writer.commit()
+    result = await run(
+        "tool_build",
+        context(alex, session_factory),
+        **build_arguments(examples=NEW_EXAMPLES),
+        replace=True,
+    )
+    assert result["build"] == first["build"] and "not_before" not in result
+    (build,) = await rows(session_factory, ToolBuild)
+    assert (build.opened_by, build.refused_in_a_row, build.not_before) == (sam.id, 0, None)
+
+
 async def test_without_replace_the_build_in_progress_says_how_to_correct_it(
     session_factory: SessionFactory,
 ):
