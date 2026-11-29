@@ -6,6 +6,9 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from domo_core.audit.models import AuditEntry
+from domo_core.madetools import build_writes
+from domo_core.madetools.build import may_take
 from domo_core.madetools.models import (
     ActionKind,
     MadeTool,
@@ -15,11 +18,13 @@ from domo_core.madetools.models import (
     ToolBuild,
 )
 from domo_core.madetools.service import (
+    BEFORE_REWRITE,
     builds_in_progress,
     count_launch,
     fingerprint,
     open_build,
     ready_tools,
+    rewrite_build,
     set_aside,
     tool_named,
 )
@@ -369,3 +374,104 @@ async def test_a_run_is_a_persons_or_the_houses(session, add_person):
             async with session.begin_nested():
                 session.add(MadeToolRun(tool_id=tool.id, handed_over_at=NOW, **wrong))
                 await session.flush()
+
+
+# --- a build in progress takes corrected words (piece B, Task 1) --------------------------------
+
+LATER = NOW + timedelta(minutes=3)
+PRIVATE = "the harbour fair recipe"
+
+
+async def version_of(session, opened: ToolBuild, state: str, checks: dict) -> MadeToolVersion:
+    version = MadeToolVersion(
+        build_id=opened.id, fingerprint=fingerprint("x"), code="x", state=state, checks=checks
+    )
+    session.add(version)
+    await session.flush()
+    return version
+
+
+async def rewritten(session, opened: ToolBuild, *, keep_the_pace: bool = False) -> ToolBuild:
+    return await rewrite_build(
+        session,
+        opened,
+        purpose="count things, from zero",
+        examples=[{"entry": {"note": PRIVATE}, "expected": {}}],
+        now=LATER,
+        keep_the_pace=keep_the_pace,
+        actor="domo",
+    )
+
+
+async def test_a_rewritten_build_refuses_the_version_that_waited_for_its_checks(
+    session, add_person
+):
+    alex = await add_person("Alex", "owner")
+    opened = await build(session, alex)
+    refused = await version_of(session, opened, "refused", {"passed": False, "submission": "abc"})
+    waiting = await version_of(session, opened, "checking", {"pending": {"name": "tally"}})
+    other = await build(session, alex, "other")
+    untouched = await version_of(session, other, "checking", {"pending": {"name": "other"}})
+    opened.rounds, opened.refused_in_a_row, opened.waits = 4, 2, 1
+    await rewritten(session, opened)
+    for version in (refused, waiting, untouched):
+        await session.refresh(version)
+    assert (waiting.state, waiting.checks["passed"]) == ("refused", False)
+    assert waiting.checks["not_checked"] and waiting.checks[BEFORE_REWRITE] is True
+    # What was refused keeps its report, marked: the next round reads none of it.
+    assert refused.checks == {"passed": False, "submission": "abc", BEFORE_REWRITE: True}
+    assert (untouched.state, untouched.checks) == ("checking", {"pending": {"name": "other"}})
+    assert opened.purpose == "count things, from zero"
+    assert opened.examples == [{"entry": {"note": PRIVATE}, "expected": {}}]
+    # Its rounds and who opened it stay; the run of refusals and the pause start again.
+    assert (opened.rounds, opened.waits, opened.opened_by) == (4, 1, alex.id)
+    assert (opened.refused_in_a_row, opened.not_before) == (0, None)
+
+
+async def test_a_rewrite_that_keeps_the_pace_keeps_the_refusals_and_the_pause(session, add_person):
+    alex = await add_person("Alex", "owner")
+    opened = await build(session, alex)
+    opened.refused_in_a_row, opened.not_before = 6, NOW + timedelta(minutes=10)
+    await rewritten(session, opened, keep_the_pace=True)
+    assert (opened.state, opened.refused_in_a_row) == ("waiting", 6)
+    assert opened.not_before == NOW + timedelta(minutes=10)
+    assert may_take(opened, LATER) is False
+    assert may_take(opened, NOW + timedelta(minutes=10)) is True
+
+
+async def test_a_worker_that_held_the_build_loses_it(session, add_person):
+    alex = await add_person("Alex", "owner")
+    opened = await build(session, alex)
+    opened.state = "building"
+    await session.flush()
+    held = opened.last_progress_at
+    assert await build_writes._claimed(session, opened.id, held) is opened
+    await rewritten(session, opened)
+    assert (opened.state, opened.last_progress_at) == ("waiting", LATER)
+    # Its next write finds the build is no longer its own: nothing of the old words is kept.
+    assert await build_writes._claimed(session, opened.id, held) is None
+
+
+async def test_a_rewrite_of_a_build_being_built_is_taken_again_at_the_next_pass(
+    session, add_person
+):
+    alex = await add_person("Alex", "owner")
+    opened = await build(session, alex)
+    opened.state, opened.waits = "building", 3
+    await session.flush()
+    # Held by a worker, it would be nobody's only once stale.
+    assert may_take(opened, LATER) is False
+    await rewritten(session, opened)
+    assert may_take(opened, LATER) is True
+
+
+async def test_the_audit_of_a_rewrite_holds_no_word_of_the_examples(session, add_person):
+    alex = await add_person("Alex", "owner")
+    opened = await build(session, alex)
+    await rewritten(session, opened)
+    found = await session.scalars(
+        select(AuditEntry).where(AuditEntry.action == "madetool.build_rewritten")
+    )
+    (entry,) = found.all()
+    assert (entry.actor, entry.details) == ("domo", {"tool": "tally", "examples": 1})
+    assert PRIVATE not in str(entry.details) and "zero" not in str(entry.details)

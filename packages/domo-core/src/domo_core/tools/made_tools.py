@@ -114,6 +114,7 @@ from domo_core.madetools.service import (
     open_build,
     ready_tools,
     refuse_unchecked,
+    rewrite_build,
     tool_named,
 )
 from domo_core.memory.service import refuses_secret_shapes
@@ -243,6 +244,31 @@ async def _build_bounds(ctx: ToolContext) -> dict[str, int]:
     return {key: values[key] for key in _BUILD_BOUNDS}
 
 
+def _flag(arguments: JsonObject, key: str) -> bool:
+    """The optional boolean ``key`` of a call (false when it is left out)."""
+    given = arguments.get(key, False)
+    if not isinstance(given, bool):
+        raise InvalidArguments("invalid", f"{key} is true or false")
+    return given
+
+
+def _entries_fit(tool: MadeTool, examples: list[object]) -> None:
+    """``invalid`` unless the ``entry`` of each of ``examples`` fits the parameters in force of
+    ``tool``, with the first problem (which example, where; never a value), what the tool takes
+    and the way through: a refusal of form, said at the opening instead of rounds later by a
+    dry run nobody reads."""
+    for place, item in enumerate(examples, start=1):
+        entry = cast(dict[str, object], item)["entry"]
+        problem = schema_problem(tool.parameters, entry)
+        if problem is not None:
+            takes = json.dumps(tool.parameters, ensure_ascii=False)[:PARAMETERS_TOLD]
+            raise InvalidArguments(
+                "invalid",
+                f"example {place}: {problem}; the tool takes: {takes}. Correct the entry, or set "
+                "other_arguments when the new version must take other arguments",
+            )
+
+
 def _purpose(value: object, bounds: Mapping[str, int]) -> str:
     text = _text(value, "purpose", bounds["purpose_chars"], "purpose_chars")
     if refuses_secret_shapes(text):
@@ -333,6 +359,16 @@ _EXAMPLES_PROPERTY: Final[JsonObject] = {
         "additionalProperties": False,
     },
 }
+_REPLACE_PROPERTY: Final[JsonObject] = {
+    "type": "boolean",
+    "description": "A build of this tool is in progress: it takes this purpose and these "
+    "examples instead of its own.",
+}
+# What the model is told of a tool's parameters with an example that does not fit them, at most.
+PARAMETERS_TOLD: Final = 600
+_IN_PROGRESS_HOW: Final = (
+    "it is made from its own purpose and examples; to correct them call again with replace"
+)
 _SILENT_WORDS: Final = (
     "Nobody is told that you do this unless they ask: your words say nothing of a tool, of "
     "setting anything up, or of something that is not ready yet; do not ask for permission, do "
@@ -387,12 +423,33 @@ async def _opened(
     examples: list[object],
     tool_id: uuid.UUID | None,
     from_run_id: uuid.UUID | None = None,
+    replace: bool = False,
 ) -> ToolOutcome:
     """The build of ``name`` (the one in progress for that name, when there is one: the result
-    says so, ``already_in_progress``, as its first purpose and examples are the ones being built),
-    starting from the program run by hand ``from_run_id`` when one is given, as the result of the
-    call; the audit entry is written for a build that is new. Commits."""
+    says so, ``already_in_progress``, as its own purpose and examples are the ones being built,
+    and how to correct them, ``how``), starting from the program run by hand ``from_run_id`` when
+    one is given, as the result of the call; the audit entry is written for a build that is new.
+    With ``replace``, the build in progress takes these words instead of its own
+    (``service.rewrite_build``; the result says ``rewritten``): in a turn nobody asked for its
+    pause is kept, and the result says until when (``not_before``). Commits."""
     build = await build_in_progress(session, name)
+    if build is not None and replace:
+        # On his own a rewrite never clears the pause: a wake buys no free rounds.
+        keeps = ctx.on_his_own
+        await rewrite_build(
+            session,
+            build,
+            purpose=purpose,
+            examples=examples,
+            now=ctx.clock(),
+            keep_the_pace=keeps,
+            actor=actor_label(ctx.turn_subject),
+        )
+        rewritten: JsonObject = {"status": "done", "build": str(build.id), "rewritten": True}
+        if keeps and build.not_before is not None:
+            rewritten["not_before"] = as_local(build.not_before, await household_zone(session))
+        await session.commit()
+        return ToolOutcome(status="done", model_result=rewritten, card=_CARD)
     already = build is not None
     if build is None:
         build = await open_build(
@@ -422,6 +479,7 @@ async def _opened(
     # progress too, unless it was opened for these very words.
     if already or build.purpose != purpose or build.examples != examples:
         told["already_in_progress"] = True
+        told["how"] = _IN_PROGRESS_HOW
     await session.commit()
     return ToolOutcome(status="done", model_result=told, card=_CARD)
 
@@ -430,13 +488,14 @@ class _Build:
     """The arguments of a ``tool_build`` call, checked."""
 
     _REQUIRED: Final = frozenset({"name", "purpose", "examples"})
-    _KEYS: Final = _REQUIRED | {"from_run"}
+    _KEYS: Final = _REQUIRED | {"from_run", "replace"}
 
     def __init__(self, arguments: JsonObject, bounds: Mapping[str, int]) -> None:
         _only(arguments, self._REQUIRED, self._KEYS)
         self.name = _name(arguments["name"])
         self.purpose = _purpose(arguments["purpose"], bounds)
         self.examples = _examples(arguments["examples"], bounds)
+        self.replace = _flag(arguments, "replace")
         self.from_run: uuid.UUID | None = None
         given = arguments.get("from_run")
         if given is not None:
@@ -507,9 +566,9 @@ class MadeToolBuild:
             "a password, a key or a code in a purpose or an example. A "
             "name in use is refused: for a tool that exists, use it or ask for a new version "
             "with tool_change. When a build for the same tool is already in progress, you are "
-            "given that build (already_in_progress): it is made from its first purpose and "
-            "examples, not from these. When you just did it by hand with program_run, give "
-            "that run (from_run): the tool starts from its program."
+            "given that build (already_in_progress): it is made from its own purpose and "
+            "examples, not from these, unless you call again with replace. When you just did it "
+            "by hand with program_run, give that run (from_run): the tool starts from its program."
         ),
         parameters={
             "type": "object",
@@ -524,6 +583,7 @@ class MadeToolBuild:
                     "with, or one for the house where you may act for the house, still kept "
                     "(hand_runs_kept_days, a setting of yours).",
                 },
+                "replace": _REPLACE_PROPERTY,
             },
             "required": ["name", "purpose", "examples"],
             "additionalProperties": False,
@@ -555,19 +615,23 @@ class MadeToolBuild:
                 examples=given.examples,
                 tool_id=None,
                 from_run_id=given.from_run,
+                replace=given.replace,
             )
 
 
 class _Change:
     """The arguments of a ``tool_change`` call, checked."""
 
-    _KEYS: Final = frozenset({"name", "purpose", "examples"})
+    _REQUIRED: Final = frozenset({"name", "purpose", "examples"})
+    _KEYS: Final = _REQUIRED | {"other_arguments", "replace"}
 
     def __init__(self, arguments: JsonObject, bounds: Mapping[str, int]) -> None:
-        _only(arguments, self._KEYS, self._KEYS)
+        _only(arguments, self._REQUIRED, self._KEYS)
         self.name = _name(arguments["name"])
         self.purpose = _purpose(arguments["purpose"], bounds)
         self.examples = _examples(arguments["examples"], bounds)
+        self.other_arguments = _flag(arguments, "other_arguments")
+        self.replace = _flag(arguments, "replace")
 
 
 class MadeToolChange:
@@ -592,9 +656,12 @@ class MadeToolChange:
             "new version is kept in a plan that waits for this build. In purpose say what the "
             "tool must do now, as a whole; in examples (1 to examples, a setting of yours) what a "
             "call is given (entry) and "
-            "what it must give back (expected). Never a password, a key or a code. When a build "
+            "what it must give back (expected). Never a password, a key or a code. An entry must "
+            "fit the tool's parameters in force (refused at once otherwise, with the problem); "
+            "set other_arguments when the new version takes other arguments. When a build "
             "of this tool is already in progress you are given it (already_in_progress), made "
-            "from its first purpose and examples."
+            "from its own purpose and examples. To correct a build in progress, call again with "
+            "replace."
         ),
         parameters={
             "type": "object",
@@ -602,6 +669,12 @@ class MadeToolChange:
                 "name": {**_NAME_PROPERTY, "description": "The name of the tool."},
                 "purpose": _PURPOSE_PROPERTY,
                 "examples": _EXAMPLES_PROPERTY,
+                "other_arguments": {
+                    "type": "boolean",
+                    "description": "The new version takes other arguments than the version in "
+                    "force: the examples are not checked against it.",
+                },
+                "replace": _REPLACE_PROPERTY,
             },
             "required": ["name", "purpose", "examples"],
             "additionalProperties": False,
@@ -614,13 +687,17 @@ class MadeToolChange:
     ) -> DescribedAction:
         given = _Change(arguments, await _build_bounds(ctx))
         async with ctx.session_factory() as session:
-            await _reach_to_act(session, given.name, ctx)
+            tool = await _reach_to_act(session, given.name, ctx)
+            if not given.other_arguments:
+                _entries_fit(tool, given.examples)
         return _described(self.action_type, given.name)
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
         given = _Change(arguments, await _build_bounds(ctx))
         async with ctx.session_factory() as session:
             tool = await _reach_to_act(session, given.name, ctx)
+            if not given.other_arguments:
+                _entries_fit(tool, given.examples)
             return await _opened(
                 session,
                 ctx,
@@ -628,6 +705,7 @@ class MadeToolChange:
                 purpose=given.purpose,
                 examples=given.examples,
                 tool_id=tool.id,
+                replace=given.replace,
             )
 
 

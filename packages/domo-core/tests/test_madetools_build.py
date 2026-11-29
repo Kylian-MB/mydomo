@@ -65,7 +65,7 @@ from domo_core.madetools.models import (
     ToolBuild,
 )
 from domo_core.madetools.offered import set_aside_for
-from domo_core.madetools.service import fingerprint, open_build
+from domo_core.madetools.service import fingerprint, open_build, rewrite_build
 from domo_core.madetools.settings import SETTINGS, set_house, starts
 from domo_core.madetools.upkeep import toolmaking_pass
 from domo_core.madetools.yes import digest_of
@@ -1954,3 +1954,76 @@ async def test_an_owner_s_deny_of_tool_set_holds_through_a_build(
     [changed] = await tools(chat_server)
     assert changed.settings == {}
     assert await audit_of(chat_server, "madetool.settings_changed") == []
+
+
+# --- a build in progress takes corrected words (piece B, Task 1) --------------------------------
+
+
+async def rewrite(server: ChatServer, build_id: uuid.UUID, examples: list[Any]) -> None:
+    """The build's words corrected in a person's turn (``service.rewrite_build``), committed."""
+    async with server.session_factory() as session:
+        build = await session.get(ToolBuild, build_id)
+        assert build is not None
+        await rewrite_build(
+            session,
+            build,
+            purpose=PURPOSE,
+            examples=examples,
+            now=server.clock(),
+            keep_the_pace=False,
+            actor="domo",
+        )
+        await session.commit()
+
+
+WRONG_EXAMPLES: list[Any] = [{"entry": {"a": 1, "b": 2}, "expected": {"sum": 4}}]
+
+
+async def refused_once_on_wrong_examples(server: ChatServer, alex: Person) -> tuple[Maker, Any]:
+    """A build whose example is wrong: the right code is refused on its dry run, then the model is
+    out of reach (the build waits)."""
+    maker = use(server, Maker(submit()))
+    async with server.session_factory() as session:
+        build = await open_build(
+            session,
+            name="add",
+            purpose=PURPOSE,
+            opened_by=alex.id,
+            examples=WRONG_EXAMPLES,
+            now=server.clock(),
+        )
+        await session.commit()
+        build_id = build.id
+    await run_the_pass(server)
+    [version] = await versions_of(server, build_id)
+    assert version.state == "refused" and version.checks["checks"]["dry_runs"] == "fail"
+    return maker, build_id
+
+
+async def test_after_a_rewrite_the_same_code_may_be_submitted_again(
+    chat_server: ChatServer, sandbox: FakeSandbox, alex: Person
+):
+    _, build_id = await refused_once_on_wrong_examples(chat_server, alex)
+    await rewrite(chat_server, build_id, EXAMPLES)
+    # The code that was right under wrong examples, submitted the same way: checked, and it passes.
+    maker = use(chat_server, Maker(submit()))
+    await run_the_pass(chat_server)
+    build = await build_of(chat_server, build_id)
+    assert (build.state, build.rounds) == ("ready", 2)
+    assert [v.state for v in await versions_of(chat_server, build_id)] == ["refused", "ready"]
+    assert "last_round" not in maker.told()
+
+
+async def test_after_a_rewrite_the_writer_is_not_sent_the_old_report(
+    chat_server: ChatServer, sandbox: FakeSandbox, alex: Person
+):
+    _, build_id = await refused_once_on_wrong_examples(chat_server, alex)
+    await rewrite(chat_server, build_id, EXAMPLES)
+    maker = use(chat_server, Maker(submit("import os\n" + CODE), submit()))
+    await run_the_pass(chat_server)
+    first, second = maker.told(0), maker.told(1)
+    # The report of the old examples is not sent; the round is still counted from where it was.
+    assert "last_report" not in first and first["examples"] == EXAMPLES and first["round"] == 2
+    # What is refused after the rewrite is told as before.
+    assert second["last_report"]["imports"] == ["line 1: import os is not allowed"]
+    assert (await build_of(chat_server, build_id)).state == "ready"
