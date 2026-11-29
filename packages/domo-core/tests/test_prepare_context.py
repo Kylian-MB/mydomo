@@ -21,13 +21,20 @@ from domo_core.conversation.prepare import (
     _told_of_the_history,  # pyright: ignore[reportPrivateUsage]
     action_line,
     aside_of,
+    detailed_lines,
     detailed_replies,
     recall_query,
     shelf_lines,
     speaking_shown,
     wave_of,
 )
-from domo_core.conversation.seen import SEEN_ACTIONS, SEEN_BLOCK, SEEN_REPLIES, seen_of
+from domo_core.conversation.seen import (
+    SEEN_ACTIONS,
+    SEEN_BLOCK,
+    SEEN_HISTORY_SHARE,
+    SEEN_REPLIES,
+    seen_of,
+)
 from domo_core.conversation.shelf import Shelves
 from domo_core.conversation.speaker import Clue, Speaker
 from domo_core.conversation.tool_wakes import tool_wake_turn
@@ -845,6 +852,92 @@ def test_no_more_than_twenty_four_actions_are_detailed_and_a_reply_is_never_cut_
     mixed = [(ids[0], 10), (ids[1], 10), (ids[2], 10), (ids[3], 1)]
     assert detailed_replies(mixed) == frozenset(ids[:2])
     assert SEEN_ACTIONS == 24
+
+
+def test_a_reply_that_did_more_than_the_cap_is_told_by_its_last_acts_and_ends_the_detail():
+    """A reply may hold thirty-two actions: told by nothing, it would hide itself and every
+    older reply for good. Its last twenty-four are detailed (the newest state of each thing),
+    its first ones are short, and the detail ends there."""
+    ids = [uuid.uuid4() for _ in range(12)]
+    busy = (ids[0], [10] * 25)
+    older = [(reply, [10]) for reply in ids[1:]]
+    assert detailed_lines([busy, *older], chars=10_000) == {ids[0]: 24}
+    # With a small reply after it: that one whole, then the busy one's last twenty-four.
+    assert detailed_lines([(ids[1], [10]), busy, (ids[2], [10])], chars=10_000) == {
+        ids[1]: 1,
+        ids[0]: 24,
+    }
+    assert detailed_lines([(ids[0], [10] * 32)], chars=10_000) == {ids[0]: 24}
+    # Twenty-four is not more than the cap: whole, and the detail goes on.
+    assert detailed_lines([(ids[0], [10] * 23), (ids[1], [10])], chars=10_000) == {
+        ids[0]: 23,
+        ids[1]: 1,
+    }
+
+
+def test_the_detail_is_bounded_by_a_share_of_the_history():
+    """A third of the characters of the history at most go to the detail of his acts
+    (``SEEN_HISTORY_SHARE``): with a short history of his choosing, one busy reply must not
+    push every reply out of it."""
+    assert SEEN_HISTORY_SHARE == 3
+    ids = [uuid.uuid4() for _ in range(6)]
+    # 1 333 characters for the detail of a history of 4 000: four lines of 300.
+    share = 4_000 // SEEN_HISTORY_SHARE
+    # The newest reply alone goes over: its last acts that fit are told, the rest short.
+    assert detailed_lines([(ids[0], [300] * 24), (ids[1], [300])], chars=share) == {ids[0]: 4}
+    # Replies that fit are whole; the one that would go over ends the detail, in no part.
+    two = [(reply, [300, 300]) for reply in ids[:3]]
+    assert detailed_lines(two, chars=share) == {ids[0]: 2, ids[1]: 2}
+    # Not even one line fits: nothing is detailed.
+    assert detailed_lines([(ids[0], [2_000])], chars=share) == {}
+    # At the house's default the share is far above what twenty-four lines weigh.
+    assert detailed_lines([(reply, [357] * 4) for reply in ids], chars=48_000 // 3) == {
+        reply: 4 for reply in ids
+    }
+    # A reply over the cap is cut to its last acts that fit the share too.
+    assert detailed_lines([(ids[0], [300] * 30)], chars=share) == {ids[0]: 4}
+
+
+async def test_a_short_history_keeps_the_last_replies_and_tells_fewer_acts_in_detail(
+    owner_chat, session_factory
+):
+    """He chose a short history on a key where money is short: a reply of twenty-four launches,
+    all detailed, would not fit it, and the turn would be sent the person's message alone. The
+    reply stays in the history, its last acts in detail and the others short."""
+    async with session_factory() as writer:
+        writer.add(ModelChoices(scope="household", choices={"history_chars": 4_000}))
+        await writer.commit()
+    after = {"after": [{"id": "relay.cellar_board_2_channel_11", "name": "Desk", "state": "on"}]}
+    seen = kept(
+        {"do": "act", "ids": ["relay.cellar_board_2_channel_11"]}, launched(after), "made.house"
+    )
+    await past_reply(owner_chat, "Earlier.", ("t_house", "made.house", seen))
+    await past_reply(owner_chat, "All swept.", *[("t_house", "made.house", seen)] * 24)
+    replies = await history_of(owner_chat)
+    assert [reply.splitlines()[-1] for reply in replies] == ["Earlier.", "All swept."]
+    lines = replies[1].splitlines()[:-1]
+    assert len(lines) == 24
+    told = ["; on " in line for line in lines]
+    # The detailed ones are the last, they weigh a third of the history at most, and the
+    # older reply is told short.
+    assert 1 <= sum(told) < 24 and told == sorted(told)
+    assert (
+        sum(len(line) for line, detailed in zip(lines, told, strict=True) if detailed) <= 4_000 // 3
+    )
+    assert replies[0] == "[action made.house: done]\nEarlier."
+    assert sum(len(reply) for reply in replies) <= 4_000
+
+
+async def test_a_reply_of_twenty_five_acts_tells_its_last_twenty_four(owner_chat):
+    seen = kept(ACT, launched({"after": []}), "made.house")
+    await past_reply(owner_chat, "Before.", ("t_house", "made.house", seen))
+    await past_reply(owner_chat, "Swept.", *[("t_house", "made.house", seen)] * 25)
+    before, swept = await history_of(owner_chat)
+    lines = swept.splitlines()
+    assert lines[0] == "[action made.house: done]"
+    assert all("; on " in line for line in lines[1:25]) and lines[25] == "Swept."
+    # The detail ends with that reply: what is older is told short.
+    assert before == "[action made.house: done]\nBefore."
 
 
 async def test_the_history_details_the_newest_replies_and_keeps_the_older_lines_short(owner_chat):

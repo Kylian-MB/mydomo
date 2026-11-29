@@ -237,6 +237,10 @@ def short_scalars(value: JsonValue, *, key: str | None = None) -> JsonValue:
 SEEN_REPLIES: Final = 10
 SEEN_BLOCK: Final = 5
 SEEN_ACTIONS: Final = 24
+# The share of the turn's history budget (its characters) the detailed lines may take: a third.
+# With a short history of his choosing, one busy reply told in detail would push every reply out
+# of the history; past the share, lines are short.
+SEEN_HISTORY_SHARE: Final = 3
 # The longest of each part kept, in characters.
 SEEN_ON_CHARS: Final = 120
 SEEN_GAVE_CHARS: Final = 180

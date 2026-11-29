@@ -118,7 +118,12 @@ from domo_core.confirmations.store import paused_chains_of, pending_for_others
 from domo_core.conversation.changes import changes_for
 from domo_core.conversation.channel import Abilities, Listener
 from domo_core.conversation.kept import KeptMessages
-from domo_core.conversation.seen import SEEN_ACTIONS, SEEN_BLOCK, SEEN_REPLIES
+from domo_core.conversation.seen import (
+    SEEN_ACTIONS,
+    SEEN_BLOCK,
+    SEEN_HISTORY_SHARE,
+    SEEN_REPLIES,
+)
 from domo_core.conversation.shelf import Recent, Shelf, Shelves
 from domo_core.conversation.speaker import Speaker, actor_of, heeded_proofs, standing
 from domo_core.conversation.turn import Answer, CardHeads, News, Prepared, Prompt, Turn
@@ -690,26 +695,58 @@ def action_line(action: MessageAction, *, detailed: bool = False) -> str:
     return f"[action {'; '.join(parts)}]"
 
 
-def detailed_replies(acted: Sequence[tuple[uuid.UUID, int]]) -> frozenset[uuid.UUID]:
-    """The replies of the history whose action lines are detailed, among ``acted``: the replies
-    that kept something of an action, the newest first, each with how many actions it kept
-    something of.
+def detailed_lines(
+    acted: Sequence[tuple[uuid.UUID, Sequence[int]]], *, chars: int
+) -> dict[uuid.UUID, int]:
+    """The replies of the history whose action lines are detailed, among ``acted`` (the replies
+    that kept something of an action, the newest first, each with the length of the detailed
+    line of each such action, in order), and for each how many of its **last** kept actions are:
+    all of them, but in the two cases below.
 
     The newest ``SEEN_REPLIES`` of them, and as many more as their count goes over a multiple of
     ``SEEN_BLOCK`` (ten to fourteen): the oldest detailed reply is then the same one for
     ``SEEN_BLOCK`` such replies in a row, so an old message of the history changes one turn in
     five and not at every turn (a history whose old lines change is written to a provider's
-    cache again). Fewer when ``SEEN_ACTIONS`` detailed actions are reached first: the reply that
-    would go over ends the detail, and a reply is never detailed in part (ruling B1)."""
+    cache again). Fewer when a bound is reached first: ``SEEN_ACTIONS`` detailed actions, or
+    ``chars`` characters of detailed lines (a share of the turn's history budget,
+    ``SEEN_HISTORY_SHARE``). The reply that would go over ends the detail, and a reply is not
+    detailed in part (ruling B1), but where the other choice is to tell nothing of it at all:
+
+    - a reply that alone holds more than ``SEEN_ACTIONS`` kept actions (four rounds of eight
+      calls) is detailed for its last ``SEEN_ACTIONS``, the newest state of each thing, and the
+      detail ends there (older replies get short lines);
+    - the newest reply, when it alone goes over ``chars``, is detailed for its last actions
+      that fit.
+
+    What is detailed in part is still cut to ``chars`` with what was detailed before it."""
     most = SEEN_REPLIES + len(acted) % SEEN_BLOCK
-    chosen: list[uuid.UUID] = []
+    chosen: dict[uuid.UUID, int] = {}
     actions = 0
-    for reply_id, kept in acted[:most]:
-        if actions + kept > SEEN_ACTIONS:
+    used = 0
+    for reply_id, lengths in acted[:most]:
+        kept = len(lengths)
+        if kept > SEEN_ACTIONS or (not chosen and sum(lengths) > chars):
+            last = 0
+            for length in reversed(lengths[-SEEN_ACTIONS:]):
+                if used + length > chars:
+                    break
+                used += length
+                last += 1
+            if last:
+                chosen[reply_id] = last
+            break
+        if actions + kept > SEEN_ACTIONS or used + sum(lengths) > chars:
             break
         actions += kept
-        chosen.append(reply_id)
-    return frozenset(chosen)
+        used += sum(lengths)
+        chosen[reply_id] = kept
+    return chosen
+
+
+def detailed_replies(acted: Sequence[tuple[uuid.UUID, int]]) -> frozenset[uuid.UUID]:
+    """The replies ``detailed_lines`` details, among ``acted`` given by how many actions each
+    kept something of, when the characters do not bind."""
+    return frozenset(detailed_lines([(reply, [0] * kept) for reply, kept in acted], chars=0))
 
 
 @dataclass(frozen=True)
@@ -780,7 +817,7 @@ def _as_the_model_sees_it(
     actions: Sequence[MessageAction],
     requests: _HistoryRequests,
     *,
-    detailed: bool = False,
+    detailed: int = 0,
 ) -> ChatMessage | None:
     """The message as the model is shown it; none for one it must not see: a message without
     text (providers refuse them) and a reply that failed (what it said before is not an answer).
@@ -791,19 +828,24 @@ def _as_the_model_sees_it(
     call (``MessageAction.seen``): a launch of one of his own tools, a program run by hand, a
     change of a tool are silent on the page and had no line at all, so a reply that switched a
     thing stood alone in the history with nothing of what was done; they have their line from
-    now on, with what the call was on and what it gave when the reply is ``detailed``
-    (``detailed_replies``), short otherwise. His own mind (his memory, what he learns:
+    now on, with what the call was on and what it gave for the last ``detailed`` of the
+    actions of the reply that kept something (``detailed_lines``: all of them, or none, but for
+    a reply too busy to be told whole), short otherwise. His own mind (his memory, what he learns:
     ``conversation.seen.NO_SEEN``) keeps nothing and still has no line, and neither has a silent
     action stored before anything was kept."""
     if message.role == "user":
         return ChatMessage("user", message.content) if message.content else None
     if message.role != "assistant":
         return None
-    lines = [
-        requests.line(action, detailed=detailed)
-        for action in actions
-        if shown(action.action_type, action.status) or action.seen is not None
-    ]
+    kept = sum(action.seen is not None for action in actions)
+    lines: list[str] = []
+    for action in actions:
+        if action.seen is not None:
+            # The last ``detailed`` of those that kept something are told in detail.
+            lines.append(requests.line(action, detailed=kept <= detailed))
+            kept -= 1
+        elif shown(action.action_type, action.status):
+            lines.append(requests.line(action))
     if message.content and message.status != "error":
         lines.append(message.content)
     return ChatMessage("assistant", "\n".join(lines)) if lines else None
@@ -1276,48 +1318,61 @@ async def prepare_turn(
         # The conversation up to the reply: what the person wrote after it was opened is read by
         # the turn as it runs (``conversation.kept``), or by the turn after it.
         before = list(takewhile(lambda m: m.id != reply.id, messages))
-        # The replies whose action lines tell what each act was on and what it gave: the newest
-        # that kept something of an action (``detailed_replies``).
-        detailed = detailed_replies(
-            [
-                (message.id, kept)
-                for message in reversed(before)
-                if message.role == "assistant"
-                and (kept := sum(a.seen is not None for a in actions.get(message.id, ())))
-            ]
-        )
-        conversation = [
-            seen
-            for message in before
-            if (
-                seen := _as_the_model_sees_it(
-                    message,
-                    actions.get(message.id, ()),
-                    requests,
-                    detailed=message.id in detailed,
-                )
+        acted = [
+            (
+                message.id,
+                [
+                    len(requests.line(action, detailed=True))
+                    for action in actions.get(message.id, ())
+                    if action.seen is not None
+                ],
             )
-            is not None
+            for message in reversed(before)
+            if message.role == "assistant"
+            and any(action.seen is not None for action in actions.get(message.id, ()))
         ]
-        if decided is not None:
-            # A wake: no message of the person follows, and a conversation sent to a model ends
-            # with the person's turn.
-            conversation.append(ChatMessage("user", WAKE_MARKER))
-        elif arrival is not None:
-            # An arrival: the same, the person having just come back.
-            conversation.append(ChatMessage("user", ARRIVAL_MARKER))
-        elif due_plans:
-            # A plan's time came: the same, nobody having written anything.
-            conversation.append(ChatMessage("user", PLAN_MARKER))
-        elif tool_wakes:
-            # A tool of his woke him: the same.
-            conversation.append(ChatMessage("user", TOOL_MARKER))
-        elif expiring is not None:
-            # A request is about to lapse: the same.
-            conversation.append(ChatMessage("user", EXPIRY_MARKER))
-        alternating = merge_consecutive_roles(conversation)
+
+        def told_within(history_chars: int) -> list[ChatMessage]:
+            """The conversation as the model is shown it, for a history of ``history_chars``
+            characters: the replies whose action lines tell what each act was on and what it
+            gave are the newest that kept something of an action, within a share of those
+            characters (``detailed_lines``)."""
+            detailed = detailed_lines(acted, chars=history_chars // SEEN_HISTORY_SHARE)
+            conversation = [
+                seen
+                for message in before
+                if (
+                    seen := _as_the_model_sees_it(
+                        message,
+                        actions.get(message.id, ()),
+                        requests,
+                        detailed=detailed.get(message.id, 0),
+                    )
+                )
+                is not None
+            ]
+            if decided is not None:
+                # A wake: no message of the person follows, and a conversation sent to a model
+                # ends with the person's turn.
+                conversation.append(ChatMessage("user", WAKE_MARKER))
+            elif arrival is not None:
+                # An arrival: the same, the person having just come back.
+                conversation.append(ChatMessage("user", ARRIVAL_MARKER))
+            elif due_plans:
+                # A plan's time came: the same, nobody having written anything.
+                conversation.append(ChatMessage("user", PLAN_MARKER))
+            elif tool_wakes:
+                # A tool of his woke him: the same.
+                conversation.append(ChatMessage("user", TOOL_MARKER))
+            elif expiring is not None:
+                # A request is about to lapse: the same.
+                conversation.append(ChatMessage("user", EXPIRY_MARKER))
+            return merge_consecutive_roles(conversation)
+
         settings = deps.settings
-        history = select_history(alternating, max_chars=settings.max_history_chars)
+        history = select_history(
+            told_within(settings.max_history_chars), max_chars=settings.max_history_chars
+        )
         # The key of the request, and what the person is told of the money (read again at every
         # turn: what was spent changes with each call).
         catalog = await current_catalog(session)
@@ -1345,7 +1400,9 @@ async def prepare_turn(
                 chosen.history_chars, least=MIN_HISTORY_CHARS, most=settings.max_history_chars
             )
             if history_chars < settings.max_history_chars:
-                history = select_history(alternating, max_chars=history_chars)
+                # A shorter history of his choosing: the detail of his acts is weighed again
+                # against it, or one busy reply would leave the history empty.
+                history = select_history(told_within(history_chars), max_chars=history_chars)
             max_output_tokens = bounded(
                 chosen.output_tokens, least=MIN_OUTPUT_TOKENS, most=settings.max_output_tokens
             )
