@@ -74,6 +74,13 @@ _WHY_NOT: Final = {
 _UNDER_A_DIRECTIVE: Final = (
     "the owner withdrew or refused this person's access: only the owner gives it back"
 )
+# What the assistant is told when a promise kept by a return link leaves the link waiting for
+# the owner: whether the one who asked for the promise hears of it is his to judge. The code
+# neither tells them nor keeps him from it.
+TELLING_WHO_ASKED: Final = (
+    "the return link waits for the owner: whether you tell the person who asked for this promise "
+    "that it was kept and that the link waits for the owner is yours to judge"
+)
 _NAME_TAKEN: Final = (
     "someone in the household, or an invitation that waits, has this person's name now: bring "
     "them back with household_bring_back and a display_name that tells them apart"
@@ -592,6 +599,12 @@ async def _by_a_return_link(
     }
     if replaced is not None:
         kept["replaced_link"] = True
+    asker = await _asker(session, promised)
+    if asker is not None:
+        # Who asked for the promise: the assistant's to tell, or not, what came of it.
+        kept["promise_asked_by"] = {"person": f"person:{asker.id}", "name": asker.display_name}
+        if holder != ctx.person.id:
+            kept["telling_who_asked"] = TELLING_WHO_ASKED
     details: dict[str, str | int] = {
         "invitation_id": str(invitation.id),
         "person_id": str(person.id),

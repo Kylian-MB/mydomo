@@ -21,6 +21,7 @@ from domo_core.llm.types import ToolCall
 from domo_core.people import directives, made_roles, promises, records
 from domo_core.people.models import AccessPromise, MadeRole, PersonAct
 from domo_core.policy.actions import DescribedAction
+from domo_core.tools import promise_tools
 from domo_core.tools.registry import TOOLS
 from sqlalchemy import func, select
 from test_concerned_person import _judge, _people, _turn
@@ -1278,6 +1279,55 @@ async def test_a_promise_kept_for_someone_who_left_with_an_account_makes_a_retur
     assert row.kept_at is not None and row.kept_person_id == sam.id
     [invited] = await acts_of(session_factory, "invited")
     assert invited.owed_to_owner is True
+    assert notified == [people["Alex"].id]
+
+
+async def test_whether_dana_hears_that_the_return_link_waits_for_alex_is_the_assistant_s(
+    session_factory, monkeypatch
+):
+    """Dana asked for the promise that Sam, who left with an account, may come back. The
+    assistant keeps it on his own idea in Dana's turn: the return link waits for Alex, and the
+    result says who asked for the promise, that the link waits for the owner, and that telling
+    her is his to judge. Nothing in the code tells her, nor keeps him from it."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    _judge(monkeypatch)
+    async with session_factory() as writer:
+        sam = Person(
+            display_name="Sam",
+            role="guest",
+            state="gone",
+            standing="visiting",
+            disabled_at=LIVE - timedelta(days=2),
+            first_access_at=LIVE - timedelta(days=9),
+        )
+        writer.add(sam)
+        await writer.flush()
+        writer.add(Account(person_id=sam.id, username="sam", password_hash="the old one"))
+        await writer.commit()
+    dana = people["Dana"]
+    promised = await promise_row(
+        session_factory,
+        role="guest",
+        standing="visiting",
+        no_end=True,
+        asked_by=f"person:{dana.id}",
+        is_order=False,
+    )
+    ctx, reply_id, notified = await _turn(session_factory, dana, on_his_own=True)
+    kept = await run(
+        ctx,
+        reply_id,
+        mark(LATER),
+        call("promise_keep", promise=str(promised.id), person="Sam", last=True, reason=LATER),
+    )
+    assert kept.status == "done", kept.model_result
+    result = kept.model_result
+    assert result["link"] == "waits_for_the_owner"
+    assert result["promise_asked_by"] == {"person": f"person:{dana.id}", "name": "Dana"}
+    assert result["telling_who_asked"] == promise_tools.TELLING_WHO_ASKED
+    assert "yours to judge" in promise_tools.TELLING_WHO_ASKED
+    # Only the owner is owed news of the link: Dana is not told by the code.
+    assert dana.id not in notified
     assert notified == [people["Alex"].id]
 
 
