@@ -40,6 +40,7 @@ __all__ = [
     "close",
     "drop",
     "keep",
+    "kept_by_a_link",
     "promise",
     "shown",
     "stay_of",
@@ -240,6 +241,39 @@ async def keep(
         now=now,
     )
     return given
+
+
+async def kept_by_a_link(
+    session: AsyncSession,
+    promised: AccessPromise,
+    person: Person,
+    *,
+    by: str,
+    reason: str | None,
+    turn_of: UUID | None,
+    now: datetime,
+) -> None:
+    """Keep ``promised`` for ``person``, who left and has an account, by the return link made for
+    them (``household.service.create_return_invitation``, the caller's): nothing of their old
+    access opens before they use it. The act ``promise_kept`` is written, as for ``keep``; the
+    same refusals. Flushed."""
+    _needs_a_reason(by, reason)
+    if _is_over(promised):
+        raise PromiseOver
+    if person.role == "owner":
+        raise records.NotPossible("the_owner")
+    promised.kept_person_id = person.id
+    await session.flush()
+    await note_act(
+        session,
+        act="promise_kept",
+        by=by,
+        reason=reason,
+        turn_of=turn_of,
+        person_id=person.id,
+        promise_id=promised.id,
+        now=now,
+    )
 
 
 async def close(session: AsyncSession, promised: AccessPromise, *, now: datetime) -> None:

@@ -775,6 +775,10 @@ _FACTS: dict[str, dict[str, FactType]] = {
         "asked_by": "person",
         "as_promised": "boolean",
         "agreed_as": "text",
+        # Where the record stands and whether it has an account: someone who left with one is
+        # kept by a return link (``tools.promise_tools``), never on their old password.
+        "has_account": "boolean",
+        "state": "text",
     },
     "household.bring_back": {
         "person": "person",

@@ -1211,3 +1211,71 @@ async def test_alex_says_in_words_how_dana_may_promise_and_it_binds_making_and_k
         )
     assert (keeping.tool_name, keeping.approver_kind) == ("promise_keep", "owner")
     assert (await person_now(session_factory, tom)).state == "known"
+
+
+# --- a promise kept for someone who left with an account -----------------------------------------
+
+
+async def test_a_promise_kept_for_someone_who_left_with_an_account_makes_a_return_link(
+    session_factory, monkeypatch
+):
+    """Sam, a guest with an account, was removed. Alex promised "when Sam comes back he may stay
+    as long as he likes". The assistant keeps it on his own idea: Sam is not let in on his old
+    password; a return link is made with what the promise named (a guest, no end), which waits
+    for Alex, and Alex is told. The judge reads where Sam stands and that he has an account."""
+    from domo_core.household.models import Invitation
+
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    judged = _judge(monkeypatch)
+    async with session_factory() as writer:
+        sam = Person(
+            display_name="Sam",
+            role="guest",
+            state="gone",
+            standing="visiting",
+            disabled_at=LIVE - timedelta(days=2),
+            first_access_at=LIVE - timedelta(days=9),
+        )
+        writer.add(sam)
+        await writer.flush()
+        writer.add(Account(person_id=sam.id, username="sam", password_hash="the old one"))
+        await writer.commit()
+    promised = await promise_row(
+        session_factory,
+        role="guest",
+        standing="visiting",
+        no_end=True,
+        asked_by=f"person:{people['Alex'].id}",
+        is_order=True,
+    )
+    ctx, reply_id, notified = await _turn(session_factory, people["Alex"], on_his_own=True)
+    kept = await run(
+        ctx,
+        reply_id,
+        mark(LATER),
+        call("promise_keep", promise=str(promised.id), person="Sam", last=True, reason=LATER),
+    )
+    assert kept.status == "done", kept.model_result
+    assert kept.model_result["access_given"] is False
+    # In Alex's own turn, the link waits on his card.
+    assert kept.model_result["link"] == "waits_for_them"
+    assert "invite/" not in json.dumps(kept.model_result)
+    [case] = [c for c in judged.cases if c.action["type"] == "access.promise_keep"]  # type: ignore[index]
+    facts = case.action["facts"]  # type: ignore[index]
+    assert (facts["state"], facts["has_account"]) == ("gone", True)  # type: ignore[index]
+    back = await person_now(session_factory, sam)
+    assert (back.state, back.disabled_at is not None) == ("gone", True)
+    async with session_factory() as reader:
+        [link] = list(
+            await reader.scalars(select(Invitation).where(Invitation.person_id == sam.id))
+        )
+        account = await reader.scalar(select(Account).where(Account.person_id == sam.id))
+    # A guest's link with no days: a stay with no end once used.
+    assert (link.kind, link.role, link.guest_days) == ("return", "guest", None)
+    assert link.accepted_at is None and link.link_for_id == people["Alex"].id
+    assert account is not None and account.password_hash == "the old one"
+    row = await promise_now(session_factory, promised)
+    assert row.kept_at is not None and row.kept_person_id == sam.id
+    [invited] = await acts_of(session_factory, "invited")
+    assert invited.owed_to_owner is True
+    assert notified == [people["Alex"].id]

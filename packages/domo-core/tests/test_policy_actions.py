@@ -239,6 +239,8 @@ _FIVE_FIELDS: dict[str, Any] = {
                 "asked_by": "person",
                 "as_promised": "boolean",
                 "agreed_as": "text",
+                "has_account": "boolean",
+                "state": "text",
                 "exception_of": "text",
                 "serves_the_speaker": "boolean",
             },
@@ -424,6 +426,8 @@ def test_a_fact_never_holds_a_free_text_of_any_length():
             for action_type in ("household.change_role", "household.remove", "household.bring_back")
             for fact in ("state", "made_role")
         ),
+        # Where the record a promise is kept for stands (one closed word).
+        ("access.promise_keep", "state"),
     }
 
 
@@ -614,6 +618,9 @@ _CALLS: dict[str, Any] = {
             "asked_by": f"person:{s.owner.id}",
             "as_promised": True,
             "agreed_as": None,
+            # Dana's record in this house: she left.
+            "state": "gone",
+            "has_account": False,
             "exception_of": None,
             "serves_the_speaker": False,
         },

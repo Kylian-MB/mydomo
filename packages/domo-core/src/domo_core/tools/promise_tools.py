@@ -25,17 +25,31 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
+from domo_core.accounts.sessions import is_active
+from domo_core.audit.log import append_audit
+from domo_core.household.service import (
+    InvitationUnavailable,
+    cancel_invitation,
+    create_return_invitation,
+    lock_display_names,
+    name_in_use,
+    open_return_invitation_of,
+)
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import directives, made_roles, promises, records, whose
+from domo_core.people.acts import note_act, tell_owner
 from domo_core.people.models import AccessPromise
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.household_admin import (
     audit_end_set,
+    card_date,
+    has_an_account,
     person_named,
     record_locked,
     role_named,
+    whose_link,
 )
 from domo_core.tools.people_tools import record_named
 
@@ -58,6 +72,10 @@ _WHY_NOT: Final = {
 }
 _UNDER_A_DIRECTIVE: Final = (
     "the owner withdrew or refused this person's access: only the owner gives it back"
+)
+_NAME_TAKEN: Final = (
+    "someone in the household, or an invitation that waits, has this person's name now: bring "
+    "them back with household_bring_back and a display_name that tells them apart"
 )
 
 
@@ -316,6 +334,7 @@ class PromiseKeep:
             person = await record_named(session, name, ctx)
             lasts, no_end = await _stay_facts(session, promised, person, now)
             asker = await _asker(session, promised)
+            has_account = await has_an_account(session, person)
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
@@ -339,6 +358,10 @@ class PromiseKeep:
                 # Whose yes it was made with, when it waited for someone else's: the very stay
                 # it named is not asked of them again.
                 "agreed_as": promised.agreed_as,
+                # Where the record stands, and whether it has an account: someone who left with
+                # one comes back by a return link (a new password), never on the old one.
+                "state": person.state,
+                "has_account": has_account,
             },
         )
 
@@ -347,6 +370,8 @@ class PromiseKeep:
         by = whose.by(arguments, ctx)
         now = ctx.clock()
         async with ctx.session_factory() as session:
+            # Until the commit, as a bring-back takes it: the name a return link holds.
+            await lock_display_names(session)
             promised = await _promise_named(session, promised_id)
             person = await record_locked(session, name, ctx)
             lasts, no_end = await _stay_facts(session, promised, person, now)
@@ -363,6 +388,10 @@ class PromiseKeep:
                     model_result={"stay_changed": {"days": lasts, "no_end": no_end}},
                     card=_FAILED,
                 )
+            left = person.first_access_at is not None and not is_active(person, now)
+            if left and await has_an_account(session, person):
+                # They left with an account: a return link, never the old password nor passkeys.
+                return await _by_a_return_link(session, promised, person, arguments, ctx, last)
             proposes = await records.may_propose_telling(session, person, by=by)
             # The days of the end it sets, if it sets one (none when it only keeps an end).
             sets, _ = await promises.stay_of(session, promised, person, now)
@@ -413,6 +442,169 @@ class PromiseKeep:
             # The owner asked to be told of each access given: a turn for them is due.
             ctx.notify(owner)
         return ToolOutcome(status="done", model_result=kept, card=_CARD)
+
+
+async def _by_a_return_link(
+    session: AsyncSession,
+    promised: AccessPromise,
+    person: Person,
+    arguments: JsonObject,
+    ctx: ToolContext,
+    last: bool,
+) -> ToolOutcome:
+    """Keep ``promised`` for ``person``, who left and has an account, as a bring-back does
+    (``tools.household_return``): a return link with what the promise names (its role, its made
+    role, its days or no end), for whom a bring-back's link would be; the link that waited for
+    them is replaced. Nothing of their old access opens before they use it (``accept_return``: a
+    new password, their passkeys gone). The link is never told: whoever holds it shows it from
+    their card, and the owner is told of the assistant's own (``tell_owner``). The owner's
+    withdrawal holds (only his own keeping lifts it). Committed."""
+    now = ctx.clock()
+    by = whose.by(arguments, ctx)
+    by_owner = whose.by_the_owner(arguments, ctx)
+    directive = await directives.under_directive(session, person.id, now)
+    if directive is not None and not by_owner:
+        raise InvalidArguments("not_possible", _UNDER_A_DIRECTIVE)
+    if directive is not None:
+        await directives.lift_all_on(session, person.id, owner=ctx.person, now=now)
+    replaced = await open_return_invitation_of(session, person.id, now)
+    if await name_in_use(
+        session,
+        person.display_name,
+        now=now,
+        excluding_invitation=None if replaced is None else replaced.id,
+    ):
+        raise InvalidArguments("invalid", _NAME_TAKEN)
+    if replaced is not None:
+        try:
+            await cancel_invitation(session, replaced, now)
+        except InvitationUnavailable:
+            replaced = None
+    made = (
+        None
+        if promised.made_role_id is None
+        else await made_roles.by_id(session, promised.made_role_id)
+    )
+    if made is not None and (made.deleted_at is not None or made.base != promised.role):
+        made = None
+    if made is None:
+        made = await made_roles.kept_at_return(session, person, promised.role)
+    his = whose.is_his_own(arguments, ctx)
+    guest = promised.role == "guest"
+    days = promised.guest_days if guest and not promised.no_end else None
+    lasts, _ = await _stay_facts(session, promised, person, now)
+    # Their right read on this very return, as the barrier would read a bring-back of theirs.
+    asked = DescribedAction(
+        connector="core",
+        action_type="household.bring_back",
+        target=f"person:{person.id}",
+        effect="permissions",
+        destination="household",
+        facts={
+            "person": f"person:{person.id}",
+            "role": promised.role,
+            "days": lasts,
+            "no_end": guest and lasts is None,
+            "returns": records.returns_now(person, now),
+            "made_role": None if made is None else made.name,
+            "has_account": True,
+            "state": person.state,
+            "exception_of": None,
+            "serves_the_speaker": person.id == ctx.person.id,
+        },
+    )
+    holder, _ = await whose_link(session, ctx, his, asked)
+    invitation, _ = await create_return_invitation(
+        session,
+        person=person,
+        role=promised.role,
+        guest_days=days,
+        no_end=guest and promised.no_end,
+        display_name=person.display_name,
+        created_by=None if his else ctx.person.id,
+        now=now,
+        with_token=False,
+        link_for=holder if his else None,
+        reason=whose.reason_of(arguments),
+        made_role_id=None if made is None else made.id,
+    )
+    try:
+        await promises.kept_by_a_link(
+            session,
+            promised,
+            person,
+            by=by,
+            reason=whose.reason_of(arguments),
+            turn_of=whose.turn_of(arguments, ctx),
+            now=now,
+        )
+        if last:
+            await promises.close(session, promised, now=now)
+    except records.NotPossible as error:
+        raise _refused(error) from None
+    act = await note_act(
+        session,
+        act="invited",
+        by=by,
+        reason=whose.reason_of(arguments),
+        turn_of=whose.turn_of(arguments, ctx),
+        person_id=person.id,
+        invitation_id=invitation.id,
+        owed_to_owner=his,
+        now=now,
+    )
+    owner = (
+        await tell_owner(session, act, knows=lambda one: whose.owner_knows(ctx, one), now=now)
+        if his
+        else None
+    )
+    await directives.note_exceptions(
+        session,
+        whose.exception_of(arguments, ctx.acting),
+        person_id=person.id,
+        invitation_id=invitation.id,
+        turn_of=whose.turn_of(arguments, ctx),
+        now=now,
+    )
+    kept: JsonObject = {
+        "person": person.display_name,
+        "role": promised.role if made is None else made.name,
+        "access_given": False,
+        "return_link": True,
+        "link": "waits_for_them" if holder == ctx.person.id else "waits_for_the_owner",
+        "promise_closed": last,
+    }
+    if replaced is not None:
+        kept["replaced_link"] = True
+    details: dict[str, str | int] = {
+        "invitation_id": str(invitation.id),
+        "person_id": str(person.id),
+        "role": promised.role,
+    }
+    if invitation.guest_days is not None:
+        details["guest_days"] = invitation.guest_days
+    await append_audit(session, actor=by, action="household.bring_back_offered", details=details)
+    await session.commit()
+    if owner is not None and ctx.notify is not None:
+        # The owner is owed the telling: a turn for him is due.
+        ctx.notify(owner)
+    params: JsonObject = {"name": person.display_name}
+    dates: JsonObject = {"expires": card_date(invitation.expires_at)}
+    also = ".replaced" if replaced is not None else ""
+    card: JsonObject = {
+        "key": f"action.card.done.household.bring_back{also}",
+        "params": params,
+        "dates": dates,
+    }
+    if holder == ctx.person.id:
+        # Theirs to show, once, from the button of their card.
+        card = {
+            "key": f"action.card.done.household.bring_back.on_request{also}",
+            "params": params,
+            "dates": dates,
+            "invitation": str(invitation.id),
+        }
+    return ToolOutcome(status="done", model_result=kept, card=card)
 
 
 class PromiseDrop:
