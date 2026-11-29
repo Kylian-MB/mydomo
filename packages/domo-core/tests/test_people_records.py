@@ -17,6 +17,7 @@ from domo_core.confirmations.judge import Judgement, fallback
 from domo_core.confirmations.models import Confirmation
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.conversation.visits import what_is_new
+from domo_core.household.models import Invitation
 from domo_core.household.nicknames import PersonNickname
 from domo_core.household.service import create_invitation
 from domo_core.llm.types import ToolCall
@@ -926,9 +927,11 @@ async def test_erasing_a_record_cancels_the_links_that_wait_for_it(session, add_
         display_name="Tom",
         role="guest",
         guest_days=3,
-        created_by=alex.id,
+        created_by=None,
         now=NOW,
         record=tom,
+        link_for=alex.id,
+        reason="Alex asked for Tom",
     )
     await records.erase(session, tom, by="domo", reason="a mistake", turn_of=None, now=NOW)
     await session.refresh(invitation)
@@ -995,9 +998,9 @@ async def test_the_erase_tool_is_the_assistant_s_own_gesture(session_factory, mo
 async def test_erasing_a_record_says_whose_links_it_cancelled_and_they_hear_of_it(
     session_factory, monkeypatch
 ):
-    """Dana had a link made for Tom, a record the assistant knows. The assistant, on his own idea,
-    erases Tom (a mistake: two Toms): the link dies, the result says it and for whom, an act is
-    kept, and Dana has news of it (a count, never the link)."""
+    """The assistant made a link for Tom, a record he knows, and it waits on Dana's card. On his
+    own idea he erases Tom (a mistake: two Toms): the link dies, the result says it and for whom,
+    an act is kept, and Dana has news of it (a count, never the link)."""
     people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     async with session_factory() as writer:
@@ -1007,9 +1010,11 @@ async def test_erasing_a_record_says_whose_links_it_cancelled_and_they_hear_of_i
             display_name="Tom",
             role="guest",
             guest_days=3,
-            created_by=people["Dana"].id,
+            created_by=None,
             now=LIVE,
             record=tom,
+            link_for=people["Dana"].id,
+            reason="Dana asked for Tom",
         )
         await writer.commit()
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
@@ -1020,7 +1025,7 @@ async def test_erasing_a_record_says_whose_links_it_cancelled_and_they_hear_of_i
     assert done.model_result["links_cancelled"] == [
         {
             "invitation": f"invitation:{invitation.id}",
-            "made_by": f"person:{people['Dana'].id}",
+            "made_by": "domo",
             "for": f"person:{people['Dana'].id}",
         }
     ]
@@ -1039,6 +1044,38 @@ async def test_erasing_a_record_says_whose_links_it_cancelled_and_they_hear_of_i
         news = await what_is_new(reader, dana, since=LIVE - timedelta(hours=1))
     assert news["links_cancelled"] == 1
     assert "link" not in json.dumps(done.model_result).replace("links_cancelled", "")
+
+
+async def test_a_link_dana_made_is_never_cancelled_by_an_erasure(session_factory, monkeypatch):
+    """Dana made a link for Tom, a record the assistant knows. The assistant, on his own idea,
+    erases Tom: not while Dana's link waits (cancelling it is a judged gesture of its own), and
+    the result says how. Tom's record and Dana's link stay as they were."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
+    _judge(monkeypatch)
+    async with session_factory() as writer:
+        tom = await _tom(writer, people["Alex"], is_child=False)
+        invitation, _ = await create_invitation(
+            writer,
+            display_name="Tom",
+            role="guest",
+            guest_days=3,
+            created_by=people["Dana"].id,
+            now=LIVE,
+            record=tom,
+        )
+        await writer.commit()
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    await handle_tool_call(mark("Tom was a mistake"), ctx=ctx, reply_id=reply_id)
+    erase = call("record_erase", {"person": f"person:{tom.id}", "reason": "Tom was a mistake"})
+    refused = await handle_tool_call(erase, ctx=ctx, reply_id=reply_id)
+    assert refused.status == "invalid", refused.model_result
+    assert refused.model_result["reason"] == "not_possible"
+    assert "household_cancel_invitation" in refused.model_result["detail"]
+    async with session_factory() as reader:
+        link = await reader.get(Invitation, invitation.id)
+        row = await reader.get(Person, tom.id)
+    assert link is not None and link.cancelled_at is None
+    assert row is not None and row.forgotten_at is None
 
 
 # --- never a program -----------------------------------------------------------------------------

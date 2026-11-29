@@ -639,7 +639,10 @@ async def erase(
     ``NotPossible("under_directive")`` while the owner's withdrawal or refusal is in force for it
     (erasing would hide it), and ``NotPossible("holds_a_voice")`` for a record a voice reference
     names (it never should: a voice is learnt for someone who had an access; forgetting it is the
-    way, and deletes the voice). Flushed."""
+    way, and deletes the voice). ``NotPossible("a_link_waits")`` while a link someone else made
+    waits for it: cancelling a person's link is a judged gesture of its own
+    (``household.cancel_invitation``), never a silent part of an erasure; a link the assistant
+    made, or the eraser, is cancelled with it. Flushed."""
     # The record before the links that wait for it (``made_roles.LOCK_ORDER``), as a link being
     # used takes them.
     await session.execute(
@@ -660,6 +663,18 @@ async def erase(
     if await session.scalar(select(VoiceRef.id).where(VoiceRef.person_id == person.id).limit(1)):
         # Erasing deletes no voice: forgetting does, with its prints (``forget``).
         raise NotPossible("holds_a_voice")
+    theirs = select(Invitation.id).where(
+        Invitation.person_id == person.id,
+        Invitation.accepted_at.is_(None),
+        Invitation.cancelled_at.is_(None),
+        Invitation.expires_at > now,
+        Invitation.created_by.is_not(None),
+    )
+    if by.startswith("person:"):
+        theirs = theirs.where(Invitation.created_by != UUID(by.removeprefix("person:")))
+    if await session.scalar(theirs.limit(1)) is not None:
+        # Someone's act: undone only by the judged gesture that cancels a link.
+        raise NotPossible("a_link_waits")
     freed = list(
         await session.scalars(
             update(Memory)

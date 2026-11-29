@@ -81,6 +81,10 @@ _WHY_NOT: Final = {
     "memory_taken": "one of these memories is about someone else, or does not exist",
     "has_been_here": "they have been given an access: a record that was ever in the house stays",
     "holds_a_voice": "their voice was learnt: forget the record instead, which takes the voice too",
+    "a_link_waits": (
+        "someone made a link that waits for them: cancel it first (household_cancel_invitation), "
+        "then erase the record"
+    ),
     "under_directive": "a rule of the owner's applies to this record: it stays",
     "no_access": "they have no access to take back",
     "the_owner": "the household's owner keeps their access",
