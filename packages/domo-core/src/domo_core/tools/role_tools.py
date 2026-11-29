@@ -105,10 +105,19 @@ def _not_possible(error: Exception) -> InvalidArguments:
             "not_possible", "a promise of access that waits names this role: drop it first"
         )
     if isinstance(error, made_roles.OwnersRule):
+        theirs = [kind for kind in error.types if kind not in error.former]
+        if not theirs:
+            # Only lines of a former owner's: each is the assistant's to lift by his judgement.
+            return InvalidArguments(
+                "not_possible",
+                "a rule an earlier owner of the house wrote applies to this role ("
+                + ", ".join(error.former)
+                + "): lift it first with owner_rule_remove if you judge it should go",
+            )
         return InvalidArguments(
             "not_possible",
             "a rule of the owner's applies to this role: it stays, only the household's owner "
-            "changes it (" + ", ".join(error.types) + ")",
+            "changes it (" + ", ".join(theirs) + ")",
         )
     return InvalidArguments("invalid", str(error))
 

@@ -41,6 +41,7 @@ from domo_core.household.models import Invitation
 from domo_core.people.acts import note_act
 from domo_core.people.models import Access, AccessPromise, Act, MadeRole, RoleAccess
 from domo_core.people.news import news_for
+from domo_core.people.owners_rules import owner_now, whose
 from domo_core.policy.catalog import ROLE_CEILING, ROLE_MAY_DENY
 from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.roles import DOMO_LABEL, ROLES
@@ -70,12 +71,22 @@ class RoleNameTaken(Exception):
 
 
 class OwnersRule(Exception):
-    """A line the owner said for the role is in the way: only his own request changes it, or
-    deletes a role that holds one. ``types``: the action types of his lines, sorted."""
+    """A line an owner said for the role is in the way: only the owner's own request changes it,
+    or deletes a role that holds one. ``types``: the action types of those lines, sorted;
+    ``former``: those a former owner said (the house changed hands since), which the assistant
+    may lift by his judgement, one by one (``people.owners_rules``)."""
 
-    def __init__(self, types: Sequence[str]) -> None:
+    def __init__(self, types: Sequence[str], former: Sequence[str] = ()) -> None:
         self.types: tuple[str, ...] = tuple(sorted(types))
+        self.former: tuple[str, ...] = tuple(sorted(former))
         super().__init__(f"the owner's rule on the role: {', '.join(self.types)}")
+
+
+async def _in_the_way(session: AsyncSession, lines: Mapping[str, RoleAccess]) -> OwnersRule:
+    """The refusal of a gesture that would touch ``lines`` (the owners' lines in its way)."""
+    owner = await owner_now(session)
+    former = [kind for kind, line in lines.items() if whose(line.set_by, owner) == "former_owner"]
+    return OwnersRule(sorted(lines), former)
 
 
 @dataclass(frozen=True)
@@ -247,6 +258,8 @@ async def _set_accesses(
     (``by_owner``) with what he said more of each (``lines``)."""
     if not given:
         return
+    # The owner who says them: the owner of then, whose lines stay his after a hand-over.
+    owner = await owner_now(session) if by_owner else None
     await session.execute(
         delete_rows(RoleAccess).where(
             RoleAccess.role_id == role_id, RoleAccess.action_type.in_(list(given))
@@ -259,6 +272,7 @@ async def _set_accesses(
             action_type=action_type,
             access=access,
             by_owner=by_owner,
+            set_by=owner,
             limit_expression=said[action_type].limit_expression if action_type in said else None,
             judge_question=said[action_type].judge_question if action_type in said else None,
             approver=said[action_type].approver if action_type in said else None,
@@ -331,9 +345,11 @@ async def change(
     if role.deleted_at is not None:
         raise ValueError("a deleted role is not changed")
     if not by_owner:
-        his = set(await owners_lines(session, role.id)) & {*allow, *deny, *forget}
+        touched = {*allow, *deny, *forget}
+        said = await owners_lines(session, role.id)
+        his = {kind: line for kind, line in said.items() if kind in touched}
         if his:
-            raise OwnersRule(sorted(his))
+            raise await _in_the_way(session, his)
     key = None if name is None else await _free_name(session, name, besides=role.id)
     await check_types(session, allow, deny, forget)
     if name is not None and key is not None:
@@ -411,7 +427,7 @@ async def delete(
     if not by_owner:
         his = await owners_lines(session, role.id)
         if his:
-            raise OwnersRule(sorted(his))
+            raise await _in_the_way(session, his)
     if await session.scalar(select(AccessPromise.id).where(_waiting(role.id)).limit(1)):
         raise RoleInUse(role.name)
     # Locked in the order of their ids, and their condition checked again once a lock waited:

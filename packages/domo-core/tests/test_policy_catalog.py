@@ -129,11 +129,14 @@ PEOPLE_GESTURE_ACTIONS = {
     "access.promise",
     "access.promise_keep",
     "access.promise_drop",
+    # A rule a former owner wrote, kept as it is or removed (``people.owners_rules``).
+    "people.owner_rule_keep",
+    "people.owner_rule_remove",
 }
 # What the assistant knows of a person, and forgetting it, asked by that person: everyone's.
 OWN_RECORD_ACTIONS = {"people.look", "people.forget_me"}
 # Reading the roles he made and the access he promised, and the owner's directives.
-PEOPLE_OWNER_READS = {"role.look", "access.promises_look"}
+PEOPLE_OWNER_READS = {"role.look", "access.promises_look", "people.owner_rules_look"}
 DIRECTIVE_ACTIONS = {"people.directive_set", "people.directive_lift", "people.directives_look"}
 # What the owner and the adults may do by default: entrust a device to Domo (a child or a guest
 # only by a right), and agree for a child.
@@ -247,8 +250,8 @@ NOBODYS_ACTIONS = {"texts.for_someone"}
 def test_catalog_matches_the_plan_table():
     assert KNOWN_ACTIONS == MEMBER_ACTIONS | ADULT_ACTIONS | OWNER_ACTIONS | NOBODYS_ACTIONS
     # The people of the house (a child's mark lifted by the assistant too); voice, judge, manner,
-    # house name.
-    assert len(KNOWN_ACTIONS) == 133
+    # house name; the rules a former owner wrote (look, keep, remove).
+    assert len(KNOWN_ACTIONS) == 136
 
 
 def test_handing_the_owners_role_over_is_the_owners_alone_and_judged():
@@ -622,6 +625,7 @@ def test_what_changes_nothing_passes_without_the_judge():
         "role.look",
         "access.promises_look",
         "people.directives_look",
+        "people.owner_rules_look",
         # Domo's own reading of how someone speaks (Task 23).
         *MANNER_ACTIONS,
     } == CHANGES_NOTHING
@@ -664,6 +668,9 @@ def test_domo_memory_and_plans_are_never_shown_whatever_came_of_them():  # spec 
             "role.look",
             "access.promises_look",
             "people.directives_look",
+            "people.owner_rules_look",
+            # A former owner's rule kept as it is: a mark, the rule stays as it was.
+            "people.owner_rule_keep",
             "child.agree",
         }
         | {"voice.stop_listening"}

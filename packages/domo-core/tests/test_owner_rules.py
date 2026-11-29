@@ -1,0 +1,315 @@
+"""What a former owner wrote, after a hand-over of the house (``people.owners_rules``).
+
+Alex owns the house and writes rules; he gives the house to Dana. Nothing he wrote is dropped or
+frozen: each rule stays in force, marked as written by a former owner, and the assistant is told of
+them. He judges each: go over it with Dana, keep it (a mark: it stays Alex's), or remove it himself,
+judged and shown as any gesture of his, the judge being told whose rule it was and when the house
+changed hands. A rule of the owner of now is never his to lift; Dana removes any.
+"""
+
+import json
+import uuid
+from typing import Any
+
+import pytest
+from domo_core.accounts.models import Person
+from domo_core.conversation import execution as execution_module
+from domo_core.conversation.execution import handle_tool_call
+from domo_core.household.service import transfer_ownership
+from domo_core.llm.models import ProviderUser
+from domo_core.llm.types import ToolCall
+from domo_core.people import directives, made_roles, owners_rules
+from domo_core.people.models import MadeRole, OwnerDirective, RoleAccess
+from domo_core.policy.models import PolicyRight, PolicySetting
+from domo_core.policy.roles import domo_actor
+from domo_core.policy.settings import GUESTS_OWN_KEY, update_policy_setting
+from domo_core.prompts import build_system_prompt
+from sqlalchemy import select
+from test_concerned_person import _people, _turn
+from test_own_idea import LIVE, Judged, mark
+from test_spending import add_key
+
+REASON = "Dana lets Tom in the garage now, Alex's old rule no longer fits"
+
+
+@pytest.fixture
+def judged(monkeypatch: pytest.MonkeyPatch) -> Judged:
+    judge = Judged()
+    monkeypatch.setattr(execution_module, "judge", judge)
+    return judge
+
+
+def _call(tool: str, **arguments: Any) -> ToolCall:
+    return ToolCall(uuid.uuid4().hex[:8], tool, json.dumps(arguments))
+
+
+async def _run(ctx: Any, reply_id: uuid.UUID, *calls: ToolCall) -> Any:
+    record = None
+    for call in calls:
+        record = await handle_tool_call(call, ctx=ctx, reply_id=reply_id)
+    return record
+
+
+async def _fresh(session_factory: Any, person: Person) -> Person:
+    async with session_factory() as reader:
+        found = await reader.get(Person, person.id)
+        assert found is not None
+        return found
+
+
+async def _alex_writes(session_factory: Any, people: dict[str, Person]) -> dict[str, str]:
+    """Alex, the owner, writes one rule of each kind: "Tom never leaves notes" (a right),
+    Paul withdrawn (a directive), a line on the role Nanny, Sam's line on the house's key, and
+    "guests bring their own key" (a setting). Their references."""
+    alex, tom, sam, paul = people["Alex"], people["Tom"], people["Sam"], people["Paul"]
+    general = await add_key(session_factory, alex.id, general=True)
+    async with session_factory() as writer:
+        deny = PolicyRight(
+            person_id=tom.id,
+            action_type="note.leave",
+            access="deny",
+            summary="Tom never leaves notes.",
+            owner_words="Tom never leaves notes",
+            created_by=alex.id,
+        )
+        writer.add(deny)
+        owner = await writer.get(Person, alex.id)
+        withdrawn = await writer.get(Person, paul.id)
+        assert owner is not None and withdrawn is not None
+        directive = await directives.set_directive(
+            writer,
+            kind="withdraw",
+            person=withdrawn,
+            description=None,
+            except_words=None,
+            until=None,
+            owner=owner,
+            now=LIVE,
+        )
+        nanny = await made_roles.create(
+            writer, name="Nanny", base="adult", allow=(), deny=(), by="domo", reason="x", now=LIVE
+        )
+        await made_roles.change(
+            writer,
+            nanny,
+            name=None,
+            allow=(),
+            deny=("device.entrust",),
+            forget=(),
+            by=f"person:{alex.id}",
+            reason=None,
+            now=LIVE,
+            by_owner=True,
+        )
+        line = ProviderUser(
+            provider_id=general.id,
+            scope="person",
+            person_id=sam.id,
+            allowed=True,
+            set_by=alex.id,
+            as_owner=True,
+        )
+        writer.add(line)
+        await update_policy_setting(writer, key=GUESTS_OWN_KEY, value=True, by=alex.id, now=LIVE)
+        await writer.commit()
+        return {
+            "right": f"right:{deny.id}",
+            "directive": f"directive:{directive.id}",
+            "role_line": f"role_line:{nanny.id}:device.entrust",
+            "key_line": f"key_line:{line.id}",
+            "setting": f"setting:{GUESTS_OWN_KEY}",
+        }
+
+
+async def _hand_over(session_factory: Any, old: Person, new: Person) -> int:
+    """The house goes from ``old`` to ``new``; how many former owner's rules the hand-over says."""
+    async with session_factory() as writer:
+        giving = await writer.get(Person, old.id)
+        taking = await writer.get(Person, new.id)
+        assert giving is not None and taking is not None
+        done = await transfer_ownership(writer, old_owner=giving, new_owner=taking, now=LIVE)
+        await writer.commit()
+    return done.former_rules
+
+
+async def _house(session_factory: Any) -> dict[str, Person]:
+    return await _people(
+        session_factory,
+        ("Alex", "owner"),
+        ("Dana", "adult"),
+        ("Tom", "guest"),
+        ("Sam", "guest"),
+        ("Paul", "adult"),
+        grants=False,
+    )
+
+
+async def test_nothing_is_a_former_owner_s_before_the_house_changes_hands(session_factory):
+    people = await _house(session_factory)
+    await _alex_writes(session_factory, people)
+    async with session_factory() as reader:
+        assert await owners_rules.former_rules(reader, LIVE) == []
+        rule = await owners_rules.find(reader, f"setting:{GUESTS_OWN_KEY}", LIVE)
+        assert rule is not None and rule.whose == "owner"
+
+
+async def test_after_the_hand_over_every_rule_alex_wrote_stays_and_is_marked_his(
+    session_factory,
+):
+    """Each rule Alex wrote stays in force and is listed as a former owner's; the hand-over says
+    how many; Paul stays withdrawn and the line still binds the role."""
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    assert await _hand_over(session_factory, people["Alex"], people["Dana"]) == len(refs)
+    async with session_factory() as reader:
+        former = await owners_rules.former_rules(reader, LIVE)
+        assert {rule.ref: rule.kind for rule in former} == {ref: kind for kind, ref in refs.items()}
+        assert all(rule.writer == people["Alex"].id and not rule.kept for rule in former)
+        assert await directives.under_directive(reader, people["Paul"].id, LIVE) is not None
+        line = await reader.scalar(select(RoleAccess).where(RoleAccess.by_owner.is_(True)))
+        assert line is not None and line.set_by == people["Alex"].id
+        assert await reader.get(PolicySetting, GUESTS_OWN_KEY) is not None
+
+
+async def test_the_new_owner_s_turn_is_told_of_the_former_owner_s_rules(session_factory):
+    """The rules are given as data at the start of the new owner's turns (and of the assistant's
+    own); a directive Alex set says it is a former owner's."""
+    people = await _house(session_factory)
+    await _alex_writes(session_factory, people)
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    async with session_factory() as reader:
+        rules = await owners_rules.former_rules(reader, LIVE)
+        names = await owners_rules.names_of(reader, rules)
+        rows = tuple(rule.as_json(names) for rule in rules)
+        ruled = await directives.shown(reader, LIVE)
+    assert ruled[0]["former_owner"] is True
+    prompt = build_system_prompt(display_name="Dana", role="owner", can_act=True, former_rules=rows)
+    assert "Rules an earlier owner of the house wrote" in prompt
+    assert "Tom never leaves notes." in prompt
+
+
+async def test_the_assistant_removes_a_former_owner_s_rule_judged_with_whose_it_was(
+    session_factory, judged
+):
+    """In Dana's turn the assistant judges Alex's "Tom never leaves notes" no longer fits: his own
+    gesture, judged, the judge told it was a former owner's and when the house changed hands."""
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    dana = await _fresh(session_factory, people["Dana"])
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    remove = _call("owner_rule_remove", rule=refs["right"], reason=REASON)
+    done = await _run(ctx, reply_id, mark(REASON), remove)
+    assert done.status == "done", done.model_result
+    [case] = [c for c in judged.cases if c.action["type"] == "people.owner_rule_remove"]  # type: ignore[index]
+    facts = case.action["facts"]  # type: ignore[index]
+    assert facts["former_owner"] is True  # type: ignore[index]
+    assert facts["written_by"] == f"person:{people['Alex'].id}"  # type: ignore[index]
+    assert facts["changed_hands_on"] == LIVE.date().isoformat()  # type: ignore[index]
+    async with session_factory() as reader:
+        right = await reader.get(PolicyRight, uuid.UUID(refs["right"].removeprefix("right:")))
+        assert right is not None and right.revoked_at is not None
+
+
+async def test_the_assistant_lifts_a_former_owner_s_withdrawal_and_nothing_is_given_back(
+    session_factory, judged
+):
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    dana = await _fresh(session_factory, people["Dana"])
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    remove = _call("owner_rule_remove", rule=refs["directive"], reason=REASON)
+    assert (await _run(ctx, reply_id, mark(REASON), remove)).status == "done"
+    async with session_factory() as reader:
+        assert await directives.under_directive(reader, people["Paul"].id, LIVE) is None
+        paul = await reader.get(Person, people["Paul"].id)
+        assert paul is not None and paul.state == "gone"
+        directive = await reader.get(
+            OwnerDirective, uuid.UUID(refs["directive"].removeprefix("directive:"))
+        )
+        assert directive is not None and directive.lifted_by is None
+
+
+async def test_a_rule_of_the_owner_of_now_is_never_the_assistant_s_to_lift(session_factory):
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    tool = owner_rule_tool("owner_rule_remove")
+    ctx, _, _ = await _turn(session_factory, people["Alex"])
+    with pytest.raises(Exception) as refused:
+        await tool.describe({"rule": refs["right"], "reason": REASON}, domo_actor(), ctx)
+    assert getattr(refused.value, "code", None) == "not_possible"
+
+
+async def test_the_new_owner_removes_any_rule_on_her_own_request(session_factory, judged):
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    dana = await _fresh(session_factory, people["Dana"])
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    for kind in ("key_line", "setting", "role_line"):
+        done = await _run(ctx, reply_id, _call("owner_rule_remove", rule=refs[kind]))
+        assert done.status == "done", (kind, done.model_result)
+    async with session_factory() as reader:
+        assert await reader.get(PolicySetting, GUESTS_OWN_KEY) is None
+        assert await reader.scalar(select(ProviderUser.id).where(ProviderUser.as_owner)) is None
+        assert await reader.scalar(select(RoleAccess.role_id).where(RoleAccess.by_owner)) is None
+
+
+async def test_a_kept_rule_stays_his_and_leaves_those_to_judge(session_factory):
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    dana = await _fresh(session_factory, people["Dana"])
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    keep = _call("owner_rule_keep", rule=refs["right"], reason=REASON)
+    assert (await _run(ctx, reply_id, mark(REASON), keep)).status == "done"
+    async with session_factory() as reader:
+        rule = await owners_rules.find(reader, refs["right"], LIVE)
+        assert rule is not None and rule.kept and rule.whose == "former_owner"
+        right = await reader.get(PolicyRight, uuid.UUID(refs["right"].removeprefix("right:")))
+        assert right is not None and right.revoked_at is None
+
+
+async def test_a_former_owner_s_line_on_a_role_points_the_assistant_to_its_removal(
+    session_factory,
+):
+    """``role_change`` on Alex's line, as the assistant's own idea after the hand-over, says the
+    line is an earlier owner's and how it is lifted."""
+    people = await _house(session_factory)
+    await _alex_writes(session_factory, people)
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    async with session_factory() as writer:
+        nanny = await writer.scalar(select(MadeRole).where(MadeRole.name == "Nanny"))
+        assert nanny is not None
+        with pytest.raises(made_roles.OwnersRule) as refused:
+            await made_roles.change(
+                writer,
+                nanny,
+                name=None,
+                allow=("device.entrust",),
+                deny=(),
+                forget=(),
+                by="domo",
+                reason=REASON,
+                now=LIVE,
+            )
+    assert refused.value.former == ("device.entrust",)
+
+
+def owner_rule_tool(name: str) -> Any:
+    from domo_core.tools.registry import TOOLS
+
+    return TOOLS[name]
+
+
+def test_the_removal_is_described_with_its_facts() -> None:
+    from domo_core.policy.catalog import ACTION_FACTS
+
+    assert set(ACTION_FACTS["people.owner_rule_remove"]) == {
+        "kind",
+        "written_by",
+        "former_owner",
+        "kept",
+        "changed_hands_on",
+    }

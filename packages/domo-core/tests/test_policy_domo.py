@@ -218,6 +218,8 @@ PERMISSIONS = {
     "role.delete",
     "people.directive_set",
     "people.directive_lift",
+    # Removing a rule an owner wrote changes who may do what.
+    "people.owner_rule_remove",
 }
 # Going out (spec 13.5, 13.10): sharing an account is never his; a port of the machine that hosts
 # him is not his by default. Removing an account that no longer serves is his on his own (the
@@ -250,6 +252,9 @@ OTHER_PEOPLE_GESTURES = {
     "access.promise",
     "access.promise_keep",
     "access.promise_drop",
+    # A rule a former owner wrote, kept as it is or removed (``people.owners_rules``).
+    "people.owner_rule_keep",
+    "people.owner_rule_remove",
 }
 DEVICES = {"device.entrust", "device.remove"}
 

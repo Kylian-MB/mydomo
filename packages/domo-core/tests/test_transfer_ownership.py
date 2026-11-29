@@ -249,7 +249,13 @@ async def test_the_model_is_told_how_many_requests_and_rights_the_hand_over_move
     outcome = await TOOLS[TOOL].execute(
         {"person": "Alex"}, context(owner_member.person, session_factory, live_clock)
     )
-    assert outcome.model_result == {"new_owner": "Alex", "rerouted": 1, "paused_rights": 1}
+    # The right the old owner gave stays in force, his now a former owner's: the model is told.
+    assert outcome.model_result == {
+        "new_owner": "Alex",
+        "rerouted": 1,
+        "paused_rights": 1,
+        "former_owner_rules": 1,
+    }
 
 
 # --- asked for and understood, it is done: nothing in the code asks again -------------------------

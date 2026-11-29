@@ -60,6 +60,7 @@ Act = Literal[
     "link_sent",
     "joining_stopped",
     "invitation_cancelled",
+    "owner_rule_removed",
 ]
 
 _UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"

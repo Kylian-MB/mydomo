@@ -2,7 +2,9 @@
 
 The owner has four: no new people, nobody kept, someone's access withdrawn, someone refused. The
 code applies them (``refusal_for``, called first by ``policy.decision.decide_now``): the assistant
-does not weigh a directive, he is refused. Only the owner sets one and lifts one.
+does not weigh a directive, he is refused. Only the owner sets one and lifts one; a directive a
+former owner set (the house changed hands since) stays in force, and the assistant may lift it by
+his judgement, judged and shown (``people.owners_rules``, ``end_one``).
 
 A time limit is the code's (``in_force``). An exception the owner said in words ("except the
 family") is the assistant's to judge: the code lets through the call that names the directive it
@@ -28,6 +30,7 @@ from domo_core.devices.service import forget_devices_of
 from domo_core.household.models import Invitation
 from domo_core.llm.types import JsonObject
 from domo_core.people.models import OwnerDirective
+from domo_core.people.owners_rules import owner_now
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import Refuse
 from domo_core.policy.catalog import GIVES_ACCESS, MAKES_SOMEONE_NEW
@@ -41,6 +44,7 @@ __all__ = [
     "apply_in_force",
     "directives_now",
     "end_expired",
+    "end_one",
     "for_others",
     "for_someone_new",
     "in_force",
@@ -95,11 +99,16 @@ async def under_directive(
 
 async def shown(session: AsyncSession, now: datetime) -> list[JsonObject]:
     """The directives in force at ``now``, as data for the assistant: what each is, the record it
-    is about (its name and identifier) or what the owner said, the words that let some through and
-    when it ends."""
+    is about (its name and identifier) or what the owner said, the words that let some through,
+    when it ends, and, for one a former owner set, that it is his (``former_owner``, with when it
+    was set: the house changed hands since)."""
+    owner = await owner_now(session)
     found: list[JsonObject] = []
     for directive in await directives_now(session, now):
         row: JsonObject = {"id": str(directive.id), "kind": directive.kind}
+        if owner is not None and directive.set_by != owner:
+            row["former_owner"] = True
+            row["set_at"] = directive.set_at.isoformat()
         if directive.person_id is not None:
             name = await session.scalar(
                 select(Person.display_name).where(Person.id == directive.person_id)
@@ -346,6 +355,18 @@ async def _settle(session: AsyncSession, directive: OwnerDirective, now: datetim
         person.disabled_at = person.disabled_at or now
     else:
         person.state = "known"
+
+
+async def end_one(session: AsyncSession, directive: OwnerDirective, now: datetime) -> None:
+    """End ``directive`` at ``now`` as a lift does, by no owner (``lifted_by`` stays empty): a
+    former owner's directive the assistant lifted on his judgement (``people.owners_rules``).
+    Nothing is given back. Flushed, not committed."""
+    if directive.lifted_at is not None:
+        return
+    directive.lifted_at = now
+    await session.flush()
+    await _settle(session, directive, now)
+    await session.flush()
 
 
 async def end_expired(session: AsyncSession, now: datetime) -> int:

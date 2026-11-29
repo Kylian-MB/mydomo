@@ -368,6 +368,8 @@ def test_a_fact_never_holds_a_free_text_of_any_length():
         ("people.split", "made_role"),
         # Where the date a child's mark is lifted on comes from: one of four fixed words.
         ("people.child_mark_lift", "date_from"),
+        # The kind of a rule an owner wrote: one of five fixed words (``owners_rules.RuleKind``).
+        ("people.owner_rule_remove", "kind"),
         # The names of a tool of Domo's and of one of its declared operations (never what a
         # program wrote: an operation it does not declare is refused before it is described), and
         # the period of an agreement (day, week or month).
@@ -896,6 +898,9 @@ _DESCRIBED_ELSEWHERE: Final = frozenset(
         # The assistant's own lifting of a child's mark, described by record_complete
         # (``test_people_records.py``): never the owner's call.
         "people.child_mark_lift",
+        # A rule a former owner wrote needs a hand-over of the house first
+        # (``test_owner_rules.py``, where the facts are read).
+        "people.owner_rule_remove",
     }
 )
 

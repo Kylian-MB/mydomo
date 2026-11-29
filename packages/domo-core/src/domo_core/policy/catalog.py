@@ -375,6 +375,11 @@ _KNOWN: Final[tuple[str, ...]] = (
     "people.directive_set",
     "people.directive_lift",
     "people.directives_look",
+    # The rules a former owner wrote, left in force by a hand-over of the house
+    # (``people.owners_rules``): looking at them, keeping one as it is, removing one.
+    "people.owner_rules_look",
+    "people.owner_rule_keep",
+    "people.owner_rule_remove",
 )
 KNOWN_ACTIONS: Final[frozenset[str]] = frozenset(_KNOWN)
 # What nobody may do by default, the owner neither, nor Domo (``DOMO_NOT_BY_DEFAULT``):
@@ -492,7 +497,7 @@ CHILD_AGREE: Final = "child.agree"
 # promised: the first is everyone's (the tool limits a person to themselves), the others the
 # owner's and his.
 PEOPLE_READ_ACTIONS: Final[frozenset[str]] = frozenset(
-    {"people.look", "role.look", "access.promises_look"}
+    {"people.look", "role.look", "access.promises_look", "people.owner_rules_look"}
 )
 # The owner's directives on the people of the house, which the code applies before any
 # judgement: setting one, lifting one, looking at them. The owner's alone.
@@ -776,6 +781,17 @@ _FACTS: dict[str, dict[str, FactType]] = {
     # (``people.forget.loses_access``): the judge weighs it, and a limit of the owner's may read it.
     "people.forget": {"loses_access": "boolean"},
     "people.forget_me": {"loses_access": "boolean"},
+    # A rule an owner wrote, removed: its kind (``people.owners_rules.RuleKind``), who wrote it,
+    # whether that is a former owner (the house changed hands since: the assistant may lift it by
+    # his judgement), whether he judged to keep it before, and the day the house last changed
+    # hands (``None``: never).
+    "people.owner_rule_remove": {
+        "kind": "text",
+        "written_by": "person",
+        "former_owner": "boolean",
+        "kept": "boolean",
+        "changed_hands_on": "date",
+    },
     # Whose record is looked at, and whether it is the person's own: a right the owner gives to
     # look at others' records may name one, and leaves one's own look alone unless he says so.
     "people.look": {"person": "person", "own_record": "boolean"},
@@ -1037,6 +1053,8 @@ _SILENT_PEOPLE_GESTURES: Final[frozenset[str]] = frozenset(
         # owner's answer of 2026-11-27).
         "access.promise",
         "access.promise_drop",
+        # A former owner's rule kept as it is: a mark, the rule stays as it was.
+        "people.owner_rule_keep",
     }
 )
 SILENT_ACTIONS: Final[frozenset[str]] = (
@@ -1407,6 +1425,7 @@ PERMISSION_TYPES: Final[frozenset[str]] = frozenset(
         "role.delete",
         "people.directive_set",
         "people.directive_lift",
+        "people.owner_rule_remove",
     }
 )
 # The types of the code that handle a secret: a key given, given again, removed, shared, its admin
@@ -1455,6 +1474,9 @@ PEOPLE_GESTURES: Final[frozenset[str]] = DOMO_HOUSEHOLD_ACTIONS | frozenset(
         "access.promise",
         "access.promise_keep",
         "access.promise_drop",
+        # A former owner's rule kept or removed (``people.owners_rules``).
+        "people.owner_rule_keep",
+        "people.owner_rule_remove",
     }
 )
 _HIS_OWN_AFTER_ALL: Final = PEOPLE_GESTURES | DOMO_DEVICE_ACTIONS | {"account.remove"}

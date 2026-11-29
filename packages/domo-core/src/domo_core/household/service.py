@@ -161,7 +161,7 @@ from domo_core.llm.models import Provider, ProviderUser
 from domo_core.llm.types import JsonObject
 from domo_core.people.directives import directives_now, for_someone_new, under_directive
 from domo_core.people.models import OwnerDirective, PersonLink
-from domo_core.people.owners_rules import HANDED_OVER, is_the_owner_now
+from domo_core.people.owners_rules import former_rules, is_the_owner_now
 from domo_core.people.reach import known_records
 from domo_core.policy.rights import pause_personal_rights, pause_rights_and_audit
 from domo_core.policy.settings import load_policy_settings
@@ -187,7 +187,7 @@ SUCCESSORS_LOCK_KEY: Final = 4345
 # has no end). The line of the system prompt (``prompts.build_system_prompt``) says the same days.
 OWNERSHIP_NOTE_DAYS: Final = 30
 # The audit entry of a hand-over (``transfer_ownership``), which ``ownership_note`` reads back.
-OWNERSHIP_TRANSFERRED: Final = HANDED_OVER
+OWNERSHIP_TRANSFERRED: Final = "household.ownership_transferred"
 
 # The roles an invitation, or a change of role, may give: never the owner's.
 MemberRole = Literal["adult", "child", "guest"]
@@ -1850,6 +1850,9 @@ class Transferred:
     rerouted: int
     paused: int
     left_the_successors: int
+    # How many rules the old owner wrote stay in force, his now a former owner's
+    # (``people.owners_rules``): the assistant is told, and judges each.
+    former_rules: int = 0
 
 
 async def off_the_successors(session: AsyncSession, person_id: UUID) -> int:
@@ -1938,6 +1941,8 @@ async def transfer_ownership(
     moved = len(rerouted.all())
     paused = await pause_personal_rights(session, new_id, now)
     left = await off_the_successors(session, new_id)
+    # Nothing the old owner wrote is dropped: it stays in force, a former owner's now.
+    former = len(await former_rules(session, now))
     # Last, just before the commit: identifiers, names and numbers.
     await append_audit(
         session,
@@ -1960,6 +1965,7 @@ async def transfer_ownership(
         rerouted=moved,
         paused=paused,
         left_the_successors=left,
+        former_rules=former,
     )
 
 

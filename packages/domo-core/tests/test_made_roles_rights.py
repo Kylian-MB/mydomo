@@ -109,6 +109,8 @@ SHOWN_AND_JUDGED = (
     "people.forget_me",
     "people.directive_set",
     "people.directive_lift",
+    # A former owner's rule removed changes who may do what.
+    "people.owner_rule_remove",
 )
 SILENT_YET_HIS = (
     "people.open",
@@ -119,8 +121,16 @@ SILENT_YET_HIS = (
     "people.mistake",
     "access.promise",
     "access.promise_drop",
+    # A former owner's rule kept as it is: a mark.
+    "people.owner_rule_keep",
 )
-READS = ("people.look", "role.look", "access.promises_look", "people.directives_look")
+READS = (
+    "people.look",
+    "role.look",
+    "access.promises_look",
+    "people.directives_look",
+    "people.owner_rules_look",
+)
 
 
 def described(action_type: str, target: str | None = None, **facts: Any) -> DescribedAction:

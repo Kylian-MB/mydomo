@@ -1,0 +1,262 @@
+"""The rules an owner wrote that a former owner's hand-over left in force: ``owner_rules_look``,
+``owner_rule_keep`` and ``owner_rule_remove``.
+
+When the house changes hands, what the former owner wrote on purpose stays in force, marked as his
+(``people.owners_rules``): his rights, his directives on people, his lines on the roles made for the
+household and on the keys, his settings. The assistant is told of them, and judges each: go over it
+with the new owner, keep it, or remove it himself. Until he has, a rule applies as it did.
+
+Looking changes nothing. Keeping one is a mark that he judged it should stay as it is: the rule
+stays the former owner's, and leaves the list of those to judge; it becomes the owner of now's only
+when he says it again himself. Removing one lifts it (``owners_rules.remove``): the owner of now
+removes any on his own request; the assistant removes a former owner's on his own judgement, shown
+and judged as any gesture of his, the judge being told whose rule it was and when the house changed
+hands (the facts). A rule of the owner of now is never the assistant's to lift. Whether the owner is
+told is the assistant's judgement (``tell_owner``). What the tools give back is data for the
+assistant: he writes every text himself.
+"""
+
+from datetime import datetime
+from typing import Final
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from domo_core.audit.log import append_audit
+from domo_core.llm.types import JsonObject, ToolDefinition
+from domo_core.people import owners_rules, whose
+from domo_core.people.acts import note_act, tell_owner_of
+from domo_core.people.owners_rules import Rule
+from domo_core.policy.actions import DescribedAction
+from domo_core.policy.roles import Actor
+from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
+
+# What a call leaves under the reply.
+_CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
+_RULE_PROPERTY: Final[JsonObject] = {
+    "type": "string",
+    "description": "The rule, as owner_rules_look gives it (its rule field).",
+    "minLength": 1,
+    "maxLength": 200,
+}
+_NOT_FOUND: Final = "no rule an owner wrote is in force under this reference: see owner_rules_look"
+_THE_OWNERS: Final = "this rule is the household owner's: only his own request changes it"
+_NOT_A_FORMER_ONE: Final = "this rule is the household owner's: there is nothing to keep"
+
+
+def _only(arguments: JsonObject, allowed: frozenset[str], needed: frozenset[str]) -> None:
+    keys = frozenset(arguments)
+    if not needed <= keys or not keys <= allowed:
+        raise InvalidArguments(
+            "invalid",
+            f"the arguments are {', '.join(sorted(needed))} and, if needed, "
+            f"{', '.join(sorted(allowed - needed))}",
+        )
+
+
+def _ref(arguments: JsonObject) -> str:
+    value = arguments.get("rule")
+    if not isinstance(value, str) or not value.strip() or len(value) > 200:
+        raise InvalidArguments("invalid", "rule is the reference owner_rules_look gives")
+    return value.strip()
+
+
+async def _found(session: AsyncSession, ref: str, now: datetime) -> Rule:
+    rule = await owners_rules.find(session, ref, now)
+    if rule is None:
+        raise InvalidArguments("not_found", _NOT_FOUND)
+    return rule
+
+
+async def _facts(session: AsyncSession, rule: Rule) -> dict[str, object]:
+    """The facts of a gesture on ``rule``: its kind, who wrote it, whether a former owner did, and
+    the day the house last changed hands (``None`` if never)."""
+    handed = await owners_rules.changed_hands_at(session)
+    return {
+        "kind": rule.kind,
+        "written_by": f"person:{rule.writer}",
+        "former_owner": rule.whose == "former_owner",
+        "kept": rule.kept,
+        "changed_hands_on": None if handed is None else handed.date().isoformat(),
+    }
+
+
+def _the_owner_or_his_own(arguments: JsonObject, actor: Actor, rule: Rule) -> None:
+    """A rule of the owner of now is changed only by his own request: the assistant's own idea on
+    one is ``not_possible`` (the owner's rule stays out of his reach). Anyone else's call goes on:
+    the rules say whether it is theirs."""
+    if actor.subject == "domo" and rule.whose == "owner":
+        raise InvalidArguments("not_possible", _THE_OWNERS)
+
+
+class OwnerRulesLook:
+    """Look at the rules a former owner wrote that are still in force."""
+
+    definition = ToolDefinition(
+        name="owner_rules_look",
+        description=(
+            "Look at the rules an earlier owner of the house wrote that are still in force "
+            "(rights, directives on people, lines on roles or keys, settings): each with its "
+            "reference, what it says, who wrote it and whether you kept it. They apply as written "
+            "until someone changes them; whether to go over one with the household's owner, keep "
+            "it (owner_rule_keep) or remove it (owner_rule_remove) is your judgement."
+        ),
+        parameters={"type": "object", "properties": {}, "additionalProperties": False},
+    )
+    action_type = "people.owner_rules_look"
+
+    async def describe(
+        self, arguments: JsonObject, actor: Actor, ctx: ToolContext
+    ) -> DescribedAction:
+        _only(arguments, frozenset(), frozenset())
+        return DescribedAction(
+            connector="core",
+            action_type=self.action_type,
+            target=None,
+            effect="read",
+            destination="household",
+        )
+
+    async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
+        now = ctx.clock()
+        async with ctx.session_factory() as session:
+            rules = await owners_rules.former_rules(session, now)
+            names = await owners_rules.names_of(session, rules)
+            handed = await owners_rules.changed_hands_at(session)
+            listed: JsonObject = {
+                "former_owner_rules": [rule.as_json(names) for rule in rules],
+                "changed_hands_at": None if handed is None else handed.isoformat(),
+            }
+        return ToolOutcome(status="done", model_result=listed, card=_CARD)
+
+
+class OwnerRuleKeep:
+    """Keep a former owner's rule as it is."""
+
+    definition = ToolDefinition(
+        name="owner_rule_keep",
+        description=(
+            "Keep a rule an earlier owner of the house wrote as it is, once you judged it should "
+            "stay: it stays in force, still his, and leaves the rules you have to judge. It "
+            "becomes the household owner's own only when he says it again himself. "
+            + whose.HIS_OWN_IDEA
+        ),
+        parameters={
+            "type": "object",
+            "properties": {"rule": _RULE_PROPERTY, "reason": whose.REASON_PROPERTY},
+            "required": ["rule"],
+            "additionalProperties": False,
+        },
+    )
+    action_type = "people.owner_rule_keep"
+
+    async def describe(
+        self, arguments: JsonObject, actor: Actor, ctx: ToolContext
+    ) -> DescribedAction:
+        _only(arguments, frozenset({"rule", "reason"}), frozenset({"rule"}))
+        whose.check(arguments, actor)
+        ref = _ref(arguments)
+        async with ctx.session_factory() as session:
+            rule = await _found(session, ref, ctx.clock())
+        if rule.whose == "owner":
+            raise InvalidArguments("invalid", _NOT_A_FORMER_ONE)
+        return DescribedAction(
+            connector="core",
+            action_type=self.action_type,
+            target=f"rule:{ref}",
+            effect="self_profile",
+            destination="household",
+        )
+
+    async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
+        ref = _ref(arguments)
+        by = whose.by(arguments, ctx)
+        async with ctx.session_factory() as session:
+            rule = await _found(session, ref, ctx.clock())
+            if rule.whose == "owner":
+                raise InvalidArguments("invalid", _NOT_A_FORMER_ONE)
+            await owners_rules.keep(session, rule, by=by)
+            await append_audit(
+                session, actor=by, action="people.former_rule_kept", details={"rule": ref}
+            )
+            await session.commit()
+        return ToolOutcome(status="done", model_result={"kept": ref}, card=_CARD)
+
+
+class OwnerRuleRemove:
+    """Remove a rule an owner wrote: a former owner's, or on the owner's own request."""
+
+    definition = ToolDefinition(
+        name="owner_rule_remove",
+        description=(
+            "Remove a rule an earlier owner of the house wrote, when you judge it should go, or "
+            "any rule the household's owner asks to remove himself (see owner_rules_look): it no "
+            "longer applies. A directive lifted gives nothing back; a line of a role or of a key "
+            "goes, and the role's base or the key's other lines decide again; a setting goes back "
+            "to what it is by default. A rule of the household's owner of now is his alone to "
+            "change. " + whose.TELL_OWNER_IS_YOURS + " " + whose.HIS_OWN_IDEA
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "rule": _RULE_PROPERTY,
+                "reason": whose.REASON_PROPERTY,
+                "tell_owner": whose.TELL_OWNER_PROPERTY,
+            },
+            "required": ["rule"],
+            "additionalProperties": False,
+        },
+    )
+    action_type = "people.owner_rule_remove"
+
+    async def describe(
+        self, arguments: JsonObject, actor: Actor, ctx: ToolContext
+    ) -> DescribedAction:
+        _only(arguments, frozenset({"rule", "reason", "tell_owner"}), frozenset({"rule"}))
+        whose.check(arguments, actor)
+        whose.tells_the_owner(arguments, actor)
+        ref = _ref(arguments)
+        async with ctx.session_factory() as session:
+            rule = await _found(session, ref, ctx.clock())
+            _the_owner_or_his_own(arguments, actor, rule)
+            facts = await _facts(session, rule)
+        return DescribedAction(
+            connector="core",
+            action_type=self.action_type,
+            target=f"rule:{ref}",
+            effect="permissions",
+            destination="household",
+            facts=facts,  # type: ignore[arg-type]
+        )
+
+    async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
+        # One reading of the clock: the act is found again by its time (``tell_owner_of``).
+        now = ctx.clock()
+        ref = _ref(arguments)
+        by = whose.by(arguments, ctx)
+        async with ctx.session_factory() as session:
+            rule = await _found(session, ref, now)
+            _the_owner_or_his_own(arguments, ctx.acting, rule)
+            await owners_rules.remove(session, rule, now=now)
+            await note_act(
+                session,
+                act="owner_rule_removed",
+                by=by,
+                reason=whose.reason_of(arguments),
+                turn_of=whose.turn_of(arguments, ctx),
+                now=now,
+            )
+            owner = (
+                await tell_owner_of(
+                    session,
+                    "owner_rule_removed",
+                    knows=lambda one: whose.owner_knows(ctx, one),
+                    now=now,
+                )
+                if whose.tells_the_owner(arguments, ctx.acting)
+                else None
+            )
+            await session.commit()
+        if owner is not None and ctx.notify is not None:
+            ctx.notify(owner)
+        removed: JsonObject = {"removed": ref, "kind": rule.kind, **rule.says}
+        return ToolOutcome(status="done", model_result=removed, card=_CARD)

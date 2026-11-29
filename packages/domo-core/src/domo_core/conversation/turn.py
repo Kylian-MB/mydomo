@@ -486,6 +486,9 @@ class Prompt:
     successors: tuple[JsonObject, ...] | None = None
     promises: tuple[JsonObject, ...] = ()
     directives: tuple[JsonObject, ...] = ()
+    # The rules an earlier owner wrote, still in force and not judged yet (``people.owners_rules``):
+    # the owner's turns and the assistant's own.
+    former_rules: tuple[JsonObject, ...] = ()
     owed: tuple[JsonObject, ...] = ()
     owed_more: int = 0
     today: Today | None = None
@@ -549,6 +552,7 @@ class Prompt:
             successors=self.successors,
             promises=self.promises,
             directives=self.directives,
+            former_rules=self.former_rules,
             owed=self.owed,
             owed_more=self.owed_more,
             decided=decided,
@@ -1298,6 +1302,7 @@ class Turn:
                 successors=None,
                 promises=(),
                 directives=for_others(prompt.directives),
+                former_rules=(),
                 owed=(),
                 owed_more=0,
             )
@@ -1325,6 +1330,7 @@ class Turn:
             successors=None,
             promises=(),
             directives=(),
+            former_rules=(),
             owed=(),
             owed_more=0,
             spending=(),

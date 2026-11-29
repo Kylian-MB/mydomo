@@ -61,6 +61,7 @@ AUDIT_ACTION: Final[Mapping[Act, str]] = {
     "link_sent": "people.link_sent",
     "joining_stopped": "people.joining_stopped",
     "invitation_cancelled": "people.invitation_cancelled",
+    "owner_rule_removed": "people.owner_rule_removed",
 }
 
 
@@ -296,6 +297,9 @@ async def owed_rows(session: AsyncSession, limit: int | None = None) -> list[Jso
             invitation = await session.get(Invitation, act.invitation_id)
             row["except"] = [word for word in words if word]
             row["joined"] = invitation is not None and invitation.accepted_at is not None
+        if act.act == "owner_rule_removed":
+            # Which rule and why: the assistant's own words, his reason (the rule is gone).
+            row["reason"] = act.reason
         if act.act == "forgotten" and person is not None:
             # Their name went with them: the role they had says who it was, nothing more.
             row["person"] = None

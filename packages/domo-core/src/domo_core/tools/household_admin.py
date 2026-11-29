@@ -2466,13 +2466,17 @@ class HouseholdTransferOwnership:
                 # (The service says what it refuses in its own words, never a value.)
                 raise InvalidArguments("invalid", str(refused)) from None
             await session.commit()
+        result: JsonObject = {
+            "new_owner": shown,
+            "rerouted": done.rerouted,
+            "paused_rights": done.paused,
+        }
+        if done.former_rules:
+            # What the old owner wrote stays in force, his: owner_rules_look lists it.
+            result["former_owner_rules"] = done.former_rules
         return ToolOutcome(
             status="done",
-            model_result={
-                "new_owner": shown,
-                "rerouted": done.rerouted,
-                "paused_rights": done.paused,
-            },
+            model_result=result,
             card={
                 "key": "action.card.done.household.transfer_ownership",
                 "params": {"name": shown},

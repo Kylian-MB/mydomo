@@ -154,7 +154,7 @@ from domo_core.memory.embedder import NO_EMBEDDER, Embedder
 from domo_core.memory.models import Memory
 from domo_core.memory.search import recalled
 from domo_core.memory.service import core_of, source_of, told_unconfirmed, who_said
-from domo_core.people import directives
+from domo_core.people import directives, owners_rules
 from domo_core.people import promises as access_promises
 from domo_core.people.acts import owed_count, owed_rows
 from domo_core.people.hooks import RecordListeners
@@ -1268,6 +1268,14 @@ async def prepare_turn(
         # anyone else only that nobody new is kept (the owner's words stay his).
         ruled = tuple(await directives.shown(session, deps.clock()))
         ruled = ruled if owner or on_his_own else directives.for_others(ruled)
+        # The rules an earlier owner wrote that stay in force and are not judged yet: the owner's
+        # turns and his own (data: he judges each, ``people.owners_rules``).
+        former = (
+            await owners_rules.former_rules(session, deps.clock()) if owner or on_his_own else []
+        )
+        to_judge = [rule for rule in former if not rule.kept]
+        writers = await owners_rules.names_of(session, to_judge)
+        former_rows = tuple(rule.as_json(writers) for rule in to_judge)
         # What the owner is owed the telling of, in his own turns (told once a turn said it).
         owed = tuple(await owed_rows(session, MAX_OWED_SHOWN)) if owner and not on_his_own else ()
         owed_more = (await owed_count(session)) - len(owed) if owed else 0
@@ -1500,6 +1508,7 @@ async def prepare_turn(
             successors=successors,
             promises=promised,
             directives=ruled,
+            former_rules=former_rows,
             owed=owed,
             owed_more=owed_more,
             # The day it is, for everyone: a model has none of its own.
