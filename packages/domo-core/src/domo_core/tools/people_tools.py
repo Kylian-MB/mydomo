@@ -80,6 +80,7 @@ _WHY_NOT: Final = {
     "too_young": "their date of birth does not make them of age yet",
     "memory_taken": "one of these memories is about someone else, or does not exist",
     "has_been_here": "they have been given an access: a record that was ever in the house stays",
+    "holds_a_voice": "their voice was learnt: forget the record instead, which takes the voice too",
     "under_directive": "a rule of the owner's applies to this record: it stays",
     "no_access": "they have no access to take back",
     "the_owner": "the household's owner keeps their access",

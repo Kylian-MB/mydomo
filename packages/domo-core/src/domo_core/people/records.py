@@ -637,7 +637,9 @@ async def erase(
     (``forget.empty_row``). Only a record that never had access and has no account:
     ``NotPossible("has_been_here")`` otherwise (that is forgetting, ``people.forget``), and
     ``NotPossible("under_directive")`` while the owner's withdrawal or refusal is in force for it
-    (erasing would hide it). Flushed."""
+    (erasing would hide it), and ``NotPossible("holds_a_voice")`` for a record a voice reference
+    names (it never should: a voice is learnt for someone who had an access; forgetting it is the
+    way, and deletes the voice). Flushed."""
     # The record before the links that wait for it (``made_roles.LOCK_ORDER``), as a link being
     # used takes them.
     await session.execute(
@@ -653,6 +655,11 @@ async def erase(
     has_account = await session.scalar(select(Account.id).where(Account.person_id == person.id))
     if person.first_access_at is not None or person.state != "known" or has_account is not None:
         raise NotPossible("has_been_here")
+    from domo_core.channels.voice.models import VoiceRef
+
+    if await session.scalar(select(VoiceRef.id).where(VoiceRef.person_id == person.id).limit(1)):
+        # Erasing deletes no voice: forgetting does, with its prints (``forget``).
+        raise NotPossible("holds_a_voice")
     freed = list(
         await session.scalars(
             update(Memory)

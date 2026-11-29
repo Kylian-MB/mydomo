@@ -189,6 +189,21 @@ async def test_a_record_that_holds_a_voice_is_never_erased(session, add_person):
     assert await _count(session, VoicePrint) == 1
 
 
+async def test_a_record_with_a_voice_reference_is_forgotten_not_erased(session, add_person):
+    """Even a record that never had an access, should it hold a voice reference: erasing it says
+    so (forgetting is the way, which takes the voice with it), and forgetting it deletes it."""
+    await add_person("Alex", "owner")
+    sam = a_record("Sam", state="known", standing="visiting", role="guest", first_access_at=None)
+    session.add(sam)
+    await session.flush()
+    await _voice_of(session, sam, "v-sam")
+    with pytest.raises(records.NotPossible, match="holds_a_voice"):
+        await records.erase(session, sam, by="domo", reason=MERGE_WHY, turn_of=None, now=NOW)
+    await forget.forget(session, sam, by="domo", turn_of=None, now=NOW)
+    assert await _count(session, VoiceRef) == 0
+    assert await _count(session, VoicePrint) == 0
+
+
 # --- the prints a merge leaves behind ------------------------------------------------------------
 
 KITCHEN = "kitchen"
