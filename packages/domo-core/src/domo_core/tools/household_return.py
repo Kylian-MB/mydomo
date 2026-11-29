@@ -90,6 +90,7 @@ from domo_core.policy.roles import Actor
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.household_admin import (
+    audit_end_set,
     audit_invitation_cancelled,
     card_date,
     described_target,
@@ -660,6 +661,9 @@ class HouseholdBringBack:
                 owner = await tell_owner(
                     session, given, knows=lambda one: whose.owner_knows(ctx, one), now=now
                 )
+        if days is not None and not no_end:
+            # The end this bring-back set: whose it is (``end_set_by``), last before the commit.
+            await audit_end_set(session, person, days=days, by=by)
         await session.commit()
         if owner is not None and ctx.notify is not None:
             # The owner asked to be told of each access given: a turn for them is due.

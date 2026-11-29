@@ -31,7 +31,12 @@ from domo_core.people.models import AccessPromise
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
-from domo_core.tools.household_admin import person_named, record_locked, role_named
+from domo_core.tools.household_admin import (
+    audit_end_set,
+    person_named,
+    record_locked,
+    role_named,
+)
 from domo_core.tools.people_tools import record_named
 
 # Who may have said yes to a promise when it was made, for someone else's request.
@@ -359,6 +364,8 @@ class PromiseKeep:
                     card=_FAILED,
                 )
             proposes = await records.may_propose_telling(session, person, by=by)
+            # The days of the end it sets, if it sets one (none when it only keeps an end).
+            sets, _ = await promises.stay_of(session, promised, person, now)
             try:
                 await promises.keep(
                     session,
@@ -398,6 +405,9 @@ class PromiseKeep:
             if proposes:
                 kept["may_propose_telling"] = True
             owner = await records.owner_to_tell(session, person, now)
+            if sets is not None:
+                # The end it set: whose it is (``end_set_by``), last before the commit.
+                await audit_end_set(session, person, days=sets, by=by)
             await session.commit()
         if owner is not None and ctx.notify is not None:
             # The owner asked to be told of each access given: a turn for them is due.

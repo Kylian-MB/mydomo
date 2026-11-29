@@ -507,8 +507,10 @@ async def end_set_by(session: AsyncSession, person: Person, now: datetime) -> Wh
     the house, which changed hands since; it keeps its force, ``people.owners_rules``). The last
     act that set it is a change of their stay or role with days (those entries say days only when
     the act set the end, never when it only kept it: ``household.stay_changed``,
-    ``household.role_changed``; ``as_owner`` when the owner of then made it) or the invitation they
-    joined or came back with (``Invitation.as_owner``). ``None`` with no end to come, or one nobody
+    ``household.role_changed``; ``as_owner`` when the owner of then made it; every gesture that sets
+    an end writes one, ``audit_end_set``) or the invitation they joined or came back with
+    (``Invitation.as_owner``). An end a merge brought from the record absorbed (``people.merge``:
+    the same end) is read on that record's acts too. ``None`` with no end to come, or one nobody
     set as owner. Reads only."""
     if days_left(person, now) is None:
         return None
@@ -516,12 +518,18 @@ async def end_set_by(session: AsyncSession, person: Person, now: datetime) -> Wh
         owner: UUID | None = await owner_of_now(session, now)
     except LookupError:
         owner = None
+    brought = await session.scalars(
+        select(Person.id).where(
+            Person.merged_into_id == person.id, Person.expires_at == person.expires_at
+        )
+    )
+    ids = [person.id, *brought]
     changed = (
         await session.execute(
             select(AuditEntry.actor, AuditEntry.ts, AuditEntry.details)
             .where(
                 AuditEntry.action.in_(("household.stay_changed", "household.role_changed")),
-                AuditEntry.details["person_id"].astext == str(person.id),
+                AuditEntry.details["person_id"].astext.in_([str(one) for one in ids]),
                 AuditEntry.details.has_key("guest_days"),
             )
             .order_by(AuditEntry.ts.desc())
@@ -532,7 +540,7 @@ async def end_set_by(session: AsyncSession, person: Person, now: datetime) -> Wh
         await session.execute(
             select(Invitation.created_by, Invitation.accepted_at, Invitation.as_owner)
             .where(
-                Invitation.accepted_person_id == person.id,
+                Invitation.accepted_person_id.in_(ids),
                 Invitation.guest_days.is_not(None),
                 Invitation.accepted_at.is_not(None),
             )
@@ -566,6 +574,20 @@ def kept_rules_text(kept: Sequence[JsonObject]) -> str | None:
         f"{row['name']} ({row['kind']}): {row.get('words') or row['said']}" for row in kept
     )
     return said[:300]
+
+
+async def audit_end_set(session: AsyncSession, person: Person, *, days: int, by: str) -> None:
+    """The entry of an end of access a gesture set (``days`` from now, by ``by``), as a change of
+    stay writes it, so that whose end it is reads right (``end_set_by``): ``as_owner`` when the
+    owner of now set it. Last, just before the commit."""
+    changed: dict[str, str | int | bool] = {
+        "person_id": str(person.id),
+        "name": person.display_name,
+        "guest_days": days,
+    }
+    if await _by_the_owner_now(session, by):
+        changed["as_owner"] = True
+    await append_audit(session, actor=by, action="household.stay_changed", details=changed)
 
 
 async def _by_the_owner_now(session: AsyncSession, by: str) -> bool:

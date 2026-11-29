@@ -45,6 +45,7 @@ from domo_core.notes.upkeep import erase_notes_of_departed_guests
 from domo_core.people import directives, made_roles, records
 from domo_core.people.directives import end_expired
 from domo_core.people.forget import finish_the_forgotten
+from domo_core.people.merge import merge as merge_records
 from domo_core.people.merge import purge
 from domo_core.people.models import PersonAct
 from domo_core.policy import catalog
@@ -1198,3 +1199,104 @@ def test_a_stay_in_words_says_no_end_for_a_record_without_an_account():
         "household.change_role", {"person": "Tom", "role": "guest"}, texts
     )
     assert "30" not in unknown
+
+
+# --- whoever set an end, by any gesture that sets one --------------------------------------------
+
+
+async def _stay_over(session_factory: Any, person_id: uuid.UUID) -> None:
+    """The stay of ``person_id`` is over: their end passed an hour ago."""
+    async with session_factory() as writer:
+        over = await writer.get(Person, person_id)
+        assert over is not None
+        over.expires_at = LIVE - timedelta(hours=1)
+        await writer.commit()
+
+
+async def _end_set_by(session_factory: Any, person_id: uuid.UUID) -> Any:
+    async with session_factory() as reader:
+        person = await reader.get(Person, person_id)
+        assert person is not None
+        return await household_admin.end_set_by(reader, person, LIVE)
+
+
+async def test_an_end_an_at_once_bring_back_sets_is_whoever_brought_them_back(
+    session_factory, judged
+):
+    """Alex gave Tom (no account) three days; the stay ended, and the assistant brought Tom back
+    at once for ten days, in Dana's turn: that end is the assistant's, not Alex's. The other way:
+    the assistant gave Sam three days, the stay ended, and Alex brought Sam back at once for five
+    days: that end is Alex's own."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    await _the_assistant_may_change_roles(session_factory, people["Alex"])
+    found = await _records(session_factory, "Tom", "Sam", state="has_access")
+    alex, alex_reply, _ = await _turn(session_factory, people["Alex"])
+    ends = _call("household_change_role", person="Tom", role="guest", guest_days=3)
+    assert (await _run(alex, alex_reply, ends)).status == "done"
+    sams = _call("household_change_role", person="Sam", role="guest", guest_days=3, reason=REASON)
+    assert (await _run(alex, alex_reply, mark(REASON), sams)).status == "done"
+    assert await _end_set_by(session_factory, found["Tom"].id) == "owner"
+    assert await _end_set_by(session_factory, found["Sam"].id) is None
+    for who in ("Tom", "Sam"):
+        await _stay_over(session_factory, found[who].id)
+    dana, dana_reply, _ = await _turn(session_factory, people["Dana"])
+    back = _call("household_bring_back", person="Tom", guest_days=10, reason=REASON)
+    done = await _run(dana, dana_reply, mark(REASON), back)
+    assert done.status == "done", done.model_result
+    assert (await _person(session_factory, found["Tom"].id)).expires_at == LIVE + timedelta(days=10)
+    assert await _end_set_by(session_factory, found["Tom"].id) is None
+    his = _call("household_bring_back", person="Sam", guest_days=5)
+    done = await _run(alex, alex_reply, his)
+    assert done.status == "done", done.model_result
+    assert await _end_set_by(session_factory, found["Sam"].id) == "owner"
+
+
+async def test_an_end_a_kept_promise_sets_is_whoever_kept_it(session_factory, judged):
+    """The assistant gave Sam (no account) three days. Alex then keeps his own promise of five
+    days for Sam: Sam's end is Alex's own from then."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    await _the_assistant_may_change_roles(session_factory, people["Alex"])
+    found = await _records(session_factory, "Sam", state="has_access")
+    alex, alex_reply, _ = await _turn(session_factory, people["Alex"])
+    sams = _call("household_change_role", person="Sam", role="guest", guest_days=3, reason=REASON)
+    assert (await _run(alex, alex_reply, mark(REASON), sams)).status == "done"
+    assert await _end_set_by(session_factory, found["Sam"].id) is None
+    made = await _run(
+        alex,
+        alex_reply,
+        _call("access_promise", description="Sam", role="guest", standing="visiting", days=5),
+    )
+    assert made.status == "done", made.model_result
+    kept = await _run(
+        alex,
+        alex_reply,
+        _call("promise_keep", promise=made.model_result["id"], person="Sam", last=True),
+    )
+    assert kept.status == "done", kept.model_result
+    assert (await _person(session_factory, found["Sam"].id)).expires_at == LIVE + timedelta(days=5)
+    assert await _end_set_by(session_factory, found["Sam"].id) == "owner"
+
+
+async def test_an_end_a_merge_brings_is_whoever_set_it_on_the_record_it_came_from(
+    session_factory, judged
+):
+    """Alex gave Tom three days. The assistant then merges Tom into "Tom D.", a record with no
+    access: the kept record takes Tom's access and its end, and that end is still Alex's own."""
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    await _the_assistant_may_change_roles(session_factory, people["Alex"])
+    found = await _records(session_factory, "Tom", state="has_access")
+    other = await _records(session_factory, "Tom D.")
+    alex, alex_reply, _ = await _turn(session_factory, people["Alex"])
+    ends = _call("household_change_role", person="Tom", role="guest", guest_days=3)
+    assert (await _run(alex, alex_reply, ends)).status == "done"
+    async with session_factory() as writer:
+        kept = await writer.get(Person, other["Tom D."].id)
+        absorbed = await writer.get(Person, found["Tom"].id)
+        assert kept is not None and absorbed is not None
+        await merge_records(
+            writer, kept=kept, absorbed=absorbed, by="domo", reason=REASON, turn_of=None, now=LIVE
+        )
+        await writer.commit()
+    after = await _person(session_factory, other["Tom D."].id)
+    assert (after.state, after.expires_at) == ("has_access", LIVE + timedelta(days=3))
+    assert await _end_set_by(session_factory, other["Tom D."].id) == "owner"
