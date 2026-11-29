@@ -1563,8 +1563,9 @@ async def prepare_turn(
         or any(note.threshold_reached is not None for note in money.spending)
     ):
         needs.add(MODELS)
-    if same_name is not None:
-        # He may offer to change a name, his or the house's.
+    if same_name is not None or former_rows:
+        # He may offer to change a name, his or the house's; he judges each rule an earlier
+        # owner wrote that he is shown (``owner_rule_keep``, ``owner_rule_remove``).
         needs.add(HOUSEHOLD)
     if went_wrong:
         # "Ask what was wrong at most once per fact" is held by a call (``went_wrong_asked``).
