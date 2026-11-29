@@ -1191,39 +1191,38 @@ async def test_what_a_former_owner_wrote_is_not_given_by_the_look_or_the_removal
 async def test_the_assistant_never_lifts_alex_s_rules_on_the_house_s_yes_or_on_telling_of_access(
     session_factory, judged
 ):
-    """Alex wrote "Dana sets nothing for the house" (which keeps her yes for the house from
+    """Alex wrote "Sam sets nothing for the house" (which keeps her yes for the house from
     counting) and "tell me each time the assistant gives an access on his own"; he gave the house
-    to Paul. In Dana's turn the assistant's own idea to remove either is not possible, nothing
-    judged; Paul removes them."""
+    to Dana. In Tom's turn the assistant's own idea to remove either is not possible, nothing
+    judged; Dana removes them."""
     from domo_core.policy.catalog import HOUSE_SET
     from domo_core.policy.settings import TELL_ACCESS_KEY
 
     people = await _house(session_factory)
-    alex, dana = people["Alex"], people["Dana"]
+    alex = people["Alex"]
     async with session_factory() as writer:
         deny = PolicyRight(
-            person_id=dana.id,
+            person_id=people["Sam"].id,
             action_type=HOUSE_SET,
             access="deny",
-            summary="Dana sets nothing for the house.",
-            owner_words="Dana sets nothing for the house",
+            summary="Sam sets nothing for the house.",
+            owner_words="Sam sets nothing for the house",
             created_by=alex.id,
         )
         writer.add(deny)
         await update_policy_setting(writer, key=TELL_ACCESS_KEY, value=True, by=alex.id, now=LIVE)
         await writer.commit()
     refs = (f"right:{deny.id}", f"setting:{TELL_ACCESS_KEY}")
-    await _hand_over(session_factory, alex, people["Paul"])
-    dana = await _fresh(session_factory, dana)
-    ctx, reply_id, _ = await _turn(session_factory, dana)
+    await _hand_over(session_factory, alex, people["Dana"])
+    ctx, reply_id, _ = await _turn(session_factory, people["Tom"])
     for ref in refs:
         remove = _call("owner_rule_remove", rule=ref, reason=REASON)
         refused = await _run(ctx, reply_id, mark(REASON), remove)
         assert refused.status == "invalid", (ref, refused.model_result)
         assert refused.model_result["reason"] == "not_possible", ref
     assert not [c for c in judged.cases if c.action["type"] == "people.owner_rule_remove"]  # type: ignore[index]
-    sam = await _fresh(session_factory, people["Sam"])
-    ctx, reply_id, _ = await _turn(session_factory, sam)
+    dana = await _fresh(session_factory, people["Dana"])
+    ctx, reply_id, _ = await _turn(session_factory, dana)
     for ref in refs:
         done = await _run(ctx, reply_id, _call("owner_rule_remove", rule=ref))
         assert done.status == "done", (ref, done.model_result)

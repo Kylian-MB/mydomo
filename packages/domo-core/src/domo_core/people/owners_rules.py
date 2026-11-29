@@ -60,6 +60,7 @@ from domo_core.people.models import FormerRuleKept, MadeRole, OwnerDirective, Ro
 from domo_core.policy.catalog import (
     CHILD_AGREE,
     CLOSED_TO_DOMO,
+    HOUSE_SET,
     PROGRAM_OUT,
     PROGRAM_TYPES,
     SECRET_TYPES,
@@ -129,10 +130,12 @@ OWNERS_SETTINGS: Final = frozenset(
 )
 # The settings of the base (the owner's ruling of 2026-11-29): who spends on the house's key, what
 # a program may hold, the voice's safety, whether what is heard may go outside the house (privacy),
-# and the age a child becomes an adult at.
+# the age a child becomes an adult at, and the owner's check on the assistant himself: being told
+# each time he gives an access on his own (a limit on him).
 BASE_SETTINGS: Final = frozenset(
     {
         GUESTS_OWN_KEY,
+        TELL_ACCESS_KEY,
         TOOLS_BASE_KEY,
         VOICE_UNSURE_KEY,
         VOICE_GESTURE_KEY,
@@ -141,10 +144,14 @@ BASE_SETTINGS: Final = frozenset(
     }
 )
 # The action types a rule of the base bears on: what is closed to the assistant himself (secrets,
-# keys and accounts, spending limits, who may do what), the secrets, what a program tries, and
-# agreeing for a child.
+# keys and accounts, spending limits, who may do what), the secrets, what a program tries,
+# agreeing for a child, and setting things for the house (a deny on it keeps that person's yes
+# for the house from counting: another person's agreement, ``who_agrees.agrees_for_the_house``).
 BASE_TYPES: Final = (
-    CLOSED_TO_DOMO | SECRET_TYPES | {"spending.limit", CHILD_AGREE, PROGRAM_OUT} | PROGRAM_TYPES
+    CLOSED_TO_DOMO
+    | SECRET_TYPES
+    | {"spending.limit", CHILD_AGREE, HOUSE_SET, PROGRAM_OUT}
+    | PROGRAM_TYPES
 )
 # The kinds that are all of the base: a line on the house's key, a spending limit.
 _BASE_KINDS: Final[frozenset[RuleKind]] = frozenset({"key_line", "spending_limit"})
