@@ -35,7 +35,7 @@ from domo_core.people import owners_rules, whose
 from domo_core.people.acts import note_act, tell_owner_of
 from domo_core.people.forget import kept_after_forgetting
 from domo_core.people.owners_rules import Rule
-from domo_core.policy.actions import DescribedAction
+from domo_core.policy.actions import DescribedAction, cut_to_a_fact
 from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 
@@ -83,10 +83,6 @@ async def _found(session: AsyncSession, ref: str, now: datetime) -> Rule:
     return rule
 
 
-# The longest the owner's words reach the judge (``says``).
-_MOST_WORDS: Final = 300
-
-
 async def _facts(session: AsyncSession, rule: Rule, ctx: ToolContext) -> dict[str, object]:
     """The facts of a gesture on ``rule``: its kind, who wrote it, whether a former owner did, the
     day the house last changed hands (``None`` if never), whom it is about, its action type and
@@ -103,7 +99,8 @@ async def _facts(session: AsyncSession, rule: Rule, ctx: ToolContext) -> dict[st
         "about": rule.about,
         "action_type": rule.bearing.action_type,
         "access": rule.bearing.access,
-        "says": rule.words[:_MOST_WORDS],
+        # As a fact holds them: cut, and said so, past its length.
+        "says": cut_to_a_fact(rule.words),
         "about_the_speaker": owners_rules.speaks_of(rule, speaker),
     }
 

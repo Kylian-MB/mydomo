@@ -354,7 +354,8 @@ def test_a_fact_never_holds_a_free_text_of_any_length():
     }
     assert texts == {
         ("household.invite", "display_name"),
-        # What an owner ruled for someone of that name who was forgotten: his words, cut at 300.
+        # What an owner ruled for someone of that name who was forgotten: his words, cut to a
+        # fact's length.
         ("household.invite", "kept_rules_of_the_name"),
         # The id of the owner's directive whose words let a call of the assistant's through
         # (``people.directives``): on every type that gives an access or makes someone new.
@@ -379,7 +380,8 @@ def test_a_fact_never_holds_a_free_text_of_any_length():
         # The kind of a rule an owner wrote: one of six fixed words (``owners_rules.RuleKind``);
         # whom it is about (a reference: ``person:<id>``, ``role:<role>``, or one fixed word), the
         # action type it bears on and its access (fixed words), and the words it was written with
-        # (its writer's, data for the judge alone, cut at 300: ``catalog.RULE_WORDS_FACT``).
+        # (its writer's, data for the judge alone, cut to a fact's length:
+        # ``catalog.RULE_WORDS_FACT``).
         ("people.owner_rule_remove", "kind"),
         ("people.owner_rule_remove", "about"),
         ("people.owner_rule_remove", "action_type"),

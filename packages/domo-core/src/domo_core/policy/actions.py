@@ -41,6 +41,17 @@ FactValue = str | int | bool | None
 # note's words, say): the caps keep it so.
 MAX_FACT_NAME_LENGTH = 64
 MAX_FACT_TEXT_LENGTH = 200
+# What ends a text cut to fit a fact (``cut_to_a_fact``): it says the text went on.
+CUT_MARK = "…"
+
+
+def cut_to_a_fact(text: str) -> str:
+    """``text`` as a fact holds it: whole when it fits ``MAX_FACT_TEXT_LENGTH``, else cut and
+    ended by ``CUT_MARK``, so that whoever reads it knows it went on."""
+    if len(text) <= MAX_FACT_TEXT_LENGTH:
+        return text
+    return text[: MAX_FACT_TEXT_LENGTH - len(CUT_MARK)] + CUT_MARK
+
 
 # The facts of an action that has none.
 EMPTY_FACTS: Mapping[str, FactValue] = MappingProxyType({})

@@ -165,7 +165,7 @@ from domo_core.people.forget import kept_for_the_name
 from domo_core.people.models import MadeRole, PersonAct
 from domo_core.people.news import news_for
 from domo_core.people.owners_rules import Whose, is_the_owner_now
-from domo_core.policy.actions import DescribedAction, FactValue, Present
+from domo_core.policy.actions import DescribedAction, FactValue, Present, cut_to_a_fact
 from domo_core.policy.barrier import Allow
 from domo_core.policy.catalog import GIVEN_BY_DOMO_FACT
 from domo_core.policy.decision import decide_now
@@ -567,13 +567,14 @@ async def end_set_by_owner(session: AsyncSession, person: Person, now: datetime)
 def kept_rules_text(kept: Sequence[JsonObject]) -> str | None:
     """The rules an owner kept for someone forgotten of that name (``forget.kept_for_the_name``),
     as one fact the judge reads: the name each had, the kind, and the owner's words (or what was
-    said), at most 300 characters; ``None`` when there is none."""
+    said), as a fact holds it (``policy.actions.cut_to_a_fact``: cut, and said so, past its
+    length); ``None`` when there is none."""
     if not kept:
         return None
     said = "; ".join(
         f"{row['name']} ({row['kind']}): {row.get('words') or row['said']}" for row in kept
     )
-    return said[:300]
+    return cut_to_a_fact(said)
 
 
 async def audit_end_set(session: AsyncSession, person: Person, *, days: int, by: str) -> None:

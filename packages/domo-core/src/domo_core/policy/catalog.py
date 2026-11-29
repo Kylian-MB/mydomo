@@ -811,8 +811,9 @@ _FACTS: dict[str, dict[str, FactType]] = {
     # the house last changed hands (``None``: never). Whom it is about (``about``: ``person:<id>``,
     # ``role:<role>``, ``domo``, ``everyone`` or ``house``), the action type it bears on and its
     # access (``allow``, ``deny``; for a directive, its kind; empty when it has none), the words it
-    # was written with (``says``: its writer's, data, cut at 300) and whether it binds the one
-    # whose turn it is (``about_the_speaker``: "remove that old rule about me").
+    # was written with (``says``: its writer's, data, cut to a fact's length and marked so) and
+    # whether it binds the one whose turn it is (``about_the_speaker``: "remove that old rule
+    # about me").
     "people.owner_rule_remove": {
         "kind": "text",
         "written_by": "person",

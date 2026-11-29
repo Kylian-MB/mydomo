@@ -20,6 +20,7 @@ from domo_core.llm.models import ProviderUser
 from domo_core.llm.types import ToolCall
 from domo_core.people import directives, made_roles, owners_rules
 from domo_core.people.models import MadeRole, OwnerDirective, RoleAccess
+from domo_core.policy.actions import CUT_MARK, MAX_FACT_TEXT_LENGTH
 from domo_core.policy.models import PolicyRight, PolicySetting
 from domo_core.policy.roles import domo_actor
 from domo_core.policy.settings import GUESTS_OWN_KEY, update_policy_setting
@@ -392,6 +393,56 @@ async def test_a_new_tom_invited_carries_the_rule_kept_for_that_name_to_the_judg
     [case] = [c for c in judged.cases if c.action["type"] == "household.invite"]  # type: ignore[index]
     assert "Tom never leaves notes" in case.action["facts"]["kept_rules_of_the_name"]  # type: ignore[index]
     assert [row["rule"] for row in done.model_result["kept_rules"]] == [ref]
+
+
+# Words an owner wrote at length: longer than any fact holds.
+LONG_WORDS = "Tom never leaves notes, " + "and nobody reads him a note at night " * 30
+
+
+async def test_long_words_kept_for_a_forgotten_tom_never_stop_inviting_a_new_tom(
+    session_factory, judged
+):
+    """Alex wrote a long rule on Tom; Tom was forgotten. A new "Tom" is invited: the words reach
+    the judge as a fact holds them, cut and said to be cut, and the invitation goes through."""
+    people = await _people(
+        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"), grants=True
+    )
+    ref = await _tom_forgotten(session_factory, people)
+    async with session_factory() as writer:
+        right = await writer.get(PolicyRight, uuid.UUID(ref.removeprefix("right:")))
+        assert right is not None
+        right.owner_words = LONG_WORDS[:1000]
+        await writer.commit()
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    invite = _call(
+        "household_invite", display_name="Tom", role="guest", guest_days=2, reason=REASON
+    )
+    done = await _run(ctx, reply_id, mark(REASON), invite)
+    assert done.status == "done", done.model_result
+    [case] = [c for c in judged.cases if c.action["type"] == "household.invite"]  # type: ignore[index]
+    said = case.action["facts"]["kept_rules_of_the_name"]  # type: ignore[index]
+    assert len(said) == MAX_FACT_TEXT_LENGTH and said.endswith(CUT_MARK)  # type: ignore[arg-type]
+    assert "Tom never leaves notes" in said  # type: ignore[operator]
+
+
+async def test_a_former_owner_s_rule_with_long_words_can_be_removed(session_factory, judged):
+    """Alex's rule on Tom has long words (a thousand characters); he hands the house to Dana, who
+    asks to remove it: it goes, the judge reading its words as a fact holds them."""
+    people = await _house(session_factory)
+    refs = await _alex_writes(session_factory, people)
+    async with session_factory() as writer:
+        right = await writer.get(PolicyRight, uuid.UUID(refs["right"].removeprefix("right:")))
+        assert right is not None
+        right.owner_words = LONG_WORDS[:1000]
+        await writer.commit()
+    await _hand_over(session_factory, people["Alex"], people["Dana"])
+    dana = await _fresh(session_factory, people["Dana"])
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    done = await _run(ctx, reply_id, _call("owner_rule_remove", rule=refs["right"]))
+    assert done.status == "done", done.model_result
+    [case] = [c for c in judged.cases if c.action["type"] == "people.owner_rule_remove"]  # type: ignore[index]
+    said = case.action["facts"]["says"]  # type: ignore[index]
+    assert len(said) == MAX_FACT_TEXT_LENGTH and said.endswith(CUT_MARK)  # type: ignore[arg-type]
 
 
 async def test_the_owner_drops_a_rule_kept_after_a_forgetting(session_factory, judged):
