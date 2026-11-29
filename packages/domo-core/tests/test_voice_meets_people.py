@@ -319,6 +319,34 @@ async def test_one_sentence_on_a_record_that_absorbed_a_voice_makes_no_base_of_i
     assert (await _read(session, tom, TOM, NOW + timedelta(minutes=2))).weighs == "for"
 
 
+async def test_a_voice_merged_into_someone_who_becomes_the_owner_goes_back_to_its_record(
+    session, add_person
+):
+    """Tom merged into Dana by mistake: his voice moved with everything else. Then Alex hands the
+    house to Dana: Tom's voice goes back to Tom's record, so at Dana's page it names Tom, never
+    the owner, and nothing of it is learnt as hers. A split later gives Tom his voice as it was."""
+    from domo_core.accounts.models import Account
+    from domo_core.household.service import transfer_ownership
+
+    alex = await add_person("Alex", "owner")
+    tom, dana = a_record("Tom"), a_record("Dana")
+    session.add_all([tom, dana])
+    await session.flush()
+    session.add(Account(person_id=dana.id, username="dana", password_hash="hash"))
+    toms = await learnt_voice(session, tom, TOM, microphone=KITCHEN)
+    trace = await _merge(session, dana, tom)
+    assert await session.scalar(select(VoiceRef.person_id).where(VoiceRef.id == toms.id)) == dana.id
+    await transfer_ownership(session, old_owner=alex, new_owner=dana, now=NOW)
+    assert await session.scalar(select(VoiceRef.person_id).where(VoiceRef.id == toms.id)) == tom.id
+    for speaker, learning in await _three_sentences_on_two_visits(session, dana, TOM):
+        assert speaker.person_id == tom.id
+        assert learning == "nothing"
+    assert await _prints_of(session, dana) == 0
+    await merge.split(session, trace, by="domo", reason=MERGE_WHY, turn_of=None, now=NOW)
+    assert await session.scalar(select(VoiceRef.person_id).where(VoiceRef.id == toms.id)) == tom.id
+    assert (await _read(session, tom, TOM, NOW)).weighs == "for"
+
+
 async def test_on_a_tie_the_owner_is_never_the_one_named(session, add_person):
     """Two known voices exactly as near (twins: Alex's and Tom's prints alike): the nearest
     other is named in a set order, and never the owner over another person."""

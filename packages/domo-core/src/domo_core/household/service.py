@@ -1941,6 +1941,11 @@ async def transfer_ownership(
     moved = len(rerouted.all())
     paused = await pause_personal_rights(session, new_id, now)
     left = await off_the_successors(session, new_id)
+    # Not at the top: ``people.merge`` reads this module. A voice that came to the new owner with a
+    # merge goes back to its record: never heard as the owner's.
+    from domo_core.people.merge import spare_the_new_owner
+
+    await spare_the_new_owner(session, new_id, now)
     # Nothing the old owner wrote is dropped: it stays in force, a former owner's now.
     former = len(await former_rules(session, now))
     # Last, just before the commit: identifiers, names and numbers.

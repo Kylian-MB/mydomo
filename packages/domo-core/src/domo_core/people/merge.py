@@ -1060,6 +1060,56 @@ async def what_a_split_gives(
     }
 
 
+# The voice of a record absorbed: it never lands on the owner (``_NOT_ON_THE_OWNER``).
+_VOICE: Final = ("voice_refs.person_id", "voice_moments.person_id")
+
+
+async def spare_the_new_owner(session: AsyncSession, owner_id: uuid.UUID, now: datetime) -> int:
+    """``owner_id`` became the owner (a hand-over): the voice of each record merged into theirs
+    whose merge can still be split goes back to that record, as for a merge into the owner
+    (``_NOT_ON_THE_OWNER``): heard as theirs, it would act with the owner's rights, sure. Its
+    keys move from what the merge moved to what stayed, so a split and the purge read it right.
+    Returns how many rows went back. Flushed."""
+    traces = await session.scalars(
+        select(RecordMerge)
+        .where(
+            RecordMerge.kept_id == owner_id,
+            RecordMerge.split_at.is_(None),
+            RecordMerge.expires_at > now,
+            RecordMerge.moved.has_key("rows"),
+        )
+        .order_by(RecordMerge.merged_at, RecordMerge.id)
+        .with_for_update(key_share=True)
+    )
+    back = 0
+    for trace in traces:
+        rows: dict[str, Any] = dict(trace.moved.get("rows", {}))
+        stayed: dict[str, Any] = dict(trace.moved.get("stayed", {}))
+        changed = False
+        for where in _VOICE:
+            keys = cast("list[list[str]]", rows.get(where, []))
+            column = _column_named(where)
+            if column is None or not keys:
+                continue
+            table = column.table
+            key = tuple_(*table.primary_key.columns)
+            wanted = [_read_key(table, one) for one in keys]
+            went, _ = await _repoint(
+                session,
+                column,
+                to=trace.absorbed_id,
+                where=and_(column == owner_id, key.in_(wanted)),
+            )
+            back += len(went)
+            rows.pop(where)
+            stayed[where] = [*stayed.get(where, []), *keys]
+            changed = True
+        if changed:
+            trace.moved = {**trace.moved, "rows": rows, "stayed": stayed}
+    await session.flush()
+    return back
+
+
 async def split(
     session: AsyncSession,
     merged: RecordMerge,
