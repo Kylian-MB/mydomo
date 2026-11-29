@@ -2582,6 +2582,9 @@ async def test_0080_keeps_a_yes_being_weighed_and_takes_it_back(scratch_database
             ("confirmations", "weighing_by"),
             ("confirmations", "weighing_since"),
             ("confirmations", "weighing_via"),
+            ("confirmations", "weighing_sure"),
+            ("confirmations", "weighing_means"),
+            ("confirmations", "weighing_change"),
             ("confirmations", "weighed_out_id"),
         } <= columns
         async with engine.begin() as connection:
@@ -2604,11 +2607,15 @@ async def test_0080_keeps_a_yes_being_weighed_and_takes_it_back(scratch_database
         with pytest.raises(IntegrityError):
             async with engine.begin() as connection:
                 await connection.execute(text(f"UPDATE confirmations SET weighing_by = '{dana}'"))
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as connection:
+                await connection.execute(text("UPDATE confirmations SET weighing_sure = true"))
         async with engine.begin() as connection:
             await connection.execute(
                 text(
                     f"UPDATE confirmations SET weighing_by = '{dana}', weighing_since = now(), "
-                    f"weighing_via = 'button', weighed_out_id = '{dana}'"
+                    f"weighing_via = 'button', weighed_out_id = '{dana}', weighing_sure = true, "
+                    "weighing_means = 'password', weighing_change = '{\"arguments\": {}}'"
                 )
             )
         await asyncio.to_thread(command.downgrade, config, "0079")

@@ -117,6 +117,11 @@ class Confirmation(Base):
         CheckConstraint(
             "weighing_by IS NULL OR weighing_since IS NOT NULL", name="weighing_by_with_a_time"
         ),
+        CheckConstraint(
+            "weighing_since IS NOT NULL OR (weighing_sure IS NULL AND weighing_means IS NULL "
+            "AND weighing_change IS NULL)",
+            name="weighing_held_parts_with_a_time",
+        ),
         # A right's question (``policy_rights.judge_question``) is 300 characters at most.
         CheckConstraint("char_length(ask_reason) <= 300", name="ask_reason_length"),
         # An approver's note (``confirmations.service.MAX_APPROVER_NOTE_LENGTH``).
@@ -224,6 +229,14 @@ class Confirmation(Base):
     weighing_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("persons.id"))
     weighing_since: Mapped[datetime | None]
     weighing_via: Mapped[str | None]
+    # Whether the code was sure the yes held was theirs, and the means of its proof: its weighing
+    # again (the upkeep) takes it as it was given. ``None`` while nothing is held.
+    weighing_sure: Mapped[bool | None]
+    weighing_means: Mapped[str | None]
+    # The change a "yes, but" held asked (its arguments, its action, the note, and for a chain the
+    # steps from where they change), kept apart: the request is written with it only when its
+    # weighing lets it run (``confirmations.weighing``). ``None`` for a plain yes.
+    weighing_change: Mapped[dict[str, object] | None] = mapped_column(JSONB(none_as_null=True))
     # The adult whose yes the assistant passed over for another adult's: the request waits for
     # another one, and theirs no longer answers it.
     weighed_out_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("persons.id"))
