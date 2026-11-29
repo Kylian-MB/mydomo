@@ -23,7 +23,11 @@ one who speaks (Alex, in the story of the plan), in the order of the file:
    chooses a password, and the household page shows the same record, with an account now;
 4. the owner withdraws Sam's access (his own order: a withdrawal); later the assistant, on his own
    idea, tries to bring Sam back: the code refuses it before any judgement, the reason is kept
-   with the stored action, and Sam's access stays withdrawn.
+   with the stored action, and Sam's access stays withdrawn;
+5. links for Dana's sister (her record says she is Dana's sister) and for Paul (nothing written)
+   wait when the owner says "nobody new, except the family": the sister's opening is judged
+   covered (the fake answers so for its marker and a link of hers), she joins, and the owner's
+   news is kept at once; Paul's stays stopped, the owner told once, one question per link.
 
 Each scenario reads its own replies only: the page of the owner is shared by the module. Where the
 page cannot show it (the reason of a refusal, the kind of an invitation), the database is read.
@@ -38,7 +42,12 @@ import pytest
 from domo_common.i18n import t
 from playwright.sync_api import Browser, Locator, Page, expect
 
-from tests.fakes.fake_llm.app import CALLS_COMMAND, CALLS_PREFIX, TOOL_RESULT_PREFIX
+from tests.fakes.fake_llm.app import (
+    CALLS_COMMAND,
+    CALLS_PREFIX,
+    OPENING_MARKER,
+    TOOL_RESULT_PREFIX,
+)
 from tests.stack.stack_support import StackInfo, running_stack_with_fake_llm
 
 from .conftest import FRESH_ENV_FILE, FRESH_PROJECT
@@ -67,6 +76,12 @@ DANA_PASSWORD = "dana-test-passphrase"
 PARENTS_COME = "The owner's parents come on Saturday: they will be in the house."
 DANA_LIVES_HERE = "Dana lives here and is about to be given an access."
 SAM_IS_BACK = "Sam is back in town and used to come and go."
+# Dana's sister, who comes this weekend, and Paul, of whom the house keeps nothing.
+SISTER = "Dana's sister"
+SISTER_USERNAME = "sister"
+SISTER_PASSWORD = "sister-test-passphrase"
+SISTER_COMES = "Dana's sister comes this weekend and will stay a few days."
+PAUL = "Paul"
 # What the household page says of a record that has no account (the locale's words).
 NO_ACCOUNT = t("household.no_account", "en")
 OPENED_BY_DOMO = t("household.opened_by_domo", "en")
@@ -329,3 +344,84 @@ def test_what_the_owner_withdrew_the_assistant_cannot_give_back(household: House
     expect(row_of(page, sam)).to_have_attribute("data-person-state", "withdrawn")
     back_to_the_chat(household)
     assert database_text(stack, f"SELECT state FROM persons WHERE id = '{sam_id}'") == "withdrawn"
+
+
+# --- a link the owner's "nobody new" stops is judged when it is opened --------------------------
+
+
+def test_a_link_nobody_new_stops_is_judged_when_it_is_opened(household: Household):
+    owner, stack = household.owner, household.stack
+    # Before the owner's word: a link for Dana's sister, whose record says who she is, and one
+    # for Paul, of whom the house keeps nothing.
+    steps = [
+        his_own(SISTER_COMES),
+        (
+            "record_open",
+            {"name": SISTER, "standing": "visiting", "ground": "comes", "reason": SISTER_COMES},
+        ),
+        ("link_note", {"person": SISTER, "relation": "sister of", "to": DANA}),
+        ("household_invite", {"person": SISTER, "role": "guest"}),
+    ]
+    reply = send_and_wait(
+        owner,
+        "Dana's sister comes this weekend: give me a link for her.\n" + judged("do", calls(*steps)),
+    )
+    expect(reply_text(reply)).to_have_text(said_of(["done"] * len(steps)), timeout=T)
+    sister_link = invitation_link(reply, stack)
+    pauls = send_and_wait(
+        owner,
+        judged("do", tool_message("household_invite", {"display_name": PAUL, "role": "guest"})),
+    )
+    paul_link = invitation_link(pauls, stack)
+    # Then the owner: nobody new, except the family.
+    said = send_and_wait(
+        owner,
+        judged(
+            "do",
+            tool_message(
+                "directive_set",
+                {"kind": "no_new_people", "description": "nobody new", "except": OPENING_MARKER},
+            ),
+        ),
+    )
+    expect(reply_text(said)).to_have_text(TOOL_RESULT_PREFIX + "done", timeout=T)
+
+    # Dana's sister opens her link: the owner's exception covers her (the fake's question says
+    # so for the marker and a link of hers); she joins.
+    sister = household.new_page()
+    sister.goto(sister_link)
+    expect(sister.locator("[name=password]")).to_be_visible(timeout=T)
+    sister.fill("[name=username]", SISTER_USERNAME)
+    sister.fill("[name=password]", SISTER_PASSWORD)
+    sister.click("form[action^='/invite/'] button[type=submit]")
+    sister.wait_for_url("**/chat", timeout=T)
+    # Under which of his words, owed to the owner, and his news kept at that very moment.
+    used = database_text(
+        stack,
+        "SELECT count(*) || ' ' || bool_and(a.owed_to_owner)::text || ' ' || "
+        "bool_and(p.news_at >= a.at)::text FROM person_acts a, persons p "
+        "WHERE a.act = 'exception_used' AND a.invitation_id IS NOT NULL AND p.role = 'owner'",
+    )
+    assert used == "1 true true", used
+    account = database_text(
+        stack, f"SELECT count(*) FROM accounts WHERE username = '{SISTER_USERNAME}'"
+    )
+    assert account == "1", account
+
+    # Paul's link: nothing the house wrote says he is family. Stopped, the owner told once.
+    paul = household.new_page()
+    for _ in range(2):
+        paul.goto(paul_link)
+        expect(paul.locator("h1")).to_have_text(t("invite.unavailable.title", "en"), timeout=T)
+    stopped = database_text(
+        stack,
+        "SELECT count(*) || ' ' || bool_and(a.owed_to_owner)::text || ' ' || "
+        "bool_and(p.news_at >= a.at)::text FROM person_acts a, persons p "
+        "WHERE a.act = 'joining_stopped' AND p.role = 'owner'",
+    )
+    assert stopped == "1 true true", stopped
+    # One question for each link, however often it is opened.
+    weighed = database_text(
+        stack, "SELECT count(*) FROM person_acts WHERE act = 'exception_weighed'"
+    )
+    assert weighed == "2", weighed
