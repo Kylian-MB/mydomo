@@ -110,6 +110,9 @@ async def test_the_model_only_sees_tools_allowed_for_the_role(guest_chat):
         "note_show",
         "act_on_my_own",
         "asking_agreed",
+        # The link of an invitation that waits for them (one they made with a right to invite),
+        # asked for in words: the tool shows only theirs.
+        "invitation_link_show",
         # What the assistant knows of them, which anyone may ask, and being forgotten, which a
         # guest obtains without the owner's yes (spec 6.8).
         "record_look",
