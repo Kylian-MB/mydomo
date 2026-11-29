@@ -1037,9 +1037,11 @@ class HouseholdInvite:
         model_result: JsonObject = {"invited": name, "role": invitation.role}
         if record is not None:
             model_result["record_kept"] = True
-        if kept:
+        if kept and whose.reads_the_owner_s_words(ctx):
             # What an owner ruled for someone of that name who was forgotten: whether it is the
-            # same person is the assistant's to judge (a merge into that record ties them).
+            # same person is the assistant's to judge (a merge into that record ties them). The
+            # owner's turns and his own only: elsewhere even that a rule is kept stays private
+            # (the judge weighed it, ``kept_rules_of_the_name``).
             model_result["kept_rules"] = list(kept)
         if token is None and holder != ctx.person.id:
             # His own invitation, whose link is not for the person of the turn: it waits for the

@@ -313,8 +313,13 @@ class RecordOpen:
                 "free_memories": [{"id": str(m.id), "subject": m.subject} for m in free],
             }
             # What an owner ruled for someone of that name who was forgotten: the assistant
-            # judges whether it is the same person (a merge into that record ties them).
-            kept = await forget.kept_for_the_name(session, person.display_name, ctx.clock())
+            # judges whether it is the same person (a merge into that record ties them). The
+            # owner's turns and his own only: elsewhere even that a rule is kept stays private.
+            kept = (
+                await forget.kept_for_the_name(session, person.display_name, ctx.clock())
+                if whose.reads_the_owner_s_words(ctx)
+                else ()
+            )
             if kept:
                 opened["kept_rules"] = list(kept)
             await session.commit()

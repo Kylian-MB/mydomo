@@ -700,3 +700,42 @@ def test_the_example_of_a_removal_says_plain_words_in_both_languages() -> None:
         for raw in ("role_line", "person:", "deny", "note.leave", "{"):
             assert raw not in sentence, (lang, raw, sentence)
         assert "Tom" in sentence
+
+
+async def test_what_alex_wrote_of_a_forgotten_tom_is_not_given_in_someone_else_s_turn(
+    session_factory, judged
+):
+    """In Dana's turn (an adult, the house still Alex's) the assistant opens a record for a new
+    "Tom" and invites him: neither result says that a rule is kept for that name, nor Alex's
+    words; the judge of the invitation still weighs it. In Alex's own turn the record's result
+    gives it."""
+    people = await _people(
+        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"), grants=True
+    )
+    ref = await _tom_forgotten(session_factory, people)
+    ctx, reply_id, _ = await _turn(session_factory, people["Dana"])
+    opened = await _run(
+        ctx,
+        reply_id,
+        mark(REASON),
+        _call("record_open", name="Tom", standing="visiting", ground="comes", reason=REASON),
+    )
+    assert opened.status == "done", opened.model_result
+    assert "kept_rules" not in opened.model_result
+    invite = _call(
+        "household_invite", display_name="Tom", role="guest", guest_days=2, reason=REASON
+    )
+    done = await _run(ctx, reply_id, mark(REASON), invite)
+    assert done.status == "done", done.model_result
+    assert "kept_rules" not in done.model_result
+    assert "Tom never leaves notes" not in json.dumps(done.model_result)
+    [case] = [c for c in judged.cases if c.action["type"] == "household.invite"]  # type: ignore[index]
+    assert "Tom never leaves notes" in case.action["facts"]["kept_rules_of_the_name"]  # type: ignore[index]
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    again = await _run(
+        ctx,
+        reply_id,
+        _call("record_open", name="Tom", standing="visiting", ground="comes"),
+    )
+    assert again.status == "done", again.model_result
+    assert [row["rule"] for row in again.model_result["kept_rules"]] == [ref]
