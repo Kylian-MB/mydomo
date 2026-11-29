@@ -23,7 +23,11 @@
     The bubble of the assistant is labelled with the name the reader sees for him (``domo``, spec 6.7),
     "Domo" for a fragment rendered without it. The live reply also has a hidden "frame" target:
     once a turn changed that name, the stream says the new brand, title and placeholder of the
-    page there, before its end, and chat.js puts them in place (no swap). -#}
+    page there, before its end, and chat.js puts them in place (no swap). It has a hidden
+    "replace" target too: when the assistant answers again in the place of what he wrote (the
+    answer said something was done and nothing was), the stream says "replace" and chat.js
+    empties ".message-text", which the "delta" events that follow fill again (no swap; the
+    cards stay). Nothing was held back before: the first answer was shown as it came. -#}
 {% set domo_name = domo if domo is defined else "Domo" %}
 {% if message.role == "user" %}
 <div class="message user" role="article" aria-label="{{ t('chat.author.user') }}" data-message-id="{{ message.id }}">
@@ -41,6 +45,7 @@
   <div class="message-actions" role="group" aria-label="{{ t('chat.actions.label', domo=domo_name) }}" sse-swap="action" hx-swap="beforeend"></div>
   <div class="message-note" role="alert" sse-swap="error"></div>
   <div class="message-frame" hidden sse-swap="frame" hx-swap="none"></div>
+  <div class="message-replace" hidden sse-swap="replace" hx-swap="none"></div>
 </div>
 {% else %}
 <div class="message assistant" role="article" aria-label="{{ t('chat.author.assistant', domo=domo_name) }}" data-message-id="{{ message.id }}">

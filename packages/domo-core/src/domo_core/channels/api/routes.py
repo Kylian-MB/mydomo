@@ -21,10 +21,12 @@ The routes
   as any reply Domo starts (``/listen``, ``/since``); 409 ``no_key`` for someone Domo has no key
   for, 413 ``too_long``, 400 ``not_sayable``.
 * ``GET /stream/{reply_id}``: the reply, as it is written (``Conversation.answer``): ``words``,
-  ``acted``, ``failed``, then ``ended``. The turn runs in a task of the application, never in this
-  connection: a device that goes away stops only the relay, and Domo finishes his reply all the
-  same. 204 when another connection writes it or it is over; 404 for a reply that is not the
-  person's.
+  ``acted``, ``failed``, then ``ended``; and ``replaced`` when the words given so far no longer
+  stand and those that follow replace them (the ``ended`` of such a reply carries
+  ``"replaced": true``: ``channels.api.render``). The turn runs in a task of the application,
+  never in this connection: a device that goes away stops only the relay, and Domo finishes his
+  reply all the same. 204 when another connection writes it or it is over; 404 for a reply that
+  is not the person's.
 * ``GET /listen``: what Domo says on his own (a wake, an arrival, a news turn:
   ``conversation.starts``), for as long as the device keeps it open (spec 6.6), each event with the
   ``message_id`` of the reply it belongs to. Opening it is a listener of the person
@@ -89,6 +91,7 @@ from domo_core.channels.api.render import (
     Render,
     as_data,
     decision_sentence,
+    ended_data,
     once_of,
     request_of,
     stored_messages,
@@ -99,7 +102,7 @@ from domo_core.confirmations.routes import card_after_decision
 from domo_core.confirmations.service import requester_context
 from domo_core.confirmations.weighing import owner_judge
 from domo_core.conversation.channel import ListenerGone
-from domo_core.conversation.events import Event
+from domo_core.conversation.events import Ended, Event, Withdrawn
 from domo_core.conversation.listeners import Listeners
 from domo_core.conversation.prepare import (
     NoKey,
@@ -488,6 +491,8 @@ class ListenResponse(Response):
     async def _relay(self, channel: EventChannel) -> None:
         await channel.open()
         begun: set[uuid.UUID] = set()
+        # The replies whose words were taken back on the way: their end says so.
+        replaced: set[uuid.UUID] = set()
         # The next time the person is said to be there: every ``SEEN_EVERY``, events or not.
         due = anyio.current_time() + SEEN_EVERY
         while True:
@@ -516,6 +521,11 @@ class ListenResponse(Response):
                 # The kind of error only: its message may hold what the database said.
                 logger.error("What the assistant said could not be told (%s)", type(error).__name__)
                 return
+            if isinstance(event, Withdrawn):
+                replaced.add(reply_id)
+            elif isinstance(event, Ended):
+                data = ended_data(event.status, replaced=reply_id in replaced)
+                replaced.discard(reply_id)
             await channel.emit(name, as_data({**data, "message_id": str(reply_id)}))
 
     async def _still_known(self, *, there: bool) -> bool:

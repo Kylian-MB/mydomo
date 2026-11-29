@@ -11,7 +11,7 @@ from domo_core.channels.voice import listener as listener_module
 from domo_core.channels.voice.listener import SinkClosed, VoiceListener
 from domo_core.chat.agent import ActionRecord
 from domo_core.conversation.channel import ListenerGone
-from domo_core.conversation.events import Acted, Decided, Ended, Failed, Words
+from domo_core.conversation.events import Acted, Decided, Ended, Failed, Withdrawn, Words
 from domo_core.conversation.service import _Delivering  # pyright: ignore[reportPrivateUsage]
 from domo_core.llm.speech.client import SpeechError
 from domo_core.llm.types import JsonObject
@@ -280,6 +280,57 @@ async def test_stop_drops_what_was_not_said_and_the_note_says_cut():
     assert notes == ["cut"]
     assert "say_end" not in sink.types()
     assert speech.closed == 1  # the stream to the service was closed at once
+
+
+async def test_what_was_queued_of_the_first_answer_is_dropped_and_the_second_is_said():
+    sink, speech = FakeSink(), FakeSpeech()
+    speech.hold["Première phrase ici."] = asyncio.Event()
+    listener = listener_of(sink, speech)
+    notes: list[str] = []
+    delivering = _Delivering(listener, notes.append)  # pyright: ignore[reportArgumentType]
+    await delivering.open()
+    # One sentence is being said, one waits, and a third is not yet cut into a sentence.
+    await delivering.emit(Words("Première phrase ici. Deuxième phrase là. Troisième sans fin"))
+    async with asyncio.timeout(HANG_SECONDS):
+        await speech.started.wait()
+    await delivering.emit(Withdrawn())
+    await delivering.emit(Words("Pardon, ce n'était pas fait."))
+    speech.hold["Première phrase ici."].set()
+    await delivering.emit(Ended("complete"))
+    assert [c[0] for c in speech.calls] == ["Première phrase ici.", "Pardon, ce n'était pas fait."]
+    # The page was never told to stop, and the reply was said to its end.
+    assert "stop" not in sink.types()
+    assert notes == ["whole"]
+
+
+async def test_a_sentence_half_said_is_ended_not_cancelled_and_the_reply_is_not_cut():
+    sink, speech = FakeSink(), FakeSpeech()
+    speech.hold["Première phrase ici."] = asyncio.Event()
+    listener = listener_of(sink, speech)
+    notes: list[str] = []
+    delivering = _Delivering(listener, notes.append)  # pyright: ignore[reportArgumentType]
+    await delivering.open()
+    await delivering.emit(Words("Première phrase ici. Deuxième phrase là. "))
+    async with asyncio.timeout(HANG_SECONDS):
+        await speech.started.wait()
+    await delivering.emit(Withdrawn())
+    # Its stream to the service is still open: the sentence goes on.
+    assert speech.closed == 0 and listener.reading
+    speech.hold["Première phrase ici."].set()
+    await delivering.emit(Ended("complete"))
+    assert sink.sound() == ["a:Première phrase ici.".encode(), "b:Première phrase ici.".encode()]
+    assert sink.types() == ["say", "say_end"]
+    assert notes == ["whole"]
+
+
+async def test_a_reply_taken_back_while_nothing_waits_goes_on_as_before():
+    sink, speech = FakeSink(), FakeSpeech()
+    listener = listener_of(sink, speech)
+    await listener.open()
+    await listener.emit(Withdrawn())
+    await listener.emit(Words("Une phrase qui se dit en entier."))
+    await listener.emit(Ended("complete"))
+    assert [c[0] for c in speech.calls] == ["Une phrase qui se dit en entier."]
 
 
 async def test_a_reply_said_to_its_end_notes_whole():

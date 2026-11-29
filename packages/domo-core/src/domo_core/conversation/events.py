@@ -65,10 +65,18 @@ class Failed:
 
 
 @dataclass(frozen=True)
+class Withdrawn:
+    """What was given as ``Words`` so far in this reply no longer stands: what follows replaces
+    it. The actions given so far stand. A turn gives it once at most, when an answer that said
+    something was done with nothing done was shown back to the assistant and he answers again
+    (``conversation.turn``); nothing was held back before it."""
+
+
+@dataclass(frozen=True)
 class Ended:
     """The turn is over."""
 
     status: Literal["complete", "error", "partial"]
 
 
-Event = Words | Acted | Decided | Failed | Ended
+Event = Words | Acted | Decided | Failed | Withdrawn | Ended

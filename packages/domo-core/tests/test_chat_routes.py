@@ -417,6 +417,16 @@ def test_the_page_asks_for_what_is_new_from_before_the_first_bubble_being_writte
 # --- posting a message -------------------------------------------------------------------------
 
 
+async def test_the_reply_fragment_listens_for_replace(chat_client):
+    r = await chat_client.post("/chat/messages", data={"text": "hello there"})
+    assert r.status_code == 200
+    target = re.search(r'<[^>]*\bsse-swap="replace"[^>]*>', r.text)
+    # A target of its own, hidden, where nothing is swapped: chat.js empties the words.
+    assert target is not None
+    assert 'hx-swap="none"' in target.group(0) and " hidden" in target.group(0)
+    assert 'class="message-replace"' in target.group(0)
+
+
 async def test_posting_opens_a_pair_of_bubbles_and_a_stream(chat_client, provider, session):
     r = await chat_client.post("/chat/messages", data={"text": "hello there"})
     assert r.status_code == 200
