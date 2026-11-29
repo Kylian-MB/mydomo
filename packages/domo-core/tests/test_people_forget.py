@@ -1083,3 +1083,31 @@ async def test_the_owner_s_key_line_and_limit_on_them_stay_with_their_name(sessi
     assert told is not None
     assert "Tom (key_line): may not use the openai_compatible key, general" in told
     assert "Tom (spending_limit): at most 5.0000 EUR a month" in told
+
+
+async def test_a_refusal_on_a_record_merged_into_them_keeps_their_name(session, add_person):
+    """Alex refused a "Sam" record the assistant later found to be Tom and merged into him. Tom
+    says "forget me": that refusal stays with the name Tom had, as one on his own record does."""
+    alex = await add_person("Alex", "owner")
+    tom = a_record("Tom")
+    sam = a_record("Sam")
+    session.add_all([tom, sam])
+    await session.flush()
+    refusal = await set_directive(
+        session,
+        kind="refuse",
+        person=sam,
+        description=None,
+        except_words=None,
+        until=None,
+        owner=alex,
+        now=NOW,
+    )
+    sam.merged_into_id = tom.id
+    await session.flush()
+    await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
+    await session.refresh(refusal)
+    assert refusal.lifted_at is None and refusal.forgotten_name == "Tom"
+    assert refusal.description == "Tom"
+    shown = await forget.kept_after_forgetting(session, NOW)
+    assert [row["name"] for row in shown if row["rule"] == f"directive:{refusal.id}"] == ["Tom"]

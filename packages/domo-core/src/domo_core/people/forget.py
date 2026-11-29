@@ -300,6 +300,20 @@ async def _keep_what_the_owner_ruled(
         if not found.description:
             found.description = name
     if name:
+        # A withdrawal or a refusal in force on a record merged into them keeps the name too.
+        await session.execute(
+            update(OwnerDirective)
+            .where(
+                OwnerDirective.person_id.in_(ids),
+                directives.in_force(now),
+                OwnerDirective.forgotten_name.is_(None),
+            )
+            .values(
+                forgotten_name=name,
+                description=func.coalesce(func.nullif(OwnerDirective.description, ""), name),
+            )
+            .execution_options(synchronize_session=False)
+        )
         await session.execute(
             update(PolicyRight)
             .where(
