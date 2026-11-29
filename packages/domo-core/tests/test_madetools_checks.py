@@ -1295,15 +1295,31 @@ def test_a_value_under_a_key_named_as_a_secret_is_never_in_the_difference():
         {"path": "session", "got": "object(1 keys)", "expected": "null"},
         # The shape of a secret under any other key: that side alone is not told.
         {"path": "name", "got": "text(24)", "expected": "text(4)", "expected_value": "Desk"},
-        {
-            "path": "tokens[0]",
-            "got": "text(1)",
-            "expected": "text(1)",
-            "got_value": "a",
-            "expected_value": "b",
-        },
+        # A plural names a secret too: several of them.
+        {"path": "tokens[0]", "got": "text(1)", "expected": "text(1)"},
     ]
     assert "4821" not in json.dumps(told) and TOKEN not in json.dumps(told)
+
+
+def test_a_value_anywhere_below_a_key_named_as_a_secret_is_never_in_the_difference():
+    """The name of a secret holds for everything under it, however deep: both sides objects
+    there, a list of objects, a key that names nothing below it."""
+    told = differences(
+        {"secret": {"value": "hunter2"}, "rows": [{"token": {"v": "t0k"}}], "state": "on"},
+        {"secret": {"value": "x"}, "rows": [{"token": {"v": "y"}}], "state": "off"},
+    )
+    assert told == [
+        {"path": "secret.value", "got": "text(7)", "expected": "text(1)"},
+        {"path": "rows[0].token.v", "got": "text(3)", "expected": "text(1)"},
+        {
+            "path": "state",
+            "got": "text(2)",
+            "expected": "text(3)",
+            "got_value": "on",
+            "expected_value": "off",
+        },
+    ]
+    assert "hunter2" not in json.dumps(told) and "t0k" not in json.dumps(told)
 
 
 def test_twenty_paths_at_most():

@@ -67,7 +67,7 @@ from domo_common.gatekeeper_api import OpenAddress
 from domo_common.sandbox_api import ANSWER_CEILING_BYTES, JsonObject, RunRequest, ScanFinding
 from pydantic import JsonValue
 
-from domo_core.conversation.seen import NOT_KEPT, SCALAR_CHARS, short_scalars
+from domo_core.conversation.seen import NOT_KEPT, SCALAR_CHARS, names_a_secret, short_scalars
 from domo_core.llm.levels import Level
 from domo_core.llm.tasks import TaskKind
 from domo_core.llm.types import ChatChunk, ChatMessage, ChatModel, ModelCallError
@@ -218,18 +218,26 @@ def differences(got: JsonValue, expected: JsonValue) -> list[JsonObject]:
     each side (``got``, ``expected``: ``object(n keys)``, ``list(n)``, ``text(n)``, ``number``,
     ``boolean``, ``null``, or ``missing``), and the side's value (``got_value``,
     ``expected_value``) only when it is a short scalar the one reduction keeps. Nothing else of
-    ``got`` is in it: a long text read from the base is told by its length."""
+    ``got`` is in it: a long text read from the base is told by its length, and nothing at or
+    anywhere below a key that names a secret is told by more than its kind."""
     found: list[JsonObject] = []
-    # Read without recursion: what is still to compare, the last first.
-    todo: list[tuple[str, str | None, object, object]] = [("", None, got, expected)]
+    # Read without recursion: what is still to compare, the last first. ``hidden``: a key on the
+    # way down names a secret, so no value below it is told.
+    todo: list[tuple[str, str | None, bool, object, object]] = [("", None, False, got, expected)]
     absent = object()
     while todo and len(found) < DIFFERS_MOST:
-        path, key, mine, theirs = todo.pop()
+        path, key, hidden, mine, theirs = todo.pop()
         ours, others = _object(mine), _object(theirs)
         if ours is not None and others is not None:
             names = [*others, *(name for name in ours if name not in others)]
             todo.extend(
-                (_step(path, name), name, ours.get(name, absent), others.get(name, absent))
+                (
+                    _step(path, name),
+                    name,
+                    hidden or names_a_secret(name),
+                    ours.get(name, absent),
+                    others.get(name, absent),
+                )
                 for name in reversed(names)
             )
             continue
@@ -239,6 +247,7 @@ def differences(got: JsonValue, expected: JsonValue) -> list[JsonObject]:
                 (
                     f"{path}[{place}]",
                     key,
+                    hidden,
                     items[place] if place < len(items) else absent,
                     wanted[place] if place < len(wanted) else absent,
                 )
@@ -254,7 +263,7 @@ def differences(got: JsonValue, expected: JsonValue) -> list[JsonObject]:
                 continue
             told[side] = _kind(value)
             short, kept = _short_value(cast(JsonValue, value), key)
-            if short:
+            if short and not hidden:
                 told[f"{side}_value"] = kept
         found.append(told)
     return found

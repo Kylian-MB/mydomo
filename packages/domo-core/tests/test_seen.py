@@ -7,7 +7,13 @@ a scalar with the shape of a secret, an id of the code or of the house kept."""
 from typing import Any
 
 import pytest
-from domo_core.conversation.seen import ID_CHARS, NOT_KEPT, SCALAR_CHARS, short_scalars
+from domo_core.conversation.seen import (
+    ID_CHARS,
+    NOT_KEPT,
+    SCALAR_CHARS,
+    names_a_secret,
+    short_scalars,
+)
 
 REQUEST = "3f2b8c1e-7a4d-4e9b-9c1d-2f6a8b0c4d5e"
 # Ids of a real house: 20 characters or more in one piece, with a digit (the shape of a token).
@@ -81,6 +87,23 @@ def test_the_reduction_drops_a_long_id_with_a_digit_elsewhere_and_that_scalar_al
         "session_id",
         "session-cookie",
         "theSecretOfIt",
+        # A plural holds several of them.
+        "tokens",
+        "codes",
+        "door_pins",
+        "keys",
+        # One word, in any case, with the secret's name inside it.
+        "sessionid",
+        "accesstoken",
+        "APIKEY",
+        "apikey",
+        "Authorization",
+        "passcode",
+        "pwd",
+        "passwd",
+        "credentials",
+        "otp",
+        "bearer",
     ],
 )
 def test_the_reduction_never_keeps_a_value_under_a_key_named_as_a_secret(key: str):
@@ -91,9 +114,22 @@ def test_the_reduction_never_keeps_a_value_under_a_key_named_as_a_secret(key: st
         assert short_scalars(value, key=key) == NOT_KEPT
 
 
-@pytest.mark.parametrize("key", ["keyboard", "pincode_free", "codes", "tokens", "author", "skeyp"])
-def test_a_key_is_named_as_a_secret_by_one_of_its_words_only(key: str):
+@pytest.mark.parametrize(
+    "key", ["keyboard", "pincode_free", "author", "skeyp", "spinning", "laptop", "encoded", "state"]
+)
+def test_a_short_secret_word_names_a_secret_as_a_whole_word_only(key: str):
+    """``code``, ``pin``, ``key``, ``auth``, ``pwd``, ``otp`` count as a word of the key (and
+    with an ``s``), never inside another word."""
     assert short_scalars({key: "on"}) == {key: "on"}
+    assert not names_a_secret(key)
+
+
+def test_a_zero_width_character_does_not_hide_the_shape_of_a_secret():
+    """The shape is read on what would be kept: a mark that is not printed, put inside a token,
+    goes away at the cleaning and must not let the token through."""
+    hidden = "abcd1234\u200befgh5678ijkl"
+    assert short_scalars({"name": hidden, "state": "on"}) == {"name": NOT_KEPT, "state": "on"}
+    assert short_scalars([hidden]) == [NOT_KEPT]
 
 
 def test_the_reduction_removes_control_characters_and_line_breaks():

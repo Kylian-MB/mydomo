@@ -4,16 +4,20 @@
 (rulings B3, B17): each scalar is judged on its own, never a part as a whole.
 
 1. A value under a key that names a secret is replaced by ``NOT_KEPT``, at any depth, whatever it
-   is: a key one of whose words (apart by ``_``, ``-``, ``.``, a space or a change of case) is,
-   in any case, one of ``SECRET_WORDS``.
+   is (``names_a_secret``): a key one of whose words (apart by ``_``, ``-``, ``.``, a space or a
+   change of case) is, in any case, one of ``SECRET_WORDS``, alone or with an ``s`` (a plural
+   holds several of them: ``codes``, ``tokens``); or holds one of ``SECRET_INSIDE`` anywhere in
+   it (``sessionid``, ``accesstoken``, ``APIKEY``, ``Authorization``). The short words count as
+   a whole word only: ``keyboard``, ``author``, ``spinning`` name no secret.
 2. Numbers, booleans and null are kept.
 3. A text that is a UUID is kept (an id of the code).
 4. A text under a key that names an id (``id``, ``ids``, or ending with ``_id`` or ``_ids``; an
    item of a list under such a key too) is kept up to ``ID_CHARS`` characters, whatever its shape
    (a long id with a digit is the thing acted on); a longer one is told by its length,
    ``text(<n>)``.
-5. Any other text with the shape of a secret (``memory.service.refuses_secret_shapes``) is
-   ``NOT_KEPT``, that scalar alone.
+5. Any other text with the shape of a secret (``memory.service.refuses_secret_shapes``), as it
+   came or as it would be kept (a mark that is not printed, put inside a token, hides nothing),
+   is ``NOT_KEPT``, that scalar alone.
 6. Any other text of ``SCALAR_CHARS`` characters at most is kept, without its control characters
    and line breaks; a longer one is ``text(<n>)``: no free text above that from anyone.
 7. A key is cleaned and cut like a value; below ``DEPTH`` levels of objects and lists, ``…``.
@@ -39,20 +43,24 @@ DEPTH: Final = 6
 NOT_KEPT: Final = "(not kept)"
 # What stands for what lies deeper than ``DEPTH``.
 DEEPER: Final = "…"
-# The words that name a secret in a key.
-SECRET_WORDS: Final = frozenset(
-    {
-        "password",
-        "passphrase",
-        "secret",
-        "token",
-        "code",
-        "pin",
-        "key",
-        "auth",
-        "session",
-        "cookie",
-    }
+# The words that name a secret in a key, as a whole word of it (alone or with an ``s``): short
+# enough to sit inside ordinary words ("keyboard", "author", "spinning", "laptop").
+SECRET_WORDS: Final = frozenset({"code", "pin", "key", "auth", "pwd", "otp"})
+# The ones that name a secret wherever they are in a key, inside a word too ("sessionid",
+# "accesstoken", "credentials").
+SECRET_INSIDE: Final = (
+    "password",
+    "passphrase",
+    "passcode",
+    "passwd",
+    "secret",
+    "token",
+    "session",
+    "cookie",
+    "authorization",
+    "apikey",
+    "credential",
+    "bearer",
 )
 
 _UUID: Final = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
@@ -64,8 +72,16 @@ def _words(key: str) -> list[str]:
     return [word.casefold() for word in _WORD_BREAK.split(key) if word]
 
 
-def _names_a_secret(key: str) -> bool:
-    return any(word in SECRET_WORDS for word in _words(key))
+def names_a_secret(key: str) -> bool:
+    """Whether ``key`` names a secret (rule 1 of the module docstring): nothing under it is ever
+    kept."""
+    folded = key.casefold()
+    if any(word in folded for word in SECRET_INSIDE):
+        return True
+    return any(
+        word in SECRET_WORDS or (word.endswith("s") and word[:-1] in SECRET_WORDS)
+        for word in _words(key)
+    )
 
 
 def _names_an_id(key: str) -> bool:
@@ -84,13 +100,14 @@ def _text(value: str, key: str | None) -> str:
         return cleaned
     if key is not None and _names_an_id(key):
         return cleaned if len(cleaned) <= ID_CHARS else f"text({len(value)})"
-    if refuses_secret_shapes(value):
+    # Read as it came and as it would be kept: the cleaning must not make a token of two halves.
+    if refuses_secret_shapes(value) or refuses_secret_shapes(cleaned):
         return NOT_KEPT
     return cleaned if len(cleaned) <= SCALAR_CHARS else f"text({len(value)})"
 
 
 def _reduced(value: JsonValue, key: str | None, depth: int) -> JsonValue:
-    if key is not None and _names_a_secret(key):
+    if key is not None and names_a_secret(key):
         return NOT_KEPT
     if isinstance(value, str):
         return _text(value, key)
