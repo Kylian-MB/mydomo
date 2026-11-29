@@ -72,6 +72,14 @@ def a_record(name: str, **columns: Any) -> Person:
     return Person(display_name=name, **values)
 
 
+async def hand_over(session: Any, old: Person, new: Person) -> None:
+    """The house changes hands, as ``household.service.transfer_ownership`` leaves the roles."""
+    old.role = "adult"
+    await session.flush()
+    new.role = "owner"
+    await session.flush()
+
+
 async def _count(session: Any, table: Any, *where: Any) -> int:
     return await session.scalar(select(func.count()).select_from(table).where(*where)) or 0
 
@@ -778,3 +786,29 @@ async def test_the_owner_s_deny_for_someone_survives_their_forgetting(session, a
     assert trace.kept_id == again.id
     await session.refresh(kept)
     assert kept.person_id == again.id
+
+
+async def test_a_former_owner_s_deny_survives_a_forgetting_after_the_hand_over(session, add_person):
+    """Alex wrote "Tom never leaves notes", then gave the house to Dana. Tom says "forget me":
+    the rule stays, as it would have while Alex owned the house (what he wrote as owner keeps its
+    force after a hand-over)."""
+    alex = await add_person("Alex", "owner")
+    dana = await add_person("Dana", "adult")
+    tom = a_record("Tom")
+    session.add(tom)
+    await session.flush()
+    deny = PolicyRight(
+        person_id=tom.id,
+        action_type="note.leave",
+        access="deny",
+        summary="Tom never leaves notes.",
+        owner_words="Tom never leaves notes",
+        created_by=alex.id,
+    )
+    session.add(deny)
+    await session.flush()
+    await hand_over(session, alex, dana)
+    await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
+    kept = await session.get(PolicyRight, deny.id, populate_existing=True)
+    assert kept is not None and kept.person_id == tom.id and kept.revoked_at is None
+    assert await forget.owners_deny_kept(session, tom.id)

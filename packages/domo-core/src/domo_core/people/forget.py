@@ -427,12 +427,10 @@ async def _what_names_them(session: AsyncSession, ids: list[UUID]) -> None:
 
 
 def _owners_deny() -> ColumnElement[bool]:
-    """A personal right that is the owner's deny, in force: what forgetting keeps."""
-    return (
-        (PolicyRight.access == "deny")
-        & PolicyRight.revoked_at.is_(None)
-        & PolicyRight.created_by.in_(select(Person.id).where(Person.role == "owner"))
-    )
+    """A personal right that is an owner's deny, in force: what forgetting keeps. Every right is
+    an owner's rule (only an owner applies rights, ``people.owners_rules``): the owner of now's, or
+    a former owner's, which keeps its force after a hand-over of the house."""
+    return (PolicyRight.access == "deny") & PolicyRight.revoked_at.is_(None)
 
 
 async def owners_deny_kept(session: AsyncSession, person_id: UUID) -> bool:
