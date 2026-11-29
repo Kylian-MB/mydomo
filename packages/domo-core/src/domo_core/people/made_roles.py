@@ -22,7 +22,8 @@ UPDATE``): a foreign key's check on it (``FOR KEY SHARE``, taken when a record i
 an act names the record) never waits for it. A made role is waited for only by a transaction that
 holds no record yet (``delete``, ``household.service.accept_return``); one that holds a record
 takes a role with ``lock_if_free``, never waiting. A lock taken after a wait reads its rows again.
-A role's lines are written only under its lock (``change``, ``delete``, and the removal of an
+A promise of access is locked after them (``tools.promise_tools``). A role's lines are written
+only under its lock (``change``, ``delete``, and the removal of an
 owner's line: ``people.owners_rules.lock``).
 """
 

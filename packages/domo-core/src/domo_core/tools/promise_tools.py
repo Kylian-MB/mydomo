@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import Final
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
@@ -100,12 +101,25 @@ def _refused(error: records.NotPossible) -> InvalidArguments:
     return InvalidArguments("not_possible", _WHY_NOT.get(error.code, error.code))
 
 
-async def _promise_named(session: AsyncSession, value: str) -> AccessPromise:
-    """The promise whose identifier is ``value`` (``promise:<id>`` or bare), that waits."""
+async def _promise_named(session: AsyncSession, value: str, *, lock: bool = False) -> AccessPromise:
+    """The promise whose identifier is ``value`` (``promise:<id>`` or bare), that waits;
+    ``lock``: locked for the change (``FOR NO KEY UPDATE``, after the records and the links of
+    ``people.made_roles.LOCK_ORDER``) and read again, so that a keeping or a drop that committed
+    meanwhile is seen."""
     try:
-        found = await session.get(AccessPromise, UUID(value.strip().removeprefix("promise:")))
+        ident = UUID(value.strip().removeprefix("promise:"))
     except ValueError:
-        found = None
+        ident = None
+    found = None
+    if ident is not None and lock:
+        found = await session.scalar(
+            select(AccessPromise)
+            .where(AccessPromise.id == ident)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
+        )
+    elif ident is not None:
+        found = await session.get(AccessPromise, ident)
     if found is None or found.kept_at is not None or found.dropped_at is not None:
         raise InvalidArguments("not_found", "no promise that waits has this identifier")
     return found
@@ -372,8 +386,10 @@ class PromiseKeep:
         async with ctx.session_factory() as session:
             # Until the commit, as a bring-back takes it: the name a return link holds.
             await lock_display_names(session)
-            promised = await _promise_named(session, promised_id)
+            await _promise_named(session, promised_id)
             person = await record_locked(session, name, ctx)
+            # The record first, then the promise: read again once locked.
+            promised = await _promise_named(session, promised_id, lock=True)
             lasts, no_end = await _stay_facts(session, promised, person, now)
             judged = ctx.described_action
             if judged is not None and (judged.facts.get("days"), judged.facts.get("no_end")) != (
@@ -648,7 +664,7 @@ class PromiseDrop:
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
         by = whose.by(arguments, ctx)
         async with ctx.session_factory() as session:
-            promised = await _promise_named(session, self._read(arguments))
+            promised = await _promise_named(session, self._read(arguments), lock=True)
             try:
                 await promises.drop(
                     session,

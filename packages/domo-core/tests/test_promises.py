@@ -1279,3 +1279,45 @@ async def test_a_promise_kept_for_someone_who_left_with_an_account_makes_a_retur
     [invited] = await acts_of(session_factory, "invited")
     assert invited.owed_to_owner is True
     assert notified == [people["Alex"].id]
+
+
+async def test_a_promise_dropped_while_it_is_kept_gives_nothing(session_factory, monkeypatch):
+    """Alex's promise for Sam is being dropped (held, not committed yet) while Alex keeps it: the
+    keeping waits for the promise, reads it again, finds it dropped, gives nothing and says that
+    no promise waits."""
+    import asyncio
+
+    from sqlalchemy import text
+    from test_access_on_records import _waits_on_a_lock
+
+    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    _judge(monkeypatch)
+    [sam] = (await known(session_factory, "Sam")).values()
+    promised = await promise_row(
+        session_factory, role="guest", guest_days=3, asked_by=f"person:{people['Alex'].id}"
+    )
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"], said="Sam is here.")
+
+    async def keeps() -> Any:
+        return await run(
+            ctx, reply_id, call("promise_keep", promise=str(promised.id), person="Sam", last=True)
+        )
+
+    async with session_factory() as dropping:
+        await dropping.execute(text("SET LOCAL lock_timeout = '3s'"))
+        held = await dropping.scalar(
+            select(AccessPromise)
+            .where(AccessPromise.id == promised.id)
+            .with_for_update(key_share=True)
+        )
+        assert held is not None
+        keeping = asyncio.create_task(keeps())
+        await _waits_on_a_lock(session_factory, keeping)
+        await promises.drop(
+            dropping, held, by=f"person:{people['Alex'].id}", reason=None, turn_of=None, now=LIVE
+        )
+        await dropping.commit()
+    kept = await keeping
+    # Told plainly that no promise waits any more, not a failure.
+    assert (kept.status, kept.model_result.get("reason")) == ("invalid", "not_found")
+    assert (await person_now(session_factory, sam)).state == "known"
