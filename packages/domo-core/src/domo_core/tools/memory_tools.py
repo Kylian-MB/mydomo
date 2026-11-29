@@ -161,7 +161,9 @@ def origin_for(ctx: ToolContext, their_words: str | None, content: str | None = 
     own words when ``their_words`` (1 000 characters at most) is a passage of their message, word
     for word (``exact_text_from``); else someone else's words when the turn was given words that
     are not theirs (``told_outside``); else their own words when the turn answers a message of
-    theirs (``reply_message_id``); else what Domo deduced (a turn he started himself). With text
+    theirs (``reply_message_id``), unless the history of the turn shows a tool's data
+    (``history_shows_tool_data``: then only a passage makes it theirs, and it is deduced
+    otherwise); else what Domo deduced (a turn he started himself). With text
     from outside in the turn, their own words only when ``content`` is that passage. In a turn
     nobody wrote in that holds a program's text (a tool woke him, or one gave text), it is from
     outside (``external``): no person's words, least of all the conversation's person's (a note
@@ -176,7 +178,10 @@ def origin_for(ctx: ToolContext, their_words: str | None, content: str | None = 
     elif ctx.outside_text:
         origin = "others_words"
     elif ctx.reply_message_id is not None:
-        origin = "own_words"
+        # A turn that answers them. While its history shows a tool's data
+        # (``ToolContext.history_shows_tool_data``), that is not enough: without a passage of
+        # their message (checked above), what he keeps is what he deduced, never their words.
+        origin = "deduced" if ctx.history_shows_tool_data else "own_words"
     else:
         origin = "deduced"
     return _more_cautious(origin, "unsure_voice") if ctx.unsure_words else origin

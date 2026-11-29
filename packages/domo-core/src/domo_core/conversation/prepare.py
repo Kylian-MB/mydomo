@@ -1332,12 +1332,19 @@ async def prepare_turn(
             and any(action.seen is not None for action in actions.get(message.id, ()))
         ]
 
-        def told_within(history_chars: int) -> list[ChatMessage]:
+        def told_within(history_chars: int) -> tuple[list[ChatMessage], bool]:
             """The conversation as the model is shown it, for a history of ``history_chars``
             characters: the replies whose action lines tell what each act was on and what it
             gave are the newest that kept something of an action, within a share of those
-            characters (``detailed_lines``)."""
+            characters (``detailed_lines``). And whether one of those detailed lines shows what
+            a program gave (``ToolContext.history_shows_tool_data``)."""
             detailed = detailed_lines(acted, chars=history_chars // SEEN_HISTORY_SHARE)
+            tool_data = any(
+                action.seen.get("from_tool") is True and bool(action.seen.get("gave"))
+                for reply_id, last in detailed.items()
+                for action in [a for a in actions.get(reply_id, ()) if a.seen is not None][-last:]
+                if action.seen is not None
+            )
             conversation = [
                 seen
                 for message in before
@@ -1367,12 +1374,11 @@ async def prepare_turn(
             elif expiring is not None:
                 # A request is about to lapse: the same.
                 conversation.append(ChatMessage("user", EXPIRY_MARKER))
-            return merge_consecutive_roles(conversation)
+            return merge_consecutive_roles(conversation), tool_data
 
         settings = deps.settings
-        history = select_history(
-            told_within(settings.max_history_chars), max_chars=settings.max_history_chars
-        )
+        told, shows_tool_data = told_within(settings.max_history_chars)
+        history = select_history(told, max_chars=settings.max_history_chars)
         # The key of the request, and what the person is told of the money (read again at every
         # turn: what was spent changes with each call).
         catalog = await current_catalog(session)
@@ -1402,7 +1408,8 @@ async def prepare_turn(
             if history_chars < settings.max_history_chars:
                 # A shorter history of his choosing: the detail of his acts is weighed again
                 # against it, or one busy reply would leave the history empty.
-                history = select_history(told_within(history_chars), max_chars=history_chars)
+                told, shows_tool_data = told_within(history_chars)
+                history = select_history(told, max_chars=history_chars)
             max_output_tokens = bounded(
                 chosen.output_tokens, least=MIN_OUTPUT_TOKENS, most=settings.max_output_tokens
             )
@@ -1741,6 +1748,8 @@ async def prepare_turn(
         speaker=speaker,
         told_outside=told_outside,
         told_unknown=told_unknown,
+        # Read by the origin of a memory alone (ruling B3: the turn is not marked by it).
+        history_shows_tool_data=shows_tool_data,
         tool_woke=bool(tool_wakes) or (decided is not None and decided.from_outside),
         # Which tools or programs woke him, as the context names them: told to the judge. A
         # decided request whose result a program gave names none (which is not known here).
