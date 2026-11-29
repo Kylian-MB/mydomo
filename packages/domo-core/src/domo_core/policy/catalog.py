@@ -933,8 +933,9 @@ _FACTS: dict[str, dict[str, FactType]] = {
     # Domo, its zone as written (``outward.literal.literal_zone``: ``house`` or ``internet``) and
     # whether opening it leaves the house (``outward.literal.open_risks``); whether the owner
     # closed it and on which day (``closed_by_owner``, ``closed_on``: what a reopening is weighed
-    # against, ruling R24; a rule of his may read them), or a former owner did, while he owned the
-    # house (``closed_by_former_owner``: it holds the same). Never a path.
+    # against, ruling R24; a rule of his may read them; true too when a former owner closed it,
+    # while he owned the house: it holds the same), and whether that owner was a former one
+    # (``closed_by_former_owner``). Never a path.
     "net.open": {
         "host": "text",
         "port": "number",
@@ -964,7 +965,8 @@ _FACTS: dict[str, dict[str, FactType]] = {
     # the internet. Never a value, a header's template, a path or a form's link.
     # Whether the owner removed it last, on which day and at which instant (``removed_by_owner``,
     # ``removed_on``, ``removed_at``: what asking it again is weighed against, Task 27; a rule of
-    # his may read the first two), or a former owner did (``removed_by_former_owner``).
+    # his may read the first two; true too when a former owner removed it), and whether that owner
+    # was a former one (``removed_by_former_owner``).
     "account.ask": {
         "name": "text",
         "place": "text",
@@ -1111,7 +1113,9 @@ SILENT_ACTIONS: Final[frozenset[str]] = (
 WARNED_FACTS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
     {
         "key.remove": frozenset({"last_key", "general_key_without_heir"}),
-        "account.ask": frozenset({"removed_by_owner", "removed_by_former_owner"}),
+        # An owner's removal, the owner of now's or a former owner's (``removed_by_owner`` is
+        # true for both; ``removed_by_former_owner`` only says which, and is not warned of).
+        "account.ask": frozenset({"removed_by_owner"}),
     }
 )
 

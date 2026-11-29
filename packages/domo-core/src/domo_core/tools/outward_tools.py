@@ -470,8 +470,9 @@ class AddressOpen:
             "zone": _zone_of(given),
             "outward": outward,
             # The owner's closing, for whoever weighs a reopening (the judge, a rule of his): the
-            # owner of now's, or a former owner's (the house changed hands since: it holds).
-            "closed_by_owner": closed_at is not None and not by_former,
+            # owner of now's or a former owner's (the house changed hands since: it holds the
+            # same), and apart whether it was a former owner's.
+            "closed_by_owner": closed_at is not None,
             "closed_by_former_owner": by_former,
             "closed_on": _day_of(closed_at),
         }
@@ -1011,8 +1012,9 @@ class AccountAsk:
             "hosts": len(given.hosts),
             "outward": any(literal_zone(host) == "internet" for host, _ in given.hosts),
             # The owner's removal, for whoever weighs asking it again (the judge, a rule of his):
-            # the owner of now's, or a former owner's (the house changed hands since).
-            "removed_by_owner": removed_at is not None and not by_former,
+            # the owner of now's or a former owner's (the house changed hands since: it holds the
+            # same), and apart whether it was a former owner's.
+            "removed_by_owner": removed_at is not None,
             "removed_by_former_owner": by_former,
             "removed_on": _day_of(removed_at),
             # The instant of that removal: what the yes is held against, so a removal asked

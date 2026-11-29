@@ -1275,7 +1275,8 @@ async def test_a_former_owner_s_closing_and_removal_are_told_as_his(
     session_factory: SessionFactory,
 ):
     """Alex closed an address and removed an account, then gave the house to Dana: both still
-    hold, and the judge reads that a former owner did them (``closed_by_former_owner``,
+    hold as the owner's (``closed_by_owner``, ``removed_by_owner``: the facts the judge is warned
+    of), and the judge reads that a former owner did them (``closed_by_former_owner``,
     ``removed_by_former_owner``), not the owner of now."""
     alex, sam, dana, _ = await household(session_factory)
     await add_tool(session_factory, "lights")
@@ -1288,12 +1289,12 @@ async def test_a_former_owner_s_closing_and_removal_are_told_as_his(
     theirs = later(context(sam, session_factory), 4)
     opening = await TOOLS["address_open"].describe(ADDRESS, theirs.actor, theirs)
     assert (opening.facts["closed_by_owner"], opening.facts["closed_by_former_owner"]) == (
-        False,
+        True,
         True,
     )
     asking = await TOOLS["account_ask"].describe(ACCOUNT, theirs.actor, theirs)
     assert (asking.facts["removed_by_owner"], asking.facts["removed_by_former_owner"]) == (
-        False,
+        True,
         True,
     )
 
