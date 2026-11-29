@@ -671,8 +671,15 @@ async def test_the_owner_is_shown_a_link_that_waits_for_someone_else(session_fac
 
 def test_the_on_request_cards_are_said_in_words():
     expires = datetime(2030, 1, 5, 12, tzinfo=UTC).isoformat()
-    for action in ("invite", "invite_again"):
-        key = f"action.card.done.household.{action}.on_request"
+    # The links that wait for the one who asked: an invitation's, a new link for it, a return
+    # link, and a return link that took the place of an older one.
+    for card in (
+        "invite.on_request",
+        "invite_again.on_request",
+        "bring_back.on_request",
+        "bring_back.on_request.replaced",
+    ):
+        key = f"action.card.done.household.{card}"
         assert key in api_render.CARDS_IN_WORDS
         assert group_of(f"{key}.in_words") in written_groups()
         for language in ("en", "fr"):

@@ -45,6 +45,8 @@ A limit reads only these facts, at the moment of the request:
 
 A limit never reads `action.target`, and the word target may not appear in it at all: the facts that name people (`person`, `recipient`) say who an action is about.
 
+On a record, `state` is one of these words, and no other: `known` (no access yet), `has_access`, `withdrawn` (an owner took it away), `refused` (an owner refused them), `gone` (they left), `stay_over` (their stay is over). `made_role` is the name of a role made for the household, or null for a built-in role alone.
+
 Everyone looks at their own record (`people.look` with `own_record` true). A right to look at someone else's record ("Dana may look at Paul's record") widens what the person sees and never takes their own away: its limit lets `action.facts.own_record` through first (`action.facts.own_record || action.facts.person == "person:<id>" ? "allow" : "refuse"`), unless the owner speaks of the person's own record. Give an example of the person looking at their own record.
 
 Write simple expressions: comparisons, `&&`, `||`, `!`, `? :`, `in`, `size`, `contains`, `startsWith`, `endsWith`. A limit goes through no list: the words all, exists, exists_one, existsOne, map and filter must not appear in it at all, not even inside a text. An expression has 2000 characters at most. Read a number only when it is there (it is null when it does not apply: someone who is not a guest has days only when their access ends): `action.facts.days != null && action.facts.days <= 3 ? ...`. A stay with no end (`no_end` true) reads `days` as 1000000: a limit on the length of a stay stops it, as it stops any stay longer than the limit. The code tries every limit with each number missing: one that fails then comes back to you.

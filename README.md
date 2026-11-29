@@ -253,7 +253,9 @@ come on Saturday". There is no form to fill in.
   judges it right. "Give my partner and her children access": if he does not
   know them yet, he notes a **promise**, and keeps it the day he recognises them,
   without asking again; when he doubts, he waits. Only your promise is an order:
-  someone else's is a request he judges when the time comes.
+  someone else's is a request he judges when the time comes. A promise can say
+  how long ("when Sam comes, he may stay as long as he likes"): it is kept as
+  said, and your rules on stays still come first.
 - **Roles.** At the start, there are four: owner, adult, child and guest. You can
   do everything on this list. Adults and children can ask who is in the
   household and leave notes, for anyone, a guest included. A guest can talk with
@@ -263,7 +265,9 @@ come on Saturday". There is no form to fill in.
   all this, as the next point says.
 - **The roles the assistant makes.** When he needs one ("best friend",
   "neighbour", "nanny"), the assistant makes a role, gives it a name, changes it,
-  and deletes it once nobody has it. Each one starts from an adult of the
+  and deletes it: whoever had it goes back to what the role started from. A role
+  nobody has any more goes by itself. A role a waiting promise names stays, and
+  one that holds a line you said yourself goes only when you ask. Each one starts from an adult of the
   household, a child, or someone passing by, and adds or takes away what he
   judges right. It never holds what is yours alone (the rules and rights, your
   successors, handing over your role, the level of the models, sharing a house
@@ -279,7 +283,11 @@ come on Saturday". There is no form to fill in.
   **limit**, which the assistant's code checks each time the right is used: how many
   days, which role, the hour or the day of the week, how many times in a week.
   The owner also chooses whose agreement a request needs: an adult's, or the
-  owner's, and what the assistant must always ask first ("always ask me before..."). A request that waits for the
+  owner's, and what the assistant must always ask first ("always ask me before...").
+  A request about the whole house that waits for an adult's yes takes the yes of
+  any adult of the house, living here or passing by, even one you kept from
+  saying yes for the children; only a rule of yours that they may not set things
+  for the house stops it, and the assistant is told who gave it. A request that waits for the
   owner's yes appears in their "To approve" zone. When the owner's request is
   clear, the assistant writes the new right and applies it at once, then says what
   changed in plain words, with an **example** ("Alex invites a guest for 2
@@ -345,6 +353,10 @@ come on Saturday". There is no form to fill in.
   gets a stay the same way. A guest may stay longer or shorter than planned:
   "Sam is staying until Sunday after all", "Sam leaves tomorrow". The new stay
   counts from now, under the same rules, and the card says the new end date.
+- **An end for an adult too.** Anyone's access can end at a date, not only a
+  guest's: "invite Dana as an adult for three days", "Dana's access ends in
+  three days". The end can be lifted before it comes ("finally Dana stays"):
+  she then stays with no end.
 - **Changing a role, removing someone.** Ask the assistant. Removing someone closes
   their account at once and signs them out everywhere; what they wrote is kept.
   An invitation that is still waiting can be cancelled: its link stops working.
@@ -383,7 +395,10 @@ come on Saturday". There is no form to fill in.
   before Tom ever had anything; it works for someone he does not know yet too,
   from a description. A directive can have an end ("during Saturday's party")
   or an exception in words ("except the family"), which the assistant judges.
-  You can also tell him "accept", "give access to", "make an account for",
+  Someone invited before you said "don't make new people" who opens their link afterwards:
+  the assistant weighs at once whether your exception covers them, from what the
+  house knows of them (a name alone says nothing, and in doubt the link stays
+  stopped). Either way, you are told at once. You can also tell him "accept", "give access to", "make an account for",
   "send them the link": he does it with what he has.
 - **Your two rules.** "Tell me each time you give access to someone new": a
   message then always reaches you. Without it, the assistant judges whether to
@@ -393,7 +408,10 @@ come on Saturday". There is no form to fill in.
 - **When he gets it wrong.** The assistant puts two records of one person
   together as soon as he understands it ("Grandma and my mother are the same
   person"), and can split them again for **90 days**: that is how long he keeps
-  what came from each. He erases a record opened by mistake. When someone is not
+  what came from each. A split is judged like any act of his, and never gives
+  back an access you took away. When a record is put together with yours, what
+  he learnt of its voice stays apart: someone put with you by mistake is never
+  heard as you. He erases a record opened by mistake. When someone is not
   who he thought, he takes back at once the access given by mistake and tells
   you what was open, since when, and what they did meanwhile. One sentence is
   enough to correct him ("he is not my brother, he is the neighbour"), and he
@@ -404,7 +422,10 @@ come on Saturday". There is no form to fill in.
   their links, nicknames and trust, the memories about them, their
   conversations and their account are erased. You are told afterwards. You are
   never forgotten yourself. If you had refused someone or taken their access
-  away, that directive stays, with a short description to know them again.
+  away, that directive stays, with a short description to know them again. A
+  rule you wrote for them ("Tom never opens the garage") stays too, in your own
+  words and with their name: if someone of that name comes later, the assistant
+  sees it and judges whether it is the same person.
 - **Not yet: the voice.** Before the assistant can hear people, someone without an
   account has nowhere to talk to him: they go through someone of the household
   ("put some music on for Tom"). It is then that person's request, made with
@@ -463,6 +484,16 @@ come on Saturday". There is no form to fill in.
   personally are paused, as for someone who comes back (the assistant says which, and
   they can take them back), and their requests that were waiting for the owner now
   wait for their own yes. The assistant tells the new owner that they became the owner.
+  What you wrote as owner (rights, directives, settings, spending limits, lines
+  on roles and keys) stays in force after the hand-over, marked as yours,
+  until someone changes it. The new owner changes any of it, and keeping one
+  themselves makes it theirs. The assistant looks at each rule a former owner left
+  and judges it: he keeps it, goes over it with the new owner, or removes it
+  himself, judged like any act of his. Some he never removes by himself:
+  those on money and the house's keys, secrets, a proof or another person's
+  yes, limits on him or on his tools, the voice's safety and whether what is
+  heard leaves the house, and what protects a child. Those, the new owner alone
+  removes.
 - **The list of successors.** The owner, and nobody else, keeps an ordered list
   (10 at most) of who would take over their role: people of the household, or
   people outside it, with what the owner says of them ("Paul, my brother").

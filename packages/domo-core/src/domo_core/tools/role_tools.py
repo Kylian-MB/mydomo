@@ -37,15 +37,6 @@ from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 _BASES: Final = ("adult", "child", "guest")
 _MAX_TYPES: Final = 200
-_REASON_PROPERTY: Final[JsonObject] = {
-    "type": "string",
-    "description": (
-        "Only when the idea is yours (after act_on_my_own): why you do it, in one sentence. "
-        "Leave it out when the person asked for it."
-    ),
-    "minLength": 1,
-    "maxLength": whose.MAX_REASON_LENGTH,
-}
 
 
 def _types_property(what: str) -> JsonObject:
@@ -236,7 +227,7 @@ class RoleCreate:
                 "base": {"type": "string", "enum": list(_BASES)},
                 "allow": _types_property("The action types it gives beside its base."),
                 "deny": _types_property("The action types it takes away from its base."),
-                "reason": _REASON_PROPERTY,
+                "reason": whose.REASON_PROPERTY,
             },
             "required": ["name", "base"],
             "additionalProperties": False,
@@ -333,7 +324,7 @@ class RoleChange:
                 "deny": _types_property("The action types it takes away from now on."),
                 "forget": _types_property("The action types it says nothing about any more."),
                 "owner_lines": _OWNER_LINES_PROPERTY,
-                "reason": _REASON_PROPERTY,
+                "reason": whose.REASON_PROPERTY,
                 "tell_owner": whose.TELL_OWNER_PROPERTY,
             },
             "required": ["role"],
@@ -450,7 +441,7 @@ class RoleDelete:
             "type": "object",
             "properties": {
                 "role": {"type": "string", "description": "The name of the role."},
-                "reason": _REASON_PROPERTY,
+                "reason": whose.REASON_PROPERTY,
                 "tell_owner": whose.TELL_OWNER_PROPERTY,
             },
             "required": ["role"],
