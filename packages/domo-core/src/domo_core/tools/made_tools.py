@@ -129,7 +129,10 @@ from domo_core.madetools.service import (
     rewrite_build,
     tool_named,
 )
-from domo_core.memory.service import refuses_secret_shapes
+from domo_core.memory.service import (
+    refuses_secret_shapes,
+    refuses_secrets_beside_thing_ids,
+)
 from domo_core.outward.models import DOMO, OpenAddress
 from domo_core.outward.service import closed_by_the_owner
 from domo_core.plans.schedule import as_local, next_after
@@ -304,7 +307,10 @@ def _strings(value: object) -> Iterator[str]:
 
 
 def _no_secret_in(value: object) -> None:
-    if any(refuses_secret_shapes(text) for text in _strings(value)):
+    """``not_possible`` when a text of ``value`` (the examples of a build, the arguments of
+    a trigger) has the shape of a secret; a thing's identifier is none there, as the checks
+    and the triggers read them (``refuses_secrets_beside_thing_ids``)."""
+    if any(refuses_secrets_beside_thing_ids(text) for text in _strings(value)):
         raise InvalidArguments("not_possible", _SECRET)
 
 

@@ -77,7 +77,10 @@ from domo_core.madetools.means import Chain, LaunchScope, Means, too_many_reques
 from domo_core.madetools.risks import Operation, accounts_named, kept_operations
 from domo_core.madetools.schema import same_json, unsupported
 from domo_core.madetools.settings import starts, wait_for
-from domo_core.memory.service import refuses_secret_shapes
+from domo_core.memory.service import (
+    refuses_secret_shapes,
+    refuses_secrets_beside_thing_ids,
+)
 from domo_core.policy.roles import domo_actor
 from domo_core.sandbox_client import SandboxNotHere, SandboxUnavailable
 from domo_core.text import is_plain_line
@@ -508,8 +511,10 @@ def _code_findings(code: str, description: str, examples: Sequence[object]) -> l
     found = forbidden(code)
     found.extend(f"line {line}: {_SECRET}" for line in secret_literals(code))
     found.extend(_description_findings(description))
+    # An example names things of the house: a thing's identifier is no secret there (only
+    # there: the description and the code are read by the plain guard).
     if refuses_secret_shapes(description) or any(
-        refuses_secret_shapes(text) for text in _texts_of(list(examples))
+        refuses_secrets_beside_thing_ids(text) for text in _texts_of(list(examples))
     ):
         found.append(_SECRET)
     return found

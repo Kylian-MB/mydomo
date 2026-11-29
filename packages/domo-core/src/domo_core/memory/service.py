@@ -100,6 +100,54 @@ def refuses_secret_shapes(text: str) -> bool:
     )
 
 
+# A thing's identifier as a house system writes it: lower-case words, digits and ``_``, joined
+# by at least one ``.`` ("relay.cellar_board_2_channel_11").
+_THING_ID: Final = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+")
+# A piece of such a text (between ``.`` and ``_``) of this many characters or more that mixes
+# letters and digits is a token's, not a name's.
+THING_ID_MIXED_PIECE: Final = 12
+# How many of its pieces must be words (letters only, ``THING_ID_WORD`` or more).
+THING_ID_WORDS: Final = 2
+THING_ID_WORD: Final = 3
+# What may stand around an identifier in a sentence.
+_AROUND_AN_ID: Final = "\"'`«»“”‘’()[],;:!?"
+
+
+def is_a_thing_id(text: str) -> bool:
+    """Whether ``text`` is plainly the identifier of a thing of a house: the whole of it is
+    lower-case words, digits and ``_`` joined by at least one ``.``; none of its pieces (apart
+    by ``.`` and ``_``) is ``THING_ID_MIXED_PIECE`` characters or more mixing letters and digits;
+    and at least ``THING_ID_WORDS`` of them are words of ``THING_ID_WORD`` letters or more. An
+    upper-case letter, a dash, a slash, anything glued to it: not one."""
+    if _THING_ID.fullmatch(text) is None:
+        return False
+    pieces = [piece for piece in re.split(r"[._]", text) if piece]
+    for piece in pieces:
+        mixed = any(ch.isalpha() for ch in piece) and any(ch.isdigit() for ch in piece)
+        if mixed and len(piece) >= THING_ID_MIXED_PIECE:
+            return False
+    words = sum(piece.isalpha() and len(piece) >= THING_ID_WORD for piece in pieces)
+    return words >= THING_ID_WORDS
+
+
+def _not_a_thing_id(found: re.Match[str]) -> str:
+    word = found.group()
+    bare = word.lstrip(_AROUND_AN_ID).rstrip(_AROUND_AN_ID + ".")
+    return "" if is_a_thing_id(bare) else word
+
+
+def refuses_secrets_beside_thing_ids(text: str) -> bool:
+    """``refuses_secret_shapes`` for the three places where a thing of the house is named and
+    its identifier must not be taken for a token (20 characters or more in one piece with a
+    digit): the values of a tool's examples, the arguments of a trigger, why a plan is set. The
+    words of ``text`` that are plainly a thing's identifier (``is_a_thing_id``, each on its own,
+    with the punctuation of a sentence around it at most) are left out, and what is left is
+    read by ``refuses_secret_shapes`` as everywhere else: nothing around an identifier is
+    excused by it. **Not a guard to use anywhere else**: a memory, a note, a purpose, a
+    description, a program's code and what is logged keep ``refuses_secret_shapes``."""
+    return refuses_secret_shapes(re.sub(r"\S+", _not_a_thing_id, text))
+
+
 def unconfirmed(memory: Memory) -> bool:
     """Whether ``memory`` is someone's word about another person of the household that this
     person has not confirmed: it is about someone (``about_id``), said by someone else (or by

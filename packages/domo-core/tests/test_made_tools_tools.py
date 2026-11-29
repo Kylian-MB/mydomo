@@ -2294,3 +2294,32 @@ def test_tool_build_tells_him_what_to_ask_of_a_tool_that_acts():
     )
     assert asked in said
     assert said.index(asked) < said.index("Never a password, a key or a code in a purpose")
+
+
+async def test_a_build_whose_example_names_a_thing_of_a_real_house_is_opened(
+    session_factory: SessionFactory,
+):
+    """An example of an act holds the thing's identifier, long and with a digit: no secret
+    (review, I-7). A token in an example is refused at the opening as before."""
+    _, sam, *_ = await household(session_factory)
+    relay = "relay.cellar_board_2_channel_11"
+    acts = [{"entry": {"do": "act", "ids": [relay]}, "expected": {"after": [{"id": relay}]}}]
+    result = await run(
+        "tool_build", context(sam, session_factory), **build_arguments(examples=acts)
+    )
+    assert result["status"] == "done"
+    (build,) = await rows(session_factory, ToolBuild)
+    assert build.examples == acts
+    for token in ("sk_live.9f8a7b6c5d4e3f2a1b0c", "switch.token_a1b2c3d4e5f6a7"):
+        held = [{"entry": {"do": "act", "ids": [relay, token]}, "expected": {}}]
+        error = await refusal(
+            "tool_build", context(sam, session_factory), **build_arguments("other", examples=held)
+        )
+        assert error.code == "not_possible", token
+    # The purpose is not where things are named.
+    error = await refusal(
+        "tool_build",
+        context(sam, session_factory),
+        **build_arguments("third", purpose=f"Switch {relay} on."),
+    )
+    assert error.code == "not_possible"

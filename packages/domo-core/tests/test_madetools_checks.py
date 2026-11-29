@@ -1439,3 +1439,25 @@ async def test_a_report_says_under_which_rules_it_was_made():
         assert report.for_model()["rules"] == RULES
         assert report.audited()["rules"] == RULES
     assert passed.passed and not refused.passed
+
+
+async def test_an_example_that_names_a_thing_of_a_real_house_is_not_a_secret():
+    """Every example of an act in a real house holds a long id with a digit: refused as a
+    secret, every round of the build would be refused, five rounds, a wake (review, I-7)."""
+    relay = "relay.cellar_board_2_channel_11"
+    deps, _, _ = deps_of(FakeSandbox(summing))
+    with_id: list[Any] = [
+        {"entry": {"a": 1, "b": 2, "ids": [relay]}, "expected": {"sum": 3, relay: "on"}}
+    ]
+    report = await checked(deps, examples=with_id)
+    assert not any("secret" in finding for finding in report.imports), report.imports
+    # A token among the examples is a finding as before, dotted or not, beside an id or not.
+    # Put together here: a scanner of the repository reads the whole as a real key.
+    dotted = "sk_live." + "9f8a7b6c5d4e" + "3f2a1b0c"
+    for token in (TOKEN, dotted, "switch.token_a1b2c3d4e5f6a7"):
+        held: list[Any] = [{"entry": {"a": 1, "b": 2, "ids": [relay, token]}, "expected": {}}]
+        report = await checked(deps, examples=held)
+        assert any("secret" in finding for finding in report.imports), token
+    # The description is not where things are named: there the guard is as it was.
+    report = await checked(deps, description=f"Switches {relay}.")
+    assert any("secret" in finding for finding in report.imports)

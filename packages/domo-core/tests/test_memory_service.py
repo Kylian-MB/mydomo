@@ -13,9 +13,11 @@ from domo_core.memory.service import (
     core_of,
     forget,
     get,
+    is_a_thing_id,
     keep,
     mark_served,
     refuses_secret_shapes,
+    refuses_secrets_beside_thing_ids,
     visible_to,
 )
 from sqlalchemy import delete, func, select, text
@@ -297,3 +299,69 @@ async def test_a_person_who_only_left_keeps_everything(session, add_person):
     away.state = "gone"
     await session.flush()
     assert await seen_by(session, owner, with_kept=True) == {"private one"}
+
+
+# --- a thing's identifier where things are named (review of 6-10, I-7) ---------------------------
+
+THING_IDS = [
+    "relay.cellar_board_2_channel_11",
+    "switch.living_room_ceiling_light_2",
+    "binary_sensor.alarm_zone_12_contact",
+]
+# A JSON web token, put together here so that no file holds one.
+_JWT = ".".join(("eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "dozjgNryP4J3jVmNHl0w5N"))
+NOT_THING_IDS = [
+    # A dotted token, a web token, a key with dots, base64, hex.
+    "sk_live.9f8a7b6c5d4e3f2a1b0c",
+    _JWT,
+    "abc.def9f8a7b6c5d4e3f2a1b0c9d",
+    "api.key.a1b2c3d4e5f6a7b8c9d0e1f2",
+    "c2VjcmV0LXRva2VuLTEyMzQ1Njc4OTA=",
+    "9f8a7b6c5d4e3f2a1b0c9f8a7b6c5d4e",
+    # A piece of twelve characters mixing letters and digits, under two words.
+    "relay.cellar_9f8a7b6c5d4e_board",
+    "switch.token_a1b2c3d4e5f6a7",
+    # No two words of three letters: nothing names a thing.
+    "a.b_c_d_e_f_g_h_i_j_k_1_2_3_4",
+    "relay.9f8a7b6c5d4_e3f2a1b0c9d",
+    # An upper-case letter, a dash, no dot, something glued to it: not the shape of an id.
+    "Relay.Cellar_Board_2_Channel_11",
+    "relay.cellar-board-2-channel-11x",
+    "relay_cellar_board_2_channel_11",
+    "x=relay.cellar_board_2_channel_11",
+    "relay.cellar_board_2_channel_11/9f8a7b6c5d4e3f2a1b0c",
+]
+
+
+@pytest.mark.parametrize("thing", THING_IDS)
+def test_a_thing_s_identifier_is_not_a_secret_where_things_are_named(thing: str):
+    # The shared guard is as it was: everywhere else such a text is still refused.
+    assert refuses_secret_shapes(thing)
+    assert is_a_thing_id(thing)
+    assert not refuses_secrets_beside_thing_ids(thing)
+    sentence = f'Switch {thing} on at seven, then ({thing}), and "{thing}".'
+    assert not refuses_secrets_beside_thing_ids(sentence)
+
+
+@pytest.mark.parametrize("secret", NOT_THING_IDS)
+def test_what_is_not_plainly_a_thing_s_identifier_is_refused_as_before(secret: str):
+    assert refuses_secret_shapes(secret)
+    assert not is_a_thing_id(secret)
+    assert refuses_secrets_beside_thing_ids(secret)
+    # ... beside a thing's identifier too: the identifier excuses itself, nothing around it.
+    assert refuses_secrets_beside_thing_ids(f"Switch {THING_IDS[0]} with {secret} now")
+
+
+def test_beside_thing_ids_every_other_shape_of_a_secret_is_refused_as_before():
+    for secret in (
+        "sk-ant-api03-AbC123xyz456DEF789",
+        "see https://example.com/join?token=abc",
+        "the code is ABCD-EFGH-JKMN",
+        "the code is abcd efgh jkmn",
+        "the code is abcdefghjk23",
+    ):
+        assert refuses_secrets_beside_thing_ids(secret), secret
+    # Taking an identifier out of a sentence never makes a device code of its neighbours.
+    assert not refuses_secrets_beside_thing_ids("same relay.cellar_board_2_channel_11 data team")
+    for plain in ("Alex likes tea", "the code of the garage is 4821", "sensor.desk", "a.b"):
+        assert not refuses_secrets_beside_thing_ids(plain), plain
