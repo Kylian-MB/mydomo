@@ -108,6 +108,8 @@ def test_every_table_is_declared_on_the_shared_base():
         "record_merges",
         "person_acts",
         "person_channel_refs",
+        # A former owner's rule the assistant judged to keep as it is (migration 0079).
+        "former_rules_kept",
     }
 
 
