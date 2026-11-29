@@ -20,8 +20,10 @@ of the core's upkeep (``upkeep.run_upkeep``) that does it in a session of its ow
 when the core starts and every minute after (``web.app``).
 """
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Final
+from uuid import UUID
 
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -29,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at
 from domo_core.devices.service import forget_devices_of_those_who_left
+from domo_core.household.opening import tell_of_lost_weighings
 from domo_core.people.directives import end_expired
 from domo_core.people.forget import finish_the_forgotten
 from domo_core.people.made_roles import UNUSED, delete, lock_if_free, unused
@@ -117,3 +120,18 @@ def merge_traces_pass(session_factory: async_sessionmaker[AsyncSession]) -> Upke
             await session.commit()
 
     return purge_the_traces
+
+
+def lost_weighings_pass(
+    session_factory: async_sessionmaker[AsyncSession], notify: Callable[[UUID], None]
+) -> UpkeepPass:
+    """The pass of the upkeep that tells the owner of the links whose judgement at their opening
+    was claimed and never got its verdict, the core having stopped during the call
+    (``household.opening.tell_of_lost_weighings``): each stays stopped, the owner is told once and
+    woken (``notify``, ``Conversation.notify``) once it is committed."""
+
+    async def tell(now: datetime) -> None:
+        for owner in await tell_of_lost_weighings(session_factory, now):
+            notify(owner)
+
+    return tell

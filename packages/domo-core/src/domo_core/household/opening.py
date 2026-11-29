@@ -16,7 +16,13 @@ never per opening (``at_the_page``): under the lock of the link (``service.lock_
 meanwhile. A page opened while it is weighed (a second tab) gets the page of a link that cannot be
 used, and starts no judgement; a link opened again later reads the verdict kept. "Covered" is kept
 as an act ``exception_used`` of each directive (``people.directives.note_exceptions``), which
-``service.nobody_new_since`` reads from then on: the form's submission never judges, it reads it.
+``service.nobody_new_since`` reads from then on: the form's submission never judges, it reads it,
+and writes nothing (a refused or throttled form neither spends the judgement nor tells the owner).
+Once claimed, the question and its verdict run shielded from the request's cancellation (a link
+preview that hangs up still ends with the verdict written and the owner told); a claim the
+core's stop lost is told by the upkeep (``tell_of_lost_weighings``) once ``WEIGHING_HELD`` passed.
+"Covered" lets in only when what stops the link is still exactly the owner's words weighed, as he
+said them; a closed link tells nothing; one outcome is told for a link.
 Anything else — "not_covered", a model that is slow, silent, failing or absent, a spending limit
 reached, any error — is the page of a link that cannot be used, as before this question: the owner
 is told, and the assistant may invite the person again.
@@ -31,7 +37,6 @@ failure is logged.
 
 import json
 import logging
-import re
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
@@ -40,17 +45,18 @@ from typing import Final
 from uuid import UUID
 
 import anyio
-from sqlalchemy import or_, select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from domo_core.accounts.models import Person
+from domo_core.db import SessionFactory
 from domo_core.household.models import Invitation
 from domo_core.household.service import (
+    INVITATION_TTL,
     is_open,
     link_made_at,
     lock_link,
-    nobody_new_since,
     stopping_directives,
     tell_the_owner_nobody_new_came,
 )
@@ -63,11 +69,12 @@ from domo_core.llm.types import (
     ToolCall,
 )
 from domo_core.people.acts import note_act, tell_owner_of
-from domo_core.people.directives import note_exceptions
+from domo_core.people.directives import in_force, note_exceptions
 from domo_core.people.models import OwnerDirective, PersonAct, PersonLink
 from domo_core.policy.roles import DOMO_LABEL
 from domo_core.policy.subjects import owner_of_now
 from domo_core.prompts import exception_at_opening_prompt
+from domo_core.text import name_key
 
 logger = logging.getLogger(__name__)
 
@@ -76,11 +83,13 @@ OPENING_SECONDS: Final = 5.0
 # The longest answer asked of the model, in tokens: one word.
 OPENING_OUTPUT_TOKENS: Final = 8
 # A claim younger than this, with no verdict yet, is a judgement under way: a page opened then
-# is stopped and tells nobody (the judgement will). Older, it was lost (the core stopped meanwhile):
-# the link is stopped, and the owner told.
-WEIGHING_HELD: Final = timedelta(minutes=1)
+# is stopped and tells nobody (the judgement will). Older, it was lost (the core stopped during
+# the call): the link stays stopped, and the owner is told, by the next opening or by the upkeep
+# (``tell_of_lost_weighings``). A judgement ends within ``OPENING_SECONDS`` and a few reads.
+WEIGHING_HELD: Final = timedelta(seconds=20)
 _COVERED: Final = "covered"
-_WORD: Final = re.compile(r"[a-z_]+")
+# What is trimmed around the one word: spaces, plain punctuation and markup.
+_AROUND: Final = " \t\r\n.,;:!?\"'`*_~#()[]<>"
 
 # The owner's model for the question: his id gives the model of the task ``judge`` on a key he may
 # use, counted for him (``None`` when there is none).
@@ -93,12 +102,15 @@ Notify = Callable[[UUID], None]
 class Opening:
     """What the question is given (see the module docstring): the owner's ``rules`` that stop the
     link (``said``, ``except``: his words), the ``invitation``, the ``record`` it is for (``None``
-    for someone the house keeps nothing of) and the ``links`` of that record."""
+    for someone the house keeps nothing of), the ``links`` of that record, and the owner's
+    refusals and withdrawals in force of someone of the same first name (``refusals``: whether
+    it is the same person is the model's to judge, never the code's)."""
 
     rules: tuple[JsonObject, ...]
     invitation: JsonObject
     record: JsonObject | None
     links: tuple[JsonObject, ...]
+    refusals: tuple[JsonObject, ...] = ()
 
     def __repr__(self) -> str:
         # What the house wrote of someone never reaches a log by a repr.
@@ -110,13 +122,15 @@ class Opening:
             "invitation": self.invitation,
             "record": self.record,
             "links": list(self.links),
+            "owner_refusals": list(self.refusals),
         }
 
 
 def read_answer(answer: str) -> bool:
-    """Whether the model's ``answer`` says ``covered`` (its first word); anything else is not."""
-    words = _WORD.findall(answer.strip().lower())
-    return bool(words) and words[0] == _COVERED
+    """Whether the model's ``answer`` is the word ``covered`` alone, once spaces, plain
+    punctuation and markup around it are trimmed; anything else ("not covered", "covered or
+    not_covered", a sentence) is not."""
+    return answer.strip(_AROUND).lower() == _COVERED
 
 
 async def covered(model_of: ModelOf, owner_id: UUID, opening: Opening) -> bool:
@@ -177,8 +191,28 @@ async def _name(session: AsyncSession, person_id: UUID | None) -> str | None:
     return await session.scalar(select(Person.display_name).where(Person.id == person_id))
 
 
+async def _refusals(session: AsyncSession, name: str, now: datetime) -> tuple[JsonObject, ...]:
+    """The owner's refusals and withdrawals in force of a record whose first name reads as the
+    first name of ``name``: facts for the question, which judges whether it is the same person."""
+    first = name_key(name).split(" ")[0]
+    found = await session.execute(
+        select(OwnerDirective, Person.display_name)
+        .join(Person, Person.id == OwnerDirective.person_id)
+        .where(OwnerDirective.kind.in_(("refuse", "withdraw")), in_force(now))
+        .order_by(OwnerDirective.set_at, OwnerDirective.id)
+    )
+    return tuple(
+        {"name": named, "kind": directive.kind, "said": directive.description}
+        for directive, named in found.all()
+        if name_key(named).split(" ")[0] == first
+    )
+
+
 async def _case(
-    session: AsyncSession, invitation: Invitation, stopping: Sequence[OwnerDirective]
+    session: AsyncSession,
+    invitation: Invitation,
+    stopping: Sequence[OwnerDirective],
+    now: datetime,
 ) -> Opening:
     """What the house wrote that the question is given (see the module docstring)."""
     rules = tuple({"said": d.description, "except": d.except_words} for d in stopping)
@@ -238,26 +272,33 @@ async def _case(
                         "stands": link.confirmed_at is not None,
                     }
                 )
-    return Opening(rules=rules, invitation=asked, record=record, links=tuple(links))
+    return Opening(
+        rules=rules,
+        invitation=asked,
+        record=record,
+        links=tuple(links),
+        refusals=await _refusals(session, invitation.display_name, now),
+    )
 
 
 @dataclass(frozen=True)
 class _Claimed:
     """The one judgement of a link, claimed: whose model asks it (the owner's), the question, and
-    the owner's words it weighs."""
+    the owner's words it weighs, with when he last said each (``weighed``: a word said again
+    meanwhile is not the one weighed)."""
 
     owner_id: UUID
     opening: Opening
-    rules: tuple[OwnerDirective, ...]
+    weighed: dict[UUID, datetime]
 
 
-async def _claim(session: AsyncSession, invitation: Invitation, now: datetime) -> _Claimed | None:
+async def _claim(session: AsyncSession, invitation_id: UUID, now: datetime) -> _Claimed | None:
     """Claim the one judgement of the link, under its lock: whose model asks it and what, or
     ``None`` when there is nothing to weigh (the link is closed or no longer stopped, a word that
     stops it has no exception, there is no owner) or it was weighed already, or stopped, since the
     link was made. The claim (an act ``exception_weighed``) is flushed: the caller commits it
     before the model is asked."""
-    locked = await lock_link(session, invitation.id)
+    locked = await lock_link(session, invitation_id)
     if locked is None or not is_open(locked, now):
         return None
     stopping = await stopping_directives(session, locked, now)
@@ -280,43 +321,55 @@ async def _claim(session: AsyncSession, invitation: Invitation, now: datetime) -
         invitation_id=locked.id,
         now=now,
     )
-    return _Claimed(owner, await _case(session, locked, stopping), tuple(stopping))
+    return _Claimed(
+        owner,
+        await _case(session, locked, stopping, now),
+        {directive.id: directive.set_at for directive in stopping},
+    )
 
 
 async def _let_in(
-    session: AsyncSession, invitation_id: UUID, rules: Sequence[OwnerDirective], now: datetime
-) -> UUID | None:
-    """The verdict "covered", under the lock of the link: an act ``exception_used`` of each word
-    that stopped it when it was weighed and still does, the last one owed and told to the owner
-    (``tell_owner_of``). His id when his news were kept. Flushed."""
+    session: AsyncSession, invitation_id: UUID, claimed: _Claimed, now: datetime
+) -> tuple[bool, UUID | None]:
+    """The verdict "covered", under the lock of the link: whether the link may be used now, and
+    the owner's id when his news were kept. It is let in only when it is still open and what
+    stops it is exactly the owner's words weighed, as he said them then (a word said again or a
+    new one meanwhile was not weighed: the link stays stopped). Then an act ``exception_used`` of
+    each, the last one owed and told to the owner (``tell_owner_of``). Flushed."""
     locked = await lock_link(session, invitation_id)
     if locked is None or not is_open(locked, now):
-        return None
-    weighed = {directive.id for directive in rules}
-    still = [d for d in await stopping_directives(session, locked, now) if d.id in weighed]
-    if not still:
-        return None
+        return False, None
+    stopping = await stopping_directives(session, locked, now)
+    if not stopping:
+        # Nothing stops it any more (the owner lifted his word): nothing to tell.
+        return True, None
+    if any(claimed.weighed.get(d.id) != d.set_at for d in stopping):
+        return False, None
     await note_exceptions(
         session,
-        ",".join(str(directive.id) for directive in still),
+        ",".join(str(directive.id) for directive in stopping),
         person_id=locked.person_id,
         turn_of=None,
         now=now,
         invitation_id=locked.id,
     )
-    return await tell_owner_of(
+    told = await tell_owner_of(
         session, "exception_used", knows=lambda _owner: False, now=now, invitation_id=locked.id
     )
+    return True, told
 
 
-async def _under_way(session: AsyncSession, invitation: Invitation, now: datetime) -> bool:
+async def _under_way(session: AsyncSession, invitation_id: UUID, now: datetime) -> bool:
     """Whether the link is being weighed now: claimed since it was made, less than
     ``WEIGHING_HELD`` ago, and no verdict written since."""
+    invitation = await session.get(Invitation, invitation_id)
+    if invitation is None:
+        return False
     made_at = await link_made_at(session, invitation)
-    claim = await _since(session, invitation.id, ("exception_weighed",), made_at)
+    claim = await _since(session, invitation_id, ("exception_weighed",), made_at)
     if claim is None or now - claim.at >= WEIGHING_HELD:
         return False
-    verdict = await _since(session, invitation.id, ("exception_used", "joining_stopped"), made_at)
+    verdict = await _since(session, invitation_id, ("exception_used", "joining_stopped"), made_at)
     return verdict is None
 
 
@@ -330,45 +383,121 @@ async def at_the_page(
 ) -> bool:
     """The page of a link ``service.nobody_new_since`` stops at ``now``: whether it may be used
     now (see the module docstring). ``model_of`` is the owner's model when the page is opened;
-    ``None`` for the form's submission, which never judges and only reads the verdict kept. When
-    it may not, the owner is told once per link (but while another page weighs it), and woken
-    (``notify``) after the commit. Commits."""
+    ``None`` for the form's submission, which never judges, reads the verdict kept and writes
+    nothing (a throttled or refused form never spends the judgement nor tells the owner). When it
+    may not be used, the owner is told once per link (but while another page weighs it), and
+    woken (``notify``) after the commit. Once claimed, the judgement and its verdict run shielded
+    from the request's cancellation: a page left during the call still ends with its verdict
+    written and the owner told. Any error is the page of a link that cannot be used. Commits."""
     invitation_id = invitation.id
-    if model_of is not None:
-        claimed = await _claim(session, invitation, now)
-        if claimed is not None:
-            # The claim is kept, and nothing is held while the model is asked.
-            await session.commit()
-            if await covered(model_of, claimed.owner_id, claimed.opening):
-                try:
-                    told = await _let_in(session, invitation_id, claimed.rules, now)
-                    await session.commit()
-                except Exception as error:
-                    # Nothing half written lets anyone in: the link is stopped, as without it.
-                    logger.warning("A verdict could not be kept (%s)", type(error).__name__)
-                    await session.rollback()
-                else:
-                    if told is not None:
-                        notify(told)
-                    if not await nobody_new_since(session, invitation, now):
-                        return True
-            return await _stopped(session, invitation_id, now, notify)
-    if await _under_way(session, invitation, now):
-        # Another page weighs it: stopped, and the judgement tells the owner.
-        await session.commit()
+    if model_of is None:
         return False
+    try:
+        claimed = await _claim(session, invitation_id, now)
+    except Exception as error:
+        # A case that cannot be read lets nobody in: the link is stopped, as without it.
+        logger.warning("A link could not be weighed (%s)", type(error).__name__)
+        await session.rollback()
+        claimed = None
+    if claimed is None:
+        if await _under_way(session, invitation_id, now):
+            # Another page weighs it: stopped, and the judgement tells the owner.
+            await session.commit()
+            return False
+        return await _stopped(session, invitation_id, now, notify)
+    # The claim is kept, and nothing is held while the model is asked.
+    await session.commit()
+    usable = False
+    with anyio.CancelScope(shield=True):
+        usable = await _judged(session, invitation_id, claimed, now, model_of, notify)
+    return usable
+
+
+async def _judged(
+    session: AsyncSession,
+    invitation_id: UUID,
+    claimed: _Claimed,
+    now: datetime,
+    model_of: ModelOf,
+    notify: Notify,
+) -> bool:
+    """The question of a claimed link and its verdict (``at_the_page``)."""
+    if await covered(model_of, claimed.owner_id, claimed.opening):
+        try:
+            usable, told = await _let_in(session, invitation_id, claimed, now)
+            if usable:
+                await session.commit()
+                if told is not None:
+                    notify(told)
+                return True
+        except Exception as error:
+            # Nothing half written lets anyone in: the link is stopped, as without it.
+            logger.warning("A verdict could not be kept (%s)", type(error).__name__)
+        await session.rollback()
     return await _stopped(session, invitation_id, now, notify)
 
 
 async def _stopped(
     session: AsyncSession, invitation_id: UUID, now: datetime, notify: Notify
 ) -> bool:
-    """The link stays stopped: the owner is told once per link, and woken once it committed."""
-    invitation = await session.get(Invitation, invitation_id)
-    told = None
-    if invitation is not None:
-        told = await tell_the_owner_nobody_new_came(session, invitation, now)
+    """The link stays stopped, and the owner is told once per link and woken once it committed:
+    one outcome told for a link. Under its lock it is read again: a link closed meanwhile is
+    stopped and tells nothing; one nothing stops any more (a verdict landed, the word lifted) may
+    be used."""
+    locked = await lock_link(session, invitation_id)
+    if locked is None or not is_open(locked, now):
+        await session.commit()
+        return False
+    if not await stopping_directives(session, locked, now):
+        await session.commit()
+        return True
+    told = await tell_the_owner_nobody_new_came(session, locked, now)
     await session.commit()
     if told is not None:
         notify(told)
     return False
+
+
+async def tell_of_lost_weighings(session_factory: SessionFactory, now: datetime) -> list[UUID]:
+    """The links whose judgement was claimed more than ``WEIGHING_HELD`` before ``now`` (since
+    they were made, within their life) and never got a verdict (the core stopped during the
+    call): each stays stopped, as before the question, and the owner is told once of each
+    (``_stopped``). The owners to wake once committed, each once. Commits."""
+    claimed = aliased(PersonAct)
+    verdict = aliased(PersonAct)
+    async with session_factory() as session:
+        found = await session.scalars(
+            select(claimed.invitation_id)
+            .where(
+                claimed.act == "exception_weighed",
+                claimed.invitation_id.is_not(None),
+                claimed.at <= now - WEIGHING_HELD,
+                claimed.at > now - INVITATION_TTL - WEIGHING_HELD,
+                ~exists().where(
+                    verdict.invitation_id == claimed.invitation_id,
+                    verdict.act.in_(("exception_used", "joining_stopped")),
+                    verdict.at >= claimed.at,
+                ),
+            )
+            .distinct()
+        )
+        told: list[UUID] = []
+        for invitation_id in list(found):
+            if invitation_id is None or await _under_way(session, invitation_id, now):
+                continue
+            invitation = await session.get(Invitation, invitation_id)
+            if invitation is None:
+                continue
+            made_at = await link_made_at(session, invitation)
+            if await _since(session, invitation_id, ("exception_weighed",), made_at) is None:
+                continue
+            locked = await lock_link(session, invitation_id)
+            if locked is None or not is_open(locked, now):
+                continue
+            if not await stopping_directives(session, locked, now):
+                continue
+            owner = await tell_the_owner_nobody_new_came(session, locked, now)
+            if owner is not None and owner not in told:
+                told.append(owner)
+        await session.commit()
+    return told

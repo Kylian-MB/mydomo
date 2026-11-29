@@ -1209,13 +1209,17 @@ async def tell_the_owner_nobody_new_came(
     making or giving again of it (``link_made_at``) — through ``people.acts.tell_owner`` (an act
     ``joining_stopped`` owed to him), under the lock of the link (``lock_link``: two pages opened
     at once tell him once). His id when his news were kept, for the caller to wake him once it
-    committed; ``None`` when he was told of this link already or there is no owner. Flushed."""
+    committed; ``None`` when he was told of this link already, there is no owner, or, read again
+    under the lock, the link is closed or nothing stops it any more (one outcome told for a link).
+    Flushed."""
     # Not at the top: ``people.acts`` reads the household's models, the policy reads this module.
     from domo_core.people.acts import note_act, tell_owner
     from domo_core.people.models import PersonAct
 
     locked = await lock_link(session, invitation.id)
-    if locked is None:
+    if locked is None or not is_open(locked, now):
+        return None
+    if not await stopping_directives(session, locked, now):
         return None
     told = await session.scalar(
         select(PersonAct.id)

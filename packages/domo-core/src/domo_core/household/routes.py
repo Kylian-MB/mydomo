@@ -27,7 +27,10 @@ A link the owner's word that nobody new is wanted stops, made before it, is judg
 is opened: the assistant weighs, once per link and in a few seconds at most, whether the owner's
 exception in his own words covers this person (``household.opening``); only "covered" shows the
 form, and the form's submission reads that verdict, never judging. Otherwise it is the page of a
-link that cannot be used. The owner is told once per link either way, and woken at once.
+link that cannot be used. The owner is told once per link either way, and woken at once. The
+form's submission writes nothing of it: a refused or throttled form neither spends the
+judgement nor tells him. What the page waits for models is ``VISITOR_LANGUAGE_SECONDS`` in all,
+the judgement included.
 A username that is taken or not valid, or a password that is too short, gets the form again (400)
 and the link still works; so does a request refused because too many wait for argon2 (503 with
 ``Retry-After``).
@@ -88,6 +91,7 @@ import contextlib
 import logging
 import math
 import re
+import time
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -349,12 +353,19 @@ def _form_of(
 
 
 async def _in_a_new_language(
-    request: Request, session: AsyncSession, invitation: Invitation, shown: Texts, now: datetime
+    request: Request,
+    session: AsyncSession,
+    invitation: Invitation,
+    shown: Texts,
+    now: datetime,
+    *,
+    within: float,
 ) -> Texts | None:
     """The texts of the page of a link that can be used, in the language the browser prefers when
     it has no version yet (see the module docstring): the groups of the texts the page showed
     (``shown``) are written in it, on the keys of the one who invited, and waited for
-    ``VISITOR_LANGUAGE_SECONDS`` at most; the rest of the version is written in the background.
+    ``within`` seconds at most (what is left of ``VISITOR_LANGUAGE_SECONDS`` once the opening was
+    judged, ``invitation_page``); the rest of the version is written in the background.
     ``None`` when the page stays in ``shown``: someone is signed in (at ``now``); the browser
     prefers no language, the house's, or one that has a version or a close one (``shown`` is in it
     already); the house may not begin a new language today; or the texts were not written in
@@ -383,7 +394,7 @@ async def _in_a_new_language(
     if not await writing.begin_language(language, groups, host=host):
         return None
     version = Reader(None, language)
-    ready = await writing.write_now(version, groups, within=VISITOR_LANGUAGE_SECONDS, host=host)
+    ready = await writing.write_now(version, groups, within=within, host=host)
     # Written in time, and something of it kept (the one who invited may have no key left).
     if not ready or language not in await known_languages(session):
         return None
@@ -413,13 +424,17 @@ async def invitation_page(
     clock: Annotated[Callable[[], datetime], Depends(get_clock)],
 ) -> Response:
     now = clock()
+    began = time.monotonic()
     link = await _usable_link(request, session, token, now, opened=clock)
     if link is None:
         return _unavailable(request)
     # Shown once in the texts the visitor reads, to learn which texts the page shows.
     page = _form_of(request, link, token)
     shown = request_texts(request)
-    texts = await _in_a_new_language(request, session, link.invitation, shown, now)
+    # The page waits for models ``VISITOR_LANGUAGE_SECONDS`` at most in all: the judgement of its
+    # opening (``opening.OPENING_SECONDS`` at most) is taken from the wait for its texts.
+    left = max(0.0, VISITOR_LANGUAGE_SECONDS - (time.monotonic() - began))
+    texts = await _in_a_new_language(request, session, link.invitation, shown, now, within=left)
     if texts is None:
         return page
     use_texts(request, texts)

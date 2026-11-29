@@ -97,14 +97,19 @@ from domo_core.confirmations.expiring import expiring_pass
 from domo_core.conversation.kept import KeptMessages
 from domo_core.conversation.listeners import Listeners
 from domo_core.conversation.prepare import TurnDeps
-from domo_core.conversation.starts import Wakes
+from domo_core.conversation.starts import Wakes, notifier
 from domo_core.conversation.tool_wakes import tool_wakes_pass
 from domo_core.conversation.visits import ArrivalTurns
 from domo_core.db import SessionFactory, create_engine, load_models, make_session_factory
 from domo_core.deliveries.service import DeliveryNotes
 from domo_core.gatekeeper_client import GatekeeperClient, load_core_token, new_http_client
 from domo_core.household import routes as household_routes
-from domo_core.household.upkeep import departures_pass, merge_traces_pass, unused_roles_pass
+from domo_core.household.upkeep import (
+    departures_pass,
+    lost_weighings_pass,
+    merge_traces_pass,
+    unused_roles_pass,
+)
 from domo_core.llm.speech.at_home import AtHome
 from domo_core.llm.speech.client import SpeechClient
 from domo_core.llm.speech.home import speech_home_pass
@@ -334,6 +339,8 @@ def create_app(settings: CoreSettings) -> FastAPI:
             departures_pass(app.state.session_factory),
             unused_roles_pass(app.state.session_factory),
             merge_traces_pass(app.state.session_factory),
+            # The links whose judgement at their opening lost its verdict: the owner is told.
+            lost_weighings_pass(app.state.session_factory, notifier(turns.app_turn_deps(app))),
             corners_pass(app.state.session_factory, tools_admin),
             arrivals_pass(arrival_deps(app), app.state.wakes),
             # The requests past their lifetime are expired as they lapse, and the assistant

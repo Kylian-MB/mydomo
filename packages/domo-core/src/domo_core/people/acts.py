@@ -281,13 +281,20 @@ async def owed_rows(session: AsyncSession, limit: int | None = None) -> list[Jso
             # A link the assistant let through on the owner's exception when it was opened
             # (``household.opening``): under which of his words, and whether it was used since,
             # so that he may take the access back.
-            directive = (
-                None
-                if act.directive_id is None
-                else await session.get(OwnerDirective, act.directive_id)
+            # Each of his words the verdict lifted (one act per word, written together), in the
+            # order he said them.
+            words = await session.scalars(
+                select(OwnerDirective.except_words)
+                .join(PersonAct, PersonAct.directive_id == OwnerDirective.id)
+                .where(
+                    PersonAct.act == "exception_used",
+                    PersonAct.invitation_id == act.invitation_id,
+                    PersonAct.at == act.at,
+                )
+                .order_by(OwnerDirective.set_at, OwnerDirective.id)
             )
             invitation = await session.get(Invitation, act.invitation_id)
-            row["except"] = None if directive is None else directive.except_words
+            row["except"] = [word for word in words if word]
             row["joined"] = invitation is not None and invitation.accepted_at is not None
         if act.act == "forgotten" and person is not None:
             # Their name went with them: the role they had says who it was, nothing more.

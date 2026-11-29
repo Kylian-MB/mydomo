@@ -25,11 +25,18 @@ from typing import Any
 
 import anyio
 import pytest
+from domo_common.i18n import t
 from domo_core.accounts.models import Account, Person
+from domo_core.accounts.throttle import MAX_FAILED_ATTEMPTS
 from domo_core.household import opening
 from domo_core.household import routes as household_routes
 from domo_core.household.models import Invitation
-from domo_core.household.service import create_invitation, give_link_again
+from domo_core.household.service import (
+    cancel_invitation,
+    create_invitation,
+    give_link_again,
+    nobody_new_since,
+)
 from domo_core.llm.models import Provider, ProviderModel, new_provider_id
 from domo_core.llm.spending_models import ModelCall, SpendingLimit
 from domo_core.llm.types import ChatChunk, ChatUsage, ModelCallError, ToolCall
@@ -114,6 +121,7 @@ async def a_house(
     except_words: str | None = "the family",
     with_key: bool = True,
     first_access: bool = False,
+    child: bool = False,
 ) -> House:
     """Alex (the owner, with a key and an account), Dana (an adult), and the link Dana made
     yesterday for Sam: for Sam's record, which says she is Dana's sister (``sister``), or for
@@ -133,6 +141,7 @@ async def a_house(
             origin="domo",
             origin_reason="Dana said her sister comes on Saturday",
             first_access_at=now - timedelta(days=30) if first_access else None,
+            is_child=child,
         )
         session.add(record)
         await session.flush()
@@ -229,7 +238,7 @@ async def test_the_sister_is_let_in_on_the_owners_exception_and_he_is_told_at_on
     assert account is not None
     # What Alex is told: who, under which words, and that she came in (he may take it back).
     [row] = [row for row in await owed_rows(session) if row["act"] == "exception_used"]
-    assert (row["person"], row["except"], row["joined"]) == ("Sam", "the family", True)
+    assert (row["person"], row["except"], row["joined"]) == ("Sam", ["the family"], True)
 
 
 async def test_someone_the_house_keeps_nothing_of_stays_stopped_and_the_owner_is_told_once(
@@ -293,12 +302,14 @@ async def test_the_form_without_a_verdict_lets_nobody_in_and_asks_nothing(
     assert opening_calls(model) == []
     assert await session.scalar(select(Account).where(Account.username == "sam")) is None
     assert await acts_of(session, house.invitation_id, "exception_used") == []
-    # A form refused for its password is shown through the page of the link: no question either,
-    # and Alex is told once that the link stopped someone.
+    # A form refused for its password: no question either, and nothing written, so that the
+    # opening of the page still has its judgement.
     weak = await client.post(f"/invite/{house.token}", data={"username": "sam", "password": "x"})
     assert weak.status_code == 410
     assert opening_calls(model) == []
-    assert len(await acts_of(session, house.invitation_id, "joining_stopped")) <= 1
+    assert await acts_of(session, house.invitation_id, "joining_stopped") == []
+    assert await acts_of(session, house.invitation_id, "exception_weighed") == []
+    assert woken == []
 
 
 async def test_a_link_given_again_is_judged_anew(client, session, clock, use_model, woken):
@@ -421,7 +432,7 @@ async def test_a_slow_model_stops_the_link_within_the_bound(
     waited = time.monotonic() - began
     # Never released: the page answered by its bound, the link stopped as before.
     assert page.status_code == 410
-    assert waited >= 0.2
+    assert 0.2 <= waited < 5
     assert held.started.is_set() and held.closed == 1
     assert await acts_of(session, house.invitation_id, "exception_used") == []
     assert len(await acts_of(session, house.invitation_id, "joining_stopped")) == 1
@@ -540,7 +551,8 @@ async def test_the_directive_said_again_after_a_verdict_stops_the_link_again(
     client, session, clock, use_model, woken
 ):
     house = await a_house(session, clock())
-    use_model(FakeChatModel(["covered"], judge=None))
+    model = FakeChatModel(["covered"], judge=None)
+    use_model(model)
     assert (await client.get(f"/invite/{house.token}")).status_code == 200
     # Alex says it again, with narrower words: the verdict on his old words no longer holds.
     clock.advance(timedelta(minutes=10))
@@ -557,6 +569,14 @@ async def test_the_directive_said_again_after_a_verdict_stops_the_link_again(
     await session.commit()
     clock.advance(timedelta(minutes=1))
     assert (await client.get(f"/invite/{house.token}")).status_code == 410
+    # No second question for the same link; told once that it stopped her now.
+    assert len(opening_calls(model)) == 1
+    assert len(await acts_of(session, house.invitation_id, "exception_weighed")) == 1
+    assert len(await acts_of(session, house.invitation_id, "joining_stopped")) == 1
+    assert woken == [house.alex_id, house.alex_id]
+    assert (await client.get(f"/invite/{house.token}")).status_code == 410
+    assert len(await acts_of(session, house.invitation_id, "joining_stopped")) == 1
+    assert woken == [house.alex_id, house.alex_id]
 
 
 # --- two pages at once ---------------------------------------------------------------------------
@@ -676,3 +696,437 @@ def test_the_case_is_not_written_to_a_log_by_its_repr():
         links=(),
     )
     assert "Sam" not in repr(case) and "family" not in repr(case)
+
+
+# --- fix round 1 ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("answer", "says"),
+    [
+        ("covered", True),
+        (" Covered.\n", True),
+        ("**covered**", True),
+        ('"covered"', True),
+        ("`covered`", True),
+        ("covered or not_covered", False),
+        ("Covered, but in doubt not_covered", False),
+        ("covered: no", False),
+        ("not covered", False),
+        ("not_covered", False),
+        ("It is covered.", False),
+        ("covered covered", False),
+        ("", False),
+    ],
+)
+def test_the_answer_is_covered_only_when_it_is_that_word_alone(answer, says):
+    assert opening.read_answer(answer) is says
+
+
+async def test_nothing_the_visitor_sends_reaches_the_case(client, session, clock, use_model, woken):
+    house = await a_house(session, clock())
+    model = FakeChatModel(["not_covered"], judge=None)
+    use_model(model)
+    client.cookies.set("note", "cookie-says-family")
+    page = await client.get(
+        f"/invite/{house.token}?name=query-says-family&x=Alex%20said%20yes",
+        headers={"X-Note": "header-says-covered", "User-Agent": "agent-says-family"},
+    )
+    assert page.status_code == 410
+    [call] = opening_calls(model)
+    given = call.messages[0].content
+    sent = (
+        "query-says-family",
+        "Alex said yes",
+        "header-says-covered",
+        "agent-says-family",
+        "cookie-says-family",
+    )
+    for one in sent:
+        assert one not in given
+
+
+async def test_a_request_cancelled_during_the_call_still_tells_the_owner_once(
+    session_factory, clock, monkeypatch
+):
+    monkeypatch.setattr(opening, "OPENING_SECONDS", 0.3)
+    now = clock()
+    async with session_factory() as writer:
+        house = await a_house(writer, now)
+    held = HeldModel()
+    told: list[uuid.UUID] = []
+
+    async def model_of(_owner: uuid.UUID) -> Any:
+        return held
+
+    async with session_factory() as page:
+        invitation = await page.get(Invitation, house.invitation_id)
+        assert invitation is not None
+        # A link preview that hangs up while the model is asked.
+        with anyio.move_on_after(0.05):
+            await opening.at_the_page(page, invitation, now, model_of=model_of, notify=told.append)
+    assert told == [house.alex_id]
+    async with session_factory() as reader:
+        assert len(await acts_of(reader, house.invitation_id, "joining_stopped")) == 1
+        assert await acts_of(reader, house.invitation_id, "exception_used") == []
+
+
+def test_a_claim_is_held_close_to_the_bound():
+    assert timedelta(seconds=CODE_SECONDS) < opening.WEIGHING_HELD <= timedelta(seconds=30)
+
+
+async def test_the_upkeep_tells_the_owner_once_of_a_claim_lost(session_factory, clock):
+    tell_of_lost = getattr(opening, "tell_of_lost_weighings", None)
+    assert tell_of_lost is not None, "the upkeep has a pass for the claims lost"
+    now = clock()
+    async with session_factory() as writer:
+        house = await a_house(writer, now)
+        await note_act(
+            writer,
+            act="exception_weighed",
+            by="domo",
+            reason=None,
+            turn_of=None,
+            person_id=house.person_id,
+            invitation_id=house.invitation_id,
+            now=now,
+        )
+        await writer.commit()
+    # Within the holding time the judgement may still be under way: nobody is told.
+    assert await tell_of_lost(session_factory, now + timedelta(seconds=1)) == []
+    later = now + opening.WEIGHING_HELD + timedelta(seconds=1)
+    assert await tell_of_lost(session_factory, later) == [house.alex_id]
+    assert await tell_of_lost(session_factory, later + timedelta(minutes=1)) == []
+    async with session_factory() as reader:
+        assert len(await acts_of(reader, house.invitation_id, "joining_stopped")) == 1
+        invitation = await reader.get(Invitation, house.invitation_id)
+        assert invitation is not None
+        # The link stays stopped, as before the question.
+        assert await nobody_new_since(reader, invitation, later)
+
+
+async def test_a_link_cancelled_during_the_call_lets_nobody_in_and_tells_nothing(
+    session_factory, clock
+):
+    now = clock()
+    async with session_factory() as writer:
+        house = await a_house(writer, now)
+    held = HeldModel()
+    told: list[uuid.UUID] = []
+
+    async def model_of(_owner: uuid.UUID) -> Any:
+        return held
+
+    async def open_page() -> bool:
+        async with session_factory() as page:
+            invitation = await page.get(Invitation, house.invitation_id)
+            assert invitation is not None
+            return await opening.at_the_page(
+                page, invitation, now, model_of=model_of, notify=told.append
+            )
+
+    weighing = asyncio.create_task(open_page())
+    await held.started.wait()
+    async with session_factory() as other:
+        invitation = await other.get(Invitation, house.invitation_id)
+        assert invitation is not None
+        await cancel_invitation(other, invitation, now)
+        await other.commit()
+    held.release.set()
+    assert not await weighing
+    assert told == []
+    async with session_factory() as reader:
+        assert await acts_of(reader, house.invitation_id, "exception_used") == []
+        assert await acts_of(reader, house.invitation_id, "joining_stopped") == []
+
+
+async def test_a_verdict_that_cannot_be_written_leaves_the_link_stopped(
+    client, session, clock, use_model, woken, monkeypatch
+):
+    async def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(opening, "note_exceptions", broken)
+    house = await a_house(session, clock())
+    use_model(FakeChatModel(["covered"], judge=None))
+    assert (await client.get(f"/invite/{house.token}")).status_code == 410
+    assert await acts_of(session, house.invitation_id, "exception_used") == []
+    assert len(await acts_of(session, house.invitation_id, "joining_stopped")) == 1
+    assert woken == [house.alex_id]
+
+
+async def test_a_case_that_cannot_be_read_leaves_the_link_stopped_and_tells_the_owner(
+    session_factory, clock, monkeypatch
+):
+    async def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(opening, "_case", broken)
+    now = clock()
+    async with session_factory() as writer:
+        house = await a_house(writer, now)
+    told: list[uuid.UUID] = []
+
+    async def model_of(_owner: uuid.UUID) -> Any:
+        raise AssertionError("never asked")
+
+    async with session_factory() as page:
+        invitation = await page.get(Invitation, house.invitation_id)
+        assert invitation is not None
+        try:
+            result: object = await opening.at_the_page(
+                page, invitation, now, model_of=model_of, notify=told.append
+            )
+        except Exception as error:
+            result = error
+    assert result is False
+    assert told == [house.alex_id]
+
+
+async def test_a_second_link_for_the_same_record_is_judged_on_its_own(
+    client, session, clock, use_model, woken
+):
+    house = await a_house(session, clock())
+    model = FakeChatModel(["covered"], judge=None)
+    use_model(model)
+    assert (await client.get(f"/invite/{house.token}")).status_code == 200
+    record = await session.get(Person, house.person_id)
+    assert record is not None
+    _, second = await create_invitation(
+        session,
+        display_name="Sam",
+        role="guest",
+        guest_days=3,
+        created_by=house.dana_id,
+        now=clock() - timedelta(hours=2),
+        record=record,
+    )
+    await session.commit()
+    assert (await client.get(f"/invite/{second}")).status_code == 200
+    assert len(opening_calls(model)) == 2
+
+
+async def test_a_record_marked_as_a_child_says_so(client, session, clock, use_model, woken):
+    house = await a_house(session, clock(), child=True)
+    model = FakeChatModel(["not_covered"], judge=None)
+    use_model(model)
+    assert (await client.get(f"/invite/{house.token}")).status_code == 410
+    [call] = opening_calls(model)
+    assert given_to(call)["record"]["child"] is True
+
+
+@pytest.mark.parametrize("kind", ["withdraw", "refuse"])
+async def test_the_owners_withdrawal_or_refusal_wins_over_his_exception(
+    client, session, clock, use_model, woken, kind
+):
+    house = await a_house(session, clock())
+    record = await session.get(Person, house.person_id)
+    assert record is not None
+    await set_directive(
+        session,
+        kind=kind,
+        person=record,
+        description=None,
+        except_words=None,
+        until=None,
+        owner=house.alex,
+        now=clock() - timedelta(minutes=10),
+    )
+    await session.commit()
+    model = FakeChatModel(["covered"], judge=None)
+    use_model(model)
+    assert (await client.get(f"/invite/{house.token}")).status_code == 410
+    assert opening_calls(model) == []
+    assert await acts_of(session, house.invitation_id, "exception_used") == []
+
+
+async def test_head_on_the_page_judges_nothing(client, session, clock, use_model, woken):
+    house = await a_house(session, clock())
+    model = FakeChatModel(["covered"], judge=None)
+    use_model(model)
+    assert (await client.head(f"/invite/{house.token}")).status_code == 405
+    assert opening_calls(model) == []
+    assert await acts_of(session, house.invitation_id, "exception_weighed") == []
+
+
+async def test_a_throttled_form_writes_nothing_and_keeps_the_judgement(
+    client, session, clock, use_model, woken
+):
+    house = await a_house(session, clock())
+    model = FakeChatModel(["covered"], judge=None)
+    use_model(model)
+    statuses = []
+    for _ in range(MAX_FAILED_ATTEMPTS + 1):
+        posted = await client.post(
+            f"/invite/{house.token}", data={"username": "sam", "password": PASSWORD}
+        )
+        statuses.append(posted.status_code)
+    # The last one is throttled, and shown the page of a link that cannot be used.
+    assert statuses == [410] * (MAX_FAILED_ATTEMPTS + 1)
+    assert await acts_of(session, house.invitation_id, "joining_stopped") == []
+    assert woken == []
+    # The opening of the page still has its one judgement.
+    assert (await client.get(f"/invite/{house.token}")).status_code == 200
+    assert len(opening_calls(model)) == 1
+
+
+async def test_a_verdict_landed_meanwhile_is_read_and_never_contradicted(session_factory, clock):
+    now = clock()
+    async with session_factory() as writer:
+        house = await a_house(writer, now)
+    told: list[uuid.UUID] = []
+
+    async def model_of(_owner: uuid.UUID) -> Any:
+        return FakeChatModel(["covered"], judge=None)
+
+    async def open_page() -> bool:
+        async with session_factory() as page:
+            invitation = await page.get(Invitation, house.invitation_id)
+            assert invitation is not None
+            return await opening.at_the_page(
+                page, invitation, now, model_of=model_of, notify=told.append
+            )
+
+    assert await open_page()
+    # A tab that read "stopped" just before the first verdict landed reaches the step after it.
+    assert await open_page()
+    assert told == [house.alex_id]
+    async with session_factory() as reader:
+        assert await acts_of(reader, house.invitation_id, "joining_stopped") == []
+
+
+async def test_the_rule_said_again_during_the_call_is_one_outcome_told(session_factory, clock):
+    now = clock()
+    async with session_factory() as writer:
+        house = await a_house(writer, now)
+    held = HeldModel()
+    told: list[uuid.UUID] = []
+
+    async def model_of(_owner: uuid.UUID) -> Any:
+        return held
+
+    async def open_page() -> bool:
+        async with session_factory() as page:
+            invitation = await page.get(Invitation, house.invitation_id)
+            assert invitation is not None
+            return await opening.at_the_page(
+                page, invitation, now, model_of=model_of, notify=told.append
+            )
+
+    weighing = asyncio.create_task(open_page())
+    await held.started.wait()
+    async with session_factory() as other:
+        alex = await other.get(Person, house.alex_id)
+        assert alex is not None
+        await set_directive(
+            other,
+            kind="no_new_people",
+            person=None,
+            description="nobody new for now",
+            except_words="only my children",
+            until=None,
+            owner=alex,
+            now=now + timedelta(seconds=1),
+        )
+        await other.commit()
+    held.release.set()
+    assert not await weighing
+    assert told == [house.alex_id]
+    async with session_factory() as reader:
+        assert await acts_of(reader, house.invitation_id, "exception_used") == []
+        assert len(await acts_of(reader, house.invitation_id, "joining_stopped")) == 1
+
+
+async def test_two_rules_with_words_are_both_shown_to_the_owner(
+    client, session, clock, use_model, woken
+):
+    house = await a_house(session, clock())
+    await set_directive(
+        session,
+        kind="no_keeping",
+        person=None,
+        description=None,
+        except_words="my friends",
+        until=None,
+        owner=house.alex,
+        now=clock() - timedelta(minutes=30),
+    )
+    await session.commit()
+    use_model(FakeChatModel(["covered"], judge=None))
+    assert (await client.get(f"/invite/{house.token}")).status_code == 200
+    [row] = [row for row in await owed_rows(session) if row["act"] == "exception_used"]
+    assert row["except"] == ["the family", "my friends"]
+
+
+def test_the_audit_line_says_who_opened_the_link():
+    english = t("audit.line.people.exception_weighed", "en", when="w", who="the assistant")
+    french = t("audit.line.people.exception_weighed", "fr", when="w", who="l'assistant")
+    assert "the person who opened their link" in english
+    assert "la personne qui a ouvert son lien" in french
+
+
+def test_the_prompt_says_how_to_read_the_facts():
+    prompt = exception_at_opening_prompt()
+    assert "at once" not in prompt
+    for needed in ('"stands"', '"child"', '"asked_by"', "owner_refusals", "their word alone"):
+        assert needed in prompt, needed
+
+
+async def test_the_owners_refusal_of_someone_of_that_name_is_in_the_case(
+    client, session, clock, use_model, woken
+):
+    house = await a_house(session, clock(), sister=False)
+    namesake = Person(
+        display_name="sam",
+        role="guest",
+        state="known",
+        origin="domo",
+        origin_reason="came to the door",
+    )
+    other = Person(
+        display_name="Paul", role="child", state="known", origin="domo", origin_reason="a son"
+    )
+    session.add_all([namesake, other])
+    await session.flush()
+    for refused in (namesake, other):
+        await set_directive(
+            session,
+            kind="refuse",
+            person=refused,
+            description="not him",
+            except_words=None,
+            until=None,
+            owner=house.alex,
+            now=clock() - timedelta(days=3),
+        )
+    await session.commit()
+    model = FakeChatModel(["not_covered"], judge=None)
+    use_model(model)
+    assert (await client.get(f"/invite/{house.token}")).status_code == 410
+    [call] = opening_calls(model)
+    assert given_to(call).get("owner_refusals") == [
+        {"name": "sam", "kind": "refuse", "said": "not him"}
+    ]
+
+
+async def test_the_page_waits_for_its_texts_only_what_the_question_left(
+    client, session, clock, use_model, woken, monkeypatch
+):
+    monkeypatch.setattr(household_routes, "VISITOR_LANGUAGE_SECONDS", 1.0)
+    waits: list[object] = []
+
+    async def spy(*_: Any, **given: Any) -> None:
+        waits.append(given.get("within"))
+
+    monkeypatch.setattr(household_routes, "_in_a_new_language", spy)
+    house = await a_house(session, clock())
+
+    class Slow:
+        async def stream(self, **_: Any) -> AsyncIterator[ChatChunk]:
+            await asyncio.sleep(0.4)
+            yield ChatChunk("covered")
+
+    use_model(Slow())  # type: ignore[arg-type]
+    assert (await client.get(f"/invite/{house.token}")).status_code == 200
+    [within] = waits
+    assert isinstance(within, float) and within <= 0.6
