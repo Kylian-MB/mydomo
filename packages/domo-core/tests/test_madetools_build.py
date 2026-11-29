@@ -1793,7 +1793,13 @@ async def test_a_paced_build_says_when_it_goes_on(
     await run_the_pass(chat_server)
     reply = await adult_chat.say_with_tool("tool_look", {"name": "add"})
     [result] = reply.model_results
-    assert result["build"]["state"] == "waiting" and result["build"]["not_before"]
+    change = result["change_in_progress"]
+    assert change["state"] == "waiting" and change["not_before"]
+    assert (change["rounds"], change["refused_in_a_row"]) == (5, 5)
+    assert change["last_refusal"] == {
+        "check": "imports",
+        "why": "line 1: import os is not allowed",
+    }
 
 
 async def test_a_rebuild_that_changes_an_operation_takes_back_its_yeses(
@@ -1875,7 +1881,7 @@ async def test_a_rebuild_that_changes_an_operation_takes_back_its_yeses(
     assert build.outcome is not None and "cancel, order" in build.outcome
     reply = await adult_chat.say_with_tool("tool_look", {"name": "add"})
     [result] = reply.model_results
-    assert result["last_build"] == build.outcome
+    assert result["in_force"]["last_build"] == build.outcome
 
 
 async def test_how_many_builds_run_at_once_is_domo_s_setting(

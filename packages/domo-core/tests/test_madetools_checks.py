@@ -14,12 +14,16 @@ from domo_common.gatekeeper_api import OpenAddress
 from domo_common.sandbox_api import Machine, RunRequest, RunResult, ScanFinding
 from domo_core.db import SessionFactory
 from domo_core.llm.types import ChatMessage, ChatModel
+from domo_core.madetools.build_writes import UNSETTLED
 from domo_core.madetools.checks import (
+    NO_SUBMISSION,
     CheckDeps,
     CheckReport,
     DryRun,
     check,
     read_review,
+    refusal_in_a_line,
+    refusal_of,
     review_prompt,
 )
 from domo_core.madetools.imports import ALLOWED_MODULES, forbidden, secret_literals
@@ -1125,3 +1129,59 @@ async def test_a_dry_run_refuses_what_a_real_launch_refuses_whoever_it_is_for(
     deps, _, _ = deps_of(sandbox, session_factory=session_factory)
     report = await checked(deps, examples=examples)
     assert report.dry_runs == [DryRun(1, "done", True)], sandbox.asks
+
+
+# --- why a round was refused, in one line (piece B, Task 2) -------------------------------------
+
+
+def test_the_refusal_in_a_line_for_each_of_the_seven():
+    passed_runs = [DryRun(1, "done", True)]
+    reports = {
+        "parameters": CheckReport(parameters=["a: the type any is not read", "b: too deep"]),
+        "imports": CheckReport(imports=["line 1: import os is not allowed"]),
+        "scan": CheckReport(
+            scan=[ScanFinding(test_id="B311", severity="high", line=3, text="random")]
+        ),
+        "dry_runs": CheckReport(
+            scan=[], dry_runs=[*passed_runs, DryRun(2, "error", False, "ZeroDivisionError: x")]
+        ),
+        "review": CheckReport(
+            scan=[], dry_runs=passed_runs, review="alert", review_reason="it keeps the date"
+        ),
+    }
+    assert {name: refusal_in_a_line(report.for_model()) for name, report in reports.items()} == {
+        "parameters": ("parameters", "a: the type any is not read (and 1 more)"),
+        "imports": ("imports", "line 1: import os is not allowed"),
+        "scan": ("scan", "B311 (HIGH) at line 3"),
+        "dry_runs": ("dry_runs", "example 2 ended error: ZeroDivisionError: x"),
+        "review": ("review", "it keeps the date"),
+    }
+    # A round that could not be settled, and a round that kept no version at all.
+    assert refusal_in_a_line({"passed": False, "unsettled": UNSETTLED}) == ("unsettled", UNSETTLED)
+    assert refusal_in_a_line(None, note="nothing was submitted this time") == (
+        "no_submission",
+        "nothing was submitted this time",
+    )
+    assert refusal_in_a_line(None) == ("no_submission", NO_SUBMISSION)
+
+
+def test_a_refusal_keeps_a_program_s_words_apart_and_its_line_short():
+    done = CheckReport(scan=[], dry_runs=[DryRun(1, "done", False, got={"sum": 0})]).for_model()
+    # A dry run that ended without the expected result quotes nothing of what it gave.
+    refused = refusal_of(done)
+    assert refused is not None and refused.error is None
+    assert refused.why == "example 1 ended done, its result is not the expected one"
+    long = CheckReport(scan=[], dry_runs=[DryRun(1, "error", False, "boom\n" + "x" * 900)])
+    quoted = refusal_of(long.for_model())
+    assert quoted is not None and quoted.error is not None and quoted.error.startswith("boom")
+    # One line, 300 characters at most.
+    assert len(quoted.why) == 300 and "\n" not in quoted.why
+    assert quoted.why.startswith("example 1 ended error: boom x")
+
+
+def test_what_is_no_refusal_gives_no_line():
+    passed = CheckReport(scan=[], dry_runs=[DryRun(1, "done", True)], review="fine")
+    assert passed.passed and refusal_in_a_line(passed.for_model()) is None
+    # A version that waits for its checks, and one its build's end refused unchecked.
+    assert refusal_in_a_line({"pending": {"name": "add"}}) is None
+    assert refusal_in_a_line({"passed": False, "not_checked": "its build ended"}) is None

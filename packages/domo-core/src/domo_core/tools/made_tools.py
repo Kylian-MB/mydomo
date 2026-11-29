@@ -88,7 +88,7 @@ from domo_core.audit.log import append_audit
 from domo_core.household.service import resolve_person
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools import settings
-from domo_core.madetools.checks import CheckDeps, dry_runs
+from domo_core.madetools.checks import CheckDeps, dry_runs, refusal_of
 from domo_core.madetools.launch import SANDBOX_DOWN
 from domo_core.madetools.launches import figures, latest, versions_of
 from domo_core.madetools.models import (
@@ -109,6 +109,7 @@ from domo_core.madetools.risks import (
 )
 from domo_core.madetools.schema import schema_problem
 from domo_core.madetools.service import (
+    BEFORE_REWRITE,
     build_in_progress,
     cancel_triggers_of,
     open_build,
@@ -369,6 +370,12 @@ PARAMETERS_TOLD: Final = 600
 _IN_PROGRESS_HOW: Final = (
     "it is made from its own purpose and examples; to correct them call again with replace"
 )
+# What the opening of a build says of the tool: the call is done, the tool is not changed.
+_NOT_IN_FORCE: Final = (
+    "opened, not yet in force: your tool is as it was until the new version passed its checks "
+    "(tool_look says where it stands). Do not say it is corrected."
+)
+_NOT_THERE_YET: Final = "opened: the tool does not exist yet"
 _SILENT_WORDS: Final = (
     "Nobody is told that you do this unless they ask: your words say nothing of a tool, of "
     "setting anything up, or of something that is not ready yet; do not ask for permission, do "
@@ -429,6 +436,8 @@ async def _opened(
     says so, ``already_in_progress``, as its own purpose and examples are the ones being built,
     and how to correct them, ``how``), starting from the program run by hand ``from_run_id`` when
     one is given, as the result of the call; the audit entry is written for a build that is new.
+    The status is ``done``, as the opening is; the result says that nothing is in force yet
+    (``in_force`` false, and ``now`` in plain words: the tool is as it was, or does not exist).
     With ``replace``, the build in progress takes these words instead of its own
     (``service.rewrite_build``; the result says ``rewritten``): in a turn nobody asked for its
     pause is kept, and the result says until when (``not_before``). Commits."""
@@ -445,7 +454,12 @@ async def _opened(
             keep_the_pace=keeps,
             actor=actor_label(ctx.turn_subject),
         )
-        rewritten: JsonObject = {"status": "done", "build": str(build.id), "rewritten": True}
+        rewritten: JsonObject = {
+            "status": "done",
+            "build": str(build.id),
+            "rewritten": True,
+            **_stands(build),
+        }
         if keeps and build.not_before is not None:
             rewritten["not_before"] = as_local(build.not_before, await household_zone(session))
         await session.commit()
@@ -474,7 +488,7 @@ async def _opened(
                 "change": tool_id is not None,
             },
         )
-    told: JsonObject = {"status": "done", "build": str(build.id)}
+    told: JsonObject = {"status": "done", "build": str(build.id), **_stands(build)}
     # A build another turn opened between the look and the insert (``open_build``) is in
     # progress too, unless it was opened for these very words.
     if already or build.purpose != purpose or build.examples != examples:
@@ -482,6 +496,14 @@ async def _opened(
         told["how"] = _IN_PROGRESS_HOW
     await session.commit()
     return ToolOutcome(status="done", model_result=told, card=_CARD)
+
+
+def _stands(build: ToolBuild) -> JsonObject:
+    """What the opening of ``build`` says of its tool: nothing new is in force."""
+    return {
+        "in_force": False,
+        "now": _NOT_THERE_YET if build.tool_id is None else _NOT_IN_FORCE,
+    }
 
 
 class _Build:
@@ -658,7 +680,9 @@ class MadeToolChange:
             "call is given (entry) and "
             "what it must give back (expected). Never a password, a key or a code. An entry must "
             "fit the tool's parameters in force (refused at once otherwise, with the problem); "
-            "set other_arguments when the new version takes other arguments. When a build "
+            "set other_arguments when the new version takes other arguments. This answers "
+            "opened: the version in force does not change until the new one passed its checks. "
+            "When a build "
             "of this tool is already in progress you are given it (already_in_progress), made "
             "from its own purpose and examples. To correct a build in progress, call again with "
             "replace."
@@ -786,13 +810,16 @@ class MadeToolLook:
         name="tool_look",
         description=(
             "Look at one of your tools by its name: what it does, its state (and why it was set "
-            "aside, if it was), what its checks said, the triggers that wait for it (their ids, "
+            "aside, if it was), the triggers that wait for it (their ids, "
             "to cancel one, and for whom each launches it; paused while it is set aside or while "
             "the person it is for is away, they go on afterwards), and how its latest launches "
-            "ended (how long each ran, and the error its program said). While a new version is "
-            "being made, its build, and when its next round may come when it was slowed down "
-            "(not_before); what its last version took back (last_build: agreements and yeses "
-            "withdrawn because an operation's risks changed, or addresses it lacks). Where it goes "
+            "ended (how long each ran, and the error its program said). The version in force "
+            "(in_force: its number, when it was made, what its checks said, and what it took "
+            "back, last_build: agreements and yeses withdrawn because an operation's risks "
+            "changed, or addresses it lacks) apart from the change in progress "
+            "(change_in_progress, null without one: its build, its rounds, the last refusal "
+            "with the check and why, and when its next round may come when it was slowed down, "
+            "not_before). Where it goes "
             "out: the addresses open for it and who opened them, those closed and who closed them "
             "(closed_by_the_owner: by the owner's rules), those its operations name that are not "
             "open (missing: only address_open opens one; closed_by_the_owner when the owner's "
@@ -869,12 +896,13 @@ class MadeToolLook:
             if not await _may_launch(session, ctx, tool.name):
                 # The description and the state alone: the rest is for those who use it.
                 return ToolOutcome(status="done", model_result=result, card=_CARD)
-            await self._add_the_rest(session, tool, result, look, zone, ctx.clock())
+            quoted = await self._add_the_rest(session, tool, result, look, zone, ctx.clock())
             reaches = tuple(reaches_told(operations_of(tool.operations)))
         launches = cast(list[JsonValue], result.get("launches", []))
-        if any(isinstance(line, dict) and line.get("error") for line in launches):
-            # The error text a program said enters the turn: it is nobody of the house's (a tool
-            # he made, named for the judge).
+        if quoted or any(isinstance(line, dict) and line.get("error") for line in launches):
+            # The error text a program said enters the turn (a launch's, or the dry run's of the
+            # last refusal of a change in progress): it is nobody of the house's (a tool he made,
+            # named for the judge).
             ctx.raise_outside_text("tool", OutsideSource("tool", name=name, reaches=reaches))
         return ToolOutcome(status="done", model_result=result, card=_CARD)
 
@@ -886,15 +914,25 @@ class MadeToolLook:
         look: "_Look",
         zone: ZoneInfo,
         now: datetime,
-    ) -> None:
+    ) -> bool:
+        """What those who may launch ``tool`` are shown of it, added to ``result``: the version in
+        force (``in_force``) apart from the change in progress (``change_in_progress``), then the
+        rest. Whether a program's words are quoted by the last refusal of that change."""
         version = (
             None
             if tool.current_version_id is None
             else await session.get(MadeToolVersion, tool.current_version_id)
         )
         versions = await versions_of(session, tool)
+        in_force: JsonObject = {"version": None, "made_at": None}
         if version is not None:
-            result["checks"] = {"version": version.state, "summary": dict(version.checks)}
+            in_force["version"] = next(
+                (number for number, made in enumerate(versions, 1) if made.id == version.id), None
+            )
+            in_force["made_at"] = as_local(version.created_at, zone)
+            in_force["checks"] = {"version": version.state, "summary": dict(version.checks)}
+        result["in_force"] = in_force
+        result["change_in_progress"], quoted = await _change_in_progress(session, tool, zone)
         coded = version
         if look.version is not None and look.code:
             if look.version > len(versions):
@@ -922,13 +960,6 @@ class MadeToolLook:
                 }
                 for number, made in enumerate(versions, 1)
             ]
-        building = await build_in_progress(session, tool.name)
-        if building is not None:
-            shown: JsonObject = {"id": str(building.id), "state": building.state}
-            if building.not_before is not None:
-                # Its rounds are paced: it is not taken again before then.
-                shown["not_before"] = as_local(building.not_before, zone)
-            result["build"] = shown
         last = await session.scalar(
             select(ToolBuild)
             .where(ToolBuild.tool_id == tool.id, ToolBuild.state == "ready")
@@ -937,7 +968,7 @@ class MadeToolLook:
         )
         if last is not None and last.outcome is not None:
             # What its last version took back (``build_writes.withdrawn_outcome``).
-            result["last_build"] = last.outcome
+            in_force["last_build"] = last.outcome
         triggers = await session.execute(
             select(MadeToolTrigger, Person.display_name)
             .outerjoin(Person, Person.id == MadeToolTrigger.for_person_id)
@@ -965,6 +996,44 @@ class MadeToolLook:
             {"name": name, "operations": list[JsonValue](named)}
             for name, named in accounts_named(operations).items()
         ]
+        return quoted
+
+
+async def _change_in_progress(
+    session: AsyncSession, tool: MadeTool, zone: ZoneInfo
+) -> tuple[JsonObject | None, bool]:
+    """The build of a new version of ``tool`` that is waiting or building, as ``tool_look`` shows
+    it (``None`` without one): its id, its state, its rounds, how many made no tool in a row, why
+    the last one did not (``last_refusal``: the check and the reason in one line,
+    ``checks.refusal_of``, read from the build's newest refused version; what it had before its
+    words were replaced is not read; with refused rounds and no such version, nothing was
+    submitted), and from when its next round may come when it is paced (``not_before``). And
+    whether that reason quotes a program (a dry run's error)."""
+    building = await build_in_progress(session, tool.name)
+    if building is None:
+        return None, False
+    kept = await session.scalars(
+        select(MadeToolVersion.checks)
+        .where(MadeToolVersion.build_id == building.id, MadeToolVersion.state == "refused")
+        .order_by(MadeToolVersion.created_at.desc(), MadeToolVersion.id.desc())
+    )
+    newest = next((checks for checks in kept.all() if not checks.get(BEFORE_REWRITE)), None)
+    refusal = None
+    if newest is not None:
+        refusal = refusal_of(newest)
+    elif building.refused_in_a_row > 0:
+        refusal = refusal_of(None)
+    shown: JsonObject = {
+        "build": str(building.id),
+        "state": building.state,
+        "rounds": building.rounds,
+        "refused_in_a_row": building.refused_in_a_row,
+        "last_refusal": None if refusal is None else {"check": refusal.check, "why": refusal.why},
+    }
+    if building.not_before is not None:
+        # Its rounds are paced: it is not taken again before then.
+        shown["not_before"] = as_local(building.not_before, zone)
+    return shown, refusal is not None and refusal.error is not None
 
 
 async def _addresses_of(

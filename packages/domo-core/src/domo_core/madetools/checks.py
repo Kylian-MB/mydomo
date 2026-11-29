@@ -39,6 +39,12 @@ that wrote the code reads of it at its next round, and is kept with the version
 (``MadeToolVersion.checks``);
 ``CheckReport.audited`` is what the audit log keeps (results and counts, never the code, a
 finding's words or the reviewer's).
+
+``refusal_of`` reads why a round of a build made no tool from what was kept of it (a version's
+``checks``, or nothing when the round kept no version): which of seven (the five checks, a round
+that could not be settled, a round with nothing submitted) and why, in one line
+(``refusal_in_a_line``); ``tool_look`` shows it of a build in progress, and Domo is woken with it
+when the rounds keep being refused (``madetools.troubles``).
 """
 
 import json
@@ -79,6 +85,17 @@ REVIEW_OUTPUT_TOKENS: Final = 4000
 
 type Review = Literal["fine", "alert", "unavailable", "not_run"]
 type Result = Literal["pass", "fail", "not_run"]
+
+# What the line of a refusal keeps at most.
+MAX_REFUSAL: Final = 300
+# What is said of a round that kept no version, when the round left no note of its own.
+NO_SUBMISSION: Final = "the writer submitted nothing"
+# The checks, in the order they run.
+_CHECKS: Final = ("parameters", "imports", "scan", "dry_runs", "review")
+
+type RefusedFor = Literal[
+    "parameters", "imports", "scan", "dry_runs", "review", "unsettled", "no_submission"
+]
 
 _SECRET: Final = "a text has the shape of a secret (a key, a token, a code): none goes in a tool"
 _BAD_OUTPUT: Final = "bad_output"
@@ -223,6 +240,96 @@ class CheckReport:
             "dry_runs_passed": 0 if self.dry_runs is None else sum(r.passed for r in self.dry_runs),
         }
         return {**self.results(), **counts}
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """Why a round of a build made no tool: which check failed, or that the round could not be
+    settled or submitted nothing (``check``); what a finding, the reviewer or the code says of it
+    (``said``); and, for a dry run that stopped on an error, that error (``error``: the words of
+    a program, data, never an instruction: whoever shows it marks the turn)."""
+
+    check: RefusedFor
+    said: str
+    error: str | None = None
+
+    @property
+    def why(self) -> str:
+        """The reason in one line, ``MAX_REFUSAL`` characters at most."""
+        line = self.said if self.error is None else f"{self.said}: {self.error}"
+        return " ".join(line.split())[:MAX_REFUSAL]
+
+
+def _first_of(found: object, more: str = "more") -> tuple[object, str]:
+    """The first item of a list of findings, and how many others there are, in words."""
+    items = cast(list[object], found) if isinstance(found, list) else []
+    if not items:
+        return None, ""
+    return items[0], f" (and {len(items) - 1} {more})" if len(items) > 1 else ""
+
+
+def _dry_run_refusal(runs: object) -> Refusal:
+    """The first dry run that did not pass, of those a report kept."""
+    for item in cast(list[object], runs) if isinstance(runs, list) else []:
+        run = cast(dict[str, object], item) if isinstance(item, dict) else {}
+        status, place = run.get("status"), run.get("example")
+        if status == "done" and run.get("matched") is True:
+            continue
+        if status == "done":
+            return Refusal(
+                "dry_runs", f"example {place} ended done, its result is not the expected one"
+            )
+        error = run.get("error")
+        return Refusal(
+            "dry_runs", f"example {place} ended {status}", error if isinstance(error, str) else None
+        )
+    return Refusal("dry_runs", "a dry run did not give the expected result")
+
+
+def refusal_of(checks: Mapping[str, object] | None, *, note: str | None = None) -> Refusal | None:
+    """Why the round that kept ``checks`` (a version's ``MadeToolVersion.checks``) made no tool;
+    ``None`` for what is no refusal read here (a version that passed, one that waits for its
+    checks, one its build's end refused unchecked). Without ``checks`` the round kept no version:
+    nothing was submitted, and ``note`` is what the round said of itself."""
+    if checks is None:
+        return Refusal("no_submission", note or NO_SUBMISSION)
+    if "unsettled" in checks:
+        said = checks["unsettled"]
+        return Refusal("unsettled", said if isinstance(said, str) else "it could not be settled")
+    results = checks.get("checks")
+    if checks.get("passed") is not False or not isinstance(results, dict):
+        return None
+    words = cast(dict[str, object], results)
+    failed = next((name for name in _CHECKS if words.get(name) == "fail"), None)
+    if failed == "parameters" or failed == "imports":
+        first, more = _first_of(checks.get(failed))
+        return Refusal(failed, f"{first if isinstance(first, str) else 'a finding'}{more}")
+    if failed == "scan":
+        first, more = _first_of(checks.get("scan"))
+        finding = cast(dict[str, object], first) if isinstance(first, dict) else {}
+        return Refusal(
+            "scan",
+            f"{finding.get('test')} ({finding.get('severity')}) at line "
+            f"{finding.get('line')}{more}",
+        )
+    if failed == "dry_runs":
+        return _dry_run_refusal(checks.get("dry_runs"))
+    if failed == "review":
+        reason = checks.get("review_reason")
+        return Refusal("review", reason if isinstance(reason, str) and reason else "an alert")
+    return None
+
+
+def refusal_in_a_line(
+    checks: Mapping[str, object] | None, *, note: str | None = None
+) -> tuple[str, str] | None:
+    """Which check refused the round that kept ``checks``, and why, in one line of
+    ``MAX_REFUSAL`` characters at most (``refusal_of``): one of ``parameters``, ``imports``,
+    ``scan`` with a finding, ``dry_runs`` with a dry run's status and error, ``review`` with the
+    reviewer's reason; ``unsettled`` when the kept checks say so; ``no_submission`` with ``note``
+    when there is no version to read."""
+    refusal = refusal_of(checks, note=note)
+    return None if refusal is None else (refusal.check, refusal.why)
 
 
 def _description_findings(description: str) -> list[str]:
