@@ -166,8 +166,8 @@ le code : secrets, limites de dépense, verrous, choses privées des autres.
 
 - **Des pièces et des choses** : Domo apprend les pièces et les appareils, en commençant par les zones
   de Home Assistant (qui les a déjà). Chaque chose a une place, un propriétaire et un effet (lit,
-  modifie, ne se défait pas, coûte). Les indications de Home Assistant (`read_only`, `destructive`)
-  remplissent ça.
+  modifie, ne se défait pas, coûte). Ce sont les fonctions de la bibliothèque qui le déclarent
+  (partie 5.2).
 - **La présence** : la pièce du micro qui a entendu, la présence de Home Assistant, le Wi-Fi du
   téléphone. Chaque fait a un degré de confiance.
 - **Le moteur** : du Python simple au départ (faits + trois couches), testé seul. Cedar (le moteur de
@@ -247,14 +247,30 @@ réfléchit presque instantané. Rien de disponible pour une maison aujourd'hui.
 
 ### 5.2 Brancher des outils facilement
 
-- **Un client MCP dans le gardien** : n'importe quel serveur MCP se branche, y compris celui de Home
-  Assistant (officiel, il n'expose que les appareils choisis). Les outils restent à Domo : il les adopte,
-  les teste et les enveloppe comme les siens.
-- **Home Assistant comme premier outil de départ** (tu as déjà décidé que les outils de départ ont la même
-  forme que les siens) : le serveur MCP pour agir, le flux d'événements pour percevoir en continu.
-- **Le « mode code »** (Anthropic, novembre 2025) : Domo écrit un petit programme qui appelle plusieurs
-  outils et filtre les résultats dans le bac à sable, au lieu de faire revenir une liste de 67 000 tokens
-  dans la conversation. Ça colle à ce qui existe déjà.
+Ton choix du 2026-12-02 : **pas de serveur MCP, principalement le « mode code » d'Anthropic.**
+
+- **Le « mode code »** (Anthropic, novembre 2025) : au lieu de recevoir une longue liste d'outils et de
+  faire revenir chaque résultat dans la conversation, Domo voit ses outils comme une **bibliothèque de
+  fonctions** (des fichiers qu'il parcourt, avec leur description). Il écrit un petit programme qui les
+  appelle, enchaîne, filtre et vérifie, et qui tourne dans le bac à sable. Seul le résultat utile revient
+  au modèle : « éteins tout » devient un programme qui lit ce qui est allumé, éteint, relit l'état et
+  rend une ligne, au lieu de 67 000 tokens relus trois fois. Les outils se découvrent quand il en a
+  besoin, donc la consigne reste courte et le cache tient.
+- **Ça prolonge ce qui existe** : le bac à sable, la sortie réseau par le gardien avec les secrets
+  injectés par référence, et « les outils sont à Domo ». Un outil de départ et un outil que Domo s'écrit
+  ont la même forme : un module de la bibliothèque. Brancher un nouveau service, c'est ajouter un
+  module, écrit par le projet ou par Domo.
+- **Home Assistant comme premier outil de départ** : un module qui parle à son API (REST pour agir et
+  lire, WebSocket pour les événements). Il donne les pièces, les appareils et leur état, avec des
+  fonctions qui agissent sur plusieurs appareils d'un coup et qui rendent l'état réel après le geste.
+  Le flux d'événements est tenu par le gardien et alimente la perception en continu.
+- **Ce que le code garde** : chaque fonction de la bibliothèque déclare son effet (lit, modifie, ne se
+  défait pas, coûte, sort de la maison). Quand le programme appelle une fonction qui agit, l'appel passe
+  par le jugement (partie 4.4) **avant** de partir, geste par geste : écrire du code ne donne aucun droit
+  de plus. Un programme qui lit du contenu extérieur (un mail, une page) ne peut pas en tirer une action
+  à lui seul : les données lues sont marquées comme venues de dehors.
+- **Une porte reste ouverte** : si un jour un service n'existe que sous forme de serveur MCP, on pourra en
+  faire un module de la bibliothèque. Ce n'est pas construit.
 
 ### 5.3 Apprendre de ses erreurs
 
@@ -276,7 +292,7 @@ Découpage cible du cœur, par rôle et non par historique des chantiers :
 | `act/` | lancer un geste, vérifier l'état, suites d'actions | `conversation/execution.py`, `tools/chain.py` |
 | `memory/` | souvenirs, leçons, réflexes, réflexion | `memory/`, `learning/`, `plans/` |
 | `perceive/` | événements de la maison, de la voix, du temps | nouveau |
-| `tools/` | outils de départ, outils de Domo, MCP | `tools/`, `madetools/`, `toolsdb/`, `outward/` |
+| `tools/` | la bibliothèque du mode code : outils de départ et outils de Domo | `tools/`, `madetools/`, `toolsdb/`, `outward/` |
 | `channels/`, `llm/`, `texts/` | inchangés dans leur rôle | |
 
 Avec ça : des noms techniques dans le code ; plus de fonction de plus de 150 lignes ; le code mort retiré ;
@@ -308,8 +324,9 @@ temps sur le banc de la maison simulée avant et après.
 
 1. **Finir la 0.17.0 en cours, puis geler les nouveautés.** La pièce C (« seulement ce qui te sert ») est
    reprise dans l'étape 4 au lieu d'être construite sur l'ancien tour.
-2. **Les pièces, les choses et Home Assistant** : client MCP dans le gardien, Home Assistant comme outil
-   de départ, flux d'événements, pièces et présence. En même temps : le document d'architecture et les
+2. **Les pièces, les choses et Home Assistant** : la bibliothèque du mode code (outils de départ et
+   outils de Domo sous la même forme), Home Assistant comme premier module, flux d'événements, pièces et
+   présence. En même temps : le document d'architecture et les
    pages de décisions.
 3. **L'accès naturel** : les trois couches, les rôles refaits en ensembles de clés et de verrous, et le
    jugement en trois vitesses (partie 4.4, avec le niveau 1 éteint au départ) remplacent les droits
@@ -334,20 +351,23 @@ Tes réponses du 2026-12-02 :
 3. **À distance** : pas de clé par défaut, « cela repart au jugement de Domo, qui jugera en fonction du
    contexte » (partie 4.1).
 4. **La pièce C** : construite dans l'étape 4, sur le nouveau tour.
+5. **Les outils** : « je préfère ne pas utiliser de serveur MCP mais principalement le mode code
+   d'Anthropic » (partie 5.2).
+6. **Le jugement** : un système d'IA très rapide qui ne répond que par oui ou non, c'est le réflexe du
+   niveau 1 (partie 4.4).
 
 Encore ouvert, avec ma proposition :
 
-5. **Les migrations** : les réunir en une seule à l'étape 5, ce qui remet à zéro la base de ton instance
+7. **Les migrations** : les réunir en une seule à l'étape 5, ce qui remet à zéro la base de ton instance
    `domo-try`.
-6. **La documentation** : les anciennes conceptions déplacées dans `docs/history/`, un seul document
+8. **La documentation** : les anciennes conceptions déplacées dans `docs/history/`, un seul document
    d'architecture tenu à jour, une page par décision (étape 2).
 
 ## 9. Sources de la veille
 
-- Home Assistant, serveur MCP : https://www.home-assistant.io/integrations/mcp_server/ ; résultats des
-  outils et annotations (2026.10) : https://contributors.home-assistant.io/blog/2026/09/26/llm-tool-result
-- MCP, révision 2026-07-28 : https://modelcontextprotocol.io/specification/2026-07-28/changelog
-- Anthropic, mode code avec MCP : https://www.anthropic.com/engineering/code-execution-with-mcp ;
+- Home Assistant, API WebSocket : https://developers.home-assistant.io/docs/api/websocket/ ; API REST :
+  https://developers.home-assistant.io/docs/api/rest/
+- Anthropic, mode code : https://www.anthropic.com/engineering/code-execution-with-mcp ;
   cache : https://platform.claude.com/docs/en/build-with-claude/prompt-caching
 - Cedar en Python : https://pypi.org/project/cedarpy/ ; Biscuit : https://github.com/eclipse-biscuit/biscuit-python
 - Sécuriser un agent qui lit du contenu extérieur : https://arxiv.org/abs/2506.08837 ; CaMeL :
