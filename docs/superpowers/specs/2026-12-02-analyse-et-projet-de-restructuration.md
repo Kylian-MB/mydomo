@@ -2,7 +2,7 @@
 
 Date : 2026-12-02, sur `main` à b898f0e (0.16.1). Branche : `docs/restructuring`. Rien n'est poussé.
 
-Ce document est une **proposition**. Les choix qui te reviennent sont en partie 8. Rien n'est commencé
+Ce document est une **proposition**. Tes réponses du 2026-12-02 sont en partie 8. Rien n'est commencé
 dans le code.
 
 ## 1. En bref
@@ -127,7 +127,18 @@ Trois couches seulement :
    lire l'agenda commun. Une clé est donnée par celui à qui la chose appartient, ou par Domo s'il le
    juge bon dans ce que le propriétaire permet. Elle peut avoir une fin (« jusqu'à dimanche »).
 3. **Les verrous** : ce que le propriétaire ou un parent interdit, comme une sécurité enfant. Le four
-   pour un enfant, le bureau pour un invité. Un verrou passe toujours avant le reste.
+   pour un enfant, le bureau pour un invité. Un verrou passe toujours avant le reste, même sur ce que la
+   personne pourrait faire de ses mains.
+
+**Les rôles restent, sous une autre forme** (ta réponse du 2026-12-02) : un rôle est un ensemble de clés
+et de verrous qui porte un nom (« enfant », « ami », « voisin »), qu'on pose sur une personne ou qu'on lui
+retire d'un coup. Toi ou Domo pouvez en créer et les changer. C'est la façon simple d'ajouter ou de
+retirer des accès à quelqu'un, y compris ce qu'il aurait physiquement.
+
+**À distance, c'est Domo qui juge** (ta réponse du 2026-12-02) : quelqu'un qui vit ici mais n'est pas à
+la maison n'a pas de clé « la maison à distance » par défaut. Domo juge selon le contexte : un enfant
+qui vient de sortir seul et a oublié d'éteindre une lumière ou d'allumer l'alarme fait une demande
+cohérente. Une clé donnée exprès ou un verrou passent avant ce jugement.
 
 Le jugement de Domo (un seul juge, un seul appel de modèle) ne sert plus que **dans la zone grise** :
 une chose qui n'est ni naturelle, ni donnée par une clé, ni verrouillée ; ou ce qui coûte de l'argent au-
@@ -145,9 +156,9 @@ le code : secrets, limites de dépense, verrous, choses privées des autres.
   faire »).
 - **Les enfants et les invités sont décrits par des faits**, plus par des rôles fermés : un enfant qui vit
   ici a l'accès naturel de la maison, moins les verrous que ses parents ont posés.
-- **Cinq mécanismes en deviennent deux** (clés et verrous). Les quatre rôles, les rôles créés, le plafond
-  de 49 types, les règles de droits par type d'action, les accords permanents et les promesses d'accès
-  disparaissent ou deviennent des clés.
+- **Cinq mécanismes en deviennent deux** (clés et verrous), que les rôles regroupent. Les règles de
+  droits par type d'action, le plafond de 49 types, les accords permanents et les promesses d'accès
+  deviennent des clés ou des verrous.
 - **Les demandes de oui deviennent rares** et toujours pour une raison qu'on comprend : demander une clé à
   celui à qui la chose appartient, ou une preuve pour ce qui est sensible.
 
@@ -247,8 +258,9 @@ temps sur le banc de la maison simulée avant et après.
 2. **Les pièces, les choses et Home Assistant** : client MCP dans le gardien, Home Assistant comme outil
    de départ, flux d'événements, pièces et présence. En même temps : le document d'architecture et les
    pages de décisions.
-3. **L'accès naturel** : les trois couches et le juge unique remplacent rôles, droits et la plupart des
-   confirmations. C'est l'étape la plus grosse.
+3. **L'accès naturel** : les trois couches, les rôles refaits en ensembles de clés et de verrous, et le
+   juge unique remplacent les droits actuels et la plupart des confirmations. C'est l'étape la plus
+   grosse.
 4. **Le tour rapide** : réflexes, vérification après chaque geste, préparation en parallèle, consigne
    courte, cache qui tient, et la pièce C.
 5. **Les leçons et le nettoyage** : leçons automatiques, réflexion au calme, code mort, migrations
@@ -257,20 +269,25 @@ temps sur le banc de la maison simulée avant et après.
 Puis ton essai en vrai, avec ta maison branchée par Home Assistant. Tu as dit que tu essaierais quand
 Home Assistant pourrait être ajouté : c'est à la fin de l'étape 2 que ça devient possible.
 
-## 8. Ce qui te revient
+## 8. Tes réponses et ce qui reste ouvert
 
-1. **Les étapes** : cette restructuration avant de nouveaux chantiers (Android, « le premier mot plus
-   vite », « Domo répond pendant qu'il travaille »), ou à côté ?
-2. **L'accès naturel** : les trois couches (naturel, clés, verrous) remplacent les rôles. D'accord sur
-   le principe ?
-3. **Quelqu'un qui vit ici et n'est pas à la maison** : physiquement, il ne peut pas appuyer sur
-   l'interrupteur. Par défaut, a-t-il quand même une clé « la maison à distance » ? Ma proposition :
-   oui pour les adultes qui vivent ici, non pour les enfants et les invités, changeable par toi ou par
-   Domo.
-4. **La pièce C** : construite dans l'étape 4 sur le nouveau tour, plutôt que maintenant sur l'ancien ?
-5. **Les migrations** : les réunir en une seule, ce qui remet à zéro la base de ton instance `domo-try` ?
-6. **La documentation** : les anciennes conceptions déplacées dans `docs/history/` et un seul document
-   d'architecture tenu à jour ?
+Tes réponses du 2026-12-02 :
+
+1. **L'ordre** : la restructuration passe **avant le reste** (Android, « le premier mot plus vite »,
+   « Domo répond pendant qu'il travaille »). On finit la 0.17.0, puis les cinq étapes.
+2. **L'accès naturel** : « oui sur ce principe, mais en gardant un système de rôle (peut-être modifié)
+   afin de permettre quand même d'ajouter ou de retirer des accès, même disponibles physiquement pour la
+   personne, facilement ». Les rôles deviennent des ensembles de clés et de verrous (partie 4.1).
+3. **À distance** : pas de clé par défaut, « cela repart au jugement de Domo, qui jugera en fonction du
+   contexte » (partie 4.1).
+4. **La pièce C** : construite dans l'étape 4, sur le nouveau tour.
+
+Encore ouvert, avec ma proposition :
+
+5. **Les migrations** : les réunir en une seule à l'étape 5, ce qui remet à zéro la base de ton instance
+   `domo-try`.
+6. **La documentation** : les anciennes conceptions déplacées dans `docs/history/`, un seul document
+   d'architecture tenu à jour, une page par décision (étape 2).
 
 ## 9. Sources de la veille
 
