@@ -175,6 +175,59 @@ le code : secrets, limites de dépense, verrous, choses privées des autres.
   des règles vérifiables. Biscuit (des jetons qu'on peut restreindre) plus tard, pour donner une clé à un
   téléphone ou à un invité.
 
+### 4.4 Le jugement en trois vitesses
+
+Demandé le 2026-12-02 : un système de jugement plus cohérent et plus rapide, à la manière des systèmes
+très rapides qui ne répondent que par oui ou par non.
+
+**Ce qui ne va pas aujourd'hui.** Le juge est un appel à un modèle moyen (jamais plus petit), qui lit un
+dossier JSON et une consigne de 8 Ko faite d'exceptions écrites l'une après l'autre
+(`prompts/yes_judge.md`), et qui choisit entre six verdicts. Il prend jusqu'à 40 secondes au pire
+(rassembler 5 s, monter le dossier 15 s, l'appel 20 s). Cinq autres appels de modèle jugent des
+morceaux de la même question (un oui en mots, le oui d'un autre, une exception, la voix, l'attention).
+Le même genre de demande peut donc être jugé de façons différentes selon l'endroit où elle passe, et le
+modèle doit appliquer à la lettre des règles qu'il vaudrait mieux laisser au code.
+
+**La proposition : une seule question, trois vitesses.** La question est toujours la même : « est-ce que
+Domo le fait maintenant ? ». Trois niveaux y répondent l'un après l'autre, du plus rapide au plus lent,
+et **le premier qui est sûr décide** :
+
+| Niveau | Ce que c'est | Temps | Ce qu'il peut répondre |
+|---|---|---|---|
+| 0. Le code | l'accès naturel, les clés, les verrous, le socle (un moteur de règles du genre de Cedar, qui ne répond que « autorisé » ou « refusé ») | moins d'une milliseconde | oui, non, ou « pas de règle » |
+| 1. Le réflexe | un petit modèle local qui ne répond que par oui ou non, avec un degré de certitude | 10 à 150 ms | « fais », ou « pas sûr » |
+| 2. Le juge | un modèle qui réfléchit, avec le dossier et des principes courts | 1 à 3 s | fais, demande, ou ne fais pas, avec une raison d'une ligne |
+
+- **La plupart des gestes s'arrêtent au niveau 0.** Une lumière dans la pièce où l'on est, une porte quand
+  on a la clé : oui. Un verrou : non.
+- **Le niveau 1 ne sert que quand aucune règle ne s'applique**, et il est volontairement limité : il
+  peut seulement dire « fais » pour ce qui se défait, ne coûte rien et n'appartient pas à quelqu'un
+  d'autre. Il ne refuse jamais et ne passe jamais un verrou ; s'il n'est pas sûr, il passe la main. Un
+  modèle qui répond en un seul mot (« oui » ou « non ») ne fait qu'un passage de calcul, d'où sa vitesse.
+  Le même petit modèle sert aussi à lire « est-ce que cette phrase est un oui à cette demande ? ».
+- **Le niveau 2 est le seul juge qui réfléchit.** Il remplace les six appels d'aujourd'hui. Il décide
+  seulement s'il faut faire ; **à qui demander et quelle preuve, c'est le code qui le déduit** (à qui la
+  chose appartient, si elle est sensible). Ses verdicts passent de six à trois, et sa consigne redevient
+  quelques principes au lieu d'une liste d'exceptions. Domo choisit le modèle : il peut le confier à un
+  fournisseur très rapide.
+- **Le réflexe apprend des décisions du juge** : chaque verdict du niveau 2, et ce qui s'est passé ensuite
+  (la personne a défait, s'est plainte, ou rien), devient un exemple. Pendant les moments calmes, Domo
+  réentraîne son petit modèle sur ces exemples. Plus il connaît la maison, plus il décide vite, et une
+  erreur corrigée ne revient pas. C'est la même idée que la mémoire, appliquée au jugement.
+- **Au démarrage**, le niveau 1 est éteint : il n'a rien appris. Domo l'allume quand il a assez
+  d'exemples et qu'il se trompe assez rarement sur les derniers (mesuré, pas supposé).
+
+Ce que ça donne : le temps moyen du jugement tombe presque à zéro, deux demandes semblables sont jugées
+pareil, et le seul appel lent devient rare et réservé à ce qui le mérite.
+
+**Ce qui reste à vérifier** : quel petit modèle (un encodeur de type ModernBERT, ou un petit modèle de
+langage qui répond en un seul mot), sa vitesse sur ton serveur, et combien d'exemples il lui faut. Les
+chiffres de vitesse ci-dessus viennent de publications et de vendeurs, pas de nos mesures.
+
+**Plus tard, à surveiller** : des puces qui gravent un modèle dans le silicium (Taalas annonce environ
+17 000 tokens par seconde pour un modèle de 8 milliards de paramètres) rendraient même le juge qui
+réfléchit presque instantané. Rien de disponible pour une maison aujourd'hui.
+
 ## 5. Le reste de la restructuration
 
 ### 5.1 Un tour rapide
@@ -259,8 +312,8 @@ temps sur le banc de la maison simulée avant et après.
    de départ, flux d'événements, pièces et présence. En même temps : le document d'architecture et les
    pages de décisions.
 3. **L'accès naturel** : les trois couches, les rôles refaits en ensembles de clés et de verrous, et le
-   juge unique remplacent les droits actuels et la plupart des confirmations. C'est l'étape la plus
-   grosse.
+   jugement en trois vitesses (partie 4.4, avec le niveau 1 éteint au départ) remplacent les droits
+   actuels et la plupart des confirmations. C'est l'étape la plus grosse.
 4. **Le tour rapide** : réflexes, vérification après chaque geste, préparation en parallèle, consigne
    courte, cache qui tient, et la pièce C.
 5. **Les leçons et le nettoyage** : leçons automatiques, réflexion au calme, code mort, migrations
@@ -300,6 +353,10 @@ Encore ouvert, avec ma proposition :
 - Sécuriser un agent qui lit du contenu extérieur : https://arxiv.org/abs/2506.08837 ; CaMeL :
   https://arxiv.org/abs/2503.18813
 - Apprendre de ses erreurs (ReasoningBank) : https://arxiv.org/abs/2509.25140
+- Juges qui répondent en un seul mot : https://www.arxiv.org/pdf/2602.18583 ; petits juges contre grands
+  juges : https://www.splunk.com/en_us/blog/learn/llm-judges-vs-slm-judges.html ; un classificateur
+  ModernBERT sur processeur : https://huggingface.co/prvn-ramesh/query-classifier-onnx
+- Taalas HC1 : https://heise.de/-11185112
 - Voix : Kyutai STT/TTS français https://huggingface.co/kyutai/stt-1b-en_fr ; fin de tour Smart Turn
   https://github.com/pipecat-ai/smart-turn ; reconnaissance des voix WeSpeaker
 - Bac à sable : https://pydantic.dev/articles/pydantic-monty ; gVisor vs Firecracker
