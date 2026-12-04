@@ -311,6 +311,34 @@ phrase, ce qui doit se passer, en combien de temps) plutôt que de milliers de t
 - **Des conceptions plus courtes** pour les prochains chantiers : deux à quatre pages, pas quinze.
 - Le README redevient un guide d'installation ; ce qu'on peut demander à Domo va dans un guide à part.
 
+### 5.6 Ce qui existe ailleurs (vu le 2026-12-04)
+
+Des agents « toujours actifs » arrivent : **dots** d'OpenAI (septembre 2026) et **Grok Bot** de SpaceXAI
+(août 2026) dans le nuage, **Hermes Agent** (Nous Research) et **OpenClaw** en logiciel libre à installer
+soi-même. Ils ressemblent à Domo sur un point important : ils tournent en continu, ont leur propre
+ordinateur ou bac à sable, retiennent les préférences, apprennent des routines et ne reviennent que
+pour ce qui demande un accord. Et ils le font avec un cœur **bien plus simple** : quelques fichiers de
+mémoire, des compétences qu'ils écrivent eux-mêmes, l'exécution de code, peu de règles d'accord.
+
+Ce qu'aucun ne fait : **une maison** (pièces, présence, appareils), **plusieurs personnes** avec des accès
+différents, la voix locale, et un socle de sécurité dans le code (cœur isolé, gardien, coffre). dots et
+Grok Bot envoient tout chez leur fournisseur et imposent leur modèle ; OpenClaw a un mode par défaut jugé
+« incroyablement risqué » par la presse ; Hermes est pensé pour une seule personne.
+
+Ce que j'en tire pour la restructuration :
+
+- **La direction est confirmée** : rendre le cœur de l'agent simple, et mettre l'effort là où Domo est
+  unique (la maison, les gens, la sécurité).
+- **Reprendre leurs bonnes idées, pas leur code** : la boucle d'apprentissage de Hermes (une leçon et une
+  compétence écrites après une erreur réparée, un tri régulier de ce qui ne sert plus), le format de
+  compétences `SKILL.md` (standard agentskills.io, déjà prévu par « domaines et skills »), les routines
+  montrées une fois de Grok Bot. Construire sur Hermes ou OpenClaw obligerait à refaire leur modèle de
+  sécurité et à y ajouter plusieurs personnes : plus de travail que de garder notre socle.
+
+Sources : https://openai.com/index/introducing-dots/ ; https://grok.com/news/introducing-grok-bot ;
+https://www.deeplearning.ai/the-batch/hermes-agent-challenges-openclaw ;
+https://parallel.ai/articles/openclaw-vs-nousresearch-hermes.md (pages d'éditeurs et presse, rien essayé).
+
 ## 6. Ce qui ne bouge pas
 
 Le cœur sans internet et le gardien seul à sortir ; aucun secret montré à un modèle ni à un programme ;
