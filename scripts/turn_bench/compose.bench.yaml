@@ -7,6 +7,10 @@
 #   BENCH_FAKE_DEVICE      the directory of the fake device of this branch (tests/fakes/fake_device)
 #   FAKE_DEVICE_TOKEN      the token the fake house accepts (new for each run)
 #   FAKE_DEVICE_DELAY_MS   how long each answer of the house waits (400)
+#   FAKE_DEVICE_PLAIN_NAMES, FAKE_DEVICE_LONG_IDS
+#                          the rooms told by the house or to be learned, and ids as long as
+#                          real ones (``--rooms learned``: 0 and 1; else 1 and 0, the house of
+#                          piece A byte for byte)
 #
 # One service is added: a house system (the fake device), on the egress network, the way out of
 # the gatekeeper, as a device on another machine of the house. It publishes no port.
@@ -38,6 +42,8 @@ services:
     environment:
       FAKE_DEVICE_TOKEN: ${FAKE_DEVICE_TOKEN:?set FAKE_DEVICE_TOKEN}
       FAKE_DEVICE_DELAY_MS: ${FAKE_DEVICE_DELAY_MS:-400}
+      FAKE_DEVICE_PLAIN_NAMES: ${FAKE_DEVICE_PLAIN_NAMES:-1}
+      FAKE_DEVICE_LONG_IDS: ${FAKE_DEVICE_LONG_IDS:-0}
       TZ: ${TZ:-UTC}
     networks:
       - egress
