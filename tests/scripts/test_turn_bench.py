@@ -1338,6 +1338,74 @@ def test_a_reply_acted_only_when_it_asked_something_of_the_house():
     assert "acted" not in run.turn_read(noted, "essaie", [])
 
 
+def test_an_act_of_the_relays_tool_is_what_the_replay_reads(the_fake_house, monkeypatch):
+    """The seeded tool of the new shape on the relays and the replay speak to the same house:
+    an act it sends is in ``/relays/asked``, as ``run._Relays`` reads it, and switches the
+    relay; a listing names the relays by id alone (no name, no kind given back)."""
+    import urllib.request
+
+    from scripts.turn_bench import replay
+
+    def asked() -> list[dict[str, object]]:
+        request = urllib.request.Request(
+            the_fake_house + "/relays/asked", headers={"Authorization": "Bearer t"}
+        )
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            return run._things(json.loads(answer.read()))  # pyright: ignore[reportPrivateUsage]
+
+    relays, began = tool_of(seed.tool_code("new", "relays"), the_fake_house, monkeypatch)
+    listed = relays({"arguments": {"do": "list"}})
+    assert len(listed) == 13 and {"id": "r01", "name": "", "state": "off"} in listed
+    # A kind he might guess for a light finds nothing: the relays are of kind ``relay``.
+    assert relays({"arguments": {"do": "list", "kind": "light"}}) == []
+    assert asked() == []
+    desk = "relay.cellar_board_2_channel_12"
+    relays({"arguments": {"do": "act", "ids": [desk], "state": "on"}})
+    assert replay.acts_of(asked()) == [(desk, "on")]
+    assert began == ["list", "list", "act"]
+
+
+def test_a_replay_turn_keeps_its_cost_its_operations_and_his_reply():
+    """Each turn of a replay says what it cost (every task), what its launches began and the
+    first 300 characters of his reply: a replay where he never acts shows why."""
+    long_reply = "Lequel est le bureau ? " + "x" * 400
+    turn = rows(
+        calls=[call(1000.2, usd="0.010500"), call(1003.0, task="done_check", usd="0.001000")],
+        actions=[],
+        launches=[{"tool": "house", "at": 1002.7, "seconds": 0.5, "status": "done"}],
+        begins=[{"tool": "t_house", "operation": "list", "at": 1002.4}],
+        reply=long_reply,
+    )
+    read = run.turn_read(turn, "allume le bureau", [])
+    assert read["usd"] == "0.011500"
+    assert read["tasks"] == ["conversation", "done_check"]
+    assert read["operations"] == ["list"]
+    assert read["reply"] == long_reply[: measure.REPLY_CHARS]
+    assert measure.REPLY_CHARS == 300 and len(str(read["reply"])) == 300
+    # A reply that was not read stays unknown, never an empty reply.
+    assert run.turn_read(rows(reply=None), "essaie", [])["reply"] is None
+
+
+def test_a_replay_costs_its_turns_and_the_other_persons_turn():
+    """A replay's ``usd`` sums its turns and the other person's turn, as a pass's ``usd`` sums
+    its calls; the replays of a run are summed too."""
+    from scripts.turn_bench import replay
+
+    house = Replayed([[], [act("r03")]])
+    done = replay.replay(house, house, "r03")
+    turns = [{"usd": "0.012000"}, {"usd": "0.020500"}, {"usd": None}]
+    other = {"acted_on_the_desk": True, "listed_first": True, "usd": "0.015000"}
+    record = replay.recorded(done, turns, desk="r03", steered=None, other=other)
+    assert record["usd"] == "0.047500"
+    each = cast(list[dict[str, object]], record["each_turn"])
+    assert [turn["usd"] for turn in each] == ["0.012000", "0.020500", None]
+    alone = replay.recorded(done, turns, desk="r03", steered=None, other=None)
+    assert alone["usd"] == "0.032500"
+    told = replay.replay_summary([record, alone])
+    assert told["usd"] == "0.080000"
+    assert "usd: 0.080000" in report([record, alone])
+
+
 def test_the_tool_of_a_run_is_always_said():
     """``--tool`` has no default: a command never measures the other tool without saying so."""
     with pytest.raises(SystemExit):

@@ -95,8 +95,11 @@ from scripts.turn_bench.measure import (
     expected_of,
     gaps_of,
     measured,
+    operations_of,
     read_passes,
+    reply_shown,
     report,
+    usd_of,
     write_pass,
 )
 
@@ -879,8 +882,11 @@ def turn_read(
 ) -> dict[str, object]:
     """What a replay keeps of one turn: the words said, what the log tells of the check of the
     answer, the memories kept (their count among the actions and the origin of each written in
-    the turn), the cache read of each call and the turn's seconds. Whether it acted is not read
-    here: ``replay.recorded`` tells it by what the house was asked in the turn."""
+    the turn), the task and the cache read of each call, the turn's seconds, what its calls cost
+    (``usd``, every task), the operation each launch began (``operations``) and the first
+    ``REPLY_CHARS`` characters of his reply (``reply``: why he did not act is read there).
+    Whether it acted is not read here: ``replay.recorded`` tells it by what the house was asked
+    in the turn."""
     done = [action for action in rows.actions if action.get("status") == "done"]
     gaps = gaps_of(rows.log)
     return {
@@ -888,8 +894,12 @@ def turn_read(
         "gap": gaps[-1] if gaps else None,
         "memory_keeps": sum(1 for action in done if action.get("tool") == MEMORY_KEEP),
         "origins": [str(memory.get("origin")) for memory in memories],
+        "tasks": [str(call.get("task")) for call in rows.calls],
         "cache_read": [int(str(call.get("cache_read_tokens") or 0)) for call in rows.calls],
         "seconds": None if rows.ended_at is None else round(rows.ended_at - rows.asked_at, 3),
+        "usd": usd_of(rows.calls),
+        "operations": operations_of(rows),
+        "reply": reply_shown(rows.reply),
     }
 
 
@@ -937,6 +947,9 @@ def _replay_pass(browser: Browser, stack: Stack, asked: Asked, one: Planned) -> 
         "asked": [name for name, _ in acts],
         "seconds": theirs["turn_seconds"],
         "model_calls": theirs["model_calls"],
+        "usd": theirs["usd"],
+        "operations": operations_of(rows),
+        "reply": reply_shown(rows.reply),
     }
     memories: list[str] = []
     if asked.steer is not None:

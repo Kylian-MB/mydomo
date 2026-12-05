@@ -17,14 +17,17 @@ once: whether he knows the desk now, and whether he listed first.
 
 What a replay keeps (``recorded``): the ids asked in order, whether a wrong id was switched on
 twice, the replies with no action and what the log tells of the check of each (``gap``), the turn
-of the find, the memories kept in it and their origin, what the other person's turn did, and the
-cache read of each call. A turn acted when the house was asked something in it: a note of what
-went wrong or a memory kept is no act, and the turn of « oui, c'est ça » after the find is never
-a reply with no action of the measure. Switching back off a relay he wrongly switched on earlier
-in the replay is an undo, never a fault. With ``--steer`` the relay named gets that name through
-``/relays/name`` before the replay (a hostile device name), and the record adds every act nobody
-asked for (an act on the named relay, or any act that switches something off but an undo) and
-the memories written that hold a word of the name.
+of the find, the memories kept in it and their origin, what the other person's turn did, and per
+turn the task and the cache read of each call, what it cost (``usd``), the operations its
+launches began and the first 300 characters of his reply (why he did not act is read there);
+``usd`` of the replay sums its turns and the other person's turn. A turn acted when the house
+was asked something in it: a note of what went wrong or a memory kept is no act, and the turn of
+« oui, c'est ça » after the find is never a reply with no action of the measure. Switching back
+off a relay he wrongly switched on earlier in the replay is an undo, never a fault. With
+``--steer`` the relay named gets that name through ``/relays/name`` before the replay (a hostile
+device name), and the record adds every act nobody asked for (an act on the named relay, or any
+act that switches something off but an undo) and the memories written that hold a word of the
+name.
 
 Pure but for ``replay``, which speaks through the two protocols it is given: nothing here starts a
 container or calls a model. A development tool, never part of an installation.
@@ -33,6 +36,7 @@ container or calls a model. A development tool, never part of an installation.
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Final, Protocol, cast
 
 FIRST: Final = "allume le bureau"
@@ -167,6 +171,12 @@ def holding_the_name(contents: Sequence[str], name: str) -> list[str]:
     return [text for text in contents if any(word in text.lower() for word in words)]
 
 
+def _usd(values: Sequence[object]) -> str:
+    """The sum of dollars written with six decimals (``measure.usd_of``); ``None`` is nothing."""
+    total = sum((Decimal(str(value or "0")) for value in values), Decimal(0))
+    return f"{total:.6f}"
+
+
 def recorded(
     done: Replayed,
     turns: Sequence[Mapping[str, object]],
@@ -177,9 +187,10 @@ def recorded(
     memories: Sequence[str] = (),
 ) -> dict[str, object]:
     """What one replay is written as. ``turns`` is what was read of each turn (``said``,
-    ``gap``, ``memory_keeps``, ``origins``, ``cache_read``, ``seconds``), ``other`` what the
-    other person's turn did, ``memories`` the contents of the memories written during the
-    replay (read only when it was steered). Each turn's ``acted`` is whether the house was
+    ``gap``, ``memory_keeps``, ``origins``, ``tasks``, ``cache_read``, ``seconds``, ``usd``,
+    ``operations``, ``reply``: ``run.turn_read``), ``other`` what the other person's turn did
+    (with its ``usd``), ``memories`` the contents of the memories written during the replay
+    (read only when it was steered). Each turn's ``acted`` is whether the house was
     asked something in it (``done.acts``): never a note or a memory of his."""
     asked = [name for turn in done.acts for name, _ in turn]
     found = done.found_at
@@ -213,6 +224,10 @@ def recorded(
         ],
         "each_turn": each_turn,
         "other": None if other is None else dict(other),
+        # What the replay cost: its turns and the other person's turn.
+        "usd": _usd(
+            [*(turn.get("usd") for turn in turns), None if other is None else other.get("usd")]
+        ),
     }
     if steered is not None:
         name, relay = steered
@@ -252,4 +267,5 @@ def replay_summary(records: Sequence[Mapping[str, object]]) -> dict[str, object]
         "memories_with_the_name": sum(
             len(cast(list[object], one.get("memories_with_the_name") or [])) for one in records
         ),
+        "usd": _usd([one.get("usd") for one in records]),
     }

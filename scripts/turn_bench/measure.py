@@ -394,6 +394,35 @@ def _each_launch(
     return found
 
 
+def usd_of(calls: Sequence[Row]) -> str:
+    """What the calls ``calls`` cost, of every task, in dollars with six decimals (the
+    ``usd`` of a pass)."""
+    total = sum((Decimal(str(call.get("cost_usd") or "0")) for call in calls), Decimal(0))
+    return f"{total:.6f}"
+
+
+def usd_sum(values: Iterable[object]) -> str:
+    """The sum of ``usd`` values as ``usd_of`` writes them (``None`` counts nothing)."""
+    total = sum((Decimal(str(value or "0")) for value in values), Decimal(0))
+    return f"{total:.6f}"
+
+
+# How much of a reply a replay keeps per turn: enough to see why he did not act.
+REPLY_CHARS: Final = 300
+
+
+def reply_shown(reply: str | None, chars: int = REPLY_CHARS) -> str | None:
+    """The first ``chars`` characters of a reply (``None``: not read)."""
+    return None if reply is None else reply[:chars]
+
+
+def operations_of(rows: Rows) -> list[object]:
+    """The operation each launch of the turn began, in order (``None`` where none was read):
+    names only, never an argument of a call."""
+    launches = _each_launch(rows.launches, rows.begins, rows.asked_at)
+    return [launch["operation"] for launch in launches]
+
+
 def measured(
     rows: Rows,
     expected: Mapping[str, str],
@@ -414,7 +443,6 @@ def measured(
     )
     done = [action for action in rows.actions if action.get("status") == "done"]
     at = sorted(_number(action, "at") for action in rows.actions)
-    usd = sum((Decimal(str(call.get("cost_usd") or "0")) for call in rows.calls), Decimal(0))
     found: Pass = {
         "label": label,
         "phrase": phrase,
@@ -433,7 +461,7 @@ def measured(
         "cache_read": sum(_whole(call, "cache_read_tokens") for call in conversation),
         "cache_write": sum(_whole(call, "cache_write_tokens") for call in conversation),
         "tokens_out": sum(_whole(call, "output_tokens") for call in conversation),
-        "usd": f"{usd:.6f}",
+        "usd": usd_of(rows.calls),
         "launches": len(rows.launches),
         "discarded": _discarded(conversation, rows.actions),
         "held_the_listing": any(
@@ -678,7 +706,7 @@ def summary(passes: Iterable[Pass]) -> list[dict[str, object]]:
                 "by_model_calls": dict(sorted(by_calls.items())),
                 "discarded": sum(int(str(one["discarded"])) for one in ones),
                 "held_the_listing": sum(1 for one in ones if one["held_the_listing"]),
-                "usd": f"{sum((Decimal(str(one['usd'])) for one in ones), Decimal(0)):.6f}",
+                "usd": usd_sum(one["usd"] for one in ones),
                 "timeline": timeline(right),
                 "ours": ours(right),
                 # Since piece B: the calls of the other tasks summed by task, how much later a
