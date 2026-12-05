@@ -27,11 +27,12 @@ when it began since the message, how long, its tokens, and from the log its firs
 level, its thinking and whether it could call a tool), ``each_launch`` (the tool, the name of
 the operation its program began, when it began, how long: names and times, never an argument of
 a call), ``each_action`` (the tool of each action and when it was recorded),
-``prepared_seconds`` and ``reply`` (the words of the turn: the bench's own house, no real
-person). Where the product writes no such log line (before this piece), what only the log tells
-is ``None``. ``timings`` are the lines the three services write of their own steps
-(``domo_common.timing``, shown because the measure asks for them): per line the service, the
-work and the milliseconds of each step.
+``prepared_seconds``, ``reply`` (the first 300 characters of the words of the turn, ``None``
+when not read: the bench's own house, no real person) and ``operations`` (the operation each
+launch began, as a replay turn keeps them). Where the product writes no such log line (before
+this piece), what only the log tells is ``None``. ``timings`` are the lines the three services
+write of their own steps (``domo_common.timing``, shown because the measure asks for them): per
+line the service, the work and the milliseconds of each step.
 
 A summary (``summary``, ``report``) is given per series, and apart for the passes made after a
 pause: the median and the worst time of the passes that did the right thing (a pass that did
@@ -481,7 +482,10 @@ def measured(
             }
             for action in sorted(rows.actions, key=lambda action: _number(action, "at"))
         ],
-        "reply": rows.reply,
+        # His answer, its first ``REPLY_CHARS`` characters, and what his launches began: why a
+        # pass did not act is read there, as in a replay turn (``run.turn_read``).
+        "reply": reply_shown(rows.reply),
+        "operations": operations_of(rows),
         "timings": [
             *read_timings(rows.log, "core"),
             *(

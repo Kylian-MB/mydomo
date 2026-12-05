@@ -671,6 +671,27 @@ def test_before_this_piece_what_the_log_would_say_is_marked_absent():
     assert kept(reply=None)["reply"] is None
 
 
+def test_a_pass_keeps_his_reply_cut_and_what_his_launches_began():
+    """An ordinary pass (``--phrase``, ``--no-action``) keeps, as a replay turn does, the first
+    300 characters of his reply and the operation each launch began."""
+    long_reply = "Lequel est le bureau ? " + "x" * 400
+    found = kept(reply=long_reply)
+    assert found["reply"] == long_reply[: measure.REPLY_CHARS]
+    assert found["operations"] == ["act"]
+    # The same as a replay turn reads of the same rows.
+    said = rows(
+        launches=[{"tool": "t_house", "at": 1002.7, "seconds": 0.5, "status": "done"}],
+        begins=[{"tool": "t_house", "operation": "list", "at": 1002.3}],
+        reply=long_reply,
+    )
+    passed = measured(said, {}, label="none", phrase="p", index=0)
+    read = run.turn_read(said, "p", [])
+    assert (passed["reply"], passed["operations"]) == (read["reply"], read["operations"])
+    # A launch whose program began nothing, and a reply not read.
+    nothing = kept(begins=[], reply=None)
+    assert (nothing["operations"], nothing["reply"]) == ([None], None)
+
+
 def test_a_log_line_with_no_choice_is_still_read():
     calls, _ = read_log(LOG)
     assert [one["tool_choice"] for one in calls] == [None, None, None]
