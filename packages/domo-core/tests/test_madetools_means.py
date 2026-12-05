@@ -652,7 +652,9 @@ async def test_a_sandbox_lost_in_the_middle_of_a_run_never_says_nothing_ran(
     down = await add_tool(session_factory, "down")
     sandbox = by_program(cut=asks_then_is_lost, down=lost_at_once)
     deps = deps_of(session_factory, live_clock, sandbox, [])
-    assert await launched(deps, cut, dana) == Launched("failed", {"reason": SANDBOX_CUT})
+    assert await launched(deps, cut, dana) == Launched(
+        "failed", {"reason": SANDBOX_CUT}, may_have_acted=True
+    )
     assert await launched(deps, down, dana) == Launched("failed", {"reason": SANDBOX_DOWN})
 
 

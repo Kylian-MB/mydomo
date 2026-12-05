@@ -83,6 +83,12 @@ from domo_core.policy.roles import DOMO_LABEL, ROLES, Actor, actor_label, as_rol
 # (``madetools.offered.outcome_of``): the tool's work is not done, and the history leaves that
 # call out, however it was allowed (at once, or after a yes).
 STOPPED_FOR_A_YES: Final = "stopped"
+# The reason on the card of a launch of a program that failed once its requests may already have
+# left (``madetools.offered.outcome_of``): the sandbox stopped answering after the program asked
+# something, its time or the machine ended it, or it failed after a request. Like an action given
+# up on because it took too long (``"timeout"``: ``conversation.execution``), it may have acted.
+OUTCOME_UNKNOWN: Final = "outcome_unknown"
+_EFFECT_UNKNOWN: Final = frozenset({"timeout", OUTCOME_UNKNOWN})
 # The name the facts of a limit give Domo.
 DOMO_NAME: Final = "Domo"
 # The audit entry of a decision of the barrier (``barrier.record_decision``).
@@ -98,6 +104,13 @@ _CHAIN: Final = "chain.run"
 # The reason on the card of an action the yes-judge refused (``"reason"``).
 _JUDGE_REFUSAL: Final = "judge"
 _NO_ANSWER: Final = ("refused", "expired")
+
+
+def effect_unknown(card: Mapping[str, object] | None) -> bool:
+    """Whether a stored card is that of an action that failed with an effect nobody knows: given
+    up on because it took too long, or a launch whose requests may already have left. Whether it
+    happened is unknown: it is never told as nothing done, nor done again blindly."""
+    return card is not None and card.get("reason") in _EFFECT_UNKNOWN
 
 
 class History(NamedTuple):

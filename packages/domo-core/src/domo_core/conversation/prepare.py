@@ -176,6 +176,7 @@ from domo_core.plans.models import Plan
 from domo_core.plans.schedule import as_local
 from domo_core.plans.service import builds_waited_on, waiting_of
 from domo_core.policy.catalog import PolicyTables, on_his_own_tables, shown
+from domo_core.policy.facts import effect_unknown
 from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import RightsTable, load_rights
 from domo_core.policy.roles import Actor, Role, as_role, domo_actor
@@ -648,8 +649,9 @@ async def upkeep_key(session: AsyncSession) -> Provider | None:
 
 
 def _timed_out(card: Mapping[str, object] | None) -> bool:
-    """Whether a stored card is that of an action given up on because it took too long."""
-    return card is not None and card.get("reason") == "timeout"
+    """Whether a stored card is that of an action whose effect is unknown: given up on because it
+    took too long, or a launch whose requests may already have left (``facts.effect_unknown``)."""
+    return effect_unknown(card)
 
 
 # How the part of a line that a program gave is labelled: the tool's data, never the system's
@@ -668,7 +670,8 @@ def _on_one_line(part: object) -> str:
 
 def action_line(action: MessageAction, *, detailed: bool = False) -> str:
     """The line that sums up an action in the history sent to the model (decision D7). An action
-    given up on because it took too long reads ``failed (outcome unknown)``. A note told, or whose
+    given up on because it took too long, or a launch whose requests may already have left, reads
+    ``failed (outcome unknown)``. A note told, or whose
     exact words were shown, names the note (its card does: ``tools.notes``), never its words:
     ``[action note.told: done; note <id>]``, always.
 

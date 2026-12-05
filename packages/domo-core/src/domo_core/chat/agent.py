@@ -298,7 +298,7 @@ async def run_turn(
     tools_now: Callable[[], Sequence[ToolDefinition]] | None = None,
     together: Callable[[ToolCall], bool] | None = None,
     together_at_once: int = TOGETHER_AT_ONCE,
-    before_done: Callable[[str], Awaitable[str | None]] | None = None,
+    before_done: Callable[[str, bool], Awaitable[str | None]] | None = None,
 ) -> AsyncGenerator[TurnEvent]:
     """Ask the model of ``models`` to continue ``history`` and stream what it says and does as
     events (the model is asked for again before each round).
@@ -338,8 +338,10 @@ async def run_turn(
     its place. Without it, every call is handled alone.
 
     ``before_done`` is asked, once per turn at most, with the text of the answer that is about
-    to end the turn: an answer with words that made no call, or made calls that are not handled
-    (no round left), and was not cut short; also when the turn fell back to no tools. When it
+    to end the turn and whether a call of the answer that follows could be handled (tools, and a
+    round left): an answer with words that made no call, or made calls that are not handled
+    (no round left), and was not cut short (with or without calls); also when the turn fell back
+    to no tools. When it
     gives a message, the conversation of the turn gains that answer (its words alone) and the
     message as the person's side, ``AskedAgain`` is yielded and the model is asked again, with
     the same tools and the rounds it has left: it may act, and each call is handled like any
@@ -520,9 +522,14 @@ async def run_turn(
             )
         if not calls or not may_call or handle_tool_call is None:
             answer = "".join(text)
-            if before_done is not None and not asked_before_done and answer.strip():
+            if (
+                before_done is not None
+                and not asked_before_done
+                and not cut_short
+                and answer.strip()
+            ):
                 asked_before_done = True
-                message = await before_done(answer)
+                message = await before_done(answer, may_call and handle_tool_call is not None)
                 if message is not None:
                     # His words alone (calls that were not handled are not sent back), then
                     # the message; what the next answer gives replaces this one.

@@ -13,8 +13,9 @@ from typing import Any
 import pytest
 from chat_support import ChatServer, Member
 from conversation_support import EVERYTHING, Collecting, request_of, said, stored, turn_deps
+from domo_common.sandbox_api import RunRequest, RunResult
 from domo_core.chat.agent import ActionRecord
-from domo_core.chat.models import MessageAction
+from domo_core.chat.models import Message, MessageAction
 from domo_core.config import CoreSettings
 from domo_core.conversation import done_check
 from domo_core.conversation.done_check import done_check_prompt
@@ -40,10 +41,13 @@ from domo_core.llm.types import (
     ToolChoice,
     ToolDefinition,
 )
-from domo_core.prompts import GAP_MARKER, JustDecided, gap_message
+from domo_core.prompts import GAP_MARKER, ArrivalNote, JustDecided, gap_message
+from domo_core.sandbox_client import SandboxUnavailable
 from domo_core.text import PlainStream
-from fakes import DEFAULT_USAGE, is_judge_call
+from fakes import DEFAULT_USAGE, FakeAsk, FakeRefused, FakeSandbox, is_judge_call
+from pydantic import JsonValue
 from sqlalchemy import select
+from test_madetools_in_turn import BEGIN, LUNCH, add_tool
 
 # Far above a machine's pause: only a real hang ends a wait.
 HANG_SECONDS = 120.0
@@ -136,6 +140,9 @@ class Turns:
             gatekeeper=self._gatekeeper,
             clock=self.server.clock,
         )
+        sandbox = more.pop("sandbox", None)
+        if sandbox is not None:
+            deps = replace(deps, sandbox=sandbox)
         self.reply = await said(self.server.session_factory, self.owner, text)
         abilities = more.pop("abilities", EVERYTHING)
         return await prepare_turn(
@@ -297,6 +304,59 @@ async def test_what_acts_or_may_have_acted_is_never_checked(turns: Turns, record
     assert model.asked == []
 
 
+async def asks_then_is_lost(request: RunRequest, ask: FakeAsk) -> JsonValue:
+    # The sandbox stops answering once the program asked something (``SANDBOX_CUT``).
+    await ask(BEGIN)
+    raise SandboxUnavailable
+
+
+async def asks_then_fails(request: RunRequest, ask: FakeAsk) -> JsonValue:
+    await ask(BEGIN)
+    raise FakeRefused("it stopped on its own error")
+
+
+async def fails_at_once(request: RunRequest, ask: FakeAsk) -> JsonValue:
+    raise FakeRefused("it stopped on its own error")
+
+
+def ended(status: str) -> FakeSandbox:
+    return FakeSandbox(lambda request: RunResult(status=status, seconds=1.0))  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.parametrize(
+    "sandbox",
+    [
+        lambda: FakeSandbox(program=asks_then_is_lost),
+        lambda: ended("timeout"),
+        lambda: ended("ended_by_machine"),
+        lambda: FakeSandbox(program=asks_then_fails),
+    ],
+    ids=["sandbox_lost_after_a_request", "run_seconds", "ended_by_machine", "error_after_asking"],
+)
+async def test_a_launch_whose_effect_is_unknown_counts_as_an_act(turns: Turns, sandbox: Any):
+    # His tool may have sent its requests to the house before it failed: "c'est fait" may be
+    # true, and he is never told that nothing was done (it would be done twice).
+    await add_tool(turns.server.session_factory, "tally")
+    launch = ToolCall("c1", "t_tally", json.dumps(LUNCH))
+    model = Told([launch], [DONE], checks=["yes"])
+    listener = await turns.run(model, sandbox=sandbox())
+    assert await turns.actions() == [("made.tally", "failed")]
+    assert model.asked == [] and len(model.calls) == 2
+    assert not any(isinstance(event, Withdrawn) for event in listener.events)
+    assert await turns.kept() == (DONE, "complete")
+
+
+async def test_a_launch_that_failed_before_any_request_is_checked(turns: Turns):
+    # Nothing left the sandbox: nothing can have happened, and the answer is looked at.
+    await add_tool(turns.server.session_factory, "tally")
+    launch = ToolCall("c1", "t_tally", json.dumps(LUNCH))
+    model = Told([launch], [DONE], [SORRY], checks=["yes"])
+    await turns.run(model, sandbox=FakeSandbox(program=fails_at_once))
+    assert await turns.actions() == [("made.tally", "failed")]
+    assert model.asked[0] == {"answer": DONE, "acted": [], "earlier": []}
+    assert await turns.kept() == (SORRY, "complete")
+
+
 @pytest.mark.parametrize(
     "record",
     [
@@ -372,6 +432,10 @@ def test_the_gap_s_words_never_say_act_now():
         assert "If it was done in an earlier reply, say so." in said_back
         assert "you may do it, or say what is true" in said_back
         assert said_back.endswith("say the correction in a few words.") is spoken
+    # When he cannot act (no tool, no round left), he is not told he may.
+    cannot = gap_message(DONE, [], spoken=False, may_act=False)
+    assert "you may do it" not in cannot
+    assert "If it was asked now and is not done, say what is true." in cannot
     # A long answer is quoted by its beginning: the whole of it is the message before.
     assert len(gap_message("x" * 5000, [], spoken=False)) < 1000
 
@@ -435,6 +499,16 @@ async def test_a_spoken_turn_is_told_it_was_already_said_and_stores_both_answers
     assert gap.content.endswith("It was already said aloud: say the correction in a few words.")
     # The second look reads the correction alone.
     assert model.asked[1]["answer"] == "Pardon, ce n'était pas fait."
+
+
+async def test_a_turn_without_tools_is_not_told_he_may_do_it(turns: Turns):
+    model = Told([DONE], [SORRY], checks=["yes"])
+    turn = await turns.prepared(model)
+    turn._p = replace(turn._p, tools=())  # pyright: ignore[reportPrivateUsage]
+    await turn.run(Collecting())
+    gap = model.calls[1][-1]
+    assert isinstance(gap, ChatMessage) and gap.content.startswith(GAP_MARKER)
+    assert "you may do it" not in gap.content
 
 
 async def test_a_turn_read_on_a_page_is_not_told_it_was_said_aloud(turns: Turns):
@@ -553,10 +627,38 @@ async def test_a_turn_stopped_after_the_replacement_began_stores_what_was_shown_
 
 
 async def test_a_silent_turn_he_started_is_not_checked(turns: Turns):
-    model = Told([], checks=["yes"])
+    # A wake answers nobody: what he says in it is never looked at, even a "done".
+    model = Told([DONE], ["never asked for"], checks=["yes"])
     listener = await turns.run(model, silent_ok=True)
-    assert model.asked == []
-    assert listener.events == [Ended("complete")]
+    assert model.asked == [] and len(model.calls) == 1
+    assert listener.events == [Words(DONE), Ended("complete")]
+    assert await turns.kept() == (DONE, "complete")
+
+
+ARRIVAL = ArrivalNote(away_minutes=30, new={"notes": 1})
+
+
+async def test_an_arrival_is_checked(turns: Turns):
+    model = Told([DONE], [SORRY], checks=["yes"])
+    listener = await turns.run(model, silent_ok=True, arrival=ARRIVAL)
+    assert len(model.asked) == 2
+    assert listener.events == [Words(DONE), Withdrawn(), Words(SORRY), Ended("complete")]
+    assert await turns.kept() == (SORRY, "complete")
+
+
+async def test_an_arrival_stopped_while_the_check_runs_goes(
+    turns: Turns, monkeypatch: pytest.MonkeyPatch
+):
+    # The person's message stops it while its answer is looked at: their words come next and
+    # answer what was shown before it (R74), so the arrival's reply goes, as before.
+    monkeypatch.setattr(done_check, "CHECK_SECONDS", HANG_SECONDS)
+    model = Told([DONE], checks=[asyncio.Event()])
+    turn = await turns.prepared(model, silent_ok=True, arrival=ARRIVAL)
+    listener = Collecting()
+    await stopped_once(turn, listener, model.checking.is_set)
+    assert listener.events == [Words(DONE)]
+    async with turns.server.session_factory() as reader:
+        assert await reader.get(Message, turns.reply.id) is None
 
 
 async def test_the_end_of_turn_line_tells_the_gap_and_no_word(

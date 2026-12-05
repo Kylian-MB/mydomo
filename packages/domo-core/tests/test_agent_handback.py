@@ -79,10 +79,13 @@ class Hook:
 
     def __init__(self, says: str | None = GAP) -> None:
         self.asked: list[str] = []
+        # Whether he could act in the answer that follows, as each question told it.
+        self.may_act: list[bool] = []
         self._says = says
 
-    async def __call__(self, answer: str) -> str | None:
+    async def __call__(self, answer: str, may_act: bool) -> str | None:
         self.asked.append(answer)
+        self.may_act.append(may_act)
         return self._says
 
 
@@ -269,6 +272,42 @@ async def test_an_answer_that_was_cut_is_not_asked_about():
     events = await collect(model, before_done=hook)
     assert hook.asked == []
     assert isinstance(events[-1], TurnDone) and events[-1].cut_short
+
+
+async def test_an_answer_cut_short_with_calls_it_may_not_make_is_not_asked_about():
+    # No round left, and the answer stopped at the token limit: what it said is not whole.
+    call = ToolCall("c1", "switch", "{}")
+    model, hook = Answers(["It is o", call, CUT]), Hook()
+    events = await collect(
+        model, before_done=hook, tools=TOOLS, handle_tool_call=done, max_tool_rounds=0
+    )
+    assert hook.asked == []
+    assert not any(isinstance(event, AskedAgain) for event in events)
+
+
+async def test_the_hook_is_told_whether_he_could_act_after_it():
+    call = ToolCall("c1", "switch", "{}")
+    with_tools = Hook(None)
+    await collect(Answers(["Done."]), before_done=with_tools, tools=TOOLS, handle_tool_call=done)
+    no_round = Hook(None)
+    await collect(
+        Answers(["Done.", call]),
+        before_done=no_round,
+        tools=TOOLS,
+        handle_tool_call=done,
+        max_tool_rounds=0,
+    )
+    no_tools = Hook(None)
+    await collect(Answers(["Done."]), before_done=no_tools)
+    fell_back = Hook(None)
+    await collect(
+        FakeChatModel(["Done."], refuse_tools=True),
+        before_done=fell_back,
+        tools=TOOLS,
+        handle_tool_call=done,
+    )
+    assert with_tools.may_act == [True]
+    assert no_round.may_act == no_tools.may_act == fell_back.may_act == [False]
 
 
 async def test_an_answer_with_no_words_is_not_asked_about():

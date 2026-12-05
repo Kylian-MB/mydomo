@@ -179,6 +179,8 @@ _FAILURES: Final[Mapping[str, str]] = {
 }
 # The setting a failure of the sandbox comes from: the time and the output it was given.
 _STOPPED_BY: Final[Mapping[str, str]] = {"timeout": "run_seconds", "too_big": "output_bytes"}
+# The ends of a run that may come in the middle of its work, whatever it asked so far.
+_ENDED_MIDWAY: Final = frozenset({"timeout", "ended_by_machine", "killed"})
 
 type Cause = Literal["turn", "trigger", "tool"]
 type LaunchStatus = Literal["done", "failed", "refused", "running", "set_aside", "stopped"]
@@ -294,6 +296,10 @@ class Launched:
 
     status: LaunchStatus
     result: JsonValue | None
+    # A launch that did not end ``done`` though its requests may already have left: the sandbox
+    # stopped answering once the program asked something, its time or the machine ended it, or
+    # it failed after a request. What it did is unknown (``madetools.offered.outcome_of``).
+    may_have_acted: bool = False
 
 
 @dataclass(frozen=True)
@@ -960,7 +966,11 @@ async def _run(
         tool = await session.get(MadeTool, ready.tool_id, with_for_update=True)
         if tool is None:
             # Removed while it ran: nothing is kept.
-            return Launched("failed", {"reason": "there is no such tool"})
+            return Launched(
+                "failed",
+                {"reason": "there is no such tool"},
+                may_have_acted=launched.may_have_acted,
+            )
         if launched.status == "done":
             tool.failures_in_a_row = 0
         if ran is None and tool.launches_day == ready.counted_on and tool.launches_today > 0:
@@ -980,7 +990,8 @@ async def _run(
                 most=ready.settings["failures_in_a_row"],
             )
             if counted.status == "set_aside":
-                launched, aside_now = counted, True
+                launched = replace(counted, may_have_acted=launched.may_have_acted)
+                aside_now = True
         await _audit_launch(
             session,
             ready.actor,
@@ -1110,13 +1121,14 @@ def _came_of(
             return Launched("refused", {"reason": BUSY, **_hit("places", settings["places"])}), None
         if means.requests > 0:
             # Lost in the middle: what it asked may have been done (final review m2).
-            return Launched("failed", {"reason": SANDBOX_CUT}), None
+            return Launched("failed", {"reason": SANDBOX_CUT}, may_have_acted=True), None
         return Launched("failed", {"reason": SANDBOX_DOWN}), None
     if means.too_many:
         # The core stopped a program that asked too much: its fault.
         most = settings["requests_per_launch"]
         said = too_many_requests(most)
-        return Launched("failed", {"reason": said, **_hit("requests_per_launch", most)}), said
+        too_many: JsonObject = {"reason": said, **_hit("requests_per_launch", most)}
+        return Launched("failed", too_many, may_have_acted=True), said
     if ran.status == "done":
         try:
             return Launched("done", result_of(ran.output, settings["result_bytes"])), None
@@ -1124,7 +1136,7 @@ def _came_of(
             told_back: JsonObject = {"reason": str(wrong)}
             if wrong.setting is not None:
                 told_back.update(_hit(*wrong.setting))
-            return Launched("failed", told_back), str(wrong)
+            return Launched("failed", told_back, may_have_acted=means.requests > 0), str(wrong)
     if ran.status == "stopped" and (means.stopped_for is not None or means.stop_told):
         # A yes is needed: Domo is woken with what was to be done (``means``); in a chain that
         # holds a sealed link no stop is kept, and the launch says so all the same.
@@ -1150,4 +1162,7 @@ def _came_of(
     if ran.note is not None:
         # The sandbox's own words on how it ended: never the program's.
         failed_with["note"] = ran.note
-    return Launched("failed", failed_with), failure
+    # Its time or the machine ended it in the middle of its work, or it failed after it asked
+    # something: what it asked may be done.
+    acted = ran.status in _ENDED_MIDWAY or means.requests > 0
+    return Launched("failed", failed_with, may_have_acted=acted), failure

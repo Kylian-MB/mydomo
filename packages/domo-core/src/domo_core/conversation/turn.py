@@ -226,6 +226,7 @@ from domo_core.policy.asks import Ask, most_demanding
 from domo_core.policy.catalog import PROGRAM_RUN, is_silent
 from domo_core.policy.catalog import shown as action_shown
 from domo_core.policy.decision import doubted
+from domo_core.policy.facts import effect_unknown
 from domo_core.policy.rights import load_rights
 from domo_core.policy.roles import Actor, Role
 from domo_core.policy.settings import PolicySettings
@@ -1452,24 +1453,34 @@ class Turn:
         # What the turn learned and has not written yet (it never raises).
         await self._models.write_lessons()
 
-    async def _gap(self, answer: str) -> str | None:
+    async def _gap(self, answer: str, may_act: bool = True) -> str | None:
         """``run_turn``'s ``before_done``: asked once, with the answer that is about to end the
         turn. When nothing of the turn acted on anything and a model says that the answer claims
         an act of now (``done_check.said_done``, bounded: no model for it, a key at its limit, a
         failure, a slow or unreadable answer all leave the reply as it is), what he is shown
-        back, once (``prompts.gap_message``); ``None`` otherwise.
+        back, once (``prompts.gap_message``: that he may do it only when ``may_act``, a call of
+        his next answer could be handled); ``None`` otherwise.
 
         It blocks nothing and writes nothing in his place: he is shown what is seen and answers
         again, as he judges. A turn that acted (anything outside what changes nothing, or a call
         whose outcome is unknown) is never checked, nor one that tells a request just decided
         (what it did is of this turn); an upkeep turn neither (it has no
-        conversation, and its calls are on the general key).
+        conversation, and its calls are on the general key), nor a turn he started that may stay
+        silent and answers no one (a wake: nobody asked anything in it). An arrival is checked.
 
         Before the model is asked, the answer is complete for whoever reads it: what was kept
         back of its last pieces is given, and the reply is noted complete, so that a turn
-        stopped while the check runs stores a finished reply."""
+        stopped while the check runs stores a finished reply. An arrival is noted complete only
+        once the check is over: one that the person's message stops meanwhile goes, as any
+        arrival stopped before its end (R74)."""
         live = self._live
-        if live is None or self._acts or not answer.strip() or self._p.main_task == "upkeep":
+        if (
+            live is None
+            or self._acts
+            or not answer.strip()
+            or self._p.main_task == "upkeep"
+            or (self._p.silent_ok and not self._p.arrival)
+        ):
             return None
         so_far = live.so_far
         rest = live.plain.flush()
@@ -1480,14 +1491,16 @@ class Turn:
                 so_far.new_round = False
             so_far.received.append(rest)
             await self._let_out(live.listener, live.held.words(Words(rest)))
-        so_far.status = "complete"
+        if not self._p.arrival:
+            so_far.status = "complete"
         claims = await said_done(
             self._models, answer=answer, acted=self._effects, earlier=self._p.earlier
         )
+        so_far.status = "complete"
         if claims is not True:
             return None
         self._gap_came_to = "shown"
-        return gap_message(answer, self._effects, spoken=self._p.spoken)
+        return gap_message(answer, self._effects, spoken=self._p.spoken, may_act=may_act)
 
     async def _replace(self, listener: Listener, so_far: _SoFar, held: HeldBack) -> None:
         """Something of the answer he gives after the gap is about to get out: from here on it
@@ -2343,8 +2356,9 @@ class Turn:
             self._effects.append(record.action_type)
             if acts_on_the_world(record.action_type):
                 self._acts = True
-        if record.status == "failed" and record.card.get("reason") == "timeout":
-            # Given up on because it took too long: it may have happened all the same.
+        if record.status == "failed" and effect_unknown(record.card):
+            # Given up on because it took too long, or a launch whose requests may already have
+            # left: it may have happened all the same.
             self._acts = True
 
     def _shown_if_not_open(self, call: ToolCall, record: ActionRecord) -> ActionRecord:
