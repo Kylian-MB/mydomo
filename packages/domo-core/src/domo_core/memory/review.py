@@ -15,9 +15,11 @@ given, since a stay ends by itself), then the latest conversation of each person
 whose last message is older than ``Choices.review_minutes`` (30 to begin with, a choice of Domo:
 0 never reviews anything) and newer than where the last review stopped, or whose messages not yet
 reviewed no longer fit the window of history (the household's, as ``select_history`` keeps to it),
-however much they still talk. ``review_pass`` is the pass of the core's upkeep that starts them, in
-tasks of ``TurnDeps.wakes``: one at a time for a person, ``REVIEWS_AT_ONCE`` at most for the
-household; the others wait for a later pass.
+however much they still talk, or hold ``Choices.review_every`` messages of the person or more
+(12 to begin with, his choice ``review_every_messages``: 0 never by their count), so that a long
+talk is gone over while it goes on. ``review_pass`` is the pass of the core's upkeep that starts
+them, in tasks of ``TurnDeps.wakes``: one at a time for a person, ``REVIEWS_AT_ONCE`` at most for
+the household; the others wait for a later pass.
 
 How
 ---
@@ -357,12 +359,14 @@ def _waits(kind: ErrorKind) -> ReviewOutcome:
 
 
 async def reviews_due(
-    session: AsyncSession, now: datetime, *, quiet: timedelta, window: int
+    session: AsyncSession, now: datetime, *, quiet: timedelta, window: int, every: int
 ) -> list[uuid.UUID]:
     """The people a review is due for at ``now`` (see the module docstring): those who left and
     are owed a last one, first; then those whose latest conversation's last message is ``quiet``
     old and newer than where the last review stopped, or whose messages not yet reviewed hold more
-    than ``window`` characters, the longest waiting first. Reads only."""
+    than ``window`` characters, or hold ``every`` or more messages of the person (``every`` 0:
+    never by their count), whatever the time since the last one, the longest waiting first. Reads
+    only."""
     departed = await session.scalars(
         select(Person.id)
         .where(Person.last_review_due.is_(True), ~active_at(now), Person.role != "owner")
@@ -382,6 +386,7 @@ async def reviews_due(
             Conversation.person_id,
             func.max(Message.created_at),
             func.sum(func.length(Message.content)),
+            func.count().filter(Message.role == "user"),
         )
         .join(
             latest,
@@ -395,8 +400,9 @@ async def reviews_due(
         .group_by(Conversation.id, Conversation.person_id)
     )
     waiting: list[tuple[datetime, uuid.UUID]] = []
-    for person_id, last, chars in rows.all():
-        if last <= now - quiet or (chars or 0) > window:
+    for person_id, last, chars, theirs in rows.all():
+        talked = every > 0 and theirs >= every
+        if last <= now - quiet or (chars or 0) > window or talked:
             waiting.append((last, person_id))
     due.extend(person_id for _, person_id in sorted(waiting) if person_id not in due)
     return due
@@ -1117,6 +1123,7 @@ def review_pass(deps: TurnDeps) -> UpkeepPass:
                     least=MIN_HISTORY_CHARS,
                     most=deps.settings.max_history_chars,
                 ),
+                every=choices.review_every,
             )
         for person_id in [p for p in due if p not in waits or waits[p] <= now]:
             if len(running) >= REVIEWS_AT_ONCE:

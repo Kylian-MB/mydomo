@@ -29,6 +29,7 @@ from domo_core.conversation.prepare import TurnDeps
 from domo_core.conversation.seen import seen_of
 from domo_core.household.service import GUEST_DAYS_DEFAULT, disable
 from domo_core.learning.models import WentWrong
+from domo_core.llm.choices import HOUSEHOLD_SCOPE, Choices, save_choices
 from domo_core.llm.models import ModelChoices, Provider
 from domo_core.llm.types import (
     ChatChunk,
@@ -313,6 +314,121 @@ async def test_zero_minutes_never_reviews(owner_chat: ChatPilot):
     await run_the_pass(owner_chat, deps_of(server, window=4000))
     assert review_calls(server, calls) == []
     assert (await conversation_of(server, owner_chat.person)).reviewed_upto_at is None
+
+
+# --- while they still talk (piece B, Task 15) ---------------------------------------------------
+
+
+async def choose(chat: ChatPilot, **levers: Any) -> None:
+    """The household's choices are ``levers`` (written as ``models_choose`` would)."""
+    server = chat.server
+    async with server.session_factory() as session:
+        await save_choices(
+            session,
+            HOUSEHOLD_SCOPE,
+            Choices(**levers),
+            by=chat.person.id,
+            why=WHY,
+            now=server.clock(),
+        )
+        await session.commit()
+
+
+async def they_say(chat: ChatPilot, count: int) -> None:
+    """``count`` short messages of the person, each answered, with no pause between them."""
+    for n in range(count):
+        await chat.say(f"Message {n + 1} about the garden.")
+
+
+async def test_twelve_messages_of_the_person_make_a_review_due_while_they_still_talk(
+    owner_chat: ChatPilot,
+):
+    server = owner_chat.server
+    await they_say(owner_chat, 12)
+    owner_chat.use_model(reviewer())
+    calls = len(server.calls)
+    await run_the_pass(owner_chat)
+    assert len(review_calls(server, calls)) == 1
+    conversation = await conversation_of(server, owner_chat.person)
+    assert conversation.reviewed_upto_at == await last_message_at(server, owner_chat.person)
+    # Gone over: the next pass asks nothing until twelve more.
+    calls = len(server.calls)
+    await run_the_pass(owner_chat)
+    assert review_calls(server, calls) == []
+
+
+async def test_eleven_do_not(owner_chat: ChatPilot):
+    server = owner_chat.server
+    await they_say(owner_chat, 11)
+    owner_chat.use_model(reviewer())
+    calls = len(server.calls)
+    await run_the_pass(owner_chat)
+    assert review_calls(server, calls) == []
+
+
+async def test_his_replies_do_not_count(owner_chat: ChatPilot):
+    server = owner_chat.server
+    await choose(owner_chat, review_every_messages=4)
+    # Three of theirs and three replies: six messages, three of the person.
+    await they_say(owner_chat, 3)
+    owner_chat.use_model(reviewer())
+    calls = len(server.calls)
+    await run_the_pass(owner_chat)
+    assert review_calls(server, calls) == []
+    await they_say(owner_chat, 1)
+    owner_chat.use_model(reviewer())
+    calls = len(server.calls)
+    await run_the_pass(owner_chat)
+    assert len(review_calls(server, calls)) == 1
+
+
+async def test_at_zero_only_the_quiet_and_the_window_count(owner_chat: ChatPilot):
+    server = owner_chat.server
+    await choose(owner_chat, review_every_messages=0)
+    await they_say(owner_chat, 12)
+    owner_chat.use_model(reviewer())
+    calls = len(server.calls)
+    await run_the_pass(owner_chat)
+    assert review_calls(server, calls) == []
+    # The quiet still makes it due.
+    owner_chat.clock.advance(QUIET)
+    await run_the_pass(owner_chat)
+    assert len(review_calls(server, calls)) == 1
+
+
+async def test_with_reviews_switched_off_nothing_runs_whatever_the_count(owner_chat: ChatPilot):
+    server = owner_chat.server
+    await choose(owner_chat, review_after_minutes=0, review_every_messages=1)
+    await they_say(owner_chat, 12)
+    owner_chat.use_model(reviewer())
+    calls = len(server.calls)
+    await run_the_pass(owner_chat)
+    assert review_calls(server, calls) == []
+    assert (await conversation_of(server, owner_chat.person)).reviewed_upto_at is None
+
+
+async def test_a_review_due_this_way_still_waits_for_the_reply_under_way(owner_chat: ChatPilot):
+    server = owner_chat.server
+    await they_say(owner_chat, 12)
+    owner_chat.use_model(reviewer())
+    calls = len(server.calls)
+    conversation = await conversation_of(server, owner_chat.person)
+    async with server.session_factory() as session:
+        streaming = await ConversationStore(session).add_message(
+            conversation.id, role="assistant", content="", status="streaming", provenance="model"
+        )
+        await session.commit()
+    server.app.state.streaming_replies.add(streaming.id)
+    try:
+        await run_the_pass(owner_chat)
+        assert review_calls(server, calls) == []
+        assert await review(deps_of(server), owner_chat.person.id, owner_chat.clock()) == "busy"
+        assert (await conversation_of(server, owner_chat.person)).reviewed_upto_at is None
+    finally:
+        server.app.state.streaming_replies.discard(streaming.id)
+        async with server.session_factory() as session:
+            await ConversationStore(session).drop_reply(streaming.id)
+            await session.commit()
 
 
 # --- what a review is ----------------------------------------------------------------------------
