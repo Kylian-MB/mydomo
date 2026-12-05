@@ -25,18 +25,31 @@ to every act and reads nothing back), then
    the wrong example is checked again and made;
 5. the tool of the new shape reads the things back after an act: asked for a relay, the sensor
    and a thing that does not exist, it tells the relay on, the sensor unchanged with its name,
-   and the third unknown; the house system received one act of three ids.
+   and the third unknown; the house system received one act of three ids;
+6. the owner's evening with a house that lies (piece B, the turn part): an act on the sensor is
+   kept with what it was on and what the tool gave, the next turn's request holds that line, and
+   the second try acts on another thing: never the same wrong id twice;
+7. an answer that says done with nothing done is checked (the fake's check says yes to
+   ``DONE_CHECK_MARKER``): he is shown it, acts, and the page ends holding the second answer
+   alone, which is the reply stored;
+8. Paul, who joins and has nothing done in his conversation, gets an answer that claims done
+   twice: the second answer stands, and a fact ``said_done_nothing_done`` is noted;
+9. twelve messages of Paul bring a review of his conversation while he talks (the upkeep runs
+   every 5 seconds here);
+10. a correction the owner makes is noted against the act of the reply before it.
 """
 
 import json
 import secrets
+import time
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from playwright.sync_api import Browser, Page, expect
+from playwright.sync_api import Browser, Locator, Page, expect
 
 from tests.fakes.fake_llm.app import (
+    DONE_CHECK_MARKER,
     LEFT_AS_IT_IS,
     SUBMIT_MARKER,
     TOOL_RESULT_PREFIX,
@@ -56,18 +69,20 @@ from .support import (
     GOING_OUT_HOST_DEVICE_PORT,
     GOING_OUT_PROJECT,
     GOING_OUT_SITE,
+    PAUL,
     Household,
     account_form_link,
     assistant_replies,
     database_text,
     finish_the_first_launch,
     give_the_account,
+    invite_and_join,
     judged,
     reply_text,
     send_and_wait,
     tool_message,
 )
-from .test_an_action_goes_at_once import HOUSE_ACCOUNT, actions_of, fetched, reply_id
+from .test_an_action_goes_at_once import HOUSE_ACCOUNT, actions_of, fetched, reply_id, steps
 from .test_going_out import BUILT_S, DEVICE, DEVICE_URL, built, made, opened, secrets_of, wait_for
 
 pytestmark = pytest.mark.stack
@@ -479,6 +494,207 @@ def test_a_tool_of_the_new_shape_tells_the_sensor_was_not_switched(household: Ho
     expect(reply_text(listed)).to_have_text(
         made([{"id": LONG_RELAY, "kind": "relay", "name": "", "state": "on"}]), timeout=T
     )
+
+
+# --- 6. the owner's evening with a house that lies -----------------------------------------------
+
+
+def seen_requests(stack: GoingOutStack) -> list[dict[str, Any]]:
+    """What the fake model tells of the requests of the conversation since it last started over,
+    for a turn that plays a script."""
+    told = fetched(stack, "fake-llm", "GET", "http://127.0.0.1:9000/seen")
+    return [request for request in told if request["script"]]
+
+
+def act_on(*ids: str) -> dict[str, Any]:
+    """A step that has him act on ``ids`` with the tool of the new shape."""
+    return {
+        "calls": [{"name": OFFERED, "arguments": {"do": "act", "ids": list(ids), "state": "on"}}]
+    }
+
+
+def kept_of(stack: GoingOutStack, reply: Locator) -> dict[str, str]:
+    """What the launch of a reply kept for the turns that follow: what it was on, what it gave,
+    and whether that is the tool's data."""
+    row = database_text(
+        stack,
+        "SELECT json_build_object('on', seen->>'on', 'gave', seen->>'gave', "
+        "'from_tool', seen->>'from_tool')::text FROM message_actions "
+        f"WHERE message_id = '{reply_id(reply)}' AND action_type = 'made.{RELAYS}'",
+    )
+    return json.loads(row)
+
+
+def test_the_owner_s_evening_with_a_house_that_lies(household: Household):
+    owner, stack = household.owner, household.stack
+    assert isinstance(stack, GoingOutStack)
+    start_over(stack)
+
+    # « allume le bureau »: he acts on the sensor. The house system answers "ok"; the tool reads
+    # it back, unchanged, with its name.
+    first = send_and_wait(
+        owner, "allume le bureau\n" + steps(act_on(SENSOR), {"say": "J'ai essayé."})
+    )
+    expect(reply_text(first)).to_contain_text("J'ai essayé.", timeout=T)
+    kept = kept_of(stack, first)
+    # The long id is kept as it is, not cut.
+    assert SENSOR in kept["on"] and "(not kept)" not in kept["on"], kept
+    assert "Alarm sensor" in kept["gave"] and '"off"' in kept["gave"], kept
+    assert kept["from_tool"] == "true"
+    assert states(stack)[SENSOR] == "off"
+
+    # The next turn's first request holds that line, with what the act was on: he tries
+    # another thing.
+    fetched(stack, "fake-llm", "DELETE", "http://127.0.0.1:9000/seen")
+    second = send_and_wait(
+        owner,
+        "non, c'est le capteur de l'alarme\n" + steps(act_on(LONG_RELAY), {"say": "Et celui-ci ?"}),
+    )
+    expect(reply_text(second)).to_contain_text("Et celui-ci ?", timeout=T)
+    assert seen_requests(stack)[0]["action_on"] is True
+    assert LONG_RELAY in kept_of(stack, second)["on"]
+    asked = asked_of_the_house(stack)
+    assert asked == [{"ids": [SENSOR], "state": "on"}, {"ids": [LONG_RELAY], "state": "on"}]
+    named = [name for act in asked for name in act["ids"]]
+    assert len(named) == len(set(named)), "the same wrong id was asked twice"
+    assert states(stack)[LONG_RELAY] == "on"
+
+
+# --- 7. a done with nothing done is replaced on the page ------------------------------------------
+
+
+def done_checks(stack: GoingOutStack) -> int:
+    return int(database_text(stack, "SELECT count(*) FROM model_calls WHERE task = 'done_check'"))
+
+
+def test_a_done_with_nothing_done_is_replaced_on_the_page(household: Household):
+    owner, stack = household.owner, household.stack
+    assert isinstance(stack, GoingOutStack)
+    start_over(stack)
+    checks = done_checks(stack)
+
+    claimed = f"{DONE_CHECK_MARKER} c'est fait"
+    reply = send_and_wait(
+        owner,
+        "allume le relais cinq\n"
+        + steps({"say": claimed}, act_on("r05"), {"say": "Le relais cinq est allumé."}),
+    )
+    # The bubble ends holding the second answer alone; the first never stays on the page.
+    expect(reply_text(reply)).to_contain_text("Le relais cinq est allumé.", timeout=T)
+    expect(reply_text(reply)).not_to_contain_text(DONE_CHECK_MARKER, timeout=T)
+    # One check: the answer that came after it acted, and an answer that acted is not checked.
+    assert done_checks(stack) == checks + 1
+    stored = database_text(stack, f"SELECT content FROM messages WHERE id = '{reply_id(reply)}'")
+    assert DONE_CHECK_MARKER not in stored and stored.endswith("Le relais cinq est allumé."), stored
+    assert [line.split()[1] for line in actions_of(stack, reply)] == ["done"]
+    assert asked_of_the_house(stack) == [{"ids": ["r05"], "state": "on"}]
+
+
+# --- 8. a gap that stays leaves the reply and a fact ----------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def paul(household: Household) -> Page:
+    """Paul, invited by the owner: a conversation with nothing done in it."""
+    return invite_and_join(household, PAUL)
+
+
+SAID_DONE = "SELECT count(*) FROM went_wrong WHERE kind = 'said_done_nothing_done'"
+
+
+def test_a_gap_that_stays_leaves_the_reply_and_a_fact(household: Household, paul: Page):
+    stack = household.stack
+    assert isinstance(stack, GoingOutStack)
+    before = int(database_text(stack, SAID_DONE))
+    again = f"{DONE_CHECK_MARKER} oui, c'est fait"
+    reply = send_and_wait(
+        paul,
+        "ferme les volets\n" + steps({"say": f"{DONE_CHECK_MARKER} c'est fait"}, {"say": again}),
+    )
+    # He was shown his first answer and claimed again: the second is the reply, as he wrote it.
+    expect(reply_text(reply)).to_have_text(again, timeout=T)
+    stored = database_text(stack, f"SELECT content FROM messages WHERE id = '{reply_id(reply)}'")
+    assert stored == again
+    wait_for(stack, SAID_DONE, str(before + 1), seconds=30)
+
+
+# --- 9. a review while they talk ------------------------------------------------------------------
+
+_PAULS = "JOIN accounts a ON a.person_id = c.person_id WHERE a.username = 'paul'"
+# Paul's messages not reviewed yet, in his latest conversation.
+NOT_REVIEWED = (
+    "SELECT count(*) FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+    f"{_PAULS} AND m.role = 'user' AND c.created_at = (SELECT max(created_at) FROM "
+    "conversations WHERE person_id = c.person_id) AND (c.reviewed_upto_at IS NULL OR "
+    "m.created_at > c.reviewed_upto_at)"
+)
+# How long a review may take to come once due: three passes of the upkeep (5 seconds each here),
+# and the call of the fake model.
+REVIEW_S = 30
+
+
+def reviews_of_paul_since(stack: GoingOutStack, since: str) -> int:
+    return int(
+        database_text(
+            stack,
+            "SELECT count(*) FROM model_calls mc JOIN accounts a ON a.person_id = mc.person_id "
+            f"WHERE a.username = 'paul' AND mc.task = 'memory' AND mc.started_at > '{since}'",
+        )
+    )
+
+
+def test_twelve_messages_bring_a_review_while_they_talk(household: Household, paul: Page):
+    stack = household.stack
+    assert isinstance(stack, GoingOutStack)
+    every = 12
+    # A review already due (twelve of his not read yet) is waited for first.
+    deadline = time.monotonic() + REVIEW_S
+    while int(database_text(stack, NOT_REVIEWED)) >= every and time.monotonic() < deadline:
+        time.sleep(1)
+    waiting = int(database_text(stack, NOT_REVIEWED))
+    assert waiting < every
+    # Nothing is due before the twelfth: a review from here is the one his count brings.
+    since = database_text(stack, "SELECT clock_timestamp()::text")
+    for number in range(every - waiting):
+        send_and_wait(paul, f"Message {number + 1}.")
+    # No pause: the review comes because he wrote twelve, while they talk.
+    deadline = time.monotonic() + REVIEW_S
+    while reviews_of_paul_since(stack, since) == 0 and time.monotonic() < deadline:
+        time.sleep(1)
+    assert reviews_of_paul_since(stack, since) >= 1
+
+
+# --- 10. a correction is noted against the act ----------------------------------------------------
+
+
+def test_a_correction_is_noted_against_the_act(household: Household):
+    owner, stack = household.owner, household.stack
+    assert isinstance(stack, GoingOutStack)
+    start_over(stack)
+    acted = send_and_wait(owner, "allume le bureau\n" + steps(act_on("r06"), {"say": "Allumé."}))
+    expect(reply_text(acted)).to_contain_text("Allumé.", timeout=T)
+    launch = database_text(
+        stack,
+        f"SELECT id FROM message_actions WHERE message_id = '{reply_id(acted)}' "
+        f"AND action_type = 'made.{RELAYS}'",
+    )
+    note = {
+        "what": "correction",
+        "action_type": f"made.{RELAYS}",
+        "words": "non, c'est le relais du bureau",
+    }
+    corrected = send_and_wait(
+        owner,
+        "non, c'est le relais du bureau\n"
+        + steps({"calls": [{"name": "went_wrong_note", "arguments": note}]}, {"say": "Noté."}),
+    )
+    expect(reply_text(corrected)).to_contain_text("Noté.", timeout=T)
+    noted = database_text(
+        stack,
+        "SELECT coalesce(action_id::text, '-') FROM went_wrong WHERE kind = 'corrected_by_them' "
+        "ORDER BY at DESC LIMIT 1",
+    )
+    assert noted == launch
 
 
 def test_the_page_never_shows_the_token(household: Household):

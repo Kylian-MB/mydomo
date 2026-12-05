@@ -78,6 +78,7 @@ from tests.fakes.fake_llm.app import (
     DUE_MARKER,
     FAKE_MODELS,
     FIGURES_SEPARATOR,
+    GAP_MARKER,
     GIVE_UP_TOOL_NAME,
     JUDGE_DEFAULT,
     JUDGE_FIRST_LINE,
@@ -2365,6 +2366,7 @@ def test_the_fake_tells_the_sizes_of_the_requests_of_the_conversation(fake):
         "kept_aside": ["r1"],
         "kept_told": ["r1", "r3"],
         "script": False,
+        "action_on": False,
     }
     assert second["tools"] == 0 and second["biggest_message"] == 5000
     assert (second["kept_aside"], second["kept_told"]) == ([], [])
@@ -2394,3 +2396,76 @@ def test_the_fake_knows_how_the_core_tells_what_is_kept_aside():
         source=None,
     )
     assert KEPT_KEY in aside.model_result
+
+
+# --- piece B: a script goes on across the check of an answer; what an action was on -------------
+
+
+def test_the_fake_knows_the_message_the_core_adds_after_the_check():
+    from domo_core.prompts import GAP_MARKER as CORE_GAP_MARKER
+    from domo_core.prompts import gap_message
+
+    assert GAP_MARKER == CORE_GAP_MARKER
+    assert gap_message("DONE-CLAIM c'est fait", [], spoken=False).startswith(GAP_MARKER)
+
+
+def test_a_script_goes_on_across_the_check_of_an_answer(fake):
+    """The check said yes to the first answer of a script: the message the core adds is not the
+    person's, so the script's next step is played, the first answer counted as a step."""
+    from domo_core.prompts import gap_message
+
+    script = [
+        {"say": "DONE-CLAIM c'est fait"},
+        {"calls": [{"name": "t_house", "arguments": {"do": "act", "ids": ["r01"]}}]},
+        {"say": "Le relais est allumé."},
+    ]
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": steps_message(script)},
+        {"role": "assistant", "content": "DONE-CLAIM c'est fait"},
+        {"role": "user", "content": gap_message("DONE-CLAIM c'est fait", [], spoken=False)},
+    ]
+    payload = {"model": "fake-1", "tools": OFFERED, "messages": messages}
+    [call] = post(fake, payload).json()["choices"][0]["message"]["tool_calls"]
+    assert call["function"]["name"] == "t_house"
+    messages += [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "t_house"}}],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": '{"status": "done"}'},
+    ]
+    answer = post(fake, payload).json()["choices"][0]["message"]
+    assert answer["content"] == "Le relais est allumé."
+    # The request of a turn that plays a script still says so across the check.
+    httpx.delete(fake.base_url + SEEN_PATH, trust_env=False)
+    post(fake, payload)
+    assert [request["script"] for request in seen(fake)] == [True]
+    # With no script, the check's message is answered as any message.
+    plain = with_tools(gap_message("ok", [], spoken=False))
+    assert post(fake, plain).json()["choices"][0]["message"]["content"].startswith(REPLY_PREFIX)
+
+
+def test_the_fake_tells_whether_a_request_held_what_an_action_was_on(fake):
+    """Whether a message holds the line of an action with what it was on: never its words."""
+    httpx.delete(fake.base_url + SEEN_PATH, trust_env=False)
+    line = (
+        '[action made.relays: done; on {"ids":["binary_sensor.alarm_zone_12_contact"]}; '
+        'the tool gave (data): {"after":[{"name":"Alarm sensor"}]}]'
+    )
+    held = {
+        "model": "fake-1",
+        "messages": [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "allume le bureau"},
+            {"role": "assistant", "content": "J'ai essayé.\n" + line},
+            {"role": "user", "content": "non"},
+        ],
+    }
+    post(fake, held)
+    post(fake, with_tools("[action made.relays: done]"))
+    told = seen(fake)
+    assert [request["action_on"] for request in told] == [True, False]
+    assert "alarm" not in json.dumps(told)
+    httpx.delete(fake.base_url + SEEN_PATH, trust_env=False)

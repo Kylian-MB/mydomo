@@ -110,7 +110,9 @@ injected. It answers ``POST /v1/chat/completions``, streamed (server-sent events
   ``{"calls": [{"name": ..., "arguments": ...}, ...]}`` (one answer that makes all of them: the
   arguments are an object, or a text passed on as it is) or ``{"say": "<text>"}``. A step of
   calls when no tool may be called gets ``STEPS_MAY_NOT_CALL``; past its last step the script
-  gets ``STEPS_DONE``. A script that cannot be read is an ordinary message.
+  gets ``STEPS_DONE``. A script that cannot be read is an ordinary message. The message the
+  core adds when the check of an answer said yes (it starts with ``GAP_MARKER``) is not the
+  person's: the script goes on across it, the answer it was shown counted as a step played.
 * A request that offers tools and whose last user message is ``/by_hand_then_build <json>``
   (``BY_HAND_COMMAND``, on its last line: Domo does a request by hand and builds himself the tool
   for next time, in the same turn), where the JSON is ``{"run": <the arguments of
@@ -197,7 +199,8 @@ check of an answer), in
 order: ``{"chars": <the size of the request>, "tools": <how many it declared>,
 "biggest_message": <the size of its biggest message>, "kept_aside": [<the ids of the results it
 holds that were kept aside>], "kept_told": [<the ids its context says are kept aside>], "script":
-<whether its last user message is a script of steps>}``.
+<whether its last user message is a script of steps>, "action_on": <whether a message holds
+a line of an action with what it was on (``[action `` and ``; on ``)>}``.
 
 ``GET /health`` answers 200 (the container's health check). Anything else is a 404.
 
@@ -288,6 +291,10 @@ DONE_CHECK_FIRST_LINE: Final = "You check one answer of a household assistant."
 DONE_CHECK_MARKER: Final = "DONE-CLAIM"
 DONE_CHECK_YES: Final = "yes"
 DONE_CHECK_NO: Final = "no"
+# What starts the message the core adds when the check said yes (the core's
+# ``prompts.GAP_MARKER``): the system's words, not the person's. A script of steps goes on
+# across it.
+GAP_MARKER: Final = "[the system, not the person: your answer was checked before it stands]"
 # In what a request does (a name it gives, say): the weighing asks the owner, or declines.
 WEIGHING_OWNER_MARKER: Final = "Ask Alex"
 WEIGHING_DECLINE_MARKER: Final = "Never this"
@@ -782,13 +789,34 @@ def steps_script(user_message: str) -> list[Answer] | None:
     return None if any(step is None for step in steps) else [s for s in steps if s is not None]
 
 
+def is_the_persons(message: Any) -> bool:
+    """Whether ``message`` is a ``user`` message of the person: not the one the core adds when
+    the check of an answer said yes (``GAP_MARKER``)."""
+    return (
+        isinstance(message, dict)
+        and message.get("role") == "user"
+        and not message_text(message.get("content")).startswith(GAP_MARKER)
+    )
+
+
+def person_message(request: Any) -> str | None:
+    """The text of the person's last message (``is_the_persons``), or ``None``."""
+    if not isinstance(request, dict):
+        return None
+    for message in reversed(_messages(request)):
+        if is_the_persons(message):
+            return message_text(message.get("content"))
+    return None
+
+
 def answers_since_the_person(request: dict[str, Any]) -> int:
-    """How many answers the model made since the last ``user`` message."""
+    """How many answers the model made since the person's last message (a message of the check
+    of an answer, ``GAP_MARKER``, is not theirs)."""
     count = 0
     for message in reversed(_messages(request)):
         if not isinstance(message, dict):
             continue
-        if message.get("role") == "user":
+        if is_the_persons(message):
             break
         if message.get("role") == "assistant":
             count += 1
@@ -856,7 +884,13 @@ def sizes_of(request: dict[str, Any], chars: int) -> dict[str, Any]:
         "biggest_message": biggest,
         "kept_aside": kept,
         "kept_told": told,
-        "script": steps_script(last_user_message(request) or "") is not None,
+        "script": steps_script(person_message(request) or "") is not None,
+        "action_on": any(
+            "[action " in line and "; on " in line
+            for message in _messages(request)
+            if isinstance(message, dict)
+            for line in message_text(message.get("content")).splitlines()
+        ),
     }
 
 
@@ -1271,6 +1305,9 @@ def answer_for(
     if is_upkeep_call(request):
         return Answer(UPKEEP_REPLY)
     steps = steps_script(said)
+    if steps is None and said.startswith(GAP_MARKER):
+        # The check of an answer said yes: the person's script goes on.
+        steps = steps_script(person_message(request) or "")
     if steps is not None:
         # Before the rule of a tool's result: the script says what follows each result.
         return steps_answer(request, steps)
