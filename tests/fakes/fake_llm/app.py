@@ -104,9 +104,10 @@ injected. It answers ``POST /v1/chat/completions``, streamed (server-sent events
   general key, to give one: its system prompt starts with ``UPKEEP_FIRST_SENTENCE``, the first
   sentence of the core's ``prompts/upkeep.md``) gets ``Fake upkeep`` (``UPKEEP_REPLY``), whatever
   the person wrote. It never calls a tool.
-* A last user message that starts with ``#steps `` (``STEPS_PREFIX``) followed by a JSON list is
-  a script, for the tests of a turn of several steps: each call of the conversation's model
-  plays its next step, counted from the answers already made since that message. A step is
+* A last user message whose last line (``command_line``: the person's words may come before it)
+  starts with ``#steps `` (``STEPS_PREFIX``) followed by a JSON list is a script, for the tests
+  of a turn of several steps: each call of the conversation's model plays its next step, counted
+  from the answers already made since that message. A step is
   ``{"calls": [{"name": ..., "arguments": ...}, ...]}`` (one answer that makes all of them: the
   arguments are an object, or a text passed on as it is) or ``{"say": "<text>"}``. A step of
   calls when no tool may be called gets ``STEPS_MAY_NOT_CALL``; past its last step the script
@@ -778,12 +779,14 @@ def _step_of(given: Any) -> Answer | None:
 
 
 def steps_script(user_message: str) -> list[Answer] | None:
-    """The script ``STEPS_PREFIX`` starts in ``user_message``: the answer of each step, in
-    order; ``None`` when the message is no script or one of its steps cannot be read."""
-    if not user_message.startswith(STEPS_PREFIX):
+    """The script ``STEPS_PREFIX`` starts on the last line of ``user_message`` (``command_line``:
+    the person's words may come before it): the answer of each step, in order; ``None`` when the
+    message is no script or one of its steps cannot be read."""
+    line = command_line(user_message)
+    if not line.startswith(STEPS_PREFIX):
         return None
     try:
-        given = json.loads(user_message.removeprefix(STEPS_PREFIX))
+        given = json.loads(line.removeprefix(STEPS_PREFIX))
     except (ValueError, RecursionError):
         return None
     if not isinstance(given, list) or not given:

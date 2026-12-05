@@ -2447,6 +2447,36 @@ def test_a_script_goes_on_across_the_check_of_an_answer(fake):
     assert post(fake, plain).json()["choices"][0]["message"]["content"].startswith(REPLY_PREFIX)
 
 
+def test_a_script_after_the_person_s_words_is_played_across_the_check(fake):
+    """The words come first and the script on the last line, as the stack's tests type it: the
+    script is played, and goes on across the check of an answer."""
+    from domo_core.prompts import gap_message
+
+    script = [
+        {"say": "DONE-CLAIM c'est fait"},
+        {"calls": [{"name": "t_house", "arguments": {"do": "act", "ids": ["r05"]}}]},
+        {"say": "Le relais cinq est allumé."},
+    ]
+    wrote = "allume le relais cinq\n" + STEPS_PREFIX + json.dumps(script, separators=(",", ":"))
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": wrote},
+    ]
+    payload = {"model": "fake-1", "tools": OFFERED, "messages": messages}
+    first = post(fake, payload).json()["choices"][0]["message"]
+    assert first["content"] == "DONE-CLAIM c'est fait"
+    messages += [
+        {"role": "assistant", "content": first["content"]},
+        {"role": "user", "content": gap_message(first["content"], [], spoken=False)},
+    ]
+    [call] = post(fake, payload).json()["choices"][0]["message"]["tool_calls"]
+    assert json.loads(call["function"]["arguments"])["ids"] == ["r05"]
+    # A script that cannot be read after the words is an ordinary message, words and all.
+    unread = "allume le bureau\n#steps [nope"
+    answer = post(fake, with_tools(unread)).json()["choices"][0]["message"]
+    assert answer["content"] == REPLY_PREFIX + unread
+
+
 def test_the_fake_tells_whether_a_request_held_what_an_action_was_on(fake):
     """Whether a message holds the line of an action with what it was on: never its words."""
     httpx.delete(fake.base_url + SEEN_PATH, trust_env=False)
