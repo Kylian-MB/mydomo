@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from domo_core.chat.models import Message
 from domo_core.confirmations.judge import Judgement
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.learning.models import WentWrong
@@ -20,7 +21,7 @@ from domo_core.prompts import build_system_prompt
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel
 from sqlalchemy import select
-from test_concerned_person import _judge, _people, _turn
+from test_concerned_person import _conversation_of, _judge, _people, _turn
 from test_own_idea import invite
 from test_system_prompt import fixed_text
 from test_undone import action_of, facts
@@ -214,8 +215,23 @@ def correction(**changes: Any) -> ToolCall:
 
 
 async def a_turn(session_factory: Any, person: Any, **changes: Any) -> tuple[Any, Any]:
-    """A turn of ``person``, its context knowing the reply it writes (as a real turn's does)."""
+    """A turn of ``person``, as a real turn is: it answers their message, stored before the
+    reply it writes, and its context knows both."""
+    conversation = await _conversation_of(session_factory, person)
+    async with session_factory() as writer:
+        theirs = Message(
+            conversation_id=conversation.id,
+            role="user",
+            content=str(changes.get("said") or ""),
+            status="complete",
+            provenance="person",
+        )
+        writer.add(theirs)
+        await writer.commit()
+        theirs_id = theirs.id
     ctx, reply_id, _ = await _turn(session_factory, person, **changes)
+    if "reply_message_id" not in changes:
+        ctx = replace(ctx, reply_message_id=theirs_id)
     return replace(ctx, domo_message_id=reply_id), reply_id
 
 
@@ -243,9 +259,15 @@ async def test_a_correction_is_noted_with_their_words_and_the_act_it_corrects(
     assert (fact.by_person_id, fact.about_person_id, fact.of_domo) == (alex.id, alex.id, True)
 
 
-async def test_a_correction_with_no_such_act_before_is_noted_without_one(session_factory):
+async def test_a_correction_with_no_such_act_before_is_noted_without_one(
+    session_factory, monkeypatch
+):
     alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
-    # The reply before holds no act of that type (the act is of an older reply): no id.
+    # The act is of an older reply, two replies back: only the reply just before is searched,
+    # and it holds no act of that type, so no id.
+    _judge(monkeypatch, Judgement("do", "they invite friends often"))
+    ctx, reply_id = await a_turn(session_factory, alex, said="Invite Tom for the night.")
+    assert (await handle_tool_call(invite(), ctx=ctx, reply_id=reply_id)).status == "done"
     ctx, reply_id = await a_turn(session_factory, alex, said="Leave a note.")
     ctx, reply_id = await a_turn(session_factory, alex, said=CORRECTION)
     record = await handle_tool_call(correction(), ctx=ctx, reply_id=reply_id)
@@ -253,8 +275,8 @@ async def test_a_correction_with_no_such_act_before_is_noted_without_one(session
     [fact] = await facts(session_factory)
     assert (fact.kind, fact.action_id, fact.reason) == ("corrected_by_them", None, CORRECTION)
     # With no reply before at all, the same.
-    sam = (await _people(session_factory, ("Sam", "adult"), grants=False))["Sam"]
-    ctx, reply_id = await a_turn(session_factory, sam, said=CORRECTION)
+    dana = (await _people(session_factory, ("Dana", "adult"), grants=False))["Dana"]
+    ctx, reply_id = await a_turn(session_factory, dana, said=CORRECTION)
     assert (await handle_tool_call(correction(), ctx=ctx, reply_id=reply_id)).status == "done"
     assert [fact.action_id for fact in await facts(session_factory)] == [None, None]
 

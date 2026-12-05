@@ -122,15 +122,14 @@ async def _corrected_act(
     session: AsyncSession, ctx: ToolContext, action_type: str
 ) -> uuid.UUID | None:
     """The act a correction is about: the last action of type ``action_type`` of the reply of
-    the assistant just before the person's message this turn answers (``reply_message_id``; when
-    it is not stored, the reply this turn writes, ``domo_message_id``, marks where to look from),
-    in the same conversation. ``None`` when there is no such reply or no such act in it."""
-    marks = [i for i in (ctx.reply_message_id, ctx.domo_message_id) if i is not None]
-    since = None
-    for mark in marks:
-        since = await session.scalar(select(Message.created_at).where(Message.id == mark))
-        if since is not None:
-            break
+    the assistant just before the person's message this turn answers (``reply_message_id``,
+    always a stored message: ``_noted_here`` refused a turn with none), in the same
+    conversation. ``None`` when there is no such reply or no such act in it."""
+    if ctx.reply_message_id is None:
+        return None
+    since = await session.scalar(
+        select(Message.created_at).where(Message.id == ctx.reply_message_id)
+    )
     if since is None:
         return None
     before = (
