@@ -29,6 +29,7 @@ from domo_core.conversation.prepare import TurnDeps
 from domo_core.conversation.seen import seen_of
 from domo_core.household.service import GUEST_DAYS_DEFAULT, disable
 from domo_core.learning.models import WentWrong
+from domo_core.learning.record import note_went_wrong
 from domo_core.llm.choices import HOUSEHOLD_SCOPE, Choices, save_choices
 from domo_core.llm.models import ModelChoices, Provider
 from domo_core.llm.types import (
@@ -988,6 +989,51 @@ async def test_a_refused_card_is_seen_with_who_refused(
     sent = json.dumps(read)
     assert adult_chat.person.display_name not in sent
     assert "Not before the supper" not in sent
+
+
+async def test_the_review_reads_which_act_was_corrected_and_which_reply_said_done(
+    owner_chat: ChatPilot,
+):
+    """Piece B (Task 16): an act a correction names is marked ``corrected``; the reply of a turn
+    that left a fact of an answer that said done with nothing done is marked ``said_done``, beside
+    its actions. Nothing else is marked."""
+    server = owner_chat.server
+    owner = owner_chat.person
+    first = await owner_chat.say("Allume le bureau.")
+    second = await owner_chat.say("Non, c'est le capteur de l'alarme.")
+    third = await owner_chat.say("C'est allumé maintenant ?")
+    wrong = await an_action(server, first.message_id, "made.house")
+    await an_action(server, second.message_id, "made.house")
+    async with server.session_factory() as session:
+        third_at = await session.scalar(
+            select(Message.created_at).where(Message.id == third.message_id)
+        )
+        assert third_at is not None
+        for kind, at, action_id in (
+            ("corrected_by_them", third_at - timedelta(seconds=1), wrong.id),
+            ("said_done_nothing_done", third_at + timedelta(seconds=1), None),
+        ):
+            fact = await note_went_wrong(
+                session,
+                kind=kind,  # type: ignore[arg-type]
+                action_type="" if action_id is None else "made.house",
+                now=at,
+                action_id=action_id,
+                by=owner.id if action_id is not None else "code",
+                of_domo=True,
+                about=owner.id,
+            )
+            assert fact is not None
+        await session.commit()
+
+    read = await a_review_reads(owner_chat)
+    replies = [line for line in read if line["who"] == "you"]
+    assert len(replies) == 3
+    [corrected] = replies[0]["actions"]
+    assert corrected["corrected"] is True
+    [again] = replies[1]["actions"]
+    assert "corrected" not in again
+    assert [reply.get("said_done") for reply in replies] == [None, None, True]
 
 
 async def test_the_review_reads_what_an_action_was_on_reduced_and_never_what_it_gave(

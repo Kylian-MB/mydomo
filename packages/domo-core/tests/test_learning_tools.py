@@ -7,6 +7,7 @@ own message. Asking why is marked once per fact, by the code.
 
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -195,6 +196,103 @@ async def test_a_complaint_names_a_known_type_and_a_plain_subject(session_factor
         record = await handle_tool_call(bad, ctx=ctx, reply_id=reply_id)
         assert record.model_result.get("reason") == code
     assert await facts(session_factory) == []
+
+
+# --- a correction (piece B, Task 16) ------------------------------------------------------------
+
+CORRECTION = "non, pas celui-là"
+
+
+def correction(**changes: Any) -> ToolCall:
+    return note(
+        what="correction",
+        action_type="household.invite",
+        subject="invitee:tom",
+        words="They say it was not Tom they meant.",
+        **changes,
+    )
+
+
+async def a_turn(session_factory: Any, person: Any, **changes: Any) -> tuple[Any, Any]:
+    """A turn of ``person``, its context knowing the reply it writes (as a real turn's does)."""
+    ctx, reply_id, _ = await _turn(session_factory, person, **changes)
+    return replace(ctx, domo_message_id=reply_id), reply_id
+
+
+async def test_a_correction_is_noted_with_their_words_and_the_act_it_corrects(
+    session_factory, monkeypatch
+):
+    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    _judge(monkeypatch, Judgement("do", "they invite friends often"))
+    ctx, reply_id = await a_turn(session_factory, alex, said="Invite Tom for the night.")
+    assert (await handle_tool_call(invite(), ctx=ctx, reply_id=reply_id)).status == "done"
+    invited = await action_of(session_factory, "household.invite")
+
+    ctx, reply_id = await a_turn(session_factory, alex, said=CORRECTION)
+    record = await handle_tool_call(correction(), ctx=ctx, reply_id=reply_id)
+    assert record.status == "done"
+    [fact] = await facts(session_factory)
+    assert str(record.model_result["id"]) == str(fact.id)
+    assert (fact.kind, fact.action_type, fact.subject_key) == (
+        "corrected_by_them",
+        "household.invite",
+        "invitee:tom",
+    )
+    # Tied to the act it corrects, with the person's own words as its reason.
+    assert (fact.action_id, fact.reason) == (invited.id, CORRECTION)
+    assert (fact.by_person_id, fact.about_person_id, fact.of_domo) == (alex.id, alex.id, True)
+
+
+async def test_a_correction_with_no_such_act_before_is_noted_without_one(session_factory):
+    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    # The reply before holds no act of that type (the act is of an older reply): no id.
+    ctx, reply_id = await a_turn(session_factory, alex, said="Leave a note.")
+    ctx, reply_id = await a_turn(session_factory, alex, said=CORRECTION)
+    record = await handle_tool_call(correction(), ctx=ctx, reply_id=reply_id)
+    assert record.status == "done"
+    [fact] = await facts(session_factory)
+    assert (fact.kind, fact.action_id, fact.reason) == ("corrected_by_them", None, CORRECTION)
+    # With no reply before at all, the same.
+    sam = (await _people(session_factory, ("Sam", "adult"), grants=False))["Sam"]
+    ctx, reply_id = await a_turn(session_factory, sam, said=CORRECTION)
+    assert (await handle_tool_call(correction(), ctx=ctx, reply_id=reply_id)).status == "done"
+    assert [fact.action_id for fact in await facts(session_factory)] == [None, None]
+
+
+async def test_a_correction_is_theirs_only_in_a_turn_that_answers_them(session_factory):
+    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    ctx, reply_id = await a_turn(session_factory, alex, reply_message_id=None)
+    record = await handle_tool_call(correction(), ctx=ctx, reply_id=reply_id)
+    assert record.status == "invalid"
+    assert record.model_result.get("reason") == "not_possible"
+    assert await facts(session_factory) == []
+
+
+async def test_a_correction_looks_for_no_wrong_verdict(session_factory, monkeypatch):
+    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    # The judge let the invitation through with nothing asked: a complaint would make it a
+    # wrong verdict, a correction does not.
+    _judge(monkeypatch, Judgement("do", "they invite friends often"))
+    ctx, reply_id = await a_turn(session_factory, alex, said="Invite Tom for the night.")
+    assert (await handle_tool_call(invite(), ctx=ctx, reply_id=reply_id)).status == "done"
+    ctx, reply_id = await a_turn(session_factory, alex, said=CORRECTION)
+    record = await handle_tool_call(correction(), ctx=ctx, reply_id=reply_id)
+    assert "wrong_verdict" not in record.model_result
+    assert [fact.kind for fact in await facts(session_factory)] == ["corrected_by_them"]
+
+
+def test_the_correction_is_described_with_the_order_to_keep_what_is_right():
+    description = TOOLS[NOTE].definition.description
+    assert (
+        "correction: they say what you did or understood was not right; note it, and keep what "
+        "is right (memory_keep) before you try again, in their words; a lesson when how to do "
+        "better is plain."
+    ) in description
+    assert TOOLS[NOTE].definition.parameters["properties"]["what"]["enum"] == [
+        "complaint",
+        "asked_for_nothing",
+        "correction",
+    ]
 
 
 # --- asking why, once ----------------------------------------------------------------------------

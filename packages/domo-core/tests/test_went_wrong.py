@@ -189,6 +189,32 @@ async def test_a_fact_of_a_new_kind_is_given_as_its_json_row_with_the_kind_as_na
     assert "corrected by them" not in block and "said done" not in block
 
 
+async def test_a_correction_is_shown_lately_with_the_type_and_their_words(session: AsyncSession):
+    """Piece B (Task 16): a correction noted by the assistant (``went_wrong_note``, what
+    ``correction``) comes back in the context's latest facts with the type it was about and the
+    person's own words, beside a complaint, for thirty days."""
+    alex = await _person(session, "Alex", "owner")
+    for minutes, kind in enumerate(("complaint", "corrected_by_them")):
+        fact = await note_went_wrong(
+            session,
+            kind=kind,  # type: ignore[arg-type]
+            action_type="made.house",
+            now=NOW + timedelta(minutes=minutes),
+            by=alex.id,
+            of_domo=True,
+            about=alex.id,
+            reason="non, c'est le capteur de l'alarme",
+        )
+        assert fact is not None
+    shown = await went_wrong_shown(session, alex, None, now=NOW + timedelta(days=29))
+    assert [(fact.kind, fact.action_type) for fact in shown] == [
+        ("corrected_by_them", "made.house"),
+        ("complaint", "made.house"),
+    ]
+    assert shown[0].reason == "non, c'est le capteur de l'alarme"
+    assert not await went_wrong_shown(session, alex, None, now=NOW + timedelta(days=31))
+
+
 async def test_asked_why_is_marked_once(session: AsyncSession):
     row = await note_went_wrong(session, kind="undone", action_type="a.b", now=NOW)
     assert row is not None
