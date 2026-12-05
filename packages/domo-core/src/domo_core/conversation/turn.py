@@ -85,8 +85,9 @@ back to cut sentences; said aloud, what was held behind a failed attempt is give
 all of it is heard). The first answer stands until something of the new one gets out:
 ``Withdrawn`` is then given, once, and what follows replaces that answer, the last of the reply.
 Read on a page, the reply kept is the rounds before it, then the new answer (``Withdrawn.kept``:
-what stands); said aloud (``Prepared.spoken``), the first was heard, so the reply keeps both, as
-heard. When the new call fails, is refused for a limit, is cut or says nothing, or the turn is
+what stands); said aloud (``Prepared.spoken``, or a voice that hears the turn besides:
+``Turn.hear_also``), the first was heard, so the reply keeps both, as heard (and the page shows
+both). When the new call fails, is refused for a limit, is cut or says nothing, or the turn is
 stopped before anything of it got out, the first answer is the reply, complete. When the new
 answer claims the same again and he did nothing in his earlier replies either, a fact is noted
 (``said_done_nothing_done``); the reply goes as he wrote it.
@@ -944,6 +945,9 @@ class Turn:
         # Whoever listens, once the turn runs, and who hears it besides (``hear_also``).
         self._listener: Listener | None = None
         self._also: list[Listener] = []
+        # Whether a voice was given the turn's events besides (``hear_also``: only a voice says
+        # it hears words another channel answers): the reply was then heard, as a spoken one.
+        self._heard_besides = False
         # How the turn ended, once it ran, whether it acted (an action that is never shown does
         # not count), and whether such an action took effect (done, or waiting for a yes).
         self._ended: TurnEnd = "failed"
@@ -1095,6 +1099,7 @@ class Turn:
                 if other is not None:
                     await other.open()
                     self._also.append(other)
+                    self._heard_besides = True
             except Exception as error:
                 logger.error("A listener besides could not be had (%s)", type(error).__name__)
 
@@ -1457,6 +1462,12 @@ class Turn:
         # What the turn learned and has not written yet (it never raises).
         await self._models.write_lessons()
 
+    @property
+    def _aloud(self) -> bool:
+        """Whether the reply is heard: said aloud (``Prepared.spoken``), or a voice was given its
+        events besides (``hear_also``). What was heard of a first answer is never taken back."""
+        return self._p.spoken or self._heard_besides
+
     async def _gap(self, answer: str, may_act: bool = True) -> str | None:
         """``run_turn``'s ``before_done``: asked once, with the answer that is about to end the
         turn. When nothing of the turn acted on anything and a model says that the answer claims
@@ -1495,7 +1506,7 @@ class Turn:
                 so_far.new_round = False
             so_far.received.append(rest)
             await self._let_out(live.listener, live.held.words(Words(rest)))
-        if self._p.spoken:
+        if self._aloud:
             # Said aloud, what follows is said after it: what was held behind a failed attempt
             # is given now, so that what is kept and what he is told was said is what was heard.
             await self._let_out(live.listener, live.held.end())
@@ -1511,19 +1522,20 @@ class Turn:
         if claims is not True:
             return None
         self._gap_came_to = "shown"
-        return gap_message(answer, self._effects, spoken=self._p.spoken, may_act=may_act)
+        return gap_message(answer, self._effects, spoken=self._aloud, may_act=may_act)
 
     async def _replace(self, listener: Listener, so_far: _SoFar, held: HeldBack) -> None:
         """Something of the answer he gives after the gap is about to get out: from here on it
         replaces the first one, the last answer of the reply (the one he was shown). Read on a
         page, the reply kept is the rounds before it, then the new answer (what is shown is what
-        is stored); said aloud, the first answer was heard (all of it was given: ``_gap``), so it
-        stays, and the new one follows it. The words of the first answer still held are never
-        given; the listeners are told what stands of the words given so far (``Withdrawn``)."""
+        is stored); heard (``_aloud``: said aloud, or by a voice besides), the first answer was
+        heard (all of it was given: ``_gap``), so it stays, and the new one follows it. The words
+        of the first answer still held are never given; the listeners are told what stands of
+        the words given so far (``Withdrawn``)."""
         self._replacing = False
         self._replaced = True
         so_far.status = "partial"
-        if self._p.spoken:
+        if self._aloud:
             so_far.received.append(_FALLBACK_SEPARATOR)
         else:
             # Where the last answer began: the first words of the last round that spoke (none:

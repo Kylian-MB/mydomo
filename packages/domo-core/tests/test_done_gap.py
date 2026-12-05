@@ -145,11 +145,12 @@ class Turns:
             deps = replace(deps, sandbox=sandbox)
         self.reply = await said(self.server.session_factory, self.owner, text)
         abilities = more.pop("abilities", EVERYTHING)
+        self.request = request_of(self.owner, self.server.clock(), abilities)
         return await prepare_turn(
             deps,
             person=self.owner,
             reply=self.reply,
-            request=request_of(self.owner, self.server.clock(), abilities),
+            request=self.request,
             **more,
         )
 
@@ -554,6 +555,28 @@ async def test_by_voice_words_held_behind_a_failed_attempt_are_said_before_the_c
     kinds = [type(event) for event in listener.events]
     assert kinds == [Acted, Words, AnswerGiven, Withdrawn, Words, Ended]
     assert await turns.kept() == (f"{DONE}\n\n{SORRY}", "complete")
+
+
+async def test_a_page_turn_a_voice_also_hears_stores_both_answers_as_heard(turns: Turns):
+    # A voice that heard the words this page turn answers says its reply too: it heard the first
+    # answer, then the correction. What is kept (and shown last on the page) is what was heard,
+    # and he is told it was said aloud.
+    model = Told([DONE], [SORRY], checks=["yes"])
+    turn = await turns.prepared(model)
+    voice = Collecting()
+
+    async def joins(reply_id: object) -> Collecting:
+        return voice
+
+    await turn.hear_also([replace(turns.request, also_hears=joins)])
+    listener = Collecting()
+    await turn.run(listener)
+    assert Withdrawn(kept=f"{DONE}\n\n") in listener.events
+    assert Withdrawn(kept=f"{DONE}\n\n") in voice.events
+    assert await turns.kept() == (f"{DONE}\n\n{SORRY}", "complete")
+    gap = model.calls[1][-1]
+    assert isinstance(gap, ChatMessage)
+    assert gap.content.endswith("It was already said aloud: say the correction in a few words.")
 
 
 async def test_a_turn_read_on_a_page_is_not_told_it_was_said_aloud(turns: Turns):
