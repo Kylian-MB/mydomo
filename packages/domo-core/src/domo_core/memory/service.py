@@ -4,7 +4,8 @@ Everyone can write, change and forget a memory: what Domo lets through is his ju
 right the code reads. What the code does is keep who said it (``said_by_id``), keep what Domo
 keeps for himself out of other people's turns (``visible_to``), refuse text that has the shape of
 a key, a token or a device code (``refuses_secret_shapes``: a short code said in words has no
-shape, the prompt tells Domo not to keep it) and bound the core.
+shape, the prompt tells Domo not to keep it; a thing's identifier, plainly one, is not taken for
+a token: ``refuses_secrets_beside_thing_ids``) and bound the core.
 
 What someone says about another person of the household is their word, not a fact, until that
 person confirms it (2026-11-16, the owner's trial of 0.9.0: told by Sam that Alex does not like pine
@@ -137,15 +138,16 @@ def _not_a_thing_id(found: re.Match[str]) -> str:
 
 
 def refuses_secrets_beside_thing_ids(text: str) -> bool:
-    """``refuses_secret_shapes`` for the four places where a thing of the house is named and
-    its identifier must not be taken for a token (20 characters or more in one piece with a
-    digit): the values of a tool's examples, the arguments of a trigger, why a plan is set, the
-    arguments of a program run by hand. The
-    words of ``text`` that are plainly a thing's identifier (``is_a_thing_id``, each on its own,
-    with the punctuation of a sentence around it at most) are left out, and what is left is
-    read by ``refuses_secret_shapes`` as everywhere else: nothing around an identifier is
-    excused by it. **Not a guard to use anywhere else**: a memory, a note, a purpose, a
-    description, a program's code and what is logged keep ``refuses_secret_shapes``."""
+    """``refuses_secret_shapes`` for the places where a thing of the house is named and its
+    identifier must not be taken for a token (20 characters or more in one piece with a digit):
+    the values of a tool's examples, the arguments of a trigger, why a plan is set, the
+    arguments of a program run by hand, and a memory's subject and content (ruling B30: taught
+    « <id>, c'est la lumière du salon », he must be able to keep it). The words of ``text``
+    that are plainly a thing's identifier (``is_a_thing_id``, each on its own, with the
+    punctuation of a sentence around it at most) are left out, and what is left is read by
+    ``refuses_secret_shapes`` as everywhere else: nothing around an identifier is excused by
+    it. **Not a guard to use anywhere else**: a note, a purpose, a description, a program's
+    code and what is logged keep ``refuses_secret_shapes``."""
     return refuses_secret_shapes(re.sub(r"\S+", _not_a_thing_id, text))
 
 
@@ -190,7 +192,8 @@ def _check(subject: str, content: str) -> None:
         raise ValueError(f"A subject is 1 to {MAX_SUBJECT} characters.")
     if not 1 <= len(content) <= MAX_CONTENT:
         raise ValueError(f"A memory is 1 to {MAX_CONTENT} characters.")
-    if refuses_secret_shapes(subject) or refuses_secret_shapes(content):
+    # A thing's identifier may be what a memory is about (ruling B30): never a secret.
+    if refuses_secrets_beside_thing_ids(subject) or refuses_secrets_beside_thing_ids(content):
         raise SecretRefused
 
 

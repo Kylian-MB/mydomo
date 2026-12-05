@@ -352,6 +352,20 @@ def test_what_is_not_plainly_a_thing_s_identifier_is_refused_as_before(secret: s
     assert refuses_secrets_beside_thing_ids(f"Switch {THING_IDS[0]} with {secret} now")
 
 
+async def test_a_memory_may_name_a_thing_by_its_identifier(session, add_person):
+    """A memory keeps a thing's identifier (ruling B30): taught « <id>, c'est la lumière du
+    salon », he must be able to keep it. Nothing around the identifier is excused."""
+    owner = await add_person("Owner", "owner")
+    for thing in THING_IDS:
+        await write(session, owner, f"{thing}, c'est la lumière du salon", subject=thing)
+    with pytest.raises(SecretRefused):
+        await write(session, owner, f"{THING_IDS[0]} and sk-ant-api03-AbC123xyz456DEF789")
+    for secret in NOT_THING_IDS:
+        with pytest.raises(SecretRefused):
+            await write(session, owner, f"{secret} is the desk")
+    assert await session.scalar(select(func.count()).select_from(Memory)) == len(THING_IDS)
+
+
 def test_beside_thing_ids_every_other_shape_of_a_secret_is_refused_as_before():
     for secret in (
         "sk-ant-api03-AbC123xyz456DEF789",

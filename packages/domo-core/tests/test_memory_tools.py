@@ -409,6 +409,43 @@ async def test_looking_at_what_he_keeps_and_lifting_a_secret_are_in_the_audit_wi
         assert "party" not in json.dumps(entry.details).lower()
 
 
+# A taught sentence as the bench's house with long ids gives it (``FAKE_DEVICE_LONG_IDS=1``).
+LONG_ID = "switch.zone_10_channel_1411"
+
+
+async def test_a_thing_s_identifier_is_kept_and_a_secret_beside_it_is_not(session_factory):
+    """What a person teaches of a thing of the house, its identifier in it, is kept: a plainly
+    dotted identifier (``memory.service.is_a_thing_id``) is never taken for a secret in a memory.
+    A real secret beside it still is (ruling B30)."""
+    alex, _ = await two_people(session_factory)
+    ctx = context(alex, session_factory)
+    taught = {
+        **BOILER,
+        "subject": LONG_ID,
+        "content": f"{LONG_ID}, c'est la lumière du salon",
+    }
+    kept = await run("memory_keep", taught, alex, session_factory)
+    desk = {**BOILER, "content": "The desk is relay.cellar_board_2_channel_12."}
+    await run("memory_keep", desk, alex, session_factory)
+    await TOOLS["memory_change"].execute(
+        {"id": kept["id"], "content": f"({LONG_ID}) is the living room's light"}, ctx
+    )
+    for arguments in (
+        {**taught, "content": f"{LONG_ID} opens with sk-abc123def456ghi789jkl0"},
+        {**taught, "subject": f"{LONG_ID} ABCD-EFGH-JKMN"},
+        {**taught, "content": "relay.cellar_9f8a7b6c5d4e_board is the desk"},
+    ):
+        with pytest.raises(InvalidArguments) as refused:
+            await TOOLS["memory_keep"].execute(arguments, ctx)
+        assert refused.value.detail == SECRET_REFUSED
+    async with session_factory() as session:
+        stored = (await session.scalars(select(Memory))).all()
+    assert {(m.subject, m.content) for m in stored} == {
+        (LONG_ID, f"({LONG_ID}) is the living room's light"),
+        (BOILER["subject"], "The desk is relay.cellar_board_2_channel_12."),
+    }
+
+
 async def test_a_secret_shaped_content_is_refused_and_nothing_is_kept(session_factory):
     alex, _ = await two_people(session_factory)
     ctx = context(alex, session_factory)
