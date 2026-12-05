@@ -364,8 +364,12 @@ temps sur le banc de la maison simulée avant et après.
 5. **Les leçons et le nettoyage** : leçons automatiques, réflexion au calme, code mort, migrations
    réunies, tests réorganisés.
 
-Puis ton essai en vrai, avec ta maison branchée par Home Assistant. Tu as dit que tu essaierais quand
-Home Assistant pourrait être ajouté : c'est à la fin de l'étape 2 que ça devient possible.
+Puis ton essai en vrai, avec ta maison branchée par Home Assistant : **à la fin des cinq étapes** (ta
+réponse du 2026-12-02), un seul essai sur la version restructurée entière.
+
+Lancée le 2026-12-05 (« on peut lancer la restructuration »). Le coordinateur crée et suit les sessions
+qui construisent ; chaque étape a sa conception courte dans ce dossier, écrite et relue par la session
+de la restructuration.
 
 ## 8. Tes réponses et ce qui reste ouvert
 
