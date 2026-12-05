@@ -579,6 +579,34 @@ async def test_a_page_turn_a_voice_also_hears_stores_both_answers_as_heard(turns
     assert gap.content.endswith("It was already said aloud: say the correction in a few words.")
 
 
+async def test_a_voice_that_joins_after_the_check_never_heard_the_first_answer(turns: Turns):
+    # Whether the reply is heard is read once, when the check runs (review S2): a page turn whose
+    # check said yes did not give its held words, and he was told it was not said aloud. A voice
+    # joined before the new answer never heard the first one: what is kept is the page's, the
+    # new answer alone, and nothing withdrawn is kept for anyone.
+    go_on = asyncio.Event()
+    model = Told([DONE], [go_on, SORRY], checks=["yes"])
+    turn = await turns.prepared(model)
+    voice = Collecting()
+
+    async def joins(reply_id: object) -> Collecting:
+        return voice
+
+    listener = Collecting()
+    running = asyncio.create_task(turn.run(listener))
+    async with asyncio.timeout(10):
+        while len(model.calls) < 2:
+            await asyncio.sleep(0.01)
+    await turn.hear_also([replace(turns.request, also_hears=joins)])
+    go_on.set()
+    await running
+    gap = model.calls[1][-1]
+    assert isinstance(gap, ChatMessage) and "aloud" not in gap.content
+    assert Withdrawn(kept="") in listener.events
+    assert Withdrawn(kept="") in voice.events
+    assert await turns.kept() == (SORRY, "complete")
+
+
 async def test_a_turn_read_on_a_page_is_not_told_it_was_said_aloud(turns: Turns):
     model = Told([DONE], [SORRY], checks=["yes"])
     await turns.run(model)

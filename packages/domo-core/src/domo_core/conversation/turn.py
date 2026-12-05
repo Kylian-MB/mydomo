@@ -948,6 +948,9 @@ class Turn:
         # Whether a voice was given the turn's events besides (``hear_also``: only a voice says
         # it hears words another channel answers): the reply was then heard, as a spoken one.
         self._heard_besides = False
+        # Whether the first answer was heard, read once when the check gave it back (``_gap``)
+        # and kept for its replacement (``_replace``): a voice that joins after never heard it.
+        self._gap_aloud = False
         # How the turn ended, once it ran, whether it acted (an action that is never shown does
         # not count), and whether such an action took effect (done, or waiting for a yes).
         self._ended: TurnEnd = "failed"
@@ -1497,6 +1500,9 @@ class Turn:
             or (self._p.silent_ok and not self._p.arrival)
         ):
             return None
+        # Read once: what the held words, the message he is shown and the replacement go by
+        # (a voice that joins later never heard this answer).
+        aloud = self._aloud
         so_far = live.so_far
         rest = live.plain.flush()
         live.plain.reset()
@@ -1506,7 +1512,7 @@ class Turn:
                 so_far.new_round = False
             so_far.received.append(rest)
             await self._let_out(live.listener, live.held.words(Words(rest)))
-        if self._aloud:
+        if aloud:
             # Said aloud, what follows is said after it: what was held behind a failed attempt
             # is given now, so that what is kept and what he is told was said is what was heard.
             await self._let_out(live.listener, live.held.end())
@@ -1522,20 +1528,23 @@ class Turn:
         if claims is not True:
             return None
         self._gap_came_to = "shown"
-        return gap_message(answer, self._effects, spoken=self._aloud, may_act=may_act)
+        self._gap_aloud = aloud
+        return gap_message(answer, self._effects, spoken=aloud, may_act=may_act)
 
     async def _replace(self, listener: Listener, so_far: _SoFar, held: HeldBack) -> None:
         """Something of the answer he gives after the gap is about to get out: from here on it
         replaces the first one, the last answer of the reply (the one he was shown). Read on a
         page, the reply kept is the rounds before it, then the new answer (what is shown is what
-        is stored); heard (``_aloud``: said aloud, or by a voice besides), the first answer was
-        heard (all of it was given: ``_gap``), so it stays, and the new one follows it. The words
+        is stored); heard (``_aloud`` as ``_gap`` read it when the check ran: said aloud, or by a
+        voice besides already then), the first answer was heard (all of it was given: ``_gap``),
+        so it stays, and the new one follows it. A voice that joined after the check never heard
+        it: the reply is then the page's. The words
         of the first answer still held are never given; the listeners are told what stands of
         the words given so far (``Withdrawn``)."""
         self._replacing = False
         self._replaced = True
         so_far.status = "partial"
-        if self._aloud:
+        if self._gap_aloud:
             so_far.received.append(_FALLBACK_SEPARATOR)
         else:
             # Where the last answer began: the first words of the last round that spoke (none:
