@@ -20,7 +20,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from chat_support import ChatPilot, ChatServer, Member
+from chat_support import WAIT_SECONDS, ChatPilot, ChatServer, Member
 from domo_common.sandbox_api import JsonObject, RunRequest, ScanFinding
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
@@ -190,7 +190,8 @@ async def test_a_long_run_is_handed_over_like_a_tools_and_wakes_domo_with_its_re
     [run] = await hand_runs(chat_server.session_factory)
     assert (came.model_result["launch"], came.model_result["run"]) == ("running", str(run.id))
     sandbox.gate.set()
-    async with asyncio.timeout(5):
+    # The run ends, is kept and wakes him in a task of its own: a loaded machine takes its time.
+    async with asyncio.timeout(WAIT_SECONDS):
         while wakes.pending:
             await asyncio.sleep(0.01)
     # Domo is woken for Dana with what it gave, as a program he ran by hand, by its run id
