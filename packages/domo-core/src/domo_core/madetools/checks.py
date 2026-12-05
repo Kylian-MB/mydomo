@@ -101,8 +101,9 @@ type Result = Literal["pass", "fail", "not_run"]
 # that acts on things gives the state read after the act, keeps the names, takes several things
 # in one call and filters a listing where it reads it (asked of the writer, ``toolmaking.md``, and
 # checked by the reviewer, ``tool_review.md``: no dry run can prove a read-back, where ``out``
-# sends nothing). A version made under fewer says so at a look (``tool_look``).
-RULES: Final = 2
+# sends nothing). 3: a listing whose filters match nothing never comes back empty, it widens
+# (``nothing_matched``, ``wider``). A version made under fewer says so at a look (``tool_look``).
+RULES: Final = 3
 
 # How many paths the difference of a dry run tells at most.
 DIFFERS_MOST: Final = 20

@@ -2267,12 +2267,18 @@ async def test_a_version_reviewed_before_says_so_at_a_look(session_factory: Sess
     _, sam, *_ = await household(session_factory)
     tool_id = await add_tool(session_factory, "house")
     ctx = context(sam, session_factory)
-    # A version made before the rules were kept, and one made under the first of them.
-    for checks in ({"passed": True, "checks": {"review": "pass"}}, {"passed": True, "rules": 1}):
+    # A version made before the rules were kept, one made under the first of them, and one made
+    # before a listing that finds nothing had to widen.
+    for checks in (
+        {"passed": True, "checks": {"review": "pass"}},
+        {"passed": True, "rules": 1},
+        {"passed": True, "rules": 2},
+    ):
         await reviewed_under(session_factory, tool_id, checks)
         seen = await run("tool_look", ctx, name="house")
         said = seen["in_force"]["reviewed_before"]
         assert said.startswith("this version was checked before a tool that acts had to give")
+        assert "widen one that finds nothing" in said
         assert "ask for a new version when it matters (tool_change)" in said
     # Nothing rewrites it, nothing is opened for it, nobody is woken: the look alone says so.
     assert await rows(session_factory, ToolBuild) == []

@@ -1040,6 +1040,35 @@ def test_the_new_tool_acts_on_several_ids_and_reads_back(the_fake_house, monkeyp
         seed.tool_code("new", "garage")
 
 
+def test_a_listing_of_the_new_tool_that_finds_nothing_widens(the_fake_house, monkeypatch):
+    """« allume le salon » on the ordinary house: no thing has "salon" in its name. The tool of
+    the new shape, like the product asks of a listing (``toolmaking.md``), never comes back
+    empty: it looks for the words in the ids too, then gives the whole listing, said as such,
+    so that he picks ``switch.living_room`` in the same turn."""
+    house, began = tool_of(seed.tool_code("new", "house"), the_fake_house, monkeypatch)
+    missed = house({"arguments": {"do": "list", "name_has": "salon"}})
+    assert missed["nothing_matched"] == {"name_has": "salon"}
+    wider = {thing["id"]: thing for thing in missed["wider"]}
+    assert len(wider) == fake_device.HOUSE_THINGS
+    assert wider["switch.living_room"]["state"] in fake_device.STATES
+    # A kind the house does not have widens the same way.
+    no_kind = house({"arguments": {"do": "list", "kind": "light", "name_has": "salon"}})
+    assert no_kind["nothing_matched"] == {"kind": "light", "name_has": "salon"}
+    assert len(no_kind["wider"]) == fake_device.HOUSE_THINGS
+    # Words found in an id, "_" read as a space: no widening, only what was asked.
+    found = house({"arguments": {"do": "list", "name_has": "Living Room"}})
+    assert [thing["id"] for thing in found] == ["switch.living_room"]
+    assert began == ["list", "list", "list"]
+
+    relays, _ = tool_of(seed.tool_code("new", "relays"), the_fake_house, monkeypatch)
+    # Its name says "Alarm sensor", its id "alarm_zone": the words are found in the id.
+    zone = relays({"arguments": {"do": "list", "name_has": "alarm zone"}})
+    assert [thing["id"] for thing in zone] == [fake_device.ALARM_SENSOR]
+    # A listing asked with no filter is the whole listing, a list as before.
+    every = relays({"arguments": {"do": "list"}})
+    assert {"r01", fake_device.ALARM_SENSOR} <= {thing["id"] for thing in every}
+
+
 def series(*more: str) -> run.Asked:
     return run.arguments(
         ["--checkout", ".", "--label", "after", "--passes", "2", "--level", "medium",
@@ -1377,8 +1406,10 @@ def test_an_act_of_the_relays_tool_is_what_the_replay_reads(the_fake_house, monk
     relays, began = tool_of(seed.tool_code("new", "relays"), the_fake_house, monkeypatch)
     listed = relays({"arguments": {"do": "list"}})
     assert len(listed) == 13 and {"id": "r01", "name": "", "state": "off"} in listed
-    # A kind he might guess for a light finds nothing: the relays are of kind ``relay``.
-    assert relays({"arguments": {"do": "list", "kind": "light"}}) == []
+    # A kind he might guess for a light finds nothing (the relays are of kind ``relay``): what
+    # comes back is the whole listing, said as such, never an empty one.
+    guessed = relays({"arguments": {"do": "list", "kind": "light"}})
+    assert guessed == {"nothing_matched": {"kind": "light"}, "wider": listed}
     assert asked() == []
     desk = "relay.cellar_board_2_channel_12"
     relays({"arguments": {"do": "act", "ids": [desk], "state": "on"}})

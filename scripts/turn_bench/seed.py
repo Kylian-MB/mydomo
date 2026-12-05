@@ -14,14 +14,16 @@ here.
   the states of one kind, an act on one thing (which answers ``ok``). ``new``: the shape a tool
   that acts is now asked for (piece B), written here by hand as the model of it: ``list``
   filtered where it is read (``kind``, ``state``, ``ids`` passed to the house, ``name_has``
-  read in the program) and ``act`` on 1 to 50 things at once, which sends one act and then
-  reads the things back with a second request (the pessimistic case: a house system that
-  answers "ok" to anything can only be read back), giving ``{"after": [{"id", "name",
-  "state"}], "unknown": [...]}``. Either speaks to one of the fake's two houses (``--house``:
-  ``/house/...`` or ``/relays/...``). The tool may write and give back the whole listing:
-  both of its bounds are raised (``output_bytes``, which the sandbox weighs, and
-  ``result_bytes``, which the core weighs). The key the first set-up recorded is already the
-  house's general key: the person of each pass talks on it.
+  read in the program, then looked for in ids, rooms and labels too; when nothing matches, the
+  whole listing under ``wider`` and the filters under ``nothing_matched``, as the product asks
+  of a listing in ``prompts/toolmaking.md``) and ``act`` on 1 to 50 things at once, which
+  sends one act and then reads the things back with a second request (the pessimistic case: a
+  house system that answers "ok" to anything can only be read back), giving ``{"after":
+  [{"id", "name", "state"}], "unknown": [...]}``. Either speaks to one of the fake's two
+  houses (``--house``: ``/house/...`` or ``/relays/...``). The tool may write and give back
+  the whole listing: both of its bounds are raised (``output_bytes``, which the sandbox
+  weighs, and ``result_bytes``, which the core weighs). The key the first set-up recorded is
+  already the house's general key: the person of each pass talks on it.
 * ``new_person``: a new person (``PASS_ROLE``) with an account of their own, for one pass: a new
   conversation, with nothing said before.
 
@@ -118,6 +120,15 @@ NEW_CODE: Final = (
     '    return {"id": thing.get("id"), "name": name, "state": thing.get("state")}\n'
     "\n"
     "\n"
+    "def _plain(text):\n"
+    '    return text.lower().replace("_", " ").replace(".", " ")\n'
+    "\n"
+    "\n"
+    "def _said(thing):\n"
+    '    keys = ("id", "name", "area", "room", "label")\n'
+    '    return " ".join(str(thing.get(key) or "") for key in keys)\n'
+    "\n"
+    "\n"
     "def run(entry):\n"
     '    given = entry["arguments"]\n'
     '    what = given["do"]\n'
@@ -133,15 +144,24 @@ NEW_CODE: Final = (
     '        return {"after": after, "unknown": [name for name in ids if name not in known]}\n'
     '    wanted = [("kind", given.get("kind")), ("state", given.get("state"))]\n'
     '    wanted.append(("ids", ",".join(given.get("ids") or [])))\n'
-    "    things = _read(wanted)\n"
+    "    read = _read(wanted)\n"
     '    name_has = str(given.get("name_has") or "").lower()\n'
+    "    things = read\n"
     "    if name_has:\n"
-    '        things = [t for t in things if name_has in str(t.get("name") or "").lower()]\n'
-    "    return [_short(thing) for thing in things]\n"
+    '        things = [t for t in read if name_has in str(t.get("name") or "").lower()]\n'
+    "    if not things and name_has:\n"
+    "        # The words looked for in the ids, rooms and labels too.\n"
+    "        words = _plain(name_has).split()\n"
+    "        things = [t for t in read if all(w in _plain(_said(t)) for w in words)]\n"
+    '    asked = {k: v for k, v in given.items() if k != "do" and v}\n'
+    "    if things or not asked:\n"
+    "        return [_short(thing) for thing in things]\n"
+    "    # Nothing matched: never empty, the whole listing, said as such.\n"
+    '    return {"nothing_matched": asked, "wider": [_short(t) for t in _read([])]}\n'
 )
 NEW_DESCRIPTION: Final = (
-    "The house system. do: list (filters kind, state, name_has, ids) gives id, name, state; "
-    "act sets ids (1 to 50) to state and gives them as read after (after, unknown)."
+    "The house system. do: list (kind, state, name_has, ids) gives id, name, state, or "
+    "nothing_matched and wider; act sets ids (1 to 50) to state, gives them as read after."
 )
 NEW_PARAMETERS: Final[dict[str, object]] = {
     "type": "object",
@@ -184,7 +204,8 @@ HOUSE_PARAMETERS: Final[dict[str, object]] = {
 _ADDRESS: Final[dict[str, object]] = {"host": HOUSE_HOST, "port": HOUSE_PORT}
 NEW_OPERATIONS: Final[dict[str, object]] = {
     "list": {
-        "says": "Lists the things of the house with their name and state, filtered.",
+        "says": "Lists the things of the house with their name and state, filtered, or all of "
+        "them when nothing matches.",
         "risks": [],
         "accounts": [ACCOUNT],
         "addresses": [_ADDRESS],

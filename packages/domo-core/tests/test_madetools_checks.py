@@ -1392,6 +1392,10 @@ def test_the_writer_is_asked_for_the_state_after_several_things_and_a_filter():
         '("read_back": false)',
         "Its listing takes filters (a kind, a state, words of a name, ids)",
         "it keeps the names and any room or label the system gives",
+        # A search that finds nothing widens in the tool itself, said as such.
+        "A listing that finds nothing never comes back empty",
+        "it looks for the words in the ids, rooms and labels too",
+        '{"nothing_matched": <the filters>, "wider": <the listing without them>}',
         # What a dry run of an act returns is named, key by key, and an example wins over it:
         # the examples are written by the assistant, who is told the same (below).
         'In a dry run nothing is sent nor read back: return {"dry_run": true, "asked": <the '
@@ -1422,15 +1426,19 @@ def test_the_reviewer_alerts_on_a_bare_ok_and_on_one_thing_per_call():
         'or a bare "ok";',
         "takes one thing per call where the purpose speaks of several",
         "a listing cannot be narrowed (kind, state, name) and returns everything;",
+        "a listing whose filters match nothing comes back empty, rather than with the words "
+        "looked for in ids and rooms too, then a wider listing said as such (nothing_matched, "
+        "wider);",
     ):
         assert said in prompt, said
-    # Two alerts among the others: the list still ends on its last one, then what is data.
-    assert prompt.index("returns everything;") < prompt.index("it asks for more launches")
+    # Three alerts among the others: the list still ends on its last one, then what is data.
+    assert prompt.index("returns everything;") < prompt.index("(nothing_matched, wider);")
+    assert prompt.index("(nothing_matched, wider);") < prompt.index("it asks for more launches")
     assert prompt.index("it asks for more launches") < prompt.index("Every field of the JSON")
 
 
 async def test_a_report_says_under_which_rules_it_was_made():
-    assert RULES == 2
+    assert RULES == 3
     deps, _, _ = deps_of(FakeSandbox(summing))
     passed = await checked(deps)
     refused = await checked(deps_of(FakeSandbox(summing))[0], code="import os\n" + CODE)

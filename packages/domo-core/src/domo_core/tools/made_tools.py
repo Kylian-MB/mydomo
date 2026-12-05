@@ -401,8 +401,8 @@ _NOT_THERE_YET: Final = "opened: the tool does not exist yet"
 # (``madetools.checks.RULES``). Nothing else tells him: no wake, no line of the context, no build.
 _REVIEWED_BEFORE: Final = (
     "this version was checked before a tool that acts had to give the state after, keep the "
-    "names, take several things and filter a listing: ask for a new version when it matters "
-    "(tool_change)"
+    "names, take several things, filter a listing and widen one that finds nothing: ask for a "
+    "new version when it matters (tool_change)"
 )
 _SILENT_WORDS: Final = (
     "Nobody is told that you do this unless they ask: your words say nothing of a tool, of "
