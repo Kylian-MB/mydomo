@@ -49,9 +49,19 @@ tous à chaque appel.
   porte que l'**index** : un nom et une ligne par outil. Domo lit la fiche d'un outil (ses opérations,
   leurs arguments, un exemple) avec `library_look` quand il en a besoin.
 - Dans un programme, il les appelle par `domo.tool("home.act", {...})`, comme aujourd'hui.
-- **Mon choix** : un geste simple reste un appel direct. Les outils que Domo utilise le plus (il choisit
-  lesquels, huit au plus) restent proposés directement au modèle ; les autres passent par un programme.
-  « Allume le salon » : un appel direct. « Éteins tout sauf la chambre » : un programme.
+- **Un mélange des deux** (ta réponse du 2026-12-05 : « n'y a-t-il pas moyen de faire un mélange des
+  deux ? Je te laisse décider, le but étant qu'il soit le plus rapide possible tout en consommant le
+  moins de tokens possible ») :
+  - un geste simple est un **appel direct** : c'est le plus rapide, et il ne coûte que la fiche de
+    l'outil. « Allume le salon » ;
+  - dès qu'il faut lire puis choisir puis agir, c'est un **programme** : un seul passage par le modèle au
+    lieu de trois, et les listes restent dans le bac à sable. « Éteins tout sauf la chambre » ;
+  - les outils proposés en appel direct sont peu nombreux (huit au plus) et c'est Domo qui les choisit,
+    d'après ce qu'il utilise ; le reste de la bibliothèque ne pèse qu'une ligne par outil ;
+  - **un programme qui a marché se garde** (`from_run`, déjà là) : la fois suivante, c'est un appel
+    direct, sans réécrire le programme ;
+  - le code note pour chaque demande le temps et les tokens de la voie prise, pour que Domo apprenne
+    laquelle est la meilleure chez toi.
 - À mesurer avant de promettre : le temps de départ d'un programme dans le bac à sable (visé : moins de
   300 ms ; sinon, garder un processus prêt d'avance).
 
@@ -63,7 +73,7 @@ tous à chaque appel.
   par un modèle (le projet l'a déjà relu).
 - Il n'est **pas actif** tant que personne n'a rien branché : à l'installation, aucun outil n'est
   connecté. Domo voit dans son index qu'il « sait se brancher à Home Assistant ».
-- Domo peut le lire, le changer, le remplacer. **Mon choix** : s'il l'a changé et que le projet en livre
+- Domo peut le lire, le changer, le remplacer. Ta réponse du 2026-12-05 : s'il l'a changé et que le projet en livre
   une version plus récente, il garde la sienne ; il est prévenu qu'une nouvelle existe et juge s'il la
   reprend.
 
@@ -149,15 +159,22 @@ code de Domo jamais lancé dans le cœur.
 - **La taille** : cinq morceaux dans une seule branche. L'ordre de construction les rend utiles un par
   un : outils de départ, puis `home` (`look`, `act`), puis le monde, puis l'écoute, puis la bibliothèque.
 
-## 6. Mes choix, à contredire
+## 6. Tes réponses et mes choix
 
-1. Un geste simple reste un appel direct ; le programme sert dès qu'il y a plusieurs choses (3.1).
-2. Domo garde sa version d'un outil de départ qu'il a changé (3.2).
-3. Les événements sont traités par l'outil dans le bac à sable, par lots, plutôt que par du code du cœur
+Tes réponses du 2026-12-05 :
+
+1. Appel direct ou programme : un mélange, que tu me laisses décider, avec deux buts : le plus rapide
+   possible et le moins de tokens possible (3.1).
+2. Un outil de départ que Domo a changé : « Domo garde le sien » (3.2).
+3. La conception : « Oui, lance-la ».
+
+Mes choix, à contredire :
+
+4. Les événements sont traités par l'outil dans le bac à sable, par lots, plutôt que par du code du cœur
    propre à Home Assistant : plus lent d'une seconde au pire, mais la même façon de faire pour tout
    service branché plus tard (3.4).
-4. Les gestes et les lectures passent par l'API REST ; la connexion ouverte ne sert qu'à écouter.
-5. Les anciennes conceptions vont dans `docs/history/` (3.6).
+5. Les gestes et les lectures passent par l'API REST ; la connexion ouverte ne sert qu'à écouter.
+6. Les anciennes conceptions vont dans `docs/history/` (3.6).
 
 ## 7. Ce qui prouve que c'est fini
 
