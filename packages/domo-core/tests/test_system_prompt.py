@@ -368,8 +368,9 @@ def test_the_memory_line_of_the_fixed_text():
     assert "not earlier conversations yet" not in prompt
     assert "earlier conversations" not in prompt
     for sentence in (
-        "Memory: you keep what matters with your memory tools, and it comes back to you in the "
-        "context.",
+        # Piece B (Task 14): what he is taught or told is wrong is kept in the same answer.
+        "Memory: keep what matters with your memory tools, at once if taught or corrected; it "
+        "returns in context.",
         # F3 (the owner's trial of 0.9.0): no "noted", no "I'll keep that in mind".
         "You decide what to keep, change and forget, without asking or announcing it (no "
         '"noted", no "I\'ll keep that in mind"; a plain "okay" is fine); know things, do not '
@@ -387,6 +388,21 @@ def test_the_memory_line_of_the_fixed_text():
     ):
         assert sentence in prompt, sentence
     assert len(fixed_text()) < 9000
+
+
+def test_the_fixed_text_tells_him_to_keep_at_once_what_he_is_taught():
+    """Piece B (Task 14): the gesture was missing on the owner's evening (nothing kept of what he
+    was told the rooms were). This proves the edit, not the behaviour (live proof 10 does); the
+    fixed text did not grow for it."""
+    prompt = " ".join(fixed_text().split())
+    assert "at once if taught or corrected" in prompt
+    assert "and it comes back to you in the context" not in prompt
+    assert len(fixed_text()) <= FIXED_TEXT_BEFORE_PIECE_B_TASK_14
+
+
+# The length of the fixed text before Task 14 of piece B (measured): its sentence was exchanged
+# for others, never added.
+FIXED_TEXT_BEFORE_PIECE_B_TASK_14 = 8971
 
 
 def a_memory(content: str, **named) -> MemoryLine:
