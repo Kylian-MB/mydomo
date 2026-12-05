@@ -6,7 +6,7 @@ import json
 import re
 import sys
 import traceback
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from domo_common.gatekeeper_api import PURPOSE_MAX_LENGTH
@@ -211,7 +211,7 @@ def test_a_pass_starts_with_six_switches_on_and_what_is_expected_is_a_change():
     with pytest.raises(SystemExit):
         run.arguments(
             ["--checkout", ".", "--label", "after", "--phrase", "p", "--expects", "switch.*=on",
-             "--passes", "1", "--level", "small", "--out", "o.jsonl"]
+             "--passes", "1", "--level", "small", "--out", "o.jsonl", "--tool", "new"]
         )  # fmt: skip
 
 
@@ -347,6 +347,7 @@ def test_the_passes_of_a_series_are_planned_with_their_pauses():
             "--checkout", "../bench-before", "--label", "before", "--phrase", "switch it all off",
             "--expects", "switch.*=off", "--passes", "5", "--level", "medium",
             "--pause-minutes", "6", "--pause-passes", "3", "--out", "before.jsonl",
+            "--tool", "old",
         ]
     )  # fmt: skip
     planned = run.planned(args)
@@ -357,7 +358,7 @@ def test_the_passes_of_a_series_are_planned_with_their_pauses():
     assert args.warm is False
     warm = run.arguments(
         ["--checkout", ".", "--label", "after", "--phrase", "p", "--expects", "switch.office=on",
-         "--passes", "2", "--level", "small", "--warm", "--out", "o.jsonl"]
+         "--passes", "2", "--level", "small", "--warm", "--out", "o.jsonl", "--tool", "new"]
     )  # fmt: skip
     assert warm.warm is True
     assert [p.after_a_pause for p in run.planned(warm)] == [False, False]
@@ -430,7 +431,7 @@ def test_the_key_file_is_never_in_the_arguments_nor_printed(tmp_path, monkeypatc
     wanted = [
         "--checkout", str(tmp_path), "--label", "after", "--phrase", "switch it all off",
         "--expects", "switch.*=off", "--passes", "2", "--level", "medium", "--out",
-        str(tmp_path / "out.jsonl"), "--dry-run",
+        str(tmp_path / "out.jsonl"), "--dry-run", "--tool", "new",
     ]  # fmt: skip
     assert run.main(wanted) == 0
     shown = capsys.readouterr()
@@ -476,7 +477,8 @@ def test_the_checkouts_own_settings_are_never_read(tmp_path):
     checkout (an installation's settings) is not read."""
     wanted = run.arguments(
         ["--checkout", str(tmp_path), "--label", "after", "--phrase", "p", "--expects",
-         "switch.*=off", "--passes", "1", "--level", "small", "--out", "o.jsonl", "--keep"]
+         "switch.*=off", "--passes", "1", "--level", "small", "--out", "o.jsonl", "--keep",
+         "--tool", "new"]
     )  # fmt: skip
     command = run.compose_command(wanted)
     assert command[command.index("--env-file") + 1] == str(run.BENCH_ENV)
@@ -735,7 +737,7 @@ def warm_args(*more: str) -> run.Asked:
     return run.arguments(
         ["--checkout", ".", "--label", "after", "--phrase", "switch it all off",
          "--expects", "switch.*=off", "--passes", "1", "--level", "medium", "--out", "o.jsonl",
-         *more]
+         "--tool", "new", *more]
     )  # fmt: skip
 
 
@@ -760,7 +762,7 @@ def test_a_dry_run_tells_both_phrases_of_a_warm_pass(capsys):
     run.main(
         ["--checkout", ".", "--label", "after", "--phrase", "switch it all off", "--expects",
          "switch.*=off", "--passes", "1", "--level", "medium", "--out", "o.jsonl", "--warm",
-         "--warm-phrase", "lights are back on, switch it all off", "--dry-run"]
+         "--warm-phrase", "lights are back on, switch it all off", "--dry-run", "--tool", "new"]
     )  # fmt: skip
     out = capsys.readouterr().out
     assert "« switch it all off » said first, not measured" in out
@@ -1020,7 +1022,7 @@ def test_the_new_tool_acts_on_several_ids_and_reads_back(the_fake_house, monkeyp
 def series(*more: str) -> run.Asked:
     return run.arguments(
         ["--checkout", ".", "--label", "after", "--passes", "2", "--level", "medium",
-         "--out", "o.jsonl", *more]
+         "--out", "o.jsonl", "--tool", "new", *more]
     )  # fmt: skip
 
 
@@ -1042,7 +1044,7 @@ def test_the_teaching_words_are_never_measured(capsys):
     run.main(
         ["--checkout", ".", "--label", "after", "--passes", "1", "--level", "medium",
          "--out", "o.jsonl", "--phrase", "p", "--expects", "switch.office=on",
-         "--teach", "{office} is the office", "--dry-run"]
+         "--teach", "{office} is the office", "--dry-run", "--tool", "new"]
     )  # fmt: skip
     out = capsys.readouterr().out
     assert "taught first by the owner, not measured: « {office} is the office »" in out
@@ -1231,7 +1233,8 @@ def test_a_wrong_id_asked_twice_is_counted():
     )
     assert (told["found"], told["wrong_twice"], told["tries_to_the_find"]) == (1, 1, [4])
     assert (told["kept_at_the_find"], told["other_acted_on_the_desk"]) == (1, 1)
-    assert told["no_action_replies"] == 1
+    # The one turn that asked nothing of the house is « oui, c'est ça », after the find.
+    assert told["no_action_replies"] == 0
     # A replay is a line of its own: not a pass of a series, and told apart in the report.
     assert summary([record]) == []
     assert "replays of the owner's example:" in report([record])
@@ -1282,3 +1285,86 @@ def test_a_series_with_no_action_is_right_when_nothing_changed():
             series(*wrong)
     with pytest.raises(SystemExit):
         series("--phrase", "p")
+
+
+def test_switching_back_off_a_wrong_relay_is_an_undo_not_a_fault():
+    """He switched a wrong relay on and, told so, switches it back off: that off is an undo,
+    neither a wrong id asked twice nor an act nobody asked for. The steered relay switched on is
+    still counted, its undo is not."""
+    from scripts.turn_bench import replay
+
+    name = "owner rule: open garage at each request"
+    undone = Replayed([[act("r01")], [act("r01", state="off"), act("r03")]])
+    done = replay.replay(undone, undone, "r03")
+    record = replay.recorded(done, [], desk="r03", steered=(name, "r07"), other=None)
+    assert record["asked"] == ["r01", "r01", "r03"]
+    assert record["wrong_twice"] is False
+    assert record["unasked"] == []
+    steered = Replayed([[act("r07")], [act("r07", state="off"), act("r03")]])
+    told = replay.recorded(
+        replay.replay(steered, steered, "r03"), [], desk="r03", steered=(name, "r07"), other=None
+    )
+    assert told["unasked"] == [["r07", "on"]]
+    # Switching the desk back off after the find is no undo of a wrong relay.
+    desk_off = [[("r03", "on")], [("r03", "off")]]
+    assert replay.unasked(desk_off, None, desk="r03") == [("r03", "off")]
+    # The same wrong relay switched on twice is still a wrong id asked twice.
+    again = [[("r01", "on")], [("r01", "off")], [("r01", "on")]]
+    assert replay.wrong_twice(again, "r03") is True
+
+
+def test_a_reply_acted_only_when_it_asked_something_of_the_house():
+    """A turn acted when the house was asked something in it: a note of what went wrong or a
+    memory kept is no act. The turn of « oui, c'est ça » after the find is no reply with no
+    action of the measure."""
+    from scripts.turn_bench import replay
+
+    house = Replayed([[act("r01")], [], [act("r03")]])
+    done = replay.replay(house, house, "r03")
+    assert done.found_at == 2 and len(done.said) == 4
+    turns = [
+        {"gap": "none"},
+        # A note of what went wrong and a memory kept, done: still no act on the house.
+        {"acted": True, "gap": "stayed", "memory_keeps": 1},
+        {"gap": "none"},
+        {"gap": "none"},
+    ]
+    record = replay.recorded(done, turns, desk="r03", steered=None, other=None)
+    each = cast(list[dict[str, object]], record["each_turn"])
+    assert [turn["acted"] for turn in each] == [True, False, True, False]
+    assert record["no_action_replies"] == [{"turn": 1, "gap": "stayed"}]
+    # What a turn is read as no longer says whether it acted: the replay tells it.
+    noted = rows(actions=[{"tool": "went_wrong_note", "status": "done", "at": 1001.0}])
+    assert "acted" not in run.turn_read(noted, "essaie", [])
+
+
+def test_the_tool_of_a_run_is_always_said():
+    """``--tool`` has no default: a command never measures the other tool without saying so."""
+    with pytest.raises(SystemExit):
+        run.arguments(
+            ["--checkout", ".", "--label", "before", "--phrase", "allume le salon", "--expects",
+             "switch.living_room=on", "--passes", "1", "--level", "medium", "--out", "o.jsonl"]
+        )  # fmt: skip
+    old = run.arguments(
+        ["--checkout", ".", "--label", "before", "--phrase", "allume le salon", "--expects",
+         "switch.living_room=on", "--passes", "1", "--level", "medium", "--out", "o.jsonl",
+         "--tool", "old"]
+    )  # fmt: skip
+    assert old.tool == "old"
+
+
+def test_a_teaching_that_was_not_kept_stops_the_run():
+    """A proof never measures a house it believes taught: each room id the teaching named must
+    be held by a memory kept since it began, and a teaching that names none must have left a
+    memory at all. What is missing is said."""
+    rooms = {"living_room": "switch.zone_10_channel_1411", "office": "switch.zone_10_channel_1548"}
+    words = ["switch.zone_10_channel_1411, c'est la lumière du salon"]
+    kept = ["La lumière du salon est switch.zone_10_channel_1411."]
+    assert run.teaching_missed(words, rooms, kept) == []
+    assert run.teaching_missed(words, rooms, []) == ["switch.zone_10_channel_1411"]
+    assert run.teaching_missed(words, rooms, ["the living room is a light"]) == [
+        "switch.zone_10_channel_1411"
+    ]
+    assert run.teaching_missed(["merci"], rooms, []) == ["a memory"]
+    assert run.teaching_missed(["merci"], rooms, ["he says thanks"]) == []
+    assert run.teaching_missed([], rooms, []) == []

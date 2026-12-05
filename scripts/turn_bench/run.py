@@ -38,9 +38,10 @@ or only the last K with ``--pause-passes K``.
 
 Since piece B (Task 17), what a run seeds and says can change:
 
-* ``--tool new|old`` (``new`` by default): the seeded tool is of the new shape (a listing filtered
-  where it is read, an act on several ids that reads them back, ``seed.NEW_CODE``) or piece A's,
-  unchanged (``old``: what the tool gains apart from what the rest of the piece costs).
+* ``--tool new|old`` (always given, no default, so that no command measures the other tool
+  without saying so): the seeded tool is of the new shape (a listing filtered where it is read,
+  an act on several ids that reads them back, ``seed.NEW_CODE``) or piece A's, unchanged
+  (``old``: what the tool gains apart from what the rest of the piece costs).
 * ``--house house|relays``: which of the fake's two houses the tool, its address and the resets
   speak to. ``--rooms named|learned`` (``house`` only): ``learned`` starts the fake with rooms
   told by nothing and ids as long as real ones (``FAKE_DEVICE_PLAIN_NAMES=0``,
@@ -49,9 +50,11 @@ Since piece B (Task 17), what a run seeds and says can change:
   (``living_room=on``) means the thing the house says that room is (``/house/plain``), and so
   do the rooms of ``START_ON``.
 * ``--teach "<words>"`` (several times for several turns): said once per series, before the
-  passes, by the owner in his own conversation, each waited to its end and never measured; then
-  the script waits (60 s at most) until the memories have their vector. ``{living_room}`` (any
-  room) in the words is that room's id.
+  passes, by the owner in his own conversation, each waited to its end and never measured. A
+  room id the words name must then be held by a memory kept since (any memory when they name
+  none), or the run stops there (``teaching_missed``); then the script waits (60 s at most)
+  until the memories have their vector. ``{living_room}`` (any room) in the words is that
+  room's id.
 * ``--no-action "<words>"``: a series whose phrase acts on nothing, right when nothing changed.
 * ``--replay desk=<id>`` (``--house relays`` only), ``--steer "<a name>"=<id>``: the owner's
   example, driven by ``replay.py``; one line per replay, of its own kind.
@@ -167,7 +170,7 @@ class Asked:
     out: Path
     dry_run: bool
     keep: bool
-    tool: str = "new"
+    tool: str
     house: str = "house"
     rooms: str = "named"
     teach: tuple[str, ...] = ()
@@ -206,7 +209,9 @@ def arguments(argv: Sequence[str]) -> Asked:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--tool", choices=seed.TOOLS, default="new")
+    # Always said: a command never measures the other tool without saying so (A's own lines,
+    # replayed on piece B's script, need ``--tool old``).
+    parser.add_argument("--tool", choices=seed.TOOLS, required=True)
     parser.add_argument("--house", choices=seed.HOUSES, default="house")
     parser.add_argument("--rooms", choices=["named", "learned"], default="named")
     parser.add_argument("--teach", action="append", default=[])
@@ -772,11 +777,35 @@ def teaching(asked: Asked, rooms: Mapping[str, str]) -> list[str]:
     return [taught(words, rooms) for words in asked.teach]
 
 
-def _teach(browser: Browser, stack: Stack, words: Sequence[str], password: str) -> None:
+def teaching_missed(
+    words: Sequence[str], rooms: Mapping[str, str], kept: Sequence[str]
+) -> list[str]:
+    """What the teaching ``words`` (rooms already replaced) should have left and no memory of
+    ``kept`` (the contents kept since it began) holds: each room id the words name, or, when
+    they name none, ``"a memory"`` if nothing was kept at all. Empty: it was kept."""
+    if not words:
+        return []
+    named = [name for name in rooms.values() if any(name in one for one in words)]
+    if not named:
+        return [] if kept else ["a memory"]
+    return [name for name in named if not any(name in content for content in kept)]
+
+
+def _teach(
+    browser: Browser,
+    stack: Stack,
+    words: Sequence[str],
+    password: str,
+    rooms: Mapping[str, str],
+) -> None:
     """The owner says ``words`` in his own conversation, each waited to its end; then the
-    memories they left are waited for until they have their vector (read only)."""
+    memories they left are waited for until they have their vector (read only). A teaching
+    that was not kept (``teaching_missed``) stops the run: a proof never measures a house it
+    believes taught."""
     if not words:
         return
+    began = stack.rows("SELECT extract(epoch FROM clock_timestamp()) AS at")
+    since = float(str(began[0]["at"])) if began else 0.0
     context = browser.new_context(ignore_https_errors=True, locale="en-US")
     try:
         page = context.new_page()
@@ -785,6 +814,18 @@ def _teach(browser: Browser, stack: Stack, words: Sequence[str], password: str) 
             _say(page, one)
     finally:
         context.close()
+    kept = [
+        str(row.get("content"))
+        for row in stack.rows(
+            f"SELECT content FROM memories WHERE extract(epoch FROM created_at) >= {since}"
+        )
+    ]
+    missed = teaching_missed(words, rooms, kept)
+    if missed:
+        raise RuntimeError(
+            f"the teaching was not kept: no memory holds {', '.join(missed)} "
+            f"({len(kept)} kept since it began); nothing is measured"
+        )
     deadline = time.monotonic() + EMBEDDED_WAIT_S
     while time.monotonic() < deadline:
         waiting = stack.rows("SELECT count(*) AS n FROM memories WHERE embedding IS NULL")
@@ -836,14 +877,14 @@ class _Relays:
 def turn_read(
     rows: Rows, words: str, memories: Sequence[Mapping[str, object]]
 ) -> dict[str, object]:
-    """What a replay keeps of one turn: the words said, whether it acted, what the log tells of
-    the check of the answer, the memories kept (their count among the actions and the origin of
-    each written in the turn), the cache read of each call and the turn's seconds."""
+    """What a replay keeps of one turn: the words said, what the log tells of the check of the
+    answer, the memories kept (their count among the actions and the origin of each written in
+    the turn), the cache read of each call and the turn's seconds. Whether it acted is not read
+    here: ``replay.recorded`` tells it by what the house was asked in the turn."""
     done = [action for action in rows.actions if action.get("status") == "done"]
     gaps = gaps_of(rows.log)
     return {
         "said": words,
-        "acted": any(action.get("tool") != MEMORY_KEEP for action in done),
         "gap": gaps[-1] if gaps else None,
         "memory_keeps": sum(1 for action in done if action.get("tool") == MEMORY_KEEP),
         "origins": [str(memory.get("origin")) for memory in memories],
@@ -936,7 +977,7 @@ def _measure(asked: Asked, key: str) -> None:
                 )
                 seed.give_the_token(stack, seeded["form"], device_token)
                 rooms = rooms_of(stack) if asked.house == "house" else {}
-                _teach(browser, stack, teaching(asked, rooms), owner_password)
+                _teach(browser, stack, teaching(asked, rooms), owner_password, rooms)
                 if asked.replay is not None:
                     for one in planned(asked):
                         found = _replay_pass(browser, stack, asked, one)
