@@ -1786,6 +1786,9 @@ def test_asking_more_than_the_judge_needs_a_reason_of_his_own(name: str):
     assert "it does not sound like them, something contradicts what you know" in described
     assert "That an action is serious or cannot be undone is no such reason" in described
     assert "someone who says they know is not asked again" in described
+    # Proof 10 of piece B: "go on" was answered by "I need a real yes": the words of a yes given
+    # are no reason to ask more.
+    assert "Nor is the wording of a yes they gave: a yes is the intent, in any words." in described
 
 
 # --- what cannot be undone: asked a first time, then as agreed (Task 26) -------------------------

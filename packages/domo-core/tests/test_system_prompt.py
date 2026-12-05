@@ -209,8 +209,8 @@ def test_not_possible_became_look_for_a_way():
         "once and tell the person in your words what is to be done and at what cost: their yes "
         "runs it; on your own for the house, the cost is yours to judge. The first time something "
         "you do on your own touches someone, tell them if you judge they do not know; when they "
-        "no longer want it, stop it, cancel what was set for them and remember it. Do not speak "
-        "of your tools unless they ask. Never promise what you cannot do, nor invent results."
+        "no longer want it, stop it, cancel what was set for them and remember it. Never promise "
+        "what you cannot do, nor invent results."
     ) in prompt
     # The ask is the call itself: nothing waits for their agreement before calling (R20).
     assert "once they agree" not in prompt
@@ -397,6 +397,22 @@ def test_the_fixed_text_tells_him_to_keep_at_once_what_he_is_taught():
     prompt = " ".join(fixed_text().split())
     assert "at once if taught or corrected" in prompt
     assert "and it comes back to you in the context" not in prompt
+    assert len(fixed_text()) <= FIXED_TEXT_BEFORE_PIECE_B_TASK_14
+
+
+def test_a_yes_is_the_intent_and_a_harmless_try_is_no_guess():
+    """Proof 10 of piece B (the owner's example): told to go on, he asked again and again for
+    "a real yes" in set words, and kept asking which thing it was rather than trying. The
+    owner's rules: a yes is the intention, in any words; what is understood is done; trying what
+    is harmless and can be undone is fine, and the person says which one it was. Said once, in
+    general: nothing here is about one kind of thing or one word. Other words were made shorter
+    for it (what never naming tools to people already says is gone): the text did not grow."""
+    prompt = " ".join(fixed_text().split())
+    assert (
+        "When what a person asks is unclear, ask rather than guess. A harmless try you can undo "
+        "is no guess: try one thing, then ask if it was that."
+    ) in prompt
+    assert "without asking whether they are sure. A yes is the intent, in any words." in prompt
     assert len(fixed_text()) <= FIXED_TEXT_BEFORE_PIECE_B_TASK_14
 
 
@@ -646,7 +662,6 @@ def test_every_identifier_in_the_text_is_a_tool_or_a_field_of_a_pending_request(
         "when the person waits, do it yourself now, by hand if you must (program_run)",
         "when it will be asked again, build yourself a tool for it",
         "a request that must wait for a tool is kept in a plan",
-        "do not speak of your tools unless they ask",
         # A stop for a yes is called again with yes_for at once, told in his words (R20).
         "call it again with yes_for at once and tell the person in your words",
         # What he does on his own: told once if they do not know, stopped when they say so.
