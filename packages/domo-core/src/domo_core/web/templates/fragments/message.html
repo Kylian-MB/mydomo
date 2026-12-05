@@ -25,9 +25,9 @@
     once a turn changed that name, the stream says the new brand, title and placeholder of the
     page there, before its end, and chat.js puts them in place (no swap). It has a hidden
     "replace" target too: when the assistant answers again in the place of what he wrote (the
-    answer said something was done and nothing was), the stream says "replace" and chat.js
-    empties ".message-text", which the "delta" events that follow fill again (no swap; the
-    cards stay). Nothing was held back before: the first answer was shown as it came. -#}
+    answer said something was done and nothing was), the stream says "replace" with what stands
+    of the words (the rounds before that answer) and chat.js puts it in ".message-text" as text,
+    which the "delta" events that follow complete again (no swap; the cards stay). Nothing was held back before: the first answer was shown as it came. -#}
 {% set domo_name = domo if domo is defined else "Domo" %}
 {% if message.role == "user" %}
 <div class="message user" role="article" aria-label="{{ t('chat.author.user') }}" data-message-id="{{ message.id }}">

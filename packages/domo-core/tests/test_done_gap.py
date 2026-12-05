@@ -19,7 +19,7 @@ from domo_core.chat.models import Message, MessageAction
 from domo_core.config import CoreSettings
 from domo_core.conversation import done_check
 from domo_core.conversation.done_check import done_check_prompt
-from domo_core.conversation.events import Acted, Ended, Failed, Withdrawn, Words
+from domo_core.conversation.events import Acted, AnswerGiven, Ended, Failed, Withdrawn, Words
 from domo_core.conversation.prepare import prepare_turn
 from domo_core.conversation.turn import (
     HeldBack,
@@ -205,10 +205,12 @@ async def test_a_done_with_nothing_done_is_handed_back_and_the_new_answer_replac
 ):
     model = Told(["C'est ", "fait."], [SORRY], checks=["yes"])
     listener = await turns.run(model)
-    # Shown as it came, then replaced: nothing was held back while the check ran.
+    # Shown as it came, given whole before the check, then replaced: nothing was held back
+    # while the check ran.
     assert listener.events == [
         Words("C'est "),
         Words("fait."),
+        AnswerGiven(),
         Withdrawn(),
         Words(SORRY),
         Ended("complete"),
@@ -236,6 +238,7 @@ async def test_the_gap_is_shown_once_and_never_loops(turns: Turns):
     listener = await turns.run(model)
     assert listener.events == [
         Words(DONE),
+        AnswerGiven(),
         Withdrawn(),
         Words("C'est fait, vraiment."),
         Ended("complete"),
@@ -249,7 +252,7 @@ async def test_he_acts_after_the_gap_and_the_action_is_recorded(turns: Turns):
     model = Told([DONE], [RENAME], ["Voilà, c'est fait maintenant."], checks=["yes", "yes"])
     listener = await turns.run(model)
     kinds = [type(event) for event in listener.events]
-    assert kinds == [Words, Withdrawn, Acted, Words, Ended]
+    assert kinds == [Words, AnswerGiven, Withdrawn, Acted, Words, Ended]
     # Decided, run and recorded like any call: the yes-judge was asked about it.
     assert await turns.actions() == [("profile.rename", "done")]
     assert model.judged == 1
@@ -418,7 +421,7 @@ async def test_what_he_did_in_earlier_replies_is_told_to_the_check(turns: Turns)
     assert model.asked == [
         {"answer": "Oui, c'est fait.", "acted": [], "earlier": ["household.list"]}
     ]
-    assert listener.events == [Words("Oui, c'est fait."), Ended("complete")]
+    assert listener.events == [Words("Oui, c'est fait."), AnswerGiven(), Ended("complete")]
 
 
 def test_the_gap_s_words_never_say_act_now():
@@ -454,7 +457,7 @@ async def test_no_answer_of_the_model_leaves_the_reply_as_it_is(
         check = never
     model = Told([DONE], ["never asked for"], checks=[check])
     listener = await turns.run(model)
-    assert listener.events == [Words(DONE), Ended("complete")]
+    assert listener.events == [Words(DONE), AnswerGiven(), Ended("complete")]
     assert await turns.kept() == (DONE, "complete")
     assert len(model.calls) == 1 and await turns.facts() == []
 
@@ -488,7 +491,8 @@ async def test_a_spoken_turn_is_told_it_was_already_said_and_stores_both_answers
     listener = await turns.run(model, abilities=replace(EVERYTHING, spoken=True))
     assert listener.events == [
         Words(DONE),
-        Withdrawn(),
+        AnswerGiven(),
+        Withdrawn(kept=f"{DONE}\n\n"),
         Words("Pardon, ce n'était pas fait."),
         Ended("complete"),
     ]
@@ -511,6 +515,47 @@ async def test_a_turn_without_tools_is_not_told_he_may_do_it(turns: Turns):
     assert "you may do it" not in gap.content
 
 
+async def test_on_a_page_only_the_last_answer_is_replaced(turns: Turns):
+    # He spoke in a round before the one he was shown back: those words stand.
+    model = Told(["Le salon est à 21 °C.", LIST], [DONE], [SORRY], checks=["yes"])
+    listener = await turns.run(model)
+    first_round = "Le salon est à 21 °C."
+    withdrawn = [event for event in listener.events if isinstance(event, Withdrawn)]
+    assert withdrawn == [Withdrawn(kept=f"{first_round}\n\n")]
+    # What the page shows last is what is kept: the round before, then the new answer.
+    assert await turns.kept() == (f"{first_round}\n\n{SORRY}", "complete")
+    # He was shown the last answer alone, and told it alone is replaced.
+    assert model.asked[0]["answer"] == DONE
+
+
+async def test_by_voice_a_short_answer_is_given_whole_before_the_check(turns: Turns):
+    # "C'est fait." is shorter than a sentence the voice says early: it is given whole before
+    # the check begins, so the voice says it at once, not after the check.
+    model = Told([DONE], checks=[asyncio.Event()])
+    turn = await turns.prepared(model, abilities=replace(EVERYTHING, spoken=True))
+    listener = Collecting()
+    running = asyncio.ensure_future(turn.run(listener))
+    async with asyncio.timeout(HANG_SECONDS):
+        await model.checking.wait()
+    assert listener.events == [Words(DONE), AnswerGiven()]
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+
+
+async def test_by_voice_words_held_behind_a_failed_attempt_are_said_before_the_check(
+    turns: Turns,
+):
+    # Said aloud, all of the first answer is given (and so heard) before he is told it was said:
+    # what is kept is what was heard, never words held back and not said.
+    refused = ToolCall("c1", "profile_rename", "{}")
+    model = Told([refused], [DONE], [SORRY], checks=["yes"])
+    listener = await turns.run(model, abilities=replace(EVERYTHING, spoken=True))
+    kinds = [type(event) for event in listener.events]
+    assert kinds == [Acted, Words, AnswerGiven, Withdrawn, Words, Ended]
+    assert await turns.kept() == (f"{DONE}\n\n{SORRY}", "complete")
+
+
 async def test_a_turn_read_on_a_page_is_not_told_it_was_said_aloud(turns: Turns):
     model = Told([DONE], [SORRY], checks=["yes"])
     await turns.run(model)
@@ -530,7 +575,7 @@ async def test_words_held_behind_a_failed_attempt_do_not_come_out_after_the_repl
     assert words == [SORRY]
     kinds = [type(event) for event in listener.events]
     # The card of the attempt stays, in its place before the words that follow it.
-    assert kinds == [Withdrawn, Acted, Words, Ended]
+    assert kinds == [AnswerGiven, Withdrawn, Acted, Words, Ended]
     assert await turns.kept() == (SORRY, "complete")
 
 
@@ -552,7 +597,7 @@ async def test_a_second_call_that_gives_nothing_leaves_a_complete_reply(
     listener = await turns.run(model)
     # The first answer stands, complete, as a finished reply: no failure shown, nothing taken
     # back.
-    assert listener.events == [Words(DONE), Ended("complete")]
+    assert listener.events == [Words(DONE), AnswerGiven(), Ended("complete")]
     assert not any(isinstance(event, Failed | Withdrawn) for event in listener.events)
     assert await turns.kept() == (DONE, "complete")
     reply = await stored(turns.server.session_factory, turns.reply.id)
@@ -574,7 +619,7 @@ async def test_a_second_answer_cut_short_with_nothing_said_leaves_a_complete_rep
     model = Cut([DONE], checks=["yes"])
     listener = await turns.run(model)
     # Neither the sentence of the code for a cut answer nor a second try with more room.
-    assert listener.events == [Words(DONE), Ended("complete")]
+    assert listener.events == [Words(DONE), AnswerGiven(), Ended("complete")]
     assert await turns.kept() == (DONE, "complete") and len(model.calls) == 2
 
 
@@ -598,7 +643,7 @@ async def test_a_turn_stopped_while_the_check_runs_stores_a_complete_reply(
     listener = Collecting()
     await stopped_once(turn, listener, model.checking.is_set)
     # The answer was over and whole before the check began: it is a finished reply.
-    assert listener.events == [Words("C'est fait")]
+    assert listener.events == [Words("C'est fait"), AnswerGiven()]
     assert await turns.kept() == ("C'est fait", "complete")
 
 
@@ -610,7 +655,7 @@ async def test_a_turn_stopped_while_he_answers_again_stores_the_first_answer_com
     turn = await turns.prepared(model)
     listener = Collecting()
     await stopped_once(turn, listener, lambda: len(model.calls) == 2)
-    assert listener.events == [Words(DONE)]
+    assert listener.events == [Words(DONE), AnswerGiven()]
     assert await turns.kept() == (DONE, "complete")
 
 
@@ -621,7 +666,7 @@ async def test_a_turn_stopped_after_the_replacement_began_stores_what_was_shown_
     turn = await turns.prepared(model)
     listener = Collecting()
     await stopped_once(turn, listener, lambda: Words("Pardon, ") in listener.events)
-    assert listener.events == [Words(DONE), Withdrawn(), Words("Pardon, ")]
+    assert listener.events == [Words(DONE), AnswerGiven(), Withdrawn(), Words("Pardon, ")]
     content, status = await turns.kept()
     assert status == "partial" and content.strip() == "Pardon," and "fait" not in content
 
@@ -642,7 +687,13 @@ async def test_an_arrival_is_checked(turns: Turns):
     model = Told([DONE], [SORRY], checks=["yes"])
     listener = await turns.run(model, silent_ok=True, arrival=ARRIVAL)
     assert len(model.asked) == 2
-    assert listener.events == [Words(DONE), Withdrawn(), Words(SORRY), Ended("complete")]
+    assert listener.events == [
+        Words(DONE),
+        AnswerGiven(),
+        Withdrawn(),
+        Words(SORRY),
+        Ended("complete"),
+    ]
     assert await turns.kept() == (SORRY, "complete")
 
 
@@ -656,7 +707,7 @@ async def test_an_arrival_stopped_while_the_check_runs_goes(
     turn = await turns.prepared(model, silent_ok=True, arrival=ARRIVAL)
     listener = Collecting()
     await stopped_once(turn, listener, model.checking.is_set)
-    assert listener.events == [Words(DONE)]
+    assert listener.events == [Words(DONE), AnswerGiven()]
     async with turns.server.session_factory() as reader:
         assert await reader.get(Message, turns.reply.id) is None
 

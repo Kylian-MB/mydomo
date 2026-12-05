@@ -14,9 +14,10 @@ showed before there was a core apart, on its stream (``channels.sse``):
 * ``Failed`` is an ``error`` event: the sentence of the failure and, for a key the provider
   refuses, the "Enter the key again" button, for the one who gave it (``channels.page.key_routes``):
   with a key that does not work, Domo cannot answer, so they could not ask him for a new form;
-* ``Withdrawn`` is ``replace``, with no data: the words of the reply, shown as they came, no
-  longer stand; chat.js empties them and the ``delta`` events that follow fill them again (the
-  cards stay);
+* ``Withdrawn`` is ``replace``, whose data is what stands of the words of the reply, as plain text
+  (``kept``: the rounds before the answer taken back): chat.js puts it in place of the words, as
+  text, and the ``delta`` events that follow complete them again (the cards stay);
+* ``AnswerGiven`` gives nothing: the page shows the words as they come;
 * ``Ended`` is ``done``, which is also what the page closes the stream on. Right before it, when
   the name the person calls Domo by is no longer the one their page was given (the turn gave
   him one, or called him Domo again: ``tools.profile.DomoName``, which is never shown), a
@@ -72,6 +73,7 @@ from domo_core.conversation.cards import shown_actions
 from domo_core.conversation.channel import ListenerGone
 from domo_core.conversation.events import (
     Acted,
+    AnswerGiven,
     Decided,
     Ended,
     Event,
@@ -155,10 +157,13 @@ class PageListener:
                 name, data = "action", self._fragment("confirmation_card.html", card=card)
             case Failed():
                 name, data = "error", self._error_html(event)
-            case Withdrawn():
-                # Nothing to put in the page: chat.js empties the words of the reply, which were
-                # shown as they came, and what follows fills them again. The cards stay.
-                name, data = "replace", ""
+            case AnswerGiven():
+                # The page keeps nothing back: there is nothing to give.
+                return
+            case Withdrawn(kept=kept):
+                # Plain text, which chat.js puts in place of the words of the reply as text (never
+                # HTML); what follows completes them again. The cards stay.
+                name, data = "replace", kept
             case Ended():
                 await self._follow_the_name()
                 name, data = "done", ""

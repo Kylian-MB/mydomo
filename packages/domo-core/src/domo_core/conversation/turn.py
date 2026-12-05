@@ -80,10 +80,13 @@ say it was done earlier, or say what is true. The code blocks nothing and writes
 place; no answer of that model (none for the task, a key at its limit, a failure, too slow)
 leaves the reply as it is.
 
-The first answer was given as it came, and stands until something of the new one gets out:
-``Withdrawn`` is then given, once, and what follows replaces it. Read on a page, the reply kept is
-the new answer alone; said aloud (``Prepared.spoken``), the first was heard, so the reply keeps
-both. When the new call fails, is refused for a limit, is cut or says nothing, or the turn is
+Before the check, the answer is given whole (``AnswerGiven``: a voice says at once what it kept
+back to cut sentences; said aloud, what was held behind a failed attempt is given too, so that
+all of it is heard). The first answer stands until something of the new one gets out:
+``Withdrawn`` is then given, once, and what follows replaces that answer, the last of the reply.
+Read on a page, the reply kept is the rounds before it, then the new answer (``Withdrawn.kept``:
+what stands); said aloud (``Prepared.spoken``), the first was heard, so the reply keeps both, as
+heard. When the new call fails, is refused for a limit, is cut or says nothing, or the turn is
 stopped before anything of it got out, the first answer is the reply, complete. When the new
 answer claims the same again and he did nothing in his earlier replies either, a fact is noted
 (``said_done_nothing_done``); the reply goes as he wrote it.
@@ -176,6 +179,7 @@ from domo_core.conversation.channel import NOBODY_LISTENS, Abilities, Listener, 
 from domo_core.conversation.done_check import said_done
 from domo_core.conversation.events import (
     Acted,
+    AnswerGiven,
     Decided,
     Ended,
     Event,
@@ -1491,6 +1495,13 @@ class Turn:
                 so_far.new_round = False
             so_far.received.append(rest)
             await self._let_out(live.listener, live.held.words(Words(rest)))
+        if self._p.spoken:
+            # Said aloud, what follows is said after it: what was held behind a failed attempt
+            # is given now, so that what is kept and what he is told was said is what was heard.
+            await self._let_out(live.listener, live.held.end())
+        # Whole: a voice says at once the end it kept back, before the check (the first word is
+        # never later for it).
+        await live.listener.emit(AnswerGiven())
         if not self._p.arrival:
             so_far.status = "complete"
         claims = await said_done(
@@ -1504,22 +1515,30 @@ class Turn:
 
     async def _replace(self, listener: Listener, so_far: _SoFar, held: HeldBack) -> None:
         """Something of the answer he gives after the gap is about to get out: from here on it
-        replaces the first one. Read on a page, the reply kept is the new answer alone (what is
-        shown is what is stored); said aloud, the first answer was heard, so it stays, and the new
-        one follows it. The words of the first answer still held are never given; the listeners
-        are told that the words given so far no longer stand (``Withdrawn``)."""
+        replaces the first one, the last answer of the reply (the one he was shown). Read on a
+        page, the reply kept is the rounds before it, then the new answer (what is shown is what
+        is stored); said aloud, the first answer was heard (all of it was given: ``_gap``), so it
+        stays, and the new one follows it. The words of the first answer still held are never
+        given; the listeners are told what stands of the words given so far (``Withdrawn``)."""
         self._replacing = False
         self._replaced = True
         so_far.status = "partial"
         if self._p.spoken:
             so_far.received.append(_FALLBACK_SEPARATOR)
         else:
-            so_far.received.clear()
-            so_far.rounds_at.clear()
+            # Where the last answer began: the first words of the last round that spoke (none:
+            # the reply was that answer alone).
+            cut = so_far.rounds_at[-1] if so_far.rounds_at else 0
+            del so_far.received[cut:]
+            so_far.rounds_at[:] = [at for at in so_far.rounds_at if at < cut]
+            if cut:
+                # The new answer is a round of its own, after the rounds that stand.
+                so_far.rounds_at.append(cut)
+                so_far.received.append(_FALLBACK_SEPARATOR)
         so_far.new_round = False
         self._second_at = len(so_far.received)
         held.drop_words()
-        await listener.emit(Withdrawn())
+        await listener.emit(Withdrawn(kept="".join(so_far.received)))
 
     async def _whether_the_gap_stayed(self, so_far: _SoFar) -> None:
         """Once the turn's answers are over, when the first was handed back and another replaced

@@ -20,10 +20,11 @@ the words stay written in the discussion, the sink is told once, by a typed mess
 ``{"type": "speech_unavailable", "reason"}`` that the page puts in words, and the rest of the reply
 goes on silently.
 
-``Withdrawn`` (the words given so far no longer stand: he answers again) forgets what waits to be
-said and what was not yet cut into a sentence, without abandoning the sentence being turned into
-sound and without cutting the reply: what was heard stays heard, and the second answer is said
-after it.
+``AnswerGiven`` (the answer is whole, and is being looked at) says at once what was not yet cut
+into a sentence: the end of an answer is never said later because it is looked at. ``Withdrawn``
+(the answer given no longer stands: he answers again) drops nothing: all of the first answer was
+given to be said, and is said, as the reply keeps it; the correction is said after it, and the
+reply is not cut.
 
 ``reading`` is true while the socket is open and the microphone is on (``sink.open``) and nothing of
 the reply was cut: ``stop`` before the last sentence was sent, or the page telling that what it
@@ -47,6 +48,7 @@ from domo_core.conversation.cards import card_sentence as plain_card_sentence
 from domo_core.conversation.channel import ListenerGone
 from domo_core.conversation.events import (
     Acted,
+    AnswerGiven,
     Decided,
     Ended,
     Event,
@@ -190,8 +192,8 @@ class VoiceListener:
             case Failed(reason=reason):
                 self._end_of_words()
                 self._queue_all([self._failure(reason)])
-            case Withdrawn():
-                self._drop_queued()
+            case AnswerGiven() | Withdrawn():
+                self._end_of_words()
             case Ended():
                 self._queue_words(self._cutter.flush())
                 if self._fence.open:
@@ -243,22 +245,6 @@ class VoiceListener:
             self._queue.task_done()
         if self._current is not None:
             self._current.cancel()
-        self._release()
-
-    def _drop_queued(self) -> None:
-        """The words given so far no longer stand (``Withdrawn``): what was not yet cut into a
-        sentence and what waits to be said are forgotten. The sentence being turned into sound
-        is **not** abandoned and the reply is not cut: a sentence half said ends, what was heard
-        stays heard, and what follows is said after it (he corrects it aloud)."""
-        self._cutter.flush()
-        self._fence.reset()
-        while True:
-            try:
-                self._queue.get_nowait()
-            except asyncio.QueueEmpty:
-                break
-            self._pending -= 1
-            self._queue.task_done()
         self._release()
 
     def _go_away(self) -> None:

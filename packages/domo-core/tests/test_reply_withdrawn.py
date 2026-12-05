@@ -8,7 +8,7 @@ from typing import Any, cast
 import domo_core
 from domo_core.channels.api.render import ApiListener, Render, as_data
 from domo_core.channels.page.render import PageListener
-from domo_core.conversation.events import Ended, Withdrawn, Words
+from domo_core.conversation.events import AnswerGiven, Ended, Withdrawn, Words
 from domo_core.texts.view import CatalogTexts
 
 STATIC_DIR = Path(domo_core.__file__).parent / "web" / "static"
@@ -45,14 +45,33 @@ async def test_withdrawn_is_sent_as_replace_and_swaps_nothing():
         site=None,
     )
     await listener.emit(Words("It is on."))
+    await listener.emit(AnswerGiven())
     await listener.emit(Withdrawn())
     await listener.emit(Words("I had not done it."))
-    # Nothing is held back before, and the event carries nothing to put in the page.
+    # Nothing is held back before, the answer given whole is nothing for the page, and the
+    # event carries what stands of the words: here nothing.
     assert relay.given == [
         ("delta", "It is on."),
         ("replace", ""),
         ("delta", "I had not done it."),
     ]
+
+
+async def test_what_stands_of_the_words_is_given_as_plain_text():
+    relay = _Relay()
+    listener = PageListener(
+        cast(Any, relay),
+        person=cast(Any, None),
+        domo="Domo",
+        texts=CatalogTexts("en"),
+        templates=cast(Any, None),
+        session_factory=cast(Any, None),
+        clock=_now,
+        site=None,
+    )
+    await listener.emit(Withdrawn(kept="It is <b>21</b> °C.\n\n"))
+    # chat.js puts it in place as text: it is not escaped as the deltas are.
+    assert relay.given == [("replace", "It is <b>21</b> °C.\n\n")]
 
 
 def test_the_page_empties_the_words_of_the_reply_on_replace():
@@ -61,7 +80,8 @@ def test_the_page_empties_the_words_of_the_reply_on_replace():
     handled = script[start : start + 600]
     # Nothing is swapped, and the words go as text (never HTML); the cards stay.
     assert "event.preventDefault()" in handled
-    assert ".message-text" in handled and 'textContent = ""' in handled
+    assert ".message-text" in handled and "textContent = event.detail.data" in handled
+    assert "innerHTML" not in handled
     assert "message-actions" not in handled
 
 
@@ -78,11 +98,19 @@ async def test_withdrawn_is_told_as_replaced_and_the_end_says_so():
     render = _render()
     told = [
         await render.event(event)
-        for event in (Words("It is on."), Withdrawn(), Words("I had not."), Ended("complete"))
+        for event in (
+            Words("It is on."),
+            AnswerGiven(),
+            Withdrawn(kept="Before.\n\n"),
+            Words("I had not."),
+            Ended("complete"),
+        )
     ]
     assert told == [
         ("words", {"text": "It is on."}),
-        ("replaced", {}),
+        # The answer given whole is not told.
+        None,
+        ("replaced", {"kept": "Before.\n\n"}),
         ("words", {"text": "I had not."}),
         # A client that does not know ``replaced`` can tell its text is two answers glued.
         ("ended", {"status": "complete", "replaced": True}),
@@ -98,9 +126,10 @@ async def test_the_end_of_a_reply_nothing_was_taken_back_from_is_as_before():
 async def test_the_listener_of_the_api_gives_replaced_to_its_relay():
     relay = _Relay()
     listener = ApiListener(cast(Any, relay), _render())
+    await listener.emit(AnswerGiven())
     await listener.emit(Withdrawn())
     await listener.emit(Ended("complete"))
     assert relay.given == [
-        ("replaced", as_data({})),
+        ("replaced", as_data({"kept": ""})),
         ("ended", as_data({"status": "complete", "replaced": True})),
     ]

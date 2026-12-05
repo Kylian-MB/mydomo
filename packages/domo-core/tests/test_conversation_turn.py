@@ -24,7 +24,7 @@ from domo_core.chat.models import MessageAction
 from domo_core.chat.store import ConversationStore
 from domo_core.config import CoreSettings
 from domo_core.conversation.channel import Abilities
-from domo_core.conversation.events import Acted, Ended, Failed, Words
+from domo_core.conversation.events import Acted, AnswerGiven, Ended, Failed, Words
 from domo_core.conversation.prepare import NoKey, prepare_turn
 from domo_core.conversation.service import Conversation
 from domo_core.gatekeeper_client import GatekeeperClient
@@ -67,7 +67,7 @@ async def test_a_turn_gives_words_then_ends(
     )
     listener = Collecting()
     assert await turn.run(listener) == "spoke"
-    assert listener.events == [Words("Hel"), Words("lo"), Ended("complete")]
+    assert listener.events == [Words("Hel"), Words("lo"), AnswerGiven(), Ended("complete")]
     kept = await stored(chat_server.session_factory, reply.id)
     assert (kept.content, kept.status) == ("Hello", "complete")
     assert reply.id not in deps.streaming_replies  # the turn let go of its claim

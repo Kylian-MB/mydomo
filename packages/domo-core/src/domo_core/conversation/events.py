@@ -65,11 +65,24 @@ class Failed:
 
 
 @dataclass(frozen=True)
+class AnswerGiven:
+    """The words given so far make a whole answer, and something may still follow before the
+    turn ends (it is being looked at: ``conversation.turn``). A reader that keeps words back to
+    cut them (the voice's sentences) gives them now; nothing else changes. ``Ended`` still says
+    when the turn is over."""
+
+
+@dataclass(frozen=True)
 class Withdrawn:
-    """What was given as ``Words`` so far in this reply no longer stands: what follows replaces
-    it. The actions given so far stand. A turn gives it once at most, when an answer that said
-    something was done with nothing done was shown back to the assistant and he answers again
-    (``conversation.turn``); nothing was held back before it."""
+    """The last answer given as ``Words`` in this reply no longer stands: what follows replaces
+    it. ``kept`` is what stands of the words given so far, from their beginning (the rounds
+    before that answer, with the separator after them; empty when that answer was all); the
+    actions given so far stand. A turn gives it once at most, when an answer that said something
+    was done with nothing done was shown back to the assistant and he answers again
+    (``conversation.turn``); nothing was held back before it. A reply said aloud keeps all it
+    said: the voice goes on after it."""
+
+    kept: str = ""
 
 
 @dataclass(frozen=True)
@@ -79,4 +92,4 @@ class Ended:
     status: Literal["complete", "error", "partial"]
 
 
-Event = Words | Acted | Decided | Failed | Withdrawn | Ended
+Event = Words | Acted | Decided | Failed | AnswerGiven | Withdrawn | Ended

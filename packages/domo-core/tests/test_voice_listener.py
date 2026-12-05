@@ -11,7 +11,15 @@ from domo_core.channels.voice import listener as listener_module
 from domo_core.channels.voice.listener import SinkClosed, VoiceListener
 from domo_core.chat.agent import ActionRecord
 from domo_core.conversation.channel import ListenerGone
-from domo_core.conversation.events import Acted, Decided, Ended, Failed, Withdrawn, Words
+from domo_core.conversation.events import (
+    Acted,
+    AnswerGiven,
+    Decided,
+    Ended,
+    Failed,
+    Withdrawn,
+    Words,
+)
 from domo_core.conversation.service import _Delivering  # pyright: ignore[reportPrivateUsage]
 from domo_core.llm.speech.client import SpeechError
 from domo_core.llm.types import JsonObject
@@ -282,7 +290,7 @@ async def test_stop_drops_what_was_not_said_and_the_note_says_cut():
     assert speech.closed == 1  # the stream to the service was closed at once
 
 
-async def test_what_was_queued_of_the_first_answer_is_dropped_and_the_second_is_said():
+async def test_all_of_the_first_answer_is_said_then_the_second():
     sink, speech = FakeSink(), FakeSpeech()
     speech.hold["Première phrase ici."] = asyncio.Event()
     listener = listener_of(sink, speech)
@@ -293,14 +301,36 @@ async def test_what_was_queued_of_the_first_answer_is_dropped_and_the_second_is_
     await delivering.emit(Words("Première phrase ici. Deuxième phrase là. Troisième sans fin"))
     async with asyncio.timeout(HANG_SECONDS):
         await speech.started.wait()
+    await delivering.emit(AnswerGiven())
     await delivering.emit(Withdrawn())
     await delivering.emit(Words("Pardon, ce n'était pas fait."))
     speech.hold["Première phrase ici."].set()
     await delivering.emit(Ended("complete"))
-    assert [c[0] for c in speech.calls] == ["Première phrase ici.", "Pardon, ce n'était pas fait."]
+    # What the reply keeps is what was heard: the whole first answer, then the correction.
+    assert [c[0] for c in speech.calls] == [
+        "Première phrase ici.",
+        "Deuxième phrase là.",
+        "Troisième sans fin",
+        "Pardon, ce n'était pas fait.",
+    ]
     # The page was never told to stop, and the reply was said to its end.
     assert "stop" not in sink.types()
     assert notes == ["whole"]
+
+
+async def test_a_short_answer_given_whole_is_said_before_the_reply_ends():
+    sink, speech = FakeSink(), FakeSpeech()
+    listener = listener_of(sink, speech)
+    await listener.open()
+    # Shorter than what is said early, and with no word after it: kept back until now.
+    await listener.emit(Words("C'est fait."))
+    assert speech.calls == []
+    await listener.emit(AnswerGiven())
+    async with asyncio.timeout(HANG_SECONDS):
+        await speech.started.wait()
+    assert [c[0] for c in speech.calls] == ["C'est fait."]
+    await listener.emit(Ended("complete"))
+    assert [c[0] for c in speech.calls] == ["C'est fait."]
 
 
 async def test_a_sentence_half_said_is_ended_not_cancelled_and_the_reply_is_not_cut():
@@ -318,8 +348,13 @@ async def test_a_sentence_half_said_is_ended_not_cancelled_and_the_reply_is_not_
     assert speech.closed == 0 and listener.reading
     speech.hold["Première phrase ici."].set()
     await delivering.emit(Ended("complete"))
-    assert sink.sound() == ["a:Première phrase ici.".encode(), "b:Première phrase ici.".encode()]
-    assert sink.types() == ["say", "say_end"]
+    # The sentence half said ends, and what was queued after it is said: nothing is dropped.
+    assert sink.sound()[:2] == [
+        "a:Première phrase ici.".encode(),
+        "b:Première phrase ici.".encode(),
+    ]
+    assert [c[0] for c in speech.calls] == ["Première phrase ici.", "Deuxième phrase là."]
+    assert sink.types() == ["say", "say_end", "say", "say_end"]
     assert notes == ["whole"]
 
 

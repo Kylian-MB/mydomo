@@ -19,8 +19,10 @@ its stream (``channels.sse``), each event's data one JSON object:
 * a card that, on the page, sends the person to the button under it (``CARDS_IN_WORDS``) is said
   by a sentence of its own that says where they find it (``in_words``);
 * ``Failed``: ``failed`` ``{"reason", "sentence"}``, the sentence of ``chat.error.<reason>``;
-* ``Withdrawn``: ``replaced`` ``{}``: the ``words`` given so far in this reply no longer stand,
-  those that follow replace them (the ``acted`` events stand);
+* ``Withdrawn``: ``replaced`` ``{"kept"}``: of the ``words`` given so far in this reply, only
+  ``kept`` stands (their beginning: the rounds before the answer taken back, empty when it was
+  all); those that follow come after it (the ``acted`` events stand);
+* ``AnswerGiven`` is not told: the words come as they are given;
 * ``Ended``: ``ended`` ``{"status"}``, after which the stream ends. After a ``replaced`` it also
   carries ``"replaced": true``, so that a client that does not know ``replaced`` can tell that
   the text it put together is two answers glued, and read the reply as it is kept instead.
@@ -61,6 +63,7 @@ from domo_core.conversation.cards import card_sentence, shown_actions
 from domo_core.conversation.channel import ListenerGone
 from domo_core.conversation.events import (
     Acted,
+    AnswerGiven,
     Decided,
     Ended,
     Event,
@@ -261,7 +264,9 @@ class Render:
         # Whether the words of the reply this renders were taken back (``Withdrawn``).
         self._replaced = False
 
-    async def event(self, event: Event) -> tuple[str, JsonObject]:
+    async def event(self, event: Event) -> tuple[str, JsonObject] | None:
+        """The event of the stream ``event`` is told as, and its data; ``None`` for one the API
+        does not tell (``AnswerGiven``)."""
         match event:
             case Words(text=text):
                 return "words", {"text": text}
@@ -271,9 +276,11 @@ class Render:
                 return "acted", await self._decided(confirmation_id, record, outcome)
             case Failed(reason=reason):
                 return "failed", {"reason": reason, "sentence": self._texts(f"chat.error.{reason}")}
-            case Withdrawn():
+            case AnswerGiven():
+                return None
+            case Withdrawn(kept=kept):
                 self._replaced = True
-                return "replaced", {}
+                return "replaced", {"kept": kept}
             case Ended(status=status):
                 return "ended", ended_data(status, replaced=self._replaced)
 
@@ -354,7 +361,10 @@ class ApiListener:
             raise ListenerGone from gone
 
     async def emit(self, event: Event) -> None:
-        name, data = await self._render.event(event)
+        told = await self._render.event(event)
+        if told is None:
+            return
+        name, data = told
         try:
             await self._relay.emit(name, as_data(data))
         except ClientGone as gone:

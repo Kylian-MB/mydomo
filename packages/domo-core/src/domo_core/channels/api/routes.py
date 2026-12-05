@@ -516,11 +516,14 @@ class ListenResponse(Response):
                     session_factory=self._session_factory,
                     clock=self._clock,
                 )
-                name, data = await render.event(event)
+                told = await render.event(event)
             except Exception as error:
                 # The kind of error only: its message may hold what the database said.
                 logger.error("What the assistant said could not be told (%s)", type(error).__name__)
                 return
+            if told is None:
+                continue
+            name, data = told
             if isinstance(event, Withdrawn):
                 replaced.add(reply_id)
             elif isinstance(event, Ended):
