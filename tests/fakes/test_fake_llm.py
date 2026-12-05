@@ -2468,4 +2468,22 @@ def test_the_fake_tells_whether_a_request_held_what_an_action_was_on(fake):
     told = seen(fake)
     assert [request["action_on"] for request in told] == [True, False]
     assert "alarm" not in json.dumps(told)
+    # Asked whether one such line holds texts the test gives, it says so per request, and still
+    # never gives a word of the line: each text must be in the same line.
+    holding = '["binary_sensor.alarm_zone_12_contact"]'
+    asked = httpx.get(
+        fake.base_url + SEEN_PATH,
+        params=[("holds", holding), ("holds", "Alarm sensor")],
+        trust_env=False,
+    ).json()
+    assert [request["action_holds"] for request in asked] == [True, False]
+    assert "alarm" not in json.dumps([{**r, "action_holds": None} for r in asked]).lower()
+    apart = httpx.get(
+        fake.base_url + SEEN_PATH,
+        params=[("holds", holding), ("holds", "allume le bureau")],
+        trust_env=False,
+    ).json()
+    assert [request["action_holds"] for request in apart] == [False, False]
+    assert "action_holds" not in seen(fake)[0]
     httpx.delete(fake.base_url + SEEN_PATH, trust_env=False)
+    assert seen(fake) == []

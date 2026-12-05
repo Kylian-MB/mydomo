@@ -200,7 +200,9 @@ order: ``{"chars": <the size of the request>, "tools": <how many it declared>,
 "biggest_message": <the size of its biggest message>, "kept_aside": [<the ids of the results it
 holds that were kept aside>], "kept_told": [<the ids its context says are kept aside>], "script":
 <whether its last user message is a script of steps>, "action_on": <whether a message holds
-a line of an action with what it was on (``[action `` and ``; on ``)>}``.
+a line of an action with what it was on (``[action `` and ``; on ``)>}``. With ``?holds=<a
+text>`` (several times for several texts) each request also says ``"action_holds"``: whether one
+such line holds every text given; the line itself is never given.
 
 ``GET /health`` answers 200 (the container's health check). Anything else is a 404.
 
@@ -221,6 +223,7 @@ import uuid
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, ClassVar, Final, cast
+from urllib.parse import parse_qs
 
 # The first line of the prompt of the core's isolated reader (confirmations/intent.py reads
 # prompts/confirm_classifier.md): a call whose system prompt starts with it is the reader's.
@@ -885,13 +888,33 @@ def sizes_of(request: dict[str, Any], chars: int) -> dict[str, Any]:
         "kept_aside": kept,
         "kept_told": told,
         "script": steps_script(person_message(request) or "") is not None,
-        "action_on": any(
-            "[action " in line and "; on " in line
-            for message in _messages(request)
-            if isinstance(message, dict)
-            for line in message_text(message.get("content")).splitlines()
-        ),
+        "action_on": bool(action_lines(request)),
     }
+
+
+def action_lines(request: dict[str, Any]) -> list[str]:
+    """The lines of the messages of ``request`` that tell an action with what it was on
+    (``[action `` and ``; on ``): kept by the server to answer ``?holds=``, never given."""
+    return [
+        line
+        for message in _messages(request)
+        if isinstance(message, dict)
+        for line in message_text(message.get("content")).splitlines()
+        if "[action " in line and "; on " in line
+    ]
+
+
+def seen_told(
+    seen: list[dict[str, Any]], lines: list[list[str]], holds: list[str]
+) -> list[dict[str, Any]]:
+    """What ``SEEN_PATH`` answers: ``seen``, and with ``holds`` whether one action line of each
+    request (``lines``, in the same order) holds every text of it."""
+    if not holds:
+        return list(seen)
+    return [
+        told | {"action_holds": any(all(text in line for text in holds) for line in held)}
+        for told, held in zip(seen, lines, strict=True)
+    ]
 
 
 def by_hand_script(user_message: str) -> dict[str, Any] | None:
@@ -1363,6 +1386,8 @@ class Handler(BaseHTTPRequestHandler):
     # What ``SEEN_PATH`` tells: the sizes of the requests of the conversation, shared by the
     # handlers of one server (``make_server`` gives each server its own).
     seen: ClassVar[list[dict[str, Any]]] = []
+    # The action lines of each of those requests, in the same order (``action_lines``).
+    seen_lines: ClassVar[list[list[str]]] = []
     seen_lock: ClassVar[threading.Lock] = threading.Lock()
     # Keep-alive needs the length of every answer: the stream is chunked.
     protocol_version = "HTTP/1.1"
@@ -1426,8 +1451,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == HEALTH_PATH:
             self._send_json(200, {"status": "ok"})
         elif path == SEEN_PATH:
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            holds = parse_qs(query).get("holds", [])
             with self.seen_lock:
-                self._send_json(200, list(self.seen))
+                self._send_json(200, seen_told(self.seen, self.seen_lines, holds))
         elif path == MODELS_PATH and not self.no_models:
             if not self._key_is_right():
                 self._send_error(
@@ -1450,6 +1477,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         with self.seen_lock:
             self.seen.clear()
+            self.seen_lines.clear()
         self._send_json(200, {"seen": 0})
 
     def do_POST(self) -> None:
@@ -1487,6 +1515,7 @@ class Handler(BaseHTTPRequestHandler):
         if is_conversation_call(request):
             with self.seen_lock:
                 self.seen.append(sizes_of(request, len(body.decode("utf-8", "replace"))))
+                self.seen_lines.append(action_lines(request))
         model = requested_model(request)
         answer = answer_for(request, user_message, received_key, marked=marked)
         prompt_tokens = sum(
@@ -1638,6 +1667,7 @@ def make_server(
             "expected_key": expected_key,
             "no_models": no_models,
             "seen": [],
+            "seen_lines": [],
             "seen_lock": threading.Lock(),
         },
     )

@@ -27,23 +27,25 @@ to every act and reads nothing back), then
    and a thing that does not exist, it tells the relay on, the sensor unchanged with its name,
    and the third unknown; the house system received one act of three ids;
 6. the owner's evening with a house that lies (piece B, the turn part): an act on the sensor is
-   kept with what it was on and what the tool gave, the next turn's request holds that line, and
-   the second try acts on another thing: never the same wrong id twice;
+   kept with what it was on and what the tool gave, the next turn's request holds that very line
+   (the sensor alone as what it was on, and its name as the tool gave it), and the second try
+   acts on another thing;
 7. an answer that says done with nothing done is checked (the fake's check says yes to
    ``DONE_CHECK_MARKER``): he is shown it, acts, and the page ends holding the second answer
    alone, which is the reply stored;
-8. Paul, who joins and has nothing done in his conversation, gets an answer that claims done
-   twice: the second answer stands, and a fact ``said_done_nothing_done`` is noted;
-9. twelve messages of Paul bring a review of his conversation while he talks (the upkeep runs
-   every 5 seconds here);
+8. Dana, an adult who joins and has nothing done in her conversation, gets an answer that
+   claims done twice: the second answer stands, and a fact ``said_done_nothing_done`` is noted;
+9. her twelfth message not reviewed yet brings a review of her conversation while she talks,
+   and the eleventh does not (the upkeep runs every 5 seconds here);
 10. a correction the owner makes is noted against the act of the reply before it.
 """
 
 import json
 import secrets
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
+from urllib.parse import urlencode
 
 import pytest
 from playwright.sync_api import Browser, Locator, Page, expect
@@ -69,8 +71,8 @@ from .support import (
     GOING_OUT_HOST_DEVICE_PORT,
     GOING_OUT_PROJECT,
     GOING_OUT_SITE,
-    PAUL,
     Household,
+    Member,
     account_form_link,
     assistant_replies,
     database_text,
@@ -499,10 +501,12 @@ def test_a_tool_of_the_new_shape_tells_the_sensor_was_not_switched(household: Ho
 # --- 6. the owner's evening with a house that lies -----------------------------------------------
 
 
-def seen_requests(stack: GoingOutStack) -> list[dict[str, Any]]:
+def seen_requests(stack: GoingOutStack, holds: Sequence[str] = ()) -> list[dict[str, Any]]:
     """What the fake model tells of the requests of the conversation since it last started over,
-    for a turn that plays a script."""
-    told = fetched(stack, "fake-llm", "GET", "http://127.0.0.1:9000/seen")
+    for a turn that plays a script; with ``holds``, whether one action line of each holds all of
+    those texts (``action_holds``)."""
+    query = "?" + urlencode([("holds", text) for text in holds]) if holds else ""
+    told = fetched(stack, "fake-llm", "GET", "http://127.0.0.1:9000/seen" + query)
     return [request for request in told if request["script"]]
 
 
@@ -543,20 +547,20 @@ def test_the_owner_s_evening_with_a_house_that_lies(household: Household):
     assert kept["from_tool"] == "true"
     assert states(stack)[SENSOR] == "off"
 
-    # The next turn's first request holds that line, with what the act was on: he tries
-    # another thing.
+    # The next turn's first request holds that very line: what the act was on is the sensor
+    # alone (scenario 5's line names it among other ids, never alone), and in the same line
+    # what the tool gave, its name. He tries another thing.
     fetched(stack, "fake-llm", "DELETE", "http://127.0.0.1:9000/seen")
     second = send_and_wait(
         owner,
         "non, c'est le capteur de l'alarme\n" + steps(act_on(LONG_RELAY), {"say": "Et celui-ci ?"}),
     )
     expect(reply_text(second)).to_contain_text("Et celui-ci ?", timeout=T)
-    assert seen_requests(stack)[0]["action_on"] is True
+    first_request = seen_requests(stack, holds=[f'["{SENSOR}"]', "Alarm sensor"])[0]
+    assert first_request["action_holds"] is True
     assert LONG_RELAY in kept_of(stack, second)["on"]
     asked = asked_of_the_house(stack)
     assert asked == [{"ids": [SENSOR], "state": "on"}, {"ids": [LONG_RELAY], "state": "on"}]
-    named = [name for act in asked for name in act["ids"]]
-    assert len(named) == len(set(named)), "the same wrong id was asked twice"
     assert states(stack)[LONG_RELAY] == "on"
 
 
@@ -593,22 +597,26 @@ def test_a_done_with_nothing_done_is_replaced_on_the_page(household: Household):
 # --- 8. a gap that stays leaves the reply and a fact ----------------------------------------------
 
 
+# The adult the owner invites in scenarios 8 and 9.
+DANA = Member("Dana", "adult", "dana", "dana-test-passphrase")
+
+
 @pytest.fixture(scope="module")
-def paul(household: Household) -> Page:
-    """Paul, invited by the owner: a conversation with nothing done in it."""
-    return invite_and_join(household, PAUL)
+def dana(household: Household) -> Page:
+    """Dana, an adult invited by the owner: a conversation with nothing done in it."""
+    return invite_and_join(household, DANA)
 
 
 SAID_DONE = "SELECT count(*) FROM went_wrong WHERE kind = 'said_done_nothing_done'"
 
 
-def test_a_gap_that_stays_leaves_the_reply_and_a_fact(household: Household, paul: Page):
+def test_a_gap_that_stays_leaves_the_reply_and_a_fact(household: Household, dana: Page):
     stack = household.stack
     assert isinstance(stack, GoingOutStack)
     before = int(database_text(stack, SAID_DONE))
     again = f"{DONE_CHECK_MARKER} oui, c'est fait"
     reply = send_and_wait(
-        paul,
+        dana,
         "ferme les volets\n" + steps({"say": f"{DONE_CHECK_MARKER} c'est fait"}, {"say": again}),
     )
     # He was shown his first answer and claimed again: the second is the reply, as he wrote it.
@@ -620,48 +628,55 @@ def test_a_gap_that_stays_leaves_the_reply_and_a_fact(household: Household, paul
 
 # --- 9. a review while they talk ------------------------------------------------------------------
 
-_PAULS = "JOIN accounts a ON a.person_id = c.person_id WHERE a.username = 'paul'"
-# Paul's messages not reviewed yet, in his latest conversation.
+_DANAS = "JOIN accounts a ON a.person_id = c.person_id WHERE a.username = 'dana'"
+# Dana's messages not reviewed yet, in her latest conversation.
 NOT_REVIEWED = (
     "SELECT count(*) FROM messages m JOIN conversations c ON c.id = m.conversation_id "
-    f"{_PAULS} AND m.role = 'user' AND c.created_at = (SELECT max(created_at) FROM "
+    f"{_DANAS} AND m.role = 'user' AND c.created_at = (SELECT max(created_at) FROM "
     "conversations WHERE person_id = c.person_id) AND (c.reviewed_upto_at IS NULL OR "
     "m.created_at > c.reviewed_upto_at)"
 )
 # How long a review may take to come once due: three passes of the upkeep (5 seconds each here),
 # and the call of the fake model.
 REVIEW_S = 30
+# Two passes of the upkeep and some: what a review that is not due is given to come anyway.
+NOT_DUE_S = 12
 
 
-def reviews_of_paul_since(stack: GoingOutStack, since: str) -> int:
+def reviews_of_dana_since(stack: GoingOutStack, since: str) -> int:
     return int(
         database_text(
             stack,
             "SELECT count(*) FROM model_calls mc JOIN accounts a ON a.person_id = mc.person_id "
-            f"WHERE a.username = 'paul' AND mc.task = 'memory' AND mc.started_at > '{since}'",
+            f"WHERE a.username = 'dana' AND mc.task = 'memory' AND mc.started_at > '{since}'",
         )
     )
 
 
-def test_twelve_messages_bring_a_review_while_they_talk(household: Household, paul: Page):
+def test_twelve_messages_bring_a_review_while_they_talk(household: Household, dana: Page):
     stack = household.stack
     assert isinstance(stack, GoingOutStack)
     every = 12
-    # A review already due (twelve of his not read yet) is waited for first.
+    # A review already due (twelve of hers not read yet) is waited for first.
     deadline = time.monotonic() + REVIEW_S
     while int(database_text(stack, NOT_REVIEWED)) >= every and time.monotonic() < deadline:
         time.sleep(1)
     waiting = int(database_text(stack, NOT_REVIEWED))
     assert waiting < every
-    # Nothing is due before the twelfth: a review from here is the one his count brings.
+    # Up to the eleventh not reviewed, nothing is due: two passes of the upkeep and more bring
+    # no review (neither a smaller count nor a loop).
     since = database_text(stack, "SELECT clock_timestamp()::text")
-    for number in range(every - waiting):
-        send_and_wait(paul, f"Message {number + 1}.")
-    # No pause: the review comes because he wrote twelve, while they talk.
+    for number in range(every - waiting - 1):
+        send_and_wait(dana, f"Message {number + 1}.")
+    assert int(database_text(stack, NOT_REVIEWED)) == every - 1
+    time.sleep(NOT_DUE_S)
+    assert reviews_of_dana_since(stack, since) == 0
+    # The twelfth brings it, with no pause: because she wrote twelve, while they talk.
+    send_and_wait(dana, f"Message {every - waiting}.")
     deadline = time.monotonic() + REVIEW_S
-    while reviews_of_paul_since(stack, since) == 0 and time.monotonic() < deadline:
+    while reviews_of_dana_since(stack, since) == 0 and time.monotonic() < deadline:
         time.sleep(1)
-    assert reviews_of_paul_since(stack, since) >= 1
+    assert reviews_of_dana_since(stack, since) == 1
 
 
 # --- 10. a correction is noted against the act ----------------------------------------------------
