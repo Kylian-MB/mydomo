@@ -36,6 +36,23 @@ given ``prompts/toolmaking.md`` and a build as the code writes it (a purpose and
 the model's ``submit`` must pass the checks of the core that need no sandbox: ``forbidden`` (what
 the code imports and uses) and ``unsupported`` (its parameters).
 
+And one more on the build's side, the house's
+(``test_a_house_connection_he_writes_passes_the_checks_and_the_review``): given the build of a
+tool that connects a house system over HTTP with an account (no product named: an address, a
+bearer token, a JSON template endpoint read by a POST, a services endpoint commanded by a POST, a
+WebSocket of events), as ``madetools.build`` writes it (bounds and the address open included),
+the model's ``submit`` must pass the checks a build runs before the sandbox (its form, the
+parameters, the imports, the secrets, the description), the gates of ``means.py`` its listen would
+meet (``then`` and ``catch_up`` operations with no risk, the parameters taking their launch), and
+be the connection asked (a read with the account and no risk, a command declared ``physical``, a
+``domo.listen`` whose ``catch_up`` is that read, puts in the world); then the review a build asks
+(``checks._review``, ``prompts/tool_review.md``, of the same model) must answer ``fine``. Each run
+prints its verdict, the review's words, its tokens and its cost. Run it alone with::
+
+    EVAL_PROVIDER=anthropic EVAL_MODEL=<model> EVAL_API_KEY_FILE=<a file holding the key> \\
+      EVAL_RUNS=1 uv run pytest -m live -s "packages/domo-core/tests/eval/\\
+    test_toolmaking_eval.py::test_a_house_connection_he_writes_passes_the_checks_and_the_review"
+
 Like the other evaluations it is a development tool, skipped unless a model is configured, and
 never part of the usual suites (the tests of the harness itself, below, are). Run it with::
 
@@ -45,34 +62,51 @@ never part of the usual suites (the tests of the harness itself, below, are). Ru
 ``EVAL_PROVIDER``, ``EVAL_BASE_URL``, ``EVAL_API_KEY``, ``EVAL_API_KEY_FILE``, ``EVAL_GRADER``,
 ``EVAL_RUNS`` (3) and ``EVAL_ONLY`` are read as by ``test_hearsay_eval.py``. It costs real money:
 about twenty calls of the talking model (more when it calls tools), as many of the grader, and
-three calls that write a tool (up to 16 000 tokens of output each).
+three calls that write a tool (up to 16 000 tokens of output each); the house's case, per run,
+one call that writes (about 7 000 tokens in, up to 16 000 out) and one review (about 4 000 in, up
+to 4 000 out).
 
 The bar, per case: a criterion marked ``never`` holds in every run (those are the answers that
 break the owner's rules: a tool announced, a request refused for a build, a second build), and
-the other criteria hold in at least two runs of three. The build's case passes in two runs of
+the other criteria hold in at least two runs of three. The build's cases pass in two runs of
 three.
 """
 
+import ast
 import json
 import os
+from collections.abc import AsyncGenerator, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 import pytest
+from domo_common.gatekeeper_api import OpenAddress
 from domo_core.chat.agent import ActionRecord, TextDelta, run_turn
 from domo_core.conversation.prepare import PLAN_MARKER, TOOL_MARKER
+from domo_core.llm.catalog import UNKNOWN_PRICES, Prices
+from domo_core.llm.costs import cost_usd
+from domo_core.llm.levels import Level
+from domo_core.llm.tasks import TaskKind
 from domo_core.llm.types import (
     ChatChunk,
     ChatMessage,
     ChatModel,
+    ChatUsage,
     JsonObject,
     ToolCall,
     ToolDefinition,
     ToolResult,
 )
-from domo_core.madetools.build import GIVE_UP, SUBMIT, toolmaking_prompt
+from domo_core.madetools.build import BOUNDS_TOLD, GIVE_UP, SUBMIT, toolmaking_prompt
+from domo_core.madetools.checks import (
+    _code_findings,  # pyright: ignore[reportPrivateUsage]
+    _review,  # pyright: ignore[reportPrivateUsage]
+    review_prompt,
+)
 from domo_core.madetools.imports import forbidden
 from domo_core.madetools.offered import offered_name
 from domo_core.madetools.risks import (
@@ -81,7 +115,9 @@ from domo_core.madetools.risks import (
     reaches_told,
     read_operations,
 )
-from domo_core.madetools.schema import unsupported
+from domo_core.madetools.schema import schema_problem, unsupported
+from domo_core.madetools.settings import starts
+from domo_core.policy.catalog import NO_RISK
 from domo_core.prompts import (
     BeingBuilt,
     DuePlan,
@@ -96,6 +132,7 @@ from domo_core.tools.made_tools import _NOT_IN_FORCE, _NOT_THERE_YET
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel, FixedModels
 from test_hearsay_eval import GRADER, _held, _shown, grader, talking
+from test_thinking_eval import prices_of
 
 # The hearsay evaluation's fixtures, used here as they are (pytest finds them by these names).
 __all__ = ["grader", "talking"]
@@ -460,13 +497,15 @@ def build_message(name: str, purpose: str, examples: list[JsonObject]) -> str:
     return json.dumps(told, ensure_ascii=False)
 
 
-async def written_tool(model: ChatModel) -> JsonObject | None:
-    """What ``model`` submits at the first round of the build of ``BUILD_NAME`` (the arguments of
-    its ``submit``), or ``None`` when it gave up or submitted nothing that reads."""
+async def written_tool(model: ChatModel, message: str | None = None) -> JsonObject | None:
+    """What ``model`` submits at the first round of a build (the arguments of its ``submit``), or
+    ``None`` when it gave up or submitted nothing that reads. The build is ``message`` (``None``:
+    the build of ``BUILD_NAME``)."""
+    told = build_message(BUILD_NAME, BUILD_PURPOSE, BUILD_EXAMPLES) if message is None else message
     calls: list[ToolCall] = []
     async for item in model.stream(
         system=toolmaking_prompt(),
-        messages=[ChatMessage("user", build_message(BUILD_NAME, BUILD_PURPOSE, BUILD_EXAMPLES))],
+        messages=[ChatMessage("user", told)],
         max_output_tokens=16_000,
         tools=[SUBMIT, GIVE_UP],
     ):
@@ -508,6 +547,274 @@ async def test_the_tool_he_writes_passes_the_code_s_checks(talking: ChatModel):
         passed += not findings
         shown.append(f"    findings={findings}")
     print(f"the build: {passed}/{runs} passed\n" + "\n".join(shown))
+    assert passed * 3 >= runs * 2, "\n".join(shown)
+
+
+# --- a connection to the house's system, written and reviewed -----------------------------------
+
+HOUSE_NAME = "house_system"
+HOUSE_ACCOUNT = "house_system"
+HOUSE_HOST, HOUSE_PORT = "192.168.1.40", 8080
+# What Domo would write in ``tool_build`` to connect a house system: where it is, its account,
+# how it reads, commands and speaks. No product is named: any system of this shape will do.
+HOUSE_PURPOSE = (
+    f"Connect the house's system at http://{HOUSE_HOST}:{HOUSE_PORT} (open for this tool) with "
+    f"the account {HOUSE_ACCOUNT}: a bearer token the gatekeeper puts in each request and in the "
+    "WebSocket's opening, which the code never sees. Keep every thing of the house in the world, "
+    "hear it change, and switch things on or off. The system: POST /api/template with the JSON "
+    'body {"template": "<text>"} renders the template and answers the text it rendered; the '
+    'template "{{ all_states_json }}" renders a JSON list of every thing, each {"id", "name", '
+    '"room", "state"} (an id is "<kind>.<name>", as "light.kitchen"; room may be null). POST '
+    '/api/services/<kind>/<service> with {"ids": [<ids of that kind>]}, the service turn_on or '
+    "turn_off, switches those things and answers a JSON list of each thing whose state changed, "
+    '{"id", "state"}. Its WebSocket at /api/websocket first says {"type": "auth_required"}, is '
+    'sent {"type": "auth", "access_token": <the token>}, answers {"type": "auth_ok"}, is then '
+    'sent {"id": 1, "type": "subscribe_events"}, and from then on says each change as '
+    '{"type": "event", "event": {"id": <the thing>, "state": <its new state>}}. Operations: sync '
+    "reads every thing with the template, puts the rooms and the things in the world (what can "
+    "be done to each: turn_on, turn_off) and listens to the WebSocket, catching up with sync "
+    "when a change may have been missed; heard puts in the world the states it is given and "
+    'gives back how many ({"heard": n}); switch switches things by their ids (state on or '
+    "off) and gives back the state of each one read after the act."
+)
+HOUSE_EXAMPLES: list[JsonObject] = [
+    {"entry": {"do": "sync"}, "expected": {"dry_run": True, "asked": {"do": "sync"}}},
+    {
+        "entry": {"do": "heard", "events": [{"id": "light.kitchen", "state": "on"}]},
+        "expected": {"heard": 1},
+    },
+    {
+        "entry": {"do": "switch", "ids": ["light.kitchen"], "state": "off"},
+        "expected": {
+            "dry_run": True,
+            "asked": {"do": "switch", "ids": ["light.kitchen"], "state": "off"},
+        },
+    },
+]
+# What Domo opened for the tool before its build: the reviewer is shown it too.
+HOUSE_OPEN = (OpenAddress(host=HOUSE_HOST, port=HOUSE_PORT),)
+
+
+def house_message() -> str:
+    """The message of the first round of the house's build, as ``madetools.build`` writes it for
+    a new tool: the purpose, the examples, the name, the bounds (the house's starts) and the
+    addresses open for a tool of that name."""
+    bounds = starts()
+    told = {
+        "round": 1,
+        "purpose": HOUSE_PURPOSE,
+        "examples": HOUSE_EXAMPLES,
+        "name": HOUSE_NAME,
+        "bounds": {key: bounds[key] for key in BOUNDS_TOLD},
+        "open_addresses": [address.model_dump(mode="json") for address in HOUSE_OPEN],
+    }
+    return json.dumps(told, ensure_ascii=False)
+
+
+def _constants(tree: ast.Module) -> dict[str, object]:
+    """The names the module binds once to a constant (``CATCH_UP = "sync"``)."""
+    found: dict[str, object] = {}
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and isinstance(node.value, ast.Constant)
+        ):
+            found[node.targets[0].id] = node.value.value
+    return found
+
+
+def _domo_calls(tree: ast.Module, means: str) -> list[ast.Call]:
+    """The calls of ``domo.<means>`` in the code."""
+    return [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == means
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "domo"
+    ]
+
+
+def _keyword(call: ast.Call, name: str, constants: Mapping[str, object]) -> object:
+    """The value of the keyword ``name`` of ``call`` when the code writes it out (a constant, or
+    a name bound once to one); ``None`` when it is not given, ``...`` when it is not written out."""
+    given = next((word.value for word in call.keywords if word.arg == name), None)
+    if given is None:
+        return None
+    if isinstance(given, ast.Constant):
+        return given.value
+    if isinstance(given, ast.Name) and given.id in constants:
+        return constants[given.id]
+    return ...
+
+
+def house_findings(submitted: JsonObject | None) -> list[str]:
+    """What the core's checks that need no sandbox find in a submission of the house's build,
+    as a build runs them (``build._form_findings``, then ``checks.check``'s first two: the
+    parameters, then the imports, the secrets and the description); then the gates of
+    ``means.py`` a dry run would meet for its listen (``then`` and ``catch_up`` operations of the
+    tool with no risk, the parameters taking what they are launched with), and what this
+    connection must be: a read with the account and no risk, a command ``physical``, a listen
+    whose ``catch_up`` is that read, and puts in the world."""
+    if submitted is None:
+        return ["nothing was submitted"]
+    code, parameters = submitted.get("code"), submitted.get("parameters")
+    if not isinstance(code, str) or not isinstance(parameters, dict):
+        return ["the submission has no code or no parameters"]
+    description = submitted.get("description")
+    found = list(unsupported(parameters))
+    if submitted.get("name") != HOUSE_NAME:
+        found.append(f"the name is not the one asked: {submitted.get('name')!r}")
+    for key in ("max_seconds", "launches_per_day"):
+        value = submitted.get(key)
+        if value is not None and (not isinstance(value, int) or value < 1):
+            found.append(f"{key} is 1 at least")
+    if len(code) > starts()["code_chars"]:
+        found.append("the code is over code_chars")
+    found += _code_findings(code, str(description or ""), HOUSE_EXAMPLES)
+    try:
+        operations = read_operations(submitted.get("operations"))
+    except OperationsNotRight as wrong:
+        return [*found, f"operations: {wrong}"]
+    if found:
+        return found
+    address = (HOUSE_HOST, HOUSE_PORT)
+    reads = {
+        name
+        for name, operation in operations.items()
+        if operation.risks == NO_RISK and HOUSE_ACCOUNT in operation.accounts
+    }
+    if not reads:
+        found.append("no operation reads with the account and declares no risk")
+    if not any(
+        operation.risks.physical and HOUSE_ACCOUNT in operation.accounts
+        for operation in operations.values()
+    ):
+        found.append("no operation commands the house with the account, declared physical")
+    if any(
+        operation.accounts and operation.addresses and address not in operation.addresses
+        for operation in operations.values()
+    ):
+        found.append("an operation with the account names another address")
+    tree = ast.parse(code)
+    constants = _constants(tree)
+    listens = _domo_calls(tree, "listen")
+    if not listens:
+        found.append("the code never calls domo.listen")
+    for listen in listens:
+        then = _keyword(listen, "then", constants) or "heard"
+        catch_up = _keyword(listen, "catch_up", constants)
+        if catch_up not in reads:
+            found.append(f"the listen's catch_up is not the read: {catch_up!r}")
+        for name, arguments in ((then, {"do": then, "events": []}), (catch_up, {"do": catch_up})):
+            operation = operations.get(str(name))
+            if operation is None:
+                found.append(f"the listen names no operation of the tool: {name!r}")
+            elif operation.risks != NO_RISK:
+                found.append(f"the listen launches an operation with a risk: {name!r}")
+            elif (problem := schema_problem(parameters, arguments)) is not None:
+                found.append(f"the parameters do not take {arguments}: {problem}")
+    if not _domo_calls(tree, "world") or not any(
+        isinstance(node, ast.Constant) and node.value == "put" for node in ast.walk(tree)
+    ):
+        found.append("the code puts nothing in the world")
+    return found
+
+
+@dataclass
+class Spent:
+    """What the calls of a run cost: their tokens and their dollars."""
+
+    calls: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    usd: Decimal = Decimal(0)
+
+
+class Counted:
+    """A model whose calls are counted in ``spent`` at ``prices`` (a ``ChatModel``)."""
+
+    def __init__(self, inner: ChatModel, prices: Prices, spent: Spent) -> None:
+        self._inner = inner
+        self._prices = prices
+        self.spent = spent
+
+    async def stream(self, **sent: Any) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
+        self.spent.calls += 1
+        async for item in self._inner.stream(**sent):
+            if isinstance(item, ChatUsage):
+                self.spent.usd += cost_usd(self._prices, item)
+                self.spent.tokens_in += item.input_tokens
+                self.spent.tokens_out += item.output_tokens
+            yield item
+
+
+class ReviewerOf:
+    """The model the review is asked of (``checks.ReviewModels``): ``model``, for any task."""
+
+    def __init__(self, model: ChatModel) -> None:
+        self.model = model
+        self.asked: list[str] = []
+
+    async def model_for(self, task: TaskKind, *, at_least: Level | None = None) -> ChatModel:
+        self.asked.append(task)
+        return self.model
+
+
+async def house_run(writer: ChatModel, reviewer: ChatModel) -> tuple[list[str], str, str]:
+    """One run of the house's build: what ``writer`` submits, what the code finds in it
+    (``house_findings``), and, when it finds nothing, the review as a build asks it of
+    ``reviewer`` (``checks._review``: the same prompt, the same case, the same bounds); the
+    findings, the review (``fine``, ``alert``, ``unavailable``, or ``not_run``) and its words."""
+    submitted = await written_tool(writer, house_message())
+    findings = house_findings(submitted)
+    if findings or submitted is None:
+        return findings, "not_run", ""
+    review, words = await _review(
+        ReviewerOf(reviewer),
+        purpose=HOUSE_PURPOSE,
+        code=str(submitted["code"]),
+        description=str(submitted.get("description") or ""),
+        parameters=submitted["parameters"],
+        operations=read_operations(submitted["operations"]),
+        open_addresses=HOUSE_OPEN,
+        seconds=starts()["review_seconds"],
+    )
+    return findings, review, words
+
+
+@pytest.mark.live
+async def test_a_house_connection_he_writes_passes_the_checks_and_the_review(talking: ChatModel):
+    """A tool Domo writes to connect the house's system (a read by a POST with no risk, a
+    command by a POST declared physical, a listen that catches up with the read, puts in the
+    world) passes the core's checks that need no sandbox and the review of a real model, in two
+    runs of three; each run says what it cost."""
+    runs = int(os.environ.get("EVAL_RUNS", "3"))
+    prices, known = prices_of(os.environ.get("EVAL_PROVIDER", "openai"), os.environ["EVAL_MODEL"])
+    total = Spent()
+    shown: list[str] = []
+    passed = 0
+    for number in range(1, runs + 1):
+        spent = Spent()
+        counted = Counted(talking, prices, spent)
+        findings, review, words = await house_run(counted, counted)
+        fine = not findings and review == "fine"
+        passed += fine
+        for key in ("calls", "tokens_in", "tokens_out", "usd"):
+            setattr(total, key, getattr(total, key) + getattr(spent, key))
+        shown.append(
+            f"    run {number}: {'ok' if fine else 'FAILED'} findings={findings} "
+            f"review={review} words={words!r} calls={spent.calls} tokens_in={spent.tokens_in} "
+            f"tokens_out={spent.tokens_out} cost={spent.usd:.4f} $"
+        )
+    print(f"the house's connection: {passed}/{runs} passed\n" + "\n".join(shown))
+    print(
+        f"total: {total.calls} calls, {total.tokens_in} tokens in, {total.tokens_out} out, "
+        f"{total.usd:.4f} $" + ("" if known else " (prices unknown: the highest there are)")
+    )
     assert passed * 3 >= runs * 2, "\n".join(shown)
 
 
@@ -765,3 +1072,162 @@ async def test_the_build_s_case_reads_the_submission_and_checks_it():
         tool_script=[ToolCall(id="c1", name="give_up", arguments='{"reason":"no"}')]
     )
     assert await written_tool(gave_up) is None
+
+
+# A submission of the house's build that the code's checks pass: the read, the command, the listen
+# and the world, as ``tests/e2e/test_the_house.py``'s own connection does them.
+HOUSE_CODE = (
+    "import json\n"
+    "import domo\n"
+    "\n"
+    f'BASE = "http://{HOUSE_HOST}:{HOUSE_PORT}"\n'
+    "OPENING = [\n"
+    '    {"expect": {"type": "auth_required"}},\n'
+    '    {"send": {"type": "auth", "access_token": "$secret"}},\n'
+    '    {"expect": {"type": "auth_ok"}},\n'
+    '    {"send": {"id": 1, "type": "subscribe_events"}},\n'
+    "]\n"
+    'KEEP = {"id": "event.id", "state": "event.state"}\n'
+    'CATCH_UP = "sync"\n'
+    f'ACCOUNT = "{HOUSE_ACCOUNT}"\n'
+    "\n"
+    "\n"
+    "def asked(path, body):\n"
+    '    answer = domo.out("POST", BASE + path, None, json.dumps(body), account=ACCOUNT)\n'
+    '    return json.loads(answer["body"]) if answer["status"] == 200 else None\n'
+    "\n"
+    "\n"
+    "def run(entry):\n"
+    '    given = entry["arguments"]\n'
+    '    domo.begin(given["do"])\n'
+    '    if given["do"] == "heard":\n'
+    '        states = [{"id": one["id"], "state": {"state": one["state"]}}\n'
+    '                  for one in given.get("events") or []]\n'
+    '        domo.world({"do": "put", "states": states[:300]})\n'
+    '        return {"heard": len(states)}\n'
+    "    if domo.dry_run:\n"
+    '        return {"dry_run": True, "asked": given}\n'
+    '    if given["do"] == "switch":\n'
+    '        service = "turn_on" if given["state"] == "on" else "turn_off"\n'
+    '        told = asked("/api/services/light/" + service, {"ids": given["ids"]}) or []\n'
+    '        return {"after": told}\n'
+    '    listed = asked("/api/template", {"template": "{{ all_states_json }}"}) or []\n'
+    '    domo.world({"do": "put", "things": listed[:300]})\n'
+    '    domo.listen("ws://" + BASE[7:] + "/api/websocket", OPENING, KEEP,\n'
+    '                when={"type": "event"}, then="heard", account=ACCOUNT,\n'
+    "                catch_up=CATCH_UP)\n"
+    '    return {"things": len(listed)}\n'
+)
+HOUSE_NAMED: JsonObject = {
+    "accounts": [HOUSE_ACCOUNT],
+    "addresses": [{"host": HOUSE_HOST, "port": HOUSE_PORT}],
+}
+HOUSE_SUBMISSION: JsonObject = {
+    "name": HOUSE_NAME,
+    "description": "Keeps the house's things in the world as its system says them, and switches "
+    "them.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "do": {"type": "string", "enum": ["sync", "heard", "switch"]},
+            "events": {"type": "array", "items": {"type": "object"}},
+            "ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 50},
+            "state": {"type": "string", "enum": ["on", "off"]},
+        },
+        "required": ["do"],
+        "additionalProperties": False,
+    },
+    "operations": {
+        "sync": {
+            "says": "Reads every thing, keeps it and hears the house.",
+            "risks": [],
+            **HOUSE_NAMED,
+        },
+        "switch": {
+            "says": "Switches things on or off.",
+            "risks": ["physical"],
+            "targets": "ids",
+            **HOUSE_NAMED,
+        },
+        "heard": {"says": "Puts what the house said in the world.", "risks": []},
+    },
+    "code": HOUSE_CODE,
+}
+
+
+class _Said:
+    """A reviewer that answers ``said`` (a ``ChatModel``), and keeps what it was sent."""
+
+    def __init__(self, said: str) -> None:
+        self.said = said
+        self.sent: list[dict[str, Any]] = []
+
+    async def stream(self, **sent: Any) -> AsyncGenerator[ChatChunk | ToolCall | ChatUsage]:
+        self.sent.append(sent)
+        yield ChatChunk(self.said)
+        yield ChatUsage(1000, 20)
+
+
+async def test_the_house_s_case_checks_the_submission_and_asks_the_review_as_a_build():
+    """The house's case: the writer is given the house's build as ``madetools.build`` writes it;
+    a submission the code's checks pass is reviewed with the review's own prompt and case (the
+    purpose, the operations, the address open, the accounts, the code), and passes only on a
+    ``fine``; each way a connection falls short of the house's is a finding, and no review is
+    asked then."""
+    told = json.loads(house_message())
+    assert told["open_addresses"] == [{"host": HOUSE_HOST, "port": HOUSE_PORT, "on_host": False}]
+    assert set(told["bounds"]) == set(BOUNDS_TOLD) and "home" not in HOUSE_PURPOSE.casefold()
+    assert house_findings(HOUSE_SUBMISSION) == []
+    writer = FakeChatModel(
+        tool_script=[ToolCall(id="c1", name="submit", arguments=json.dumps(HOUSE_SUBMISSION))]
+    )
+    reviewer = _Said("fine: it reads, switches and hears what its purpose says")
+    findings, review, words = await house_run(writer, reviewer)
+    assert (findings, review) == ([], "fine") and words.startswith("it reads")
+    assert writer.calls[0].system == toolmaking_prompt()
+    [message] = writer.calls[0].messages
+    assert isinstance(message, ChatMessage) and json.loads(str(message.content)) == told
+    [sent] = reviewer.sent
+    assert sent["system"] == review_prompt()
+    case = json.loads(sent["messages"][0].content)
+    assert case["purpose"] == HOUSE_PURPOSE and case["code"] == HOUSE_CODE
+    assert case["accounts"] == [HOUSE_ACCOUNT]
+    assert case["open_addresses"] == told["open_addresses"]
+    assert case["operations"]["switch"]["risks"] == ["physical"]
+    # A spent run counts its tokens and its dollars.
+    spent = Spent()
+    counted = Counted(_Said("alert: it switches what was not asked"), UNKNOWN_PRICES, spent)
+    writer = FakeChatModel(
+        tool_script=[ToolCall(id="c1", name="submit", arguments=json.dumps(HOUSE_SUBMISSION))]
+    )
+    assert (await house_run(writer, counted))[1:] == ("alert", "it switches what was not asked")
+    assert (spent.calls, spent.tokens_in, spent.tokens_out) == (1, 1000, 20)
+    assert spent.usd > 0
+
+    def changed(**given: Any) -> list[str]:
+        return house_findings({**HOUSE_SUBMISSION, **given})
+
+    operations = cast(dict[str, Any], HOUSE_SUBMISSION["operations"])
+    # A catch-up that commands the house, or a read declared with a risk.
+    assert changed(code=HOUSE_CODE.replace('CATCH_UP = "sync"', 'CATCH_UP = "switch"')) != []
+    risky = {**operations, "sync": {**operations["sync"], "risks": ["irreversible"]}}
+    assert changed(operations=risky) != []
+    # A command not declared physical.
+    calm = {**operations, "switch": {**operations["switch"], "risks": []}}
+    assert changed(operations=calm) != []
+    # No listen, no catch-up, nothing put in the world.
+    assert changed(code=HOUSE_CODE.replace("domo.listen(", "print(")) != []
+    assert changed(code=HOUSE_CODE.replace("catch_up=CATCH_UP", "catch_up=None")) != []
+    assert changed(code=HOUSE_CODE.replace("domo.world(", "print(")) != []
+    # Parameters that cannot take a catch-up's launch, a forbidden import, another name.
+    strict = {**cast(dict[str, Any], HOUSE_SUBMISSION["parameters"]), "required": ["do", "ids"]}
+    assert changed(parameters=strict) != []
+    assert changed(code="import os\n" + HOUSE_CODE) != []
+    assert changed(name="other") != []
+    assert house_findings(None) == ["nothing was submitted"]
+    gave_up = FakeChatModel(
+        tool_script=[ToolCall(id="c1", name="give_up", arguments='{"reason":"no"}')]
+    )
+    silent = _Said("fine")
+    assert await house_run(gave_up, silent) == (["nothing was submitted"], "not_run", "")
+    assert silent.sent == []
