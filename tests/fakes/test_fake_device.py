@@ -7,10 +7,8 @@ Ordinary unit tests (no Docker): the container only adds an image around the sam
 import hashlib
 import json
 import re
-import threading
 import time
 from collections.abc import Iterator
-from http.server import ThreadingHTTPServer
 from typing import Any
 
 import httpx
@@ -18,6 +16,7 @@ import pytest
 from domo_core.memory.service import refuses_secret_shapes
 
 from tests.fakes.fake_device import app
+from tests.fakes.fake_device.serving import served
 
 TOKEN = "device-test-token"
 # The whole listing of the house of the first tests, right after a reset (its SHA-256).
@@ -43,20 +42,15 @@ def house(monkeypatch: pytest.MonkeyPatch) -> Iterator[httpx.Client]:
     monkeypatch.setattr(app, "TOKEN", TOKEN)
     monkeypatch.setattr(app, "DELAY_SECONDS", 0.0)
     app.reset_house()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        with httpx.Client(
-            base_url=f"http://127.0.0.1:{server.server_address[1]}",
+    with (
+        served() as port,
+        httpx.Client(
+            base_url=f"http://127.0.0.1:{port}",
             headers={"Authorization": f"Bearer {TOKEN}"},
             timeout=10,
-        ) as client:
-            yield client
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+        ) as client,
+    ):
+        yield client
 
 
 def test_the_listing_weighs_like_a_real_house(house: httpx.Client):

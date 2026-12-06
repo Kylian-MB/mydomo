@@ -8,12 +8,10 @@ pass with the project's real folder."""
 
 import json
 import sys
-import threading
 import types
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +24,7 @@ from sqlalchemy import select
 from test_starters import Setup
 
 from tests.fakes.fake_device import app
+from tests.fakes.fake_device.serving import served
 
 TOKEN = "home-test-token"
 HOME = STARTERS / "home"
@@ -33,7 +32,10 @@ RELAY_SENSOR = "binary_sensor.alarm_zone_12_contact"
 
 
 class Refused(Exception):  # noqa: N818 - the name a program reads
-    pass
+    def __init__(self, reason: str, detail: str | None = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.detail = detail
 
 
 class StubDomo(types.ModuleType):
@@ -47,6 +49,8 @@ class StubDomo(types.ModuleType):
         self.begun: list[str] = []
         self.asked: list[tuple[str, str]] = []
         self.kept: dict[str, str] = {}
+        self.token = TOKEN
+        self.refuse: str | None = None
         self.Refused = Refused
 
     def begin(self, operation: str, amount_cents: int | None = None) -> None:
@@ -61,11 +65,13 @@ class StubDomo(types.ModuleType):
         account: str | None = None,
     ) -> dict[str, Any] | None:
         assert account == "home", "every request is the account home's"
+        if self.refuse is not None:
+            raise Refused(self.refuse)
         self.asked.append((method, url.partition("//")[2].partition("/")[2]))
         if self.dry:
             return None
         sent = dict(headers or {})
-        sent["Authorization"] = f"Bearer {TOKEN}"
+        sent["Authorization"] = f"Bearer {self.token}"
         request = urllib.request.Request(
             url, data=None if body is None else body.encode(), headers=sent, method=method
         )
@@ -117,15 +123,8 @@ def serving(monkeypatch: pytest.MonkeyPatch, at: str) -> Iterator[Home]:
     monkeypatch.setattr(app, "HA_HOUSE", at)
     app.reset_house()
     app.reset_relays()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield Home(f"http://127.0.0.1:{server.server_address[1]}")
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+    with served() as port:
+        yield Home(f"http://127.0.0.1:{port}")
 
 
 @pytest.fixture
@@ -257,6 +256,54 @@ def test_act_on_an_unknown_id_says_unknown(home: Home):
         "got": "unknown",
     }
     assert by_id["switch.office"]["got"] == "on"
+
+
+def test_look_with_a_wrong_token_says_so(home: Home):
+    home.stub.token = "not-the-token"
+    for arguments in ({"kind": "switch"}, {"ids": ["switch.office"]}, {"ids": ["a.b"] * 6}):
+        found = home.call(do="look", **arguments)
+        assert found == {
+            "things": [],
+            "more": 0,
+            "error": "home_assistant_answered",
+            "status": 401,
+        }
+
+
+def test_look_at_an_address_that_does_not_answer_says_why(home: Home):
+    home.stub.refuse = "out_unreachable"
+    found = home.call(do="look", kind="switch")
+    assert found["things"] == [] and found["error"] == "refused"
+    assert found["reason"] == "out_unreachable"
+
+
+def test_a_missing_id_is_not_an_error_for_look(home: Home):
+    found = home.call(do="look", ids=["switch.nowhere"])
+    assert found == {"things": [], "more": 0}
+
+
+def test_act_with_a_wrong_token_says_so(home: Home):
+    home.stub.token = "not-the-token"
+    found = home.call(do="act", ids=["switch.office", "sensor.r0006"], state="on")
+    assert found["errors"] == [
+        {"domain": "switch", "error": "home_assistant_answered", "status": 401},
+        {"domain": "sensor", "error": "home_assistant_answered", "status": 401},
+    ]
+    # Not "unknown": the answer was 401, and each thing says so.
+    for thing in found["things"]:
+        assert thing["got"] == "unknown"
+        assert thing["error"] == {"error": "home_assistant_answered", "status": 401}
+
+
+def test_an_id_without_a_domain_is_unknown_and_never_posted(home: Home):
+    found = home.call(do="act", ids=["office", "switch.hall"], state="on")
+    assert [path for method, path in home.stub.asked if method == "POST"] == [
+        "api/services/switch/turn_on"
+    ]
+    assert "api/states/office" not in [path for _, path in home.stub.asked]
+    by_id = {thing["id"]: thing for thing in found["things"]}
+    assert by_id["office"] == {"id": "office", "name": "", "wanted": "on", "got": "unknown"}
+    assert by_id["switch.hall"]["got"] == "on"
 
 
 def test_the_address_is_kept_for_the_next_calls(home: Home):

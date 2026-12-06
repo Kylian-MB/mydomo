@@ -75,19 +75,40 @@ def _base(given):
     return None
 
 
-def _get(base, path):
-    """One read of Home Assistant: its answer, or ``None`` (a trial sends nothing)."""
-    return domo.out("GET", base + path, None, None, ACCOUNT)
+class Broken(Exception):
+    """Home Assistant did not answer as it should: its one argument says what, as data, for Domo
+    to tell."""
 
 
-def _json(answer):
-    """What an answer says, as data, or ``None`` when it is not a good answer."""
-    if not isinstance(answer, dict) or answer.get("status") != 200:
+def _send(method, url, headers, body):
+    """One request as the account ``home``: its answer, or ``None`` (a trial sends nothing);
+    ``Broken`` when the request was refused, whatever the reason."""
+    try:
+        return domo.out(method, url, headers, body, ACCOUNT)
+    except domo.Refused as refused:
+        raise Broken({"error": "refused", "reason": refused.reason}) from None
+
+
+def _checked(answer, missing_is_none=False):
+    """The data of a good answer; ``None`` for a trial's, and for a 404 when it may be; ``Broken``
+    for any other answer (a wrong token, a wrong address: that is not "nothing there")."""
+    if answer is None:
         return None
+    status = answer.get("status") if isinstance(answer, dict) else None
+    if status == 404 and missing_is_none:
+        return None
+    if status != 200:
+        raise Broken({"error": "home_assistant_answered", "status": status})
     try:
         return json.loads(answer.get("body") or "null")
     except ValueError:
-        return None
+        raise Broken(
+            {"error": "home_assistant_answered", "status": status, "said": "not json"}
+        ) from None
+
+
+def _get(base, path, missing_is_none=False):
+    return _checked(_send("GET", base + path, None, None), missing_is_none)
 
 
 def _thing(one):
@@ -106,9 +127,9 @@ def _thing(one):
 def _read_some(base, ids):
     """The things of ``ids`` (a missing one is left out), read one by one or from the listing."""
     if len(ids) <= ONE_BY_ONE:
-        found = [_json(_get(base, "/api/states/" + quote(name))) for name in ids]
+        found = [_get(base, "/api/states/" + quote(name), True) for name in ids]
         return [_thing(one) for one in found if isinstance(one, dict)]
-    listed = _json(_get(base, "/api/states"))
+    listed = _get(base, "/api/states")
     wanted = set(ids)
     if not isinstance(listed, list):
         return []
@@ -120,7 +141,7 @@ def look(given, base):
     if ids:
         things = _read_some(base, ids)
     else:
-        listed = _json(_get(base, "/api/states"))
+        listed = _get(base, "/api/states")
         things = [_thing(one) for one in listed] if isinstance(listed, list) else []
     kind, state = given.get("kind"), given.get("state")
     # The filters are applied where the things are read: only the kept ones go further.
@@ -148,25 +169,35 @@ def act(given, base):
     data = given.get("data") or {}
     by_domain = {}
     for name in ids:
-        by_domain.setdefault(name.partition(".")[0], []).append(name)
+        # An id without a domain is no thing of Home Assistant's: nothing is sent for it.
+        if "." in name:
+            by_domain.setdefault(name.partition(".")[0], []).append(name)
+    errors = []
     for domain, names in by_domain.items():
         body = json.dumps({**data, "entity_id": names})
         path = "/api/services/" + quote(domain) + "/" + quote(service)
-        domo.out("POST", base + path, JSON, body, ACCOUNT)
+        try:
+            _checked(_send("POST", base + path, JSON, body))
+        except Broken as broken:
+            errors.append({"domain": domain, **broken.args[0]})
     # What the house answers to a service is not trusted: each thing is read back, once.
     things = []
     for name in ids:
-        read = _json(_get(base, "/api/states/" + quote(name)))
-        got = _thing(read) if isinstance(read, dict) else None
-        things.append(
-            {
-                "id": name,
-                "name": got["name"] if got else "",
-                "wanted": state or service,
-                "got": got["state"] if got else "unknown",
-            }
-        )
-    return {"things": things}
+        thing = {"id": name, "name": "", "wanted": state or service, "got": "unknown"}
+        if "." in name:
+            try:
+                read = _get(base, "/api/states/" + quote(name), True)
+            except Broken as broken:
+                thing["error"] = broken.args[0]
+            else:
+                if isinstance(read, dict):
+                    got = _thing(read)
+                    thing["name"], thing["got"] = got["name"], got["state"]
+        things.append(thing)
+    told = {"things": things}
+    if errors:
+        told["errors"] = errors
+    return told
 
 
 def run(entry):
@@ -178,4 +209,7 @@ def run(entry):
     base = _base(given)
     if not base:
         return {"things": [], "error": "give the address of Home Assistant (base) the first time"}
-    return look(given, base) if what == "look" else act(given, base)
+    try:
+        return look(given, base) if what == "look" else act(given, base)
+    except Broken as broken:
+        return {"things": [], **({"more": 0} if what == "look" else {}), **broken.args[0]}
