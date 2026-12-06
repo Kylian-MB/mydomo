@@ -305,6 +305,9 @@ class Launched:
     # it only began, read or asked what was refused before it left: nothing it did can have
     # changed anything, and the turn never counts it as an act (``offered.outcome_of``).
     reached: bool = field(default=True, compare=False)
+    # A launch ``done`` that put its tool's things in the world when it held none of them
+    # (``Means.filled_world``): what it gives back is followed by the core's sentence on names.
+    filled_world: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -1171,7 +1174,10 @@ def _came_of(
     if ran.status == "done":
         try:
             result = result_of(ran.output, settings["result_bytes"])
-            return Launched("done", result, reached=means.reached), None
+            launched = Launched(
+                "done", result, reached=means.reached, filled_world=means.filled_world
+            )
+            return launched, None
         except NotAResult as wrong:
             told_back: JsonObject = {"reason": str(wrong)}
             if wrong.setting is not None:

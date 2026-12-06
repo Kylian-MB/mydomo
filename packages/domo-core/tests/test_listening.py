@@ -376,13 +376,13 @@ async def someone(session_factory) -> list[Presence]:
 async def test_an_event_changes_a_thing_s_state_and_a_presence_without_a_model(
     session_factory, live_clock, alex
 ):
-    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
-    await opened(session_factory, "home")
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
     account = await house_account(session_factory, alex)
     await seeded(session_factory, tool)
     gatekeeper = FakeListens()
     woken: list[Any] = []
-    sandbox = by_program(home=by_do(heard=real_home()))
+    sandbox = by_program(house=by_do(heard=real_home()))
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, woken)
     async with supervising(deps, gatekeeper):
         listen_id = await listened(deps, tool)
@@ -411,7 +411,7 @@ async def test_an_event_changes_a_thing_s_state_and_a_presence_without_a_model(
 
         await until(desk_on_and_someone_in_the_hall)
         [presence] = await someone(session_factory)
-        assert (presence.source, presence.sure) == ("home", pytest.approx(0.6))
+        assert (presence.source, presence.sure) == ("house_system", pytest.approx(0.6))
         gatekeeper.hear(listen_id, [event("binary_sensor.hall_motion", "off")])
 
         async def nobody_left() -> bool:
@@ -438,11 +438,11 @@ async def test_events_arriving_during_a_run_are_merged_into_the_next(
         await gate.wait()
         return None
 
-    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
-    await opened(session_factory, "home")
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
-    sandbox = by_program(home=by_do(heard=held_heard))
+    sandbox = by_program(house=by_do(heard=held_heard))
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with supervising(deps, gatekeeper):
         listen_id = await listened(deps, tool)
@@ -477,11 +477,11 @@ async def test_two_heard_runs_of_one_listen_never_overlap(session_factory, live_
         running -= 1
         return None
 
-    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
-    await opened(session_factory, "home")
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
-    sandbox = by_program(home=by_do(heard=slow_heard))
+    sandbox = by_program(house=by_do(heard=slow_heard))
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with supervising(deps, gatekeeper):
         listen_id = await listened(deps, tool)
@@ -500,11 +500,11 @@ async def test_two_heard_runs_of_one_listen_never_overlap(session_factory, live_
 
 
 async def test_a_reopened_listen_runs_sync(session_factory, live_clock, alex):
-    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
-    await opened(session_factory, "home")
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
-    sandbox = by_program(home=by_do(sync=answered(SYNC_BEGIN, LISTEN)))
+    sandbox = by_program(house=by_do(sync=answered(SYNC_BEGIN, LISTEN)))
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with supervising(deps, gatekeeper):
         listen_id = await listened(deps, tool)
@@ -521,11 +521,11 @@ async def test_a_reopened_listen_runs_sync(session_factory, live_clock, alex):
 async def test_a_listen_lost_by_the_gatekeeper_is_opened_again_and_sync_runs(
     session_factory, live_clock, alex
 ):
-    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
-    await opened(session_factory, "home")
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
-    sandbox = by_program(home=by_do(sync=answered(SYNC_BEGIN, LISTEN)))
+    sandbox = by_program(house=by_do(sync=answered(SYNC_BEGIN, LISTEN)))
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with supervising(deps, gatekeeper):
         listen_id = await listened(deps, tool)
@@ -553,11 +553,11 @@ async def test_a_tool_set_aside_then_restored_catches_up_on_what_it_missed(
 ):
     """Set aside, a tool's listen is dropped (the house is not heard meanwhile); restored, it is
     held again and its tool catches up at once, as after a reconnection."""
-    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
-    await opened(session_factory, "home")
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
-    sandbox = by_program(home=by_do(sync=answered(SYNC_BEGIN, LISTEN)))
+    sandbox = by_program(house=by_do(sync=answered(SYNC_BEGIN, LISTEN)))
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with supervising(deps, gatekeeper):
         listen_id = await listened(deps, tool)
@@ -658,11 +658,11 @@ async def test_catch_up_must_be_a_riskless_operation_of_the_tool(session_factory
 
 
 async def test_a_closed_listen_is_never_opened_again(session_factory, live_clock, alex):
-    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
-    await opened(session_factory, "home")
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
-    sandbox = by_program(home=by_do())
+    sandbox = by_program(house=by_do())
     woken: list[Any] = []
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, woken)
     async with supervising(deps, gatekeeper):
@@ -690,9 +690,9 @@ async def test_a_closed_listen_is_never_opened_again(session_factory, live_clock
         ).all()
     [line] = lines
     assert line.actor == "domo"
-    assert line.details == {"tool": "home", "listen": listen_id, "reason": "account_not_found"}
+    assert line.details == {"tool": "house", "listen": listen_id, "reason": "account_not_found"}
     [(whom, [told])] = woken
-    assert whom == alex.id and told.tool == "home"
+    assert whom == alex.id and told.tool == "house"
     assert told.content["trouble"] == "listen_closed"
     assert told.content["reason"] == "account_not_found"
 
@@ -709,11 +709,11 @@ class BrokenListens(FakeListens):
 async def test_a_listen_that_keeps_failing_is_followed_again_later_each_time_and_synced(
     session_factory, live_clock, alex
 ):
-    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
-    await opened(session_factory, "home")
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = BrokenListens()
-    sandbox = by_program(home=by_do())
+    sandbox = by_program(house=by_do())
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with supervising(deps, gatekeeper):
         await listened(deps, tool)
@@ -734,17 +734,17 @@ async def test_a_when_trigger_fires_only_on_its_match(session_factory, live_cloc
         {"do": "begin", "operation": "run"},
         {
             "do": "when",
-            "listen_tool": "home",
+            "listen_tool": "house",
             "match": {"id": "alarm_control_panel.house", "state": "armed_away"},
             "arguments": {"n": 7},
         },
     )
-    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
     lights = await add_tool(session_factory, "lights")
-    await opened(session_factory, "home")
+    await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
-    sandbox = by_program(home=by_do(), lights=by_do(start=alarm_set))
+    sandbox = by_program(house=by_do(), lights=by_do(start=alarm_set))
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with supervising(deps, gatekeeper):
         listen_id = await listened(deps, tool)
@@ -786,12 +786,12 @@ async def test_a_when_trigger_fires_only_on_its_match(session_factory, live_cloc
 
 
 async def test_listen_to_an_address_not_open_is_refused(session_factory, live_clock, alex):
-    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
-    await opened(session_factory, "home", HA_HOST, 9999)
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house", HA_HOST, 9999)
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
     sandbox = by_program(
-        home=by_do(
+        house=by_do(
             start=answered(
                 SYNC_BEGIN,
                 LISTEN,
@@ -813,12 +813,12 @@ async def test_listen_to_an_address_not_open_is_refused(session_factory, live_cl
 
 
 async def test_then_must_be_a_riskless_operation_of_the_tool(session_factory, live_clock, alex):
-    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
-    await opened(session_factory, "home")
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
     sandbox = by_program(
-        home=by_do(
+        house=by_do(
             start=answered(
                 SYNC_BEGIN, {**LISTEN, "then": "act"}, {**LISTEN, "then": "nothing_like_it"}
             )
@@ -832,16 +832,16 @@ async def test_then_must_be_a_riskless_operation_of_the_tool(session_factory, li
 
 
 async def test_event_launches_do_not_use_up_the_day_s_launches(session_factory, live_clock, alex):
-    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
     async with session_factory() as writer:
         row = await writer.get(MadeTool, tool.id)
         assert row is not None
         await set_for_tool(writer, row, {"launches_per_day": 3})
         await writer.commit()
-    await opened(session_factory, "home")
+    await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
-    sandbox = by_program(home=by_do())
+    sandbox = by_program(house=by_do())
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with supervising(deps, gatekeeper):
         listen_id = await listened(deps, tool)
@@ -865,11 +865,11 @@ async def heard_lines(session_factory) -> list[AuditEntry]:
 
 
 async def test_the_journal_has_one_line_a_minute_per_listen(session_factory, live_clock, alex):
-    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
-    await opened(session_factory, "home")
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
-    sandbox = by_program(home=by_do())
+    sandbox = by_program(house=by_do())
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with session_factory() as reader:
         before = len((await reader.scalars(select(AuditEntry))).all())
@@ -889,7 +889,7 @@ async def test_the_journal_has_one_line_a_minute_per_listen(session_factory, liv
     lines = await heard_lines(session_factory)
     assert len(lines) == 2
     assert all(line.actor == "domo" for line in lines)
-    assert all(line.details["tool"] == "home" for line in lines)
+    assert all(line.details["tool"] == "house" for line in lines)
 
     def summed(key: str) -> int:
         return sum(int(str(line.details[key])) for line in lines)

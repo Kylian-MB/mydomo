@@ -472,7 +472,8 @@ class ListenNext(_Model):
 
 
 # Where a listen stands: connected, connecting (the first time or again after a drop), connected
-# again since the last batch (said once: the core then syncs what it missed), or given up.
+# again since the last batch (said once: the core then has the tool catch up on what it
+# missed), or given up.
 ListenState = Literal["open", "opening", "reopened", "closed"]
 
 

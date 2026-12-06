@@ -161,7 +161,7 @@ from domo_core.madetools.library_index import connected_tools, index_of
 from domo_core.madetools.models import OFFERED_PREFIX
 from domo_core.madetools.offered import being_built_for, offer_named, offers, set_aside_for
 from domo_core.madetools.risks import operations_of, reaches_told
-from domo_core.madetools.service import project_starters, ready_tools
+from domo_core.madetools.service import ready_tools
 from domo_core.madetools.settings import SETTINGS, value
 from domo_core.memory.embedder import NO_EMBEDDER, Embedder
 from domo_core.memory.models import Memory
@@ -1653,11 +1653,6 @@ async def prepare_turn(
         connected = await read_or_nothing(
             session, "tools connected", lambda: connected_tools(session), frozenset[str]()
         )
-        # The starters running the project's own code: their first sync is followed by the
-        # core's sentence on names (a tool Domo wrote or changed never gets it).
-        starters = await read_or_nothing(
-            session, "starters", lambda: project_starters(session), frozenset[str]()
-        )
         made = offers(
             ready,
             made_tool_deps(deps),
@@ -1880,13 +1875,7 @@ async def prepare_turn(
             aside=aside,
             # A program run by hand, or a tool no longer ready, says nothing of what it reaches.
             tool_wakes=tuple(
-                wake
-                if wake.run is not None
-                else replace(
-                    wake,
-                    reaches=reaches.get(wake.tool),
-                    starter=wake.given_by == "tool" and wake.tool in starters,
-                )
+                wake if wake.run is not None else replace(wake, reaches=reaches.get(wake.tool))
                 for wake in tool_wakes
             ),
             building=building,

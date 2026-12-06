@@ -127,10 +127,11 @@ async def wake_chain(deps: LaunchDeps, chain: Chain) -> None:
     house), with what each tool said (two things a tool said: a list): each in a task of
     ``deps.wakes`` (``_start``). The chain's wakes are given once, then emptied."""
     gathered, chain.wakes = chain.wakes, {}
+    filled = frozenset(chain.filled_world)
     for person_id, said in gathered.items():
         name = next(iter(said))
         first = AskingTool(chain.tool_ids[name], name)
-        await _start(deps, _told_or_kept(deps, person_id, first, list(said.items())))
+        await _start(deps, _told_or_kept(deps, person_id, first, list(said.items()), filled))
 
 
 async def wake_for(
@@ -177,12 +178,14 @@ async def _tell(
     *,
     by_hand: bool = False,
     hand_run: uuid.UUID | None = None,
+    filled: frozenset[str] = frozenset(),
 ) -> bool:
     """Wake Domo for ``person_id`` (``None``: the owner of now, for the house, in a turn where
     he acts on his own) with what each tool of ``said`` says (``by_hand``: what ``BY_HAND`` says
     is a program run by hand's, by its id ``hand_run`` when it is known; never told by the name
     alone, which a tool may have too): whether the turn ran (``launch.Waker``; nobody to wake is
-    nothing to try again). Never raises but for its cancellation."""
+    nothing to try again). ``filled``: the tools whose launch first put their things in the
+    world (``Chain.filled_world``). Never raises but for its cancellation."""
     if deps.waker is None or not said:
         return True
     wakes = [
@@ -191,6 +194,7 @@ async def _tell(
             content=contents[0] if len(contents) == 1 else contents,
             run=str(hand_run) if by_hand and hand_run is not None and name == BY_HAND else None,
             given_by="program" if by_hand and name == BY_HAND else "tool",
+            filled_world=name in filled and not (by_hand and name == BY_HAND),
         )
         for name, contents in said
     ]
@@ -217,7 +221,11 @@ async def _dropped(deps: LaunchDeps, said: Said) -> None:
 
 
 async def _told_or_kept(
-    deps: LaunchDeps, person_id: WakeFor, source: AskingTool, said: Said
+    deps: LaunchDeps,
+    person_id: WakeFor,
+    source: AskingTool,
+    said: Said,
+    filled: frozenset[str] = frozenset(),
 ) -> None:
     """Wake Domo for ``person_id`` (``None``: the owner, for the house) with ``said``; when the
     turn could not run, what it would have told is kept (a ``wake`` row of ``made_tool_runs`` of
@@ -229,6 +237,7 @@ async def _told_or_kept(
         said,
         by_hand=source.by_hand,
         hand_run=source.id if source.by_hand else None,
+        filled=filled,
     ):
         return
     also: list[JsonValue] = [
@@ -424,7 +433,7 @@ async def _finish(
     ]
     told = _wakes_of(tool.name, status, launched.result, also)
     if run_id is None:
-        await _told_or_kept(deps, whom, tool, told)
+        await _told_or_kept(deps, whom, tool, told, frozenset(chain.filled_world))
         return
     try:
         async with deps.session_factory() as session:

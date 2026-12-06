@@ -22,8 +22,8 @@ RELAYS = [f"switch.r{number:02d}" for number in range(1, 11)] + [
 ]
 
 
-async def tool_named(session, name: str = "home") -> MadeTool:
-    tool = MadeTool(name=name, description="Home.", parameters={"type": "object"})
+async def tool_named(session, name: str = "lights") -> MadeTool:
+    tool = MadeTool(name=name, description="Lights.", parameters={"type": "object"})
     session.add(tool)
     await session.flush()
     return tool
@@ -84,7 +84,7 @@ async def test_a_sync_keeps_what_domo_or_a_person_set(session):
         session, tool.id, places=[SeenPlace("room_1", "Office", None)],
         things=[light(place=None, name="Desk lamp")], now=NOW,
     )  # fmt: skip
-    ref = "home:light.desk"
+    ref = "lights:light.desk"
     await service.set_thing(
         session, ref, name="Reading light", place="Living room", owner=owner.id, by="domo", now=NOW
     )
@@ -129,7 +129,7 @@ async def test_a_thing_no_longer_listed_is_gone_not_deleted(session):
 
 
 async def test_apply_never_touches_another_tool_s_things(session):
-    home = await tool_named(session, "home")
+    home = await tool_named(session, "lights")
     other = await tool_named(session, "other")
     await service.apply(session, home.id, things=[light(name="Home desk")], now=NOW)
     await service.apply(session, other.id, things=[light(name="Other desk")], now=NOW)
@@ -180,12 +180,12 @@ async def test_look_finds_by_given_name_place_kind_name_and_source_label(session
     await service.set_place(session, "Living room", names=["salon"], by="domo", now=NOW)
     await service.set_kind(session, "light", ["lumière"], NOW)
     [found] = (await service.look(session, words="lumière salon")).things
-    assert found.ref == "home:light.sofa"
-    assert (await service.look(session, words="living sofa")).things[0].ref == "home:light.sofa"
-    assert (await service.look(session, words="canape")).things[0].ref == "home:light.sofa"
+    assert found.ref == "lights:light.sofa"
+    assert (await service.look(session, words="living sofa")).things[0].ref == "lights:light.sofa"
+    assert (await service.look(session, words="canape")).things[0].ref == "lights:light.sofa"
     assert (await service.look(session, place="cuisine")).widened
     kitchen = await service.look(session, place="kitchen")
-    assert [thing.ref for thing in kitchen.things] == ["home:light.stove"]
+    assert [thing.ref for thing in kitchen.things] == ["lights:light.stove"]
     assert not kitchen.widened
 
 
@@ -193,7 +193,7 @@ async def test_look_matches_a_source_id(session):
     tool = await tool_named(session)
     await service.apply(session, tool.id, things=relays(), now=NOW)
     looked = await service.look(session, words="channel 12")
-    assert [thing.ref for thing in looked.things] == ["home:relay.cellar_board_2_channel_12"]
+    assert [thing.ref for thing in looked.things] == ["lights:relay.cellar_board_2_channel_12"]
     assert not looked.widened
 
 
@@ -207,10 +207,10 @@ async def test_a_miss_gives_the_things_with_no_place_widened(session):
     assert looked.widened
     refs = {thing.ref for thing in looked.things}
     assert len(refs) == 12
-    assert "home:relay.cellar_board_2_channel_11" in refs
-    assert "home:relay.cellar_board_2_channel_12" in refs
-    assert "home:binary_sensor.alarm_zone_12_contact" not in refs
-    assert "home:light.stove" not in refs
+    assert "lights:relay.cellar_board_2_channel_11" in refs
+    assert "lights:relay.cellar_board_2_channel_12" in refs
+    assert "lights:binary_sensor.alarm_zone_12_contact" not in refs
+    assert "lights:light.stove" not in refs
     assert "Kitchen" in looked.places
     # No more than asked for, and what is left out is counted.
     few = await service.look(session, words="bureau", most=5)
@@ -225,7 +225,7 @@ async def test_a_miss_adds_the_rest_of_the_kind_asked(session):
     )  # fmt: skip
     looked = await service.look(session, words="bureau", kind="light")
     assert looked.widened
-    assert [thing.ref for thing in looked.things] == ["home:light.stove"]
+    assert [thing.ref for thing in looked.things] == ["lights:light.stove"]
 
 
 async def test_presence_moves_a_person_from_one_place_to_another(session):
@@ -258,12 +258,12 @@ async def test_around_gives_the_place_its_things_and_who_is_there(session):
     )  # fmt: skip
     await service.here(session, dana.id, "Office", "told", 0.4, NOW)
     await service.here(session, dana.id, "Office", "microphone", 0.9, NOW)
-    await service.here(session, robin.id, "Office", "home", 0.8, NOW)
-    await service.here(session, None, "Office", "home", 0.5, NOW)
+    await service.here(session, robin.id, "Office", "house_system", 0.8, NOW)
+    await service.here(session, None, "Office", "house_system", 0.5, NOW)
     around = await service.around(session, dana.id, NOW)
     assert around is not None
     assert around.place == "Office"
-    assert [thing.ref for thing in around.things] == ["home:light.desk"]
+    assert [thing.ref for thing in around.things] == ["lights:light.desk"]
     assert sorted(around.people) == ["Robin", "someone"]
     nobody = await person_named(session, "Visitor")
     assert await service.around(session, nobody.id, NOW) is None
@@ -271,14 +271,14 @@ async def test_around_gives_the_place_its_things_and_who_is_there(session):
 
 async def test_a_thing_with_no_such_ref_is_an_error_the_caller_words(session):
     with pytest.raises(service.NoSuchThing):
-        await service.set_thing(session, "home:light.nowhere", name="x", by="domo", now=NOW)
+        await service.set_thing(session, "lights:light.nowhere", name="x", by="domo", now=NOW)
 
 
 async def test_set_thing_makes_the_place_it_names_and_reuses_it_after(session):
     tool = await tool_named(session)
     await service.apply(session, tool.id, things=relays()[:2], now=NOW)
-    await service.set_thing(session, "home:switch.r01", place="Bureau", by="domo", now=NOW)
-    await service.set_thing(session, "home:switch.r02", place="bureau", by="domo", now=NOW)
+    await service.set_thing(session, "lights:switch.r01", place="Bureau", by="domo", now=NOW)
+    await service.set_thing(session, "lights:switch.r02", place="bureau", by="domo", now=NOW)
     places = (await session.execute(select(Place))).scalars().all()
     assert [(place.name, place.tool_id) for place in places] == [("Bureau", None)]
     looked = await service.look(session, words="bureau")
@@ -287,14 +287,14 @@ async def test_set_thing_makes_the_place_it_names_and_reuses_it_after(session):
 
 
 async def test_a_look_can_be_kept_to_one_tool_s_things(session):
-    mine = await tool_named(session, "home")
+    mine = await tool_named(session, "lights")
     other = await tool_named(session, "garage")
     await service.apply(session, mine.id, things=[light("light.desk", place=None)], now=NOW)
     await service.apply(session, other.id, things=[light("light.bench", place=None)], now=NOW)
     both = await service.look(session, kind="light")
-    assert {thing.ref for thing in both.things} == {"home:light.desk", "garage:light.bench"}
+    assert {thing.ref for thing in both.things} == {"lights:light.desk", "garage:light.bench"}
     only = await service.look(session, kind="light", tool_id=mine.id)
-    assert [thing.ref for thing in only.things] == ["home:light.desk"]
+    assert [thing.ref for thing in only.things] == ["lights:light.desk"]
     # Nothing found widens to the tool's own things only.
     widened = await service.look(session, words="nothing like it", tool_id=other.id)
     assert widened.widened and [thing.ref for thing in widened.things] == ["garage:light.bench"]
@@ -333,7 +333,7 @@ async def test_a_miss_is_never_empty_when_the_house_has_things_with_places(sessi
     )  # fmt: skip
     looked = await service.look(session, words="garage")
     assert looked.widened
-    assert [thing.ref for thing in looked.things] == ["home:light.stove"]
+    assert [thing.ref for thing in looked.things] == ["lights:light.stove"]
     # With a power to give, the things that can come first; none can: every thing comes.
     assert (await service.look(session, words="garage", can="fly")).things
 
@@ -342,9 +342,9 @@ async def test_a_person_the_source_got_wrong_is_skipped_and_the_rest_applies(ses
     tool = await tool_named(session)
     person = await person_named(session, "Ada")
     seen = [
-        PresenceSeen("not-a-person", "room_1", None, 0.5, "home"),
-        PresenceSeen(str(uuid.uuid4()), "room_1", None, 0.5, "home"),
-        PresenceSeen(str(person.id), "room_1", None, 0.9, "home"),
+        PresenceSeen("not-a-person", "room_1", None, 0.5, "house_system"),
+        PresenceSeen(str(uuid.uuid4()), "room_1", None, 0.5, "house_system"),
+        PresenceSeen(str(person.id), "room_1", None, 0.9, "house_system"),
     ]
     applied = await service.apply(
         session, tool.id, places=[SeenPlace("room_1", "Office", None)], presence=seen, now=NOW
@@ -356,7 +356,7 @@ async def test_a_person_the_source_got_wrong_is_skipped_and_the_rest_applies(ses
 
 async def test_a_sync_state_carries_the_source_s_own_moment_so_its_next_change_is_kept(session):
     """The house system's clock is an hour behind the core's: a sync's states are stamped with the
-    moment the source gives (Home Assistant's ``last_changed``), never the core's now, so that a
+    moment the source gives (the system's own ``at``), never the core's now, so that a
     change it tells a minute later (by its own clock) is kept, not dropped as older. A sync whose
     state is older than one already heard leaves the newer one."""
     tool = await tool_named(session)
@@ -422,7 +422,7 @@ async def test_a_less_sure_presence_does_not_end_a_surer_one_elsewhere(session):
     [
         (("told", 1.0), ("microphone", 0.9), True),
         (("told", 1.0), ("microphone", 0.5), False),
-        (("home", 0.8), ("microphone", 0.9), True),
+        (("house_system", 0.8), ("microphone", 0.9), True),
     ],
 )
 async def test_a_confident_presence_moves_a_person_an_unsure_one_does_not(
@@ -457,14 +457,14 @@ async def test_a_room_is_a_place_of_that_whole_name_or_the_places_to_pick_from(s
     assert unclear.places == ["Chambre enfant", "Chambre parents"]
     assert (await service.look(session, room="salon")).places == ["Salon d'été"]
     exact = await service.look(session, room="la CHAMBRE enfant")
-    assert [thing.ref for thing in exact.things] == ["home:light.b"]
+    assert [thing.ref for thing in exact.things] == ["lights:light.b"]
     assert not exact.widened
     assert [one.ref for one in (await service.look(session, room="salon d ete")).things] == [
-        "home:light.c"
+        "lights:light.c"
     ]
     await service.set_place(session, "Salon d'été", names=["salon"], by="domo", now=NOW)
     assert [one.ref for one in (await service.look(session, room="Le salon")).things] == [
-        "home:light.c"
+        "lights:light.c"
     ]
     nowhere = await service.look(session, room="garage")
     assert nowhere.widened and set(nowhere.places) == {
@@ -508,12 +508,14 @@ async def test_places_of_the_same_name_are_told_apart_by_their_id(session):
     assert "Salon" in nowhere.places
     assert {"name": "Chambre", "id": up, "holds": "Lampe haut"} in nowhere.places
     # The one meant, by its id: an act on that room, a look in that place.
-    assert [one.ref for one in (await service.look(session, room=up)).things] == ["home:light.a"]
-    assert [one.ref for one in (await service.look(session, place=down)).things] == ["home:light.b"]
+    assert [one.ref for one in (await service.look(session, room=up)).things] == ["lights:light.a"]
+    assert [one.ref for one in (await service.look(session, place=down)).things] == [
+        "lights:light.b"
+    ]
     # A correction names it by its id too, and the names then tell them apart.
     await service.set_place(session, down, name="Chambre du bas", by="domo", now=NOW)
     alone = await service.look(session, room="chambre")
-    assert ([one.ref for one in alone.things], alone.places) == (["home:light.a"], ["Chambre"])
+    assert ([one.ref for one in alone.things], alone.places) == (["lights:light.a"], ["Chambre"])
 
 
 async def test_a_state_s_moment_from_a_tool_is_never_far_in_the_future(session):

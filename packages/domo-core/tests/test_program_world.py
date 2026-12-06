@@ -4,13 +4,16 @@ operation and a list is 300 items at most."""
 
 from typing import Any
 
+import domo_core.prompts as prompts_module
 import pytest
 from domo_common.sandbox_api import JsonObject, RunRequest
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.madetools.launch import ForWhom
 from domo_core.madetools.means import Chain, LaunchScope, Means
+from domo_core.madetools.offered import outcome_of
 from domo_core.madetools.risks import read_operations
+from domo_core.prompts import WORLD_FILLED_NAMING
 from domo_core.world import program
 from domo_core.world.models import Place, Thing
 from domo_core.world.service import CONFIDENT
@@ -66,9 +69,9 @@ async def test_a_tool_puts_and_looks_at_its_own_things_only(session_factory, liv
         await ask({"do": "world", "request": {"do": "put", "things": [thing("light.bench")]}})
         return await ask({"do": "world", "request": {"do": "look", "kind": "light"}})
 
-    home_tool = await add_tool(session_factory, "home")
+    home_tool = await add_tool(session_factory, "lights")
     garage_tool = await add_tool(session_factory, "garage")
-    deps = deps_of(session_factory, live_clock, by_program(home=home, garage=garage), [])
+    deps = deps_of(session_factory, live_clock, by_program(lights=home, garage=garage), [])
     seen = (await launched(deps, home_tool, dana)).result
     assert seen["put"] == {"places": 2, "things": 2, "states": 0, "presence": 0}
     assert seen["gone"] == {"gone": 0}
@@ -115,17 +118,17 @@ async def test_a_put_naming_another_tool_s_thing_changes_nothing_of_it(
                             "place": None,
                             "thing": "light.only_home",
                             "sure": 0.5,
-                            "source": "home",
+                            "source": "house_system",
                         }  # fmt: skip
                     ],
                 },
             }
         )
 
-    home_tool = await add_tool(session_factory, "home")
+    home_tool = await add_tool(session_factory, "lights")
     garage_tool = await add_tool(session_factory, "garage")
     await add_tool(session_factory, "x")
-    deps = deps_of(session_factory, live_clock, by_program(home=home, garage=garage), [])
+    deps = deps_of(session_factory, live_clock, by_program(lights=home, garage=garage), [])
     await launched(deps, home_tool, dana)
     async with session_factory() as writer:
         writer.add(
@@ -198,7 +201,9 @@ async def test_a_put_of_more_than_three_hundred_is_refused_with_a_reason(
             {"do": "put", "places": [room("r", "")]},
             {
                 "do": "put",
-                "presence": [{"person": "nobody", "place": "r", "sure": 1, "source": "home"}],
+                "presence": [
+                    {"person": "nobody", "place": "r", "sure": 1, "source": "house_system"}
+                ],
             },  # fmt: skip
         ):
             try:
@@ -221,10 +226,10 @@ async def test_a_put_of_more_than_three_hundred_is_refused_with_a_reason(
 
 def test_a_program_s_presence_is_the_house_s_and_never_sure_enough_to_outrank_a_voice():
     """A tool may be fed outside content: what it says of someone's presence is the house's
-    (``home``), never a person's word (``told``) nor a microphone's, and never as sure as a
+    (``house_system``), never a person's word (``told``) nor a microphone's, and never as sure as a
     confident presence (``CONFIDENT``), so that it cannot end a sure voice's nor resist one."""
     person = "7f0c2a52-56f3-4c7e-9b8f-0d7e2c1b5a11"
-    for source in ("told", "microphone", "home"):
+    for source in ("told", "microphone", "house_system"):
         asked = program.read(
             {
                 "do": "put",
@@ -233,7 +238,47 @@ def test_a_program_s_presence_is_the_house_s_and_never_sure_enough_to_outrank_a_
         )
         assert isinstance(asked, program.Put)
         [seen] = asked.presence
-        assert seen.source == "home", source
+        assert seen.source == "house_system", source
         assert seen.sure < CONFIDENT, source
-    low = program.read({"do": "put", "presence": [{"place": "r", "sure": 0.3, "source": "home"}]})
+    low = program.read(
+        {"do": "put", "presence": [{"place": "r", "sure": 0.3, "source": "house_system"}]}
+    )
     assert isinstance(low, program.Put) and low.presence[0].sure == 0.3
+
+
+async def test_a_tool_that_fills_the_world_first_is_followed_by_the_core_s_sentence_on_names(
+    session_factory, live_clock, dana
+):
+    """Any tool that puts its things in the world when it had none (a starter or one Domo wrote)
+    is followed, in what wakes him and in what a launch gives back, by the core's sentence on
+    names (item 8): never by what the tool says, and only the first time."""
+
+    async def lamps(request: RunRequest, ask: FakeAsk) -> Any:
+        await ask(BEGIN)
+        await ask({"do": "wake", "content": {"filled": "lamps"}})
+        await ask({"do": "world", "request": {"do": "put", "places": [room("hall", "Hall")]}})
+        await ask({"do": "world", "request": {"do": "put", "things": [thing("light.a", "A")]}})
+        return {"ok": True}
+
+    tool = await add_tool(session_factory, "lamps")
+    woken: list[Any] = []
+    deps = deps_of(session_factory, live_clock, by_program(lamps=lamps), woken)
+    first = await launched(deps, tool, dana)
+    assert first.filled_world is True
+    told = outcome_of(first).model_result
+    assert told["world"] == WORLD_FILLED_NAMING
+    [(_, [wake])] = woken
+    assert wake.filled_world is True
+    assert prompts_module._tool_wake_lines([wake])[1:] == [WORLD_FILLED_NAMING]
+    # The tool's things are in the world now: the next launch is no first fill.
+    again = await launched(deps, tool, dana)
+    assert again.filled_world is False
+    assert "world" not in outcome_of(again).model_result
+    assert woken[1][1][0].filled_world is False
+
+
+def test_the_sentence_on_names_gives_the_fact_he_judges_by_and_no_order():
+    assert "world_set" in WORLD_FILLED_NAMING
+    assert "matched" in WORLD_FILLED_NAMING and "another language" in WORLD_FILLED_NAMING
+    assert WORLD_FILLED_NAMING.count(".") <= 1
+    assert not WORLD_FILLED_NAMING.lower().startswith(("give", "name", "rename"))

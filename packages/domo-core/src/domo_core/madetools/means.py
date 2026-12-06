@@ -238,6 +238,8 @@ from domo_core.policy.settings import load_policy_settings
 from domo_core.tools.context import InvalidArguments
 from domo_core.toolsdb.spaces import SpaceLogin, space_for
 from domo_core.toolsdb.store import BaseBounds, BaseBusy, BaseRefused, ToolsBase, Trial
+from domo_core.world.models import Thing
+from domo_core.world.program import Put as WorldPut
 from domo_core.world.program import WorldNotRight
 from domo_core.world.program import do as do_world
 from domo_core.world.program import read as read_world
@@ -284,6 +286,9 @@ class Chain:
     tool_ids: dict[str, uuid.UUID] = field(default_factory=lambda: dict[str, uuid.UUID]())
     launches: int = 1
     turn_waits: bool = False
+    # The tools of the chain whose launch put their things in the world when it held none of
+    # them (``Means.filled_world``): their wakes are followed by the core's sentence on names.
+    filled_world: set[str] = field(default_factory=lambda: set[str]())
 
 
 @dataclass(frozen=True)
@@ -591,6 +596,10 @@ class Means:
         # and what was refused (a dry run carries out nothing). A launch done that reached
         # nothing is never counted as an act (``launch.Launched.reached``).
         self.reached = False
+        # Whether this run put the tool's things in the world when it held none of them (a first
+        # sync, whatever the tool): checked once, at its first put of things.
+        self.filled_world = False
+        self._fill_checked = False
         # How many requests out this launch asked (``out_per_launch``).
         self.outs = 0
         self.too_many = False
@@ -1372,11 +1381,26 @@ class Means:
         try:
             asked = read_world(ask.request)
             async with self._deps.session_factory() as session:
+                first = await self._first_fill(session, tool_id, asked)
                 answer = await do_world(session, tool_id, asked, self._deps.clock())
                 await session.commit()
         except WorldNotRight as wrong:
             return _refused(wrong.reason, wrong.detail)
+        if first and self._scope.tool_name is not None:
+            self.filled_world = True
+            self._scope.chain.filled_world.add(self._scope.tool_name)
         return {"ok": answer}
+
+    async def _first_fill(self, session: AsyncSession, tool_id: uuid.UUID, asked: object) -> bool:
+        """Whether ``asked`` is this run's first put of things and the world holds no thing of
+        the tool yet (one read, once a run)."""
+        if self._fill_checked or not isinstance(asked, WorldPut) or not asked.things:
+            return False
+        self._fill_checked = True
+        held = await session.scalar(
+            select(Thing.id).where(Thing.tool_id == tool_id, Thing.gone_at.is_(None)).limit(1)
+        )
+        return held is None
 
     # --- hearing ---------------------------------------------------------------------------------
 

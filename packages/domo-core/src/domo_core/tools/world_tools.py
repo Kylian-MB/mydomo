@@ -54,10 +54,10 @@ _LOOK_ARGUMENTS: Final = ("words", "place", "kind", "state", "can")
 _TARGETS: Final = ("thing", "place_name", "microphone", "kind", "here")
 # What each target may change besides itself.
 _CHANGES: Final[dict[str, frozenset[str]]] = {
-    "thing": frozenset({"name", "names", "place", "owner"}),
-    "place_name": frozenset({"name", "names", "place"}),
+    "thing": frozenset({"name", "names", "drop_names", "place", "owner"}),
+    "place_name": frozenset({"name", "names", "drop_names", "place"}),
     "microphone": frozenset({"place"}),
-    "kind": frozenset({"kind_names"}),
+    "kind": frozenset({"kind_names", "drop_names"}),
     "here": frozenset[str](),
 }
 _SET_ARGUMENTS: Final[frozenset[str]] = frozenset(_TARGETS).union(*_CHANGES.values())
@@ -226,7 +226,7 @@ def _form(arguments: JsonObject) -> None:
         raise InvalidArguments("invalid", f"world_set takes {', '.join(sorted(_SET_ARGUMENTS))}")
     for name in ("thing", "place_name", "microphone", "name", "place", "owner", "kind"):
         _text(arguments, name)
-    for name in ("names", "kind_names"):
+    for name in ("names", "kind_names", "drop_names"):
         _names(arguments, name)
     here: object = arguments.get("here")
     if here is not None:
@@ -272,7 +272,8 @@ class WorldSet:
                 "place_name": _text_property("A room to correct: its name, or its id"),
                 "microphone": {"type": "string", "enum": [THIS_MICROPHONE]},
                 "name": _text_property(),
-                "names": _names_property("All its other names"),
+                "names": _names_property("Other names to add; those it has stay"),
+                "drop_names": _names_property("Names to take away"),
                 "place": _text_property("Its room"),
                 "owner": _text_property('"house" or a person'),
                 "kind": _text_property(),
@@ -360,7 +361,8 @@ class WorldSet:
                 try:
                     shown = await service.set_thing(
                         session, ref, name=_text(arguments, "name"),
-                        names=_names(arguments, "names"), place=place,
+                        names=_names(arguments, "names"),
+                        drop_names=_names(arguments, "drop_names"), place=place,
                         owner=owner, by=by, now=now,
                     )  # fmt: skip
                 except NoSuchThing:
@@ -373,7 +375,7 @@ class WorldSet:
                     row = await service.set_place(
                         session, cast(str, _text(arguments, "place_name")),
                         name=_text(arguments, "name"), names=_names(arguments, "names"),
-                        parent=place, by=by, now=now,
+                        drop_names=_names(arguments, "drop_names"), parent=place, by=by, now=now,
                     )  # fmt: skip
                 except NoSuchPlace:
                     raise _NotDone(
@@ -394,9 +396,10 @@ class WorldSet:
             case "kind":
                 kind = cast(str, _text(arguments, "kind"))
                 names = _names(arguments, "kind_names")
-                if names is None:
+                dropped = _names(arguments, "drop_names")
+                if names is None and dropped is None:
                     raise _NotDone("nothing was set: give kind_names, the house's words for it")
-                kept = await service.set_kind(session, kind, names, now)
+                kept = await service.set_kind(session, kind, names, now, dropped)
                 return {"kind": kept.kind, "names": list(kept.names)}
             case _:
                 told = cast(JsonObject, arguments["here"])

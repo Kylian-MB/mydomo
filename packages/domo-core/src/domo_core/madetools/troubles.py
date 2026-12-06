@@ -214,8 +214,8 @@ def _content(trouble: Trouble, error: str | None) -> JsonObject:
         # Written by the code from the reason code alone, never from what the device said.
         told["says"] = (
             f"your tool {trouble.name} no longer hears the device it listened to; nothing of it "
-            "reaches the house until the tool asks again (its sync does): look at why, correct "
-            "what it needs (its address, its account), then run it again"
+            "reaches the house until the tool asks to listen again: look at why, correct "
+            "what it needs (its address, its account), then run the operation that listens"
         )
         return told
     if trouble.kind == "build_refused":

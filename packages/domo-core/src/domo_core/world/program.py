@@ -16,7 +16,7 @@ A request is an object whose ``do`` is one of:
   ``place``, ``state``, ``can``, ``source_name``, ``at``: when its state took effect by the
   source's clock), ``states`` (``id``, ``state``, ``at``) and
   ``presence`` (``person``, ``place``, ``thing``, ``sure``, ``source``: kept as the house's,
-  ``home``, below ``CONFIDENT``), each a list of
+  ``house_system``, below ``CONFIDENT``), each a list of
   ``MOST_ITEMS`` at most (the tool sends a big house in pieces), and ``left``: the identifiers of
   this tool's things that no longer sense anyone (a motion sensor turned off, 0.18.0): the
   presence of someone they put in their place ends (answered as ``left``, the presences ended).
@@ -48,7 +48,7 @@ MOST_CAN: Final = 50
 # What a program says of someone's presence is the house's, never a person's word nor a
 # microphone's (a tool may be fed outside content), and never confident (``service.CONFIDENT``):
 # it neither ends a sure voice's presence elsewhere nor resists one.
-HOUSE_SOURCE: Final = "home"
+HOUSE_SOURCE: Final = "house_system"
 SURE_AT_MOST: Final = round(CONFIDENT - 0.05, 2)
 _LOOK_KEYS: Final = ("words", "place", "kind", "state", "can", "room")
 

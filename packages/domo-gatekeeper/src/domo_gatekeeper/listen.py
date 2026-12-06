@@ -41,7 +41,7 @@ one and each one reopened):
 A connection that drops is reopened by itself, after 1, 2, 4 … ``LONGEST_BACKOFF_SECONDS``
 seconds (back to 1 only after a connection that stayed open ``STEADY_SECONDS``: a far side
 that takes the opening and closes at once never gets the token every second), and the next
-batch says ``reopened``: the core then syncs what it missed. A listen
+batch says ``reopened``: the core then has the tool catch up on what it missed. A listen
 whose address or account no longer passes, or whose opening gets an answer it did not expect,
 is ``closed`` with its code, and the core decides. Listens are held in memory only: a
 gatekeeper that restarts holds none, and the core opens them again.

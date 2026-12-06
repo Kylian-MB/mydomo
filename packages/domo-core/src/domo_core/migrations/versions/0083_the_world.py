@@ -139,7 +139,8 @@ def upgrade() -> None:
         sa.Column("since", sa.DateTime(timezone=True), nullable=False),
         sa.Column("until", sa.DateTime(timezone=True), nullable=True),
         sa.CheckConstraint(
-            "source IN ('home', 'microphone', 'told')", name=op.f("ck_presence_source_values")
+            "source IN ('house_system', 'microphone', 'told')",
+            name=op.f("ck_presence_source_values"),
         ),
         sa.CheckConstraint("sure BETWEEN 0 AND 1", name=op.f("ck_presence_sure_range")),
         sa.ForeignKeyConstraint(

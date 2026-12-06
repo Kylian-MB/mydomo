@@ -23,7 +23,7 @@ async def test_the_turn_holds_the_person_s_place_things_and_people(
 ):
     now = owner_chat.clock()
     async with session_factory() as writer:
-        tool = MadeTool(name="home", description="Home.", parameters={"type": "object"})
+        tool = MadeTool(name="lights", description="Lights.", parameters={"type": "object"})
         writer.add(tool)
         await writer.flush()
         await service.apply(
@@ -34,7 +34,7 @@ async def test_the_turn_holds_the_person_s_place_things_and_people(
             now=now,
         )  # fmt: skip
         await service.here(writer, owner_chat.person.id, "Kitchen", "told", 1.0, now)
-        await service.here(writer, adult_member.person.id, "Kitchen", "home", 0.8, now)
+        await service.here(writer, adult_member.person.id, "Kitchen", "house_system", 0.8, now)
         await writer.commit()
     model = owner_chat.use_model(FakeChatModel(["ok"]))
     await owner_chat.say("salut")

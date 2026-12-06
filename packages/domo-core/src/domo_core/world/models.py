@@ -125,7 +125,7 @@ class Presence(Base):
 
     __tablename__ = "presence"
     __table_args__ = (
-        CheckConstraint("source IN ('home', 'microphone', 'told')", name="source_values"),
+        CheckConstraint("source IN ('house_system', 'microphone', 'told')", name="source_values"),
         CheckConstraint("sure BETWEEN 0 AND 1", name="sure_range"),
         Index(
             "ix_presence_place_id_open",

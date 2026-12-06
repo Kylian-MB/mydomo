@@ -31,7 +31,7 @@ from domo_core.world.models import (
 UNKNOWN_PLACE = "unknown place"
 # How an unknown person present somewhere is told (a presentation string: nobody has a row).
 SOMEONE = "someone"
-PRESENCE_SOURCES = ("home", "microphone", "told")
+PRESENCE_SOURCES = ("house_system", "microphone", "told")
 # The things told of a place a person is in: the rest is searched.
 AROUND_MOST = 15
 LOOK_MOST = 40
@@ -715,6 +715,21 @@ def _whole(name: str) -> str:
 # --- what Domo or a person corrects ---------------------------------------------------------
 
 
+def _names_kept(
+    names: Sequence[str], added: Sequence[str] | None, dropped: Sequence[str] | None
+) -> list[str]:
+    """``names`` with ``added`` put after them (one already there, accents and capitals aside, is
+    not put twice) and ``dropped`` taken out: giving names never drops one a person gave, and a
+    wrong one is dropped on its own."""
+    kept = list(names)
+    for given in added or ():
+        given = given.strip()
+        if given and folded(given) not in {folded(one) for one in kept}:
+            kept.append(given)
+    gone = {folded(one) for one in dropped or () if one.strip()}
+    return [one for one in kept if folded(one) not in gone]
+
+
 def _lock(row: Place | Thing, field: str) -> None:
     if field not in row.locked:
         row.locked = [*row.locked, field]
@@ -758,6 +773,7 @@ async def set_thing(
     *,
     name: str | None = None,
     names: list[str] | None = None,
+    drop_names: list[str] | None = None,
     place: str | None = None,
     owner: uuid.UUID | Literal["house"] | None = None,
     by: str,
@@ -784,8 +800,8 @@ async def set_thing(
     if name is not None:
         thing.name = name.strip() or None
         _lock(thing, "name")
-    if names is not None:
-        thing.names = [given.strip() for given in names if given.strip()]
+    if names is not None or drop_names is not None:
+        thing.names = _names_kept(thing.names, names, drop_names)
         _lock(thing, "names")
     if place is not None:
         row = await _place_named(session, place, make=True, now=now)
@@ -811,6 +827,7 @@ async def set_place(
     *,
     name: str | None = None,
     names: list[str] | None = None,
+    drop_names: list[str] | None = None,
     parent: str | None = None,
     by: str,
     now: datetime,
@@ -822,8 +839,8 @@ async def set_place(
     if name is not None:
         row.name = name.strip()
         _lock(row, "name")
-    if names is not None:
-        row.names = [given.strip() for given in names if given.strip()]
+    if names is not None or drop_names is not None:
+        row.names = _names_kept(row.names, names, drop_names)
         _lock(row, "names")
     if parent is not None:
         above = await _place_named(session, parent, make=True, now=now)
@@ -835,10 +852,17 @@ async def set_place(
     return row
 
 
-async def set_kind(session: AsyncSession, kind: str, names: list[str], now: datetime) -> WorldKind:
-    """The names people give a kind of thing (what a search for them finds)."""
+async def set_kind(
+    session: AsyncSession,
+    kind: str,
+    names: list[str] | None,
+    now: datetime,
+    drop_names: list[str] | None = None,
+) -> WorldKind:
+    """The names people give a kind of thing (what a search for them finds): ``names`` added to
+    those it has, ``drop_names`` taken out."""
     row = await session.get(WorldKind, kind)
-    given = [word.strip() for word in names if word.strip()]
+    given = _names_kept([] if row is None else row.names, names, drop_names)
     if row is None:
         row = WorldKind(kind=kind, names=given, changed_at=now)
         session.add(row)

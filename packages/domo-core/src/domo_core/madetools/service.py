@@ -107,21 +107,6 @@ async def ready_tools(session: AsyncSession) -> list[MadeTool]:
     return list(found.scalars())
 
 
-async def project_starters(session: AsyncSession) -> frozenset[str]:
-    """The names of the starters whose version in force is the project's own code (its
-    fingerprint is the starter's): a starter Domo changed is his, and is not among them."""
-    found = await session.execute(
-        select(MadeTool.name)
-        .join(MadeToolVersion, MadeToolVersion.id == MadeTool.current_version_id)
-        .where(
-            MadeTool.origin == "starter",
-            MadeTool.starter_fingerprint.is_not(None),
-            MadeToolVersion.fingerprint == MadeTool.starter_fingerprint,
-        )
-    )
-    return frozenset(found.scalars())
-
-
 async def tool_named(session: AsyncSession, name: str) -> MadeTool | None:
     """The tool called ``name`` in whatever state but removed (a removed tool frees its name)."""
     found = await session.execute(

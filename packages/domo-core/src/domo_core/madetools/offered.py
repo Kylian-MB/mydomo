@@ -102,7 +102,7 @@ from domo_core.policy.facts import LEFT_NOTHING, OUTCOME_UNKNOWN, STOPPED_FOR_A_
 from domo_core.policy.rights import Approver, load_rights
 from domo_core.policy.roles import Actor
 from domo_core.policy.settings import load_policy_settings
-from domo_core.prompts import BeingBuilt, ToolAside
+from domo_core.prompts import WORLD_FILLED_NAMING, BeingBuilt, ToolAside
 from domo_core.tools.context import (
     InternalTool,
     InvalidArguments,
@@ -612,8 +612,13 @@ def outcome_of(launched: Launched) -> ToolOutcome:
     so (``_STOPPED_CARD``). One that stopped with nothing to ask is a failure. A failure whose
     requests may already have left (``Launched.may_have_acted``) says so on its card
     (``OUTCOME_UNKNOWN``): it may have acted. A launch done that reached nothing
-    (``Launched.reached``) says so on its card (``LEFT_NOTHING``): it is no act."""
+    (``Launched.reached``) says so on its card (``LEFT_NOTHING``): it is no act. One that first
+    put its tool's things in the world is followed by the core's sentence on names
+    (``WORLD_FILLED_NAMING``)."""
     told: JsonObject = {"launch": launched.status, "result": launched.result}
+    if launched.status == "done" and launched.filled_world:
+        # The core's sentence, beside the result: never the tool's words.
+        told["world"] = WORLD_FILLED_NAMING
     if launched.status == "running":
         told["detail"] = RUNNING_DETAIL
     if launched.status == "done" and not launched.reached:
