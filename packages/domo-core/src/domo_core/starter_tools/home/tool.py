@@ -5,9 +5,10 @@ It reads and acts through Home Assistant's REST API with ``domo.out``, as the ac
 the request, the program never sees it). ``look`` reads things' states, filtered where they are
 read; ``act`` does one gesture on several things and takes each one's state from the house
 (the states its answer says changed, the others read back), so the result says what was wanted
-and what was got, and says when nothing was sent (``error``: an act that reached
-nothing never reads as done) (with no ids, on the things of the ``place`` it names wholly, never
-one whose name only holds the words, that can take the gesture, or on those of the whole house
+and what was got, and says when nothing was sent or the house did none of it (``error``: an
+act that reached nothing never reads as done; what the house answered is said plainly) (with
+no ids, on the things of the ``place`` it names wholly, never one whose name only holds the
+words, that can take the gesture, or on those of the whole house
 not already in the state asked, 50 at most: an act on a room is judged on that room's things,
 ``madetools.offered``); ``sync`` puts the floors, the rooms and every thing of the house in the
 world (``domo.world``), and ``look`` by place reads the things the world holds in that place.
@@ -73,6 +74,16 @@ NOT_A_THING = "no thing of the house has this id (its domain, a dot, its name): 
 NOT_IN_THE_HOUSE = (
     "the house has no thing with this id (world_look gives them): it did nothing for it"
 )
+# What an act whose requests were sent says when the house did none of it: it knew none of the
+# things, or refused every request.
+NOTHING_DONE = "the house did none of it"
+# What the house's answer means, said plainly, by its status (any other is told as it is).
+DID_NOTHING = {
+    401: "the house refused the token: it did nothing",
+    403: "the house refused the token: it did nothing",
+    404: "the house does not know it: it did nothing",
+}
+FAILED = "the house failed while answering: it may or may not have done it"
 # Up to this many ids are read one by one; more are read from the whole listing.
 ONE_BY_ONE = 5
 SERVICES = {"on": "turn_on", "off": "turn_off"}
@@ -259,7 +270,12 @@ def _checked(answer, missing_is_none=False):
     if status == 404 and missing_is_none:
         return GONE
     if status != 200:
-        raise Broken({"error": "home_assistant_answered", "status": status})
+        told = {"error": "home_assistant_answered", "status": status}
+        if status in DID_NOTHING:
+            told["said"] = DID_NOTHING[status]
+        elif isinstance(status, int) and status >= 500:
+            told["said"] = FAILED
+        raise Broken(told)
     try:
         return json.loads(answer.get("body") or "null")
     except ValueError:
@@ -501,9 +517,15 @@ def act(given, base):
     told = {"things": things, **told}
     if errors:
         told["errors"] = errors
-    # An act that reached nothing never reads as done: no id of a thing, or every one missing.
-    if not by_domain or set(absent) >= set(by_domain_ids):
+    # An act that reached nothing never reads as done: no id of a thing (nothing sent), or the
+    # house knew none of them, or refused every request (sent, and none of it done).
+    refused_all = len(errors) == len(by_domain) and all(
+        one.get("status") in DID_NOTHING for one in errors
+    )
+    if not by_domain:
         told["error"] = NOTHING_SENT
+    elif set(absent) >= set(by_domain_ids) or refused_all:
+        told["error"] = NOTHING_DONE
     return told
 
 

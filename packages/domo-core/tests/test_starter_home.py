@@ -38,6 +38,10 @@ NOT_A_THING = "no thing of the house has this id (its domain, a dot, its name): 
 NOT_IN_THE_HOUSE = (
     "the house has no thing with this id (world_look gives them): it did nothing for it"
 )
+# An act whose requests were sent and that the house did none of (the tool's own words).
+NOTHING_DONE = "the house did none of it"
+# What the house's answer means, said plainly (the tool's own words).
+REFUSED_TOKEN = "the house refused the token: it did nothing"
 
 
 class Refused(Exception):  # noqa: N818 - the name a program reads
@@ -389,9 +393,11 @@ def test_act_on_an_unknown_id_says_unknown(home: Home):
     assert "error" not in found
 
 
-def test_act_on_only_missing_ids_reached_nothing(home: Home):
+def test_act_on_only_missing_ids_says_the_house_did_none_of_it(home: Home):
     found = home.call(do="act", ids=["switch.nowhere", "switch.nowhere2"], state="on")
-    assert found["error"] == NOTHING_SENT
+    # The request was sent: never "nothing was sent", but the house did none of it.
+    assert ("POST", "api/services/switch/turn_on") in home.stub.asked
+    assert found["error"] == NOTHING_DONE
     assert [thing["error"] for thing in found["things"]] == [NOT_IN_THE_HOUSE] * 2
 
 
@@ -420,6 +426,7 @@ def test_look_with_a_wrong_token_says_so(home: Home):
             "more": 0,
             "error": "home_assistant_answered",
             "status": 401,
+            "said": REFUSED_TOKEN,
         }
 
 
@@ -489,14 +496,33 @@ def test_a_missing_id_is_not_an_error_for_look(home: Home):
 def test_act_with_a_wrong_token_says_so(home: Home):
     home.stub.token = "not-the-token"
     found = home.call(do="act", ids=["switch.office", "sensor.r0006"], state="on")
-    assert found["errors"] == [
-        {"domain": "switch", "error": "home_assistant_answered", "status": 401},
-        {"domain": "sensor", "error": "home_assistant_answered", "status": 401},
-    ]
-    # Not "unknown": the answer was 401, and each thing says so.
+    refused = {"error": "home_assistant_answered", "status": 401, "said": REFUSED_TOKEN}
+    assert found["errors"] == [{"domain": "switch", **refused}, {"domain": "sensor", **refused}]
+    # Not "unknown": the answer was 401, and each thing says so, as the act does, plainly.
     for thing in found["things"]:
         assert thing["got"] == "unknown"
-        assert thing["error"] == {"error": "home_assistant_answered", "status": 401}
+        assert thing["error"] == refused
+    assert found["error"] == NOTHING_DONE
+
+
+def test_what_the_house_answered_is_said_plainly():
+    checked = tool_in(StubDomo())
+    for status, said in (
+        (401, REFUSED_TOKEN),
+        (403, REFUSED_TOKEN),
+        (404, "the house does not know it: it did nothing"),
+        (500, "the house failed while answering: it may or may not have done it"),
+        (503, "the house failed while answering: it may or may not have done it"),
+    ):
+        with pytest.raises(checked["Broken"]) as broken:
+            checked["_checked"]({"status": status, "body": ""})
+        assert broken.value.args[0] == {
+            "error": "home_assistant_answered", "status": status, "said": said,
+        }  # fmt: skip
+    # A status with no plain meaning is told as it is.
+    with pytest.raises(checked["Broken"]) as broken:
+        checked["_checked"]({"status": 418, "body": ""})
+    assert broken.value.args[0] == {"error": "home_assistant_answered", "status": 418}
 
 
 def test_an_id_without_a_domain_is_unknown_and_never_posted(home: Home):
