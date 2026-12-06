@@ -1,6 +1,6 @@
 # La restructuration passe avant tout le reste
 
-Décidé le 2026-12-02, lancée le 2026-12-05. État : en vigueur (étape 1 finie, étape 2 en cours).
+Décidé le 2026-12-02, lancée le 2026-12-05. État : en vigueur (étapes 1 et 2 finies).
 
 Remplace : « A, B, C puis ton essai » (2026-11-28).
 

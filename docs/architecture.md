@@ -3,7 +3,7 @@
 Ce document dit **ce qui est vrai dans le code aujourd'hui**. Il est mis à jour à chaque fusion d'une
 étape de la restructuration ; s'il contredit une conception plus ancienne, c'est lui qui a raison.
 
-État décrit : la 0.17.2. Dernière mise à jour : 2026-12-06.
+État décrit : la 0.18.0 (l'étape 2 de la restructuration). Dernière mise à jour : 2026-12-06.
 
 Où va le projet : `superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, sa revue du
 2026-12-06 (`…-revue-du-plan-domo-cree-ses-connexions.md`) et la conception de chaque étape à côté. Ce
@@ -13,7 +13,8 @@ que chaque étape changera ici est en partie 7.
 
 Un assistant de maison installé chez son propriétaire : un cœur qui réfléchit avec un modèle de
 langage, coupé d'internet, entouré de quelques services qui font chacun une seule chose dangereuse
-(sortir, garder les secrets, lancer du code, entendre et parler).
+(sortir, garder les secrets, lancer du code, entendre et parler). Il connaît la maison comme un monde
+de pièces et de choses, que ses outils remplissent et commandent.
 
 ## 2. Les services et les réseaux
 
@@ -24,7 +25,7 @@ Tout tient dans `compose.yaml` (`docker compose up -d`).
 | `init` | `domo-core` (`init_secrets.py`) | tourne une fois : crée le mot de passe de la base et le jeton du cœur, puis ne les change plus | rien (`network_mode: none`) |
 | `edge` | Caddy (`deploy/edge/Caddyfile`) | HTTPS local ; les seuls ports publiés (8443, et 8080 qui renvoie vers HTTPS). `/vault/*` va droit au gardien, tout le reste au cœur | le cœur, le gardien |
 | `core` | `domo-core` | la conversation, les personnes, les droits, la mémoire, les outils, le journal | la base, le gardien, le bac à sable (par un socket Unix) ; **ni internet ni le réseau de la maison** |
-| `gatekeeper` | `domo-gatekeeper` | le coffre chiffré, le relais vers les fournisseurs de modèles, les sorties des programmes | internet, le réseau de la maison, la machine hôte, le service de parole |
+| `gatekeeper` | `domo-gatekeeper` | le coffre chiffré, le relais vers les fournisseurs de modèles, les sorties des programmes, et les écoutes : des connexions WebSocket qu'il garde ouvertes pour les outils | internet, le réseau de la maison, la machine hôte, le service de parole |
 | `sandbox` | `domo-sandbox` | lance les programmes que l'assistant écrit, un processus et un compte par lancement | **rien** (`network_mode: none`) |
 | `speech` | `domo-speech` | le son en texte, le texte en son, l'empreinte d'une voix ; ne garde rien | joint par le gardien seul. Il a une sortie à lui pour une seule raison : télécharger ses modèles au premier démarrage (volume `speech-models`) |
 | `db` | PostgreSQL 17 + pgvector | deux bases : celle du cœur, et `domo_tools` pour les données des outils | le cœur |
@@ -35,10 +36,13 @@ Tout tient dans `compose.yaml` (`docker compose up -d`).
 ## 3. Le socle : ce que le code garantit, quel que soit le modèle
 
 1. **Le cœur ne sort pas.** Toute sortie passe par le gardien, vers une adresse ouverte exprès, dans une
-   zone connue (maison, internet, machine hôte) (`domo_gatekeeper/out.py`, `reach.py`).
+   zone connue (maison, internet, machine hôte) (`domo_gatekeeper/out.py`, `reach.py`). Une écoute ne
+   s'ouvre que vers une adresse ouverte pour l'outil qui la demande, et sa zone est jugée à nouveau à
+   chaque connexion (`domo_gatekeeper/listen.py`).
 2. **Aucun secret n'est montré à un modèle ni à un programme.** Un secret est saisi dans un champ du
    coffre (la page l'envoie droit au gardien), désigné ensuite par une référence, injecté par le gardien
-   au moment de sortir, et retiré de toute réponse.
+   au moment de sortir, et retiré de toute réponse. Dans une écoute, il n'entre que dans le premier
+   message envoyé ; un événement reçu est réduit aux champs que l'outil a demandés, puis nettoyé.
 3. **Le code écrit par un modèle ne tourne jamais dans le cœur.** Il tourne dans le bac à sable, sans
    réseau, avec des limites de temps, de mémoire et de processus (`domo_sandbox/limits.py`), après un
    contrôle de ses imports et une analyse statique (`madetools/checks.py`, `domo_sandbox/scan.py`).
@@ -69,12 +73,14 @@ Jusqu'à l'étape 3, le code porte aussi des protections propres à un enfant (`
 | `policy/` | le catalogue des actions et leurs risques (`catalog.py`, `open_catalog.py`), qui demande (`roles.py`), les droits, les limites, la décision ; et aussi les réglages de la maison (`settings.py`) |
 | `confirmations/` | les demandes qui attendent un oui, le juge du oui (`judge.py`, `case.py`), les suites d'actions (`chain.py`) |
 | `people/`, `accounts/`, `household/`, `identity/`, `devices/`, `proofs/`, `trust/` | les personnes et leurs fiches, les comptes, les rôles créés, les consignes du propriétaire, les indices sur qui parle, les appareils confiés, les preuves, la confiance |
-| `tools/` | les outils internes de l'assistant (`registry.py`), proposés par familles (`families.py`) |
-| `madetools/`, `toolsdb/`, `outward/` | les outils que l'assistant se crée : construction et contrôles, lancement, déclencheurs, base de données à lui, adresses ouvertes et comptes de service |
+| `world/` | le monde : les pièces (`places`), les choses (`things`), leurs genres, la présence, la pièce d'un micro. Ce qu'une source dit n'est pas la vérité : ce que l'assistant ou une personne a corrigé tient contre une nouvelle lecture. La recherche (`world_look`) se fait dans le code, sans tenir compte des accents ni des majuscules |
+| `tools/` | les outils internes de l'assistant (`registry.py`), proposés par familles (`families.py`) ; parmi eux `world_look` et `world_set`, et `library_look` |
+| `madetools/`, `toolsdb/`, `outward/` | les outils que l'assistant se crée : construction et contrôles, lancement, déclencheurs, base de données à lui, adresses ouvertes et comptes de service ; l'index de la bibliothèque (`library_index.py`), les écoutes vues du cœur (`listening.py`), l'installation des outils livrés (`starters.py`) |
+| `starter_tools/` | les outils livrés avec le projet, un dossier chacun (`tool.json`, `tool.py`). Un seul : `home`, pour Home Assistant. Il ne se sert que des moyens qu'un outil de l'assistant a aussi |
 | `memory/`, `learning/`, `plans/`, `notes/` | les souvenirs (mots et sens, pgvector), les leçons, les rendez-vous qu'il se donne, les mots laissés |
 | `texts/`, `deliveries/` | les textes qu'il écrit pour chaque lecteur, et ce que chacun a vraiment reçu |
 | `audit/` | le journal, dont chaque ligne tient à la précédente |
-| `migrations/` | 77 migrations, de 0001 à 0081 (les numéros 0058 à 0061 n'existent pas) |
+| `migrations/` | 82 migrations, de 0001 à 0086 (les numéros 0058 à 0061 n'existent pas). L'étape 2 : 0082 les outils livrés, 0083 le monde, 0084 les écoutes et le déclencheur `event`, 0085 les outils directs et la mesure des voies, 0086 l'opération de rattrapage d'une écoute |
 | `upkeep.py` | la boucle de fond (toutes les 60 s) : plans, déclencheurs, réveils, demandes qui expirent, relecture de la mémoire |
 | `gatekeeper_client.py`, `sandbox_client.py`, `config.py`, `init_secrets.py` | parler au gardien et au bac à sable ; la configuration ; les secrets du premier démarrage |
 
@@ -82,7 +88,7 @@ Les autres paquets, pour ce qui pèse :
 
 | Paquet | Fichiers |
 |---|---|
-| `domo-gatekeeper` | `vault.py` (le coffre, AES-256-GCM), `relay.py` (les appels aux fournisseurs : la vraie clé est injectée, les secrets masqués dans la réponse), `providers.py` (les routes des fournisseurs), `out.py` et `reach.py` (les sorties des programmes et les adresses ouvertes) |
+| `domo-gatekeeper` | `vault.py` (le coffre, AES-256-GCM), `relay.py` (les appels aux fournisseurs : la vraie clé est injectée, les secrets masqués dans la réponse), `providers.py` (les routes des fournisseurs), `out.py` et `reach.py` (les sorties des programmes et les adresses ouvertes), `listen.py` (les écoutes : rouvertes seul après une coupure, 200 événements par seconde au plus) |
 | `domo-sandbox` | `launcher.py` (lance et arrête les programmes, par places), `limits.py`, `scan.py` (l'analyse du code), `program_module.py` (le module `domo` donné au programme) |
 
 ## 5. Les chemins principaux
@@ -103,22 +109,47 @@ par un modèle, contrôlé (arguments, imports, analyse, essais à blanc, relect
 sous le nom `t_<nom>`. Pendant qu'il tourne, il rappelle le cœur par le module `domo` : `begin` (dire
 quelle opération il commence, et ce qu'elle coûte), `act` (une action du catalogue), `tool` (un autre
 outil), `out` (sortir par le gardien), `read` / `write` (sa base), `wake` (réveiller l'assistant),
-`later`. `program_run` lance de la même façon un programme écrit sur le moment.
+`later`, `world` (ranger et lire ses propres choses dans le monde), `listen` (demander une écoute) et
+`when` (se faire lancer quand un événement arrive). `program_run` lance de la même façon un programme
+écrit sur le moment.
+
+**La bibliothèque.** Un outil a trois origines possibles : construit par l'assistant, livré comme outil
+interne, ou livré comme outil de départ (`starter`). Un outil de départ passe les mêmes contrôles, sauf
+la relecture par un modèle ; si l'assistant l'a changé, il garde sa version et sait qu'une plus récente
+existe. Chaque tour porte un index d'une ligne par outil, juste après le texte fixe ; `library_look`
+donne la fiche d'un outil et l'ouvre pour le tour. Huit outils au plus sont proposés pour un appel
+direct ; le temps et les tokens de chaque voie (appel direct ou programme) sont notés. Une demande
+refusée dit l'appel exact qui la débloque (`needs`).
+
+**La maison.** L'outil `home` se branche dans la conversation : l'adresse est dite, le jeton saisi au
+coffre. `sync` range les pièces et toutes les choses dans le monde, nommées ou non ; `look` lit ;
+`act` fait un geste sur des choses, sur une pièce ou sur toute la maison en un appel, puis relit
+chaque chose et rend ce qui était voulu et ce qui est obtenu ; `heard` reçoit les événements. Le tour
+ne porte que la pièce de la personne, ce qui s'y trouve et qui est là, comme des données.
 
 **Sans personne.** La boucle de fond lance les déclencheurs des outils (heure, arrivée, retour) sans
 modèle : la barrière décide pour celui qui a posé le déclencheur, et ce qui demanderait un oui ne part
 pas. Elle réveille l'assistant pour un plan échu ou le résultat d'un outil ; il décide alors de parler,
-d'agir ou de ne rien faire.
+d'agir ou de ne rien faire. Un quatrième déclencheur, `event`, lance l'opération d'un outil quand son
+écoute reçoit quelque chose : par lots d'une seconde, sans appel à un modèle, un seul lancement à la
+fois par déclencheur. Quand une écoute se rouvre, le cœur relance l'opération de rattrapage que
+l'outil a nommée, et aucune s'il n'en a pas nommé.
 
 **La voix.** Le navigateur envoie le son → le service de parole le transcrit → un petit modèle dit si la
 phrase s'adresse à l'assistant → le même tour qu'à l'écrit → la réponse est dite phrase par phrase. Une
 voix que personne ne connaît n'a aucun outil : elle reçoit une réponse courte, et un mot est laissé à la
 personne de la page (`channels/voice/stranger.py`).
 
-## 6. Ce qui manque ou pèse (constaté le 2026-12-02, chiffres revus le 2026-12-06)
+## 6. Ce qui manque ou pèse (constaté le 2026-12-02, revu le 2026-12-06 à la fusion de l'étape 2)
 
-- Aucune notion de pièce, de chose ni de présence ; aucun outil livré pour une maison.
-- Aucune connexion qui reste ouverte vers l'extérieur : l'assistant ne perçoit rien entre deux messages.
+- Les moyens de connexion s'arrêtent au web : requêtes HTTP et écoute WebSocket. Rien pour trouver un
+  appareil, parler un autre langage, garder un programme en vie, ni montrer quoi que ce soit (décision
+  0033).
+- Un verrou de porte et une lumière sont jugés de la même façon : un geste déclare « physique », sans
+  effet propre à la chose. L'étape 3 juge chose par chose.
+- Un programme qui a marché n'est pas gardé comme appel direct : il faut encore le construire comme un
+  outil. Une présence ne finit pas d'elle-même quand son capteur se tait. Les deux sont repris aux
+  étapes 3 et 4.
 - La décision d'une action traverse une quinzaine d'étapes et jusqu'à deux appels au juge. Quatre
   consignes de modèle jugent un oui ou un droit, une cinquième écrit les droits, deux autres lisent la
   voix. Sept tables disent « d'accord d'avance » ou « interdit ».
@@ -130,7 +161,7 @@ personne de la page (`channels/voice/stranger.py`).
 
 | Étape | Ce qui change dans ce document | Décisions |
 |---|---|---|
-| 2. La maison et la bibliothèque | partie 2 : le gardien tient une écoute ; partie 4 : `world/` (pièces, choses, présence), `starter_tools/` ; partie 5 : l'index de la bibliothèque, l'appel direct ou le programme, le déclencheur `event`. Ces moyens sont génériques : un outil que l'assistant construit s'en sert comme l'outil livré | 0025, 0028, 0029, 0033 |
+| 2. La maison et la bibliothèque | **faite (0.18.0)** : le gardien tient des écoutes, `world/`, `starter_tools/`, l'index de la bibliothèque, l'appel direct, le déclencheur `event` | 0025, 0028, 0029, 0033 |
 | 3. L'accès naturel | parties 3, 4 et 5 : `access/` remplace les droits de `policy/` et les juges de `confirmations/` ; un seul juge, trois verdicts ; loin de la maison, Domo juge ; plus de protection figée pour un enfant ; un verrou ne cède que dans une vraie urgence | 0023, 0024, 0026, 0030, 0031 |
 | 4. Le tour rapide | partie 5 : les réflexes, la préparation en parallèle, la consigne courte, « seulement ce qui te sert ». Le tour refait ne doit rien supposer qui empêche l'assistant de répondre pendant qu'il travaille, ni de s'arrêter au « stop ! » | 0020, 0026, 0027 |
 | 5. Les leçons et le nettoyage | partie 4 : le découpage final des modules. Réunir les migrations en une seule est une proposition qui reste à trancher avec le propriétaire | 0032 |

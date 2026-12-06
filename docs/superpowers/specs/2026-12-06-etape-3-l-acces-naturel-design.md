@@ -227,11 +227,31 @@ lui, ou appareil par appareil par des outils que Domo construit (décision 0033)
 | la pièce d'un micro | l'accès naturel de qui parle là | dite à Domo par une personne de la maison. L'identifiant du micro devient un secret que le cœur donne à ce navigateur-là, et plus un nom que la page choisit ; un micro que personne n'a placé n'a pas de pièce |
 | « enfant », et l'âge | qui peut lui poser un verrou, ce qui est naturel pour lui | toi, un adulte de la maison, ou Domo par son jugement ; jamais le seul mot de l'enfant (comme aujourd'hui) |
 
-- **Assez sûr** : l'accès naturel ne vaut que si la présence vient d'une source qui perçoit et atteint
-  le seuil que le monde utilise déjà pour déplacer une personne (`CONFIDENT`). En dessous : pas de règle.
+- **Assez sûr.** Depuis l'étape 2, une présence qu'un outil écrit ne dépasse jamais 0,75, sous le seuil
+  « sûr » du monde (`CONFIDENT`, 0,8) : un outil peut avoir lu un contenu de dehors. Une voix reconnue à
+  un micro placé vaut 0,9. D'où deux niveaux :
+  - une présence perçue par une chose (0,75 au plus) suffit pour l'accès naturel aux choses qui se
+    commandent à la main et se défont ;
+  - une clé « sur place » (la porte, l'alarme) et tout ce qui peut blesser ou ouvrir demandent une
+    présence sûre : la phrase entendue par un micro placé, ou le juge.
+  En dessous, ou sans source qui perçoit : pas de règle.
+- **Quand une présence cesse de compter.** À l'étape 2, une présence ne finit que si une autre la
+  remplace ou si le capteur dit « plus personne » : un capteur muet, tombé en panne ou retiré laisse
+  quelqu'un « dans le salon » pour toujours. Pour ouvrir un droit, une présence doit être fraîche :
+  - celle d'un micro vaut pour la phrase qu'il vient d'entendre, et pour le tour ;
+  - celle d'une chose vaut tant que cette chose est en vie (ni retirée, ni « indisponible ») et que sa
+    dernière lecture a moins d'un quart d'heure (une valeur de départ, que Domo règle) ;
+  - une source plus sûre qui dit « ailleurs » y met fin tout de suite.
+  Une présence trop vieille n'est pas effacée : elle ne donne plus l'accès naturel, et le juge la lit
+  comme un indice (« vu dans le salon il y a quarante minutes »).
 - **À la voix**, la phrase entendue par un micro placé met la demande dans cette pièce, qui que ce soit
   qui parle. **Un message écrit n'a pas de pièce** : il vaut ce que la présence dit de la personne (« à
   la maison » → les choses des pièces communes) ; sans présence connue, pas de règle.
+- **L'effet d'un geste se lit chose par chose.** À l'étape 2, un geste de `home` déclare « physique »
+  pour toute chose : une serrure et une lumière sont jugées pareil, « déverrouille » sans cible vise
+  toutes les serrures, et un geste nommé à la main (un service et des identifiants) part tel quel.
+  Ici, chaque chose visée passe par `access/` avec son genre et le geste demandé ; une chose que le
+  monde ne connaît pas n'a pas d'accès naturel.
 - **Ce que cette étape ajoute au monde** : deux marques par chose (se commande à la main, peut blesser
   ou ouvrir), à qui est une pièce, et rien d'autre. « Depuis quand elle est partie » et « avec qui » se
   lisent dans les présences fermées, que l'étape 2 garde déjà.
@@ -242,7 +262,7 @@ lui, ou appareil par appareil par des outils que Domo construit (décision 0033)
 |---|---|
 | **Les suites d'actions** (décision 0008 ; `confirmations/chain.py`, `steps.py`, `replan.py`, `arrivals.py`, `tools/chain.py`, `confirmation_steps`, `ChainBasis`) | Gardées. Chaque geste passe par `access/` à son tour, avec les faits du moment où tu as demandé : qui, où tu étais, tes clés (`ChainBasis` garde cela au lieu du rôle). Si un geste au moins est « pas de règle », le juge voit la suite entière une seule fois : une demande, un oui. Un verrou posé entre-temps gagne |
 | **Un programme en cours** (`policy/program.py`, `madetools/means.py`) | Chaque geste : le niveau 0. « Pas de règle » dans le tour d'une personne → le juge, une fois par programme et par genre de geste. « Demande » → le lancement s'arrête comme aujourd'hui (`launch_stops`) : Domo demande avec ses mots, le oui relance une fois |
-| **Un déclencheur, `domo.later`** (personne n'est là ; `madetools/triggers.py`, `launch.py`) | Le droit se juge **quand on pose le déclencheur**, dans le tour de celui qui le pose ou sur l'idée de Domo. Le déclencheur garde alors une clé à lui : cette opération, ces choses, pour cette personne. À chaque départ : le niveau 0 seul, aucun modèle (la promesse de l'étape 2 tient). Un verrou posé depuis gagne. Si la clé ne couvre plus, rien ne part et Domo est réveillé une fois, comme aujourd'hui |
+| **Un déclencheur, `domo.later`** (personne n'est là ; `madetools/triggers.py`, `launch.py`) | Le droit se juge **quand on pose le déclencheur**, dans le tour de celui qui le pose ou sur l'idée de Domo. Le déclencheur garde alors une clé à lui : cette opération, ces choses, pour cette personne. À chaque départ : le niveau 0 seul, aucun modèle (la promesse de l'étape 2 tient). Un verrou posé depuis gagne. Si la clé ne couvre plus, rien ne part et Domo est réveillé une fois, comme aujourd'hui. Cela vaut pour le déclencheur `event` de l'étape 2 : un lancement né d'un événement peut aujourd'hui commencer n'importe quelle opération de son outil, un geste compris, au nom de la maison ; ici, chaque opération qu'il commence passe par le niveau 0 avec la clé du déclencheur, et celle que la clé ne couvre pas ne part pas |
 | **Les accords permanents** (`standing_agreements`, `madetools/yes.py`) | Des clés avec un montant, un nombre de fois, des jours |
 | **Les droits de Domo** (`for_domo`, `CLOSED_TO_DOMO`, `DOMO_NOT_BY_DEFAULT`, `NOT_ON_HIS_OWN`) | 3.3 |
 | **Une voix inconnue** (`policy/barrier.py` règle 1, `channels/voice/stranger.py`, `prompts/stranger.md`) | Personne que la maison connaît. Le chemin de l'inconnu reste : rien sur la maison, aucun nom, un mot laissé à la personne de la page. Il gagne un seul outil : un geste de la maison, décidé comme « quelqu'un, dans telle pièce » (3.2). Naturel pour ce qui se commande à la main dans cette pièce ; ce qui ouvre la maison : non, par le code (socle) ; tout autre geste (ce qui peut blesser, coûte, ne se défait pas, la chose de quelqu'un) : pas de règle, le juge. Rien d'autre ne lui est proposé : ni lire, ni acheter, ni régler. Un micro sans pièce : aucun geste, comme aujourd'hui |
@@ -395,12 +415,16 @@ Mes choix, à contredire :
   vient de sortir et a oublié la lumière ; un verrou qui cède devant un danger réel, et toi prévenu
   aussitôt ; « demande-moi d'abord » sans appel au juge ; un verrou posé sur Domo ; une suite de trois
   gestes dont un attend un oui ; un déclencheur qui part sans modèle, puis qu'un verrou arrête ; un
-  message écrit sans présence connue ; le juge muet pour un geste qui se défait, puis pour un achat.
+  message écrit sans présence connue ; une présence de capteur vieille d'une heure, qui ne donne plus
+  rien ; le juge muet pour un geste qui se défait, puis pour un achat.
 - Le jeu d'essai du juge : au moins aussi juste que l'ancien sur les mêmes cas, en moins de 3 s.
 - Les tests d'attaque : un texte venu de dehors (le nom qu'un appareil ou un système se donne, une page,
   un mail, le résultat d'un outil) ne crée aucune clé, ne lève aucun verrou, ne change pas à qui est une
   chose, ne déplace pas une chose rangée par une personne, ne place aucun micro et n'écrit aucune
-  présence qui compte.
+  présence qui compte. Et un outil que Domo a construit, dont l'appareil ment sur qui est où, n'obtient
+  rien de plus que les gestes qui se défont dans les pièces communes : ni la porte, ni une clé « sur
+  place », ni la fin d'une présence entendue par un micro. Un outil dont l'écoute reçoit un événement
+  forgé ne fait aucun geste que la clé de son déclencheur ne couvre pas.
 - Une action traverse cinq étapes au plus, avec un appel de modèle au plus pour décider.
 - La taille, comptée avec `wc -l` : ce qui décide (`access/` : le niveau 0, les clés, les verrous, les
   rôles, le juge et son dossier) fait moins de 3 000 lignes, contre 10 500 aujourd'hui (`policy/` sans
