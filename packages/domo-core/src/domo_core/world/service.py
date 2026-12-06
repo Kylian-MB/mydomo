@@ -197,6 +197,17 @@ async def sync_end(session: AsyncSession, tool_id: uuid.UUID, now: datetime) -> 
     return gone
 
 
+async def tool_gone(session: AsyncSession, tool_id: uuid.UUID, now: datetime) -> None:
+    """A tool removed: its things and places leave the world (``gone_at``), as if its source no
+    longer listed them; a tool made again under its name has its own."""
+    for table in (Thing, Place):
+        await session.execute(
+            update(table)
+            .where(table.tool_id == tool_id, table.gone_at.is_(None))
+            .values(gone_at=now, changed_at=now)
+        )
+
+
 async def _one_writer(session: AsyncSession, tool_id: uuid.UUID) -> None:
     """Waits for any other transaction writing this tool's world to end (and holds the place
     until this one ends): two writers of one tool would insert the same ``(tool_id,
@@ -761,7 +772,11 @@ async def set_thing(
         await session.execute(
             select(Thing)
             .join(MadeTool, MadeTool.id == Thing.tool_id)
-            .where(MadeTool.name == tool_name, Thing.source_id == source_id)
+            .where(
+                MadeTool.name == tool_name,
+                MadeTool.state != "removed",
+                Thing.source_id == source_id,
+            )
         )
     ).scalar_one_or_none()
     if thing is None:

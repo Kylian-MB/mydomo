@@ -166,6 +166,7 @@ from domo_core.tools.plan_tools import (
     parse_repeat,
     parse_when,
 )
+from domo_core.world.service import tool_gone as world_tool_gone
 
 # What a call leaves under the reply: a card nobody reads (``policy.catalog.TOOL_ACTIONS``).
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
@@ -820,6 +821,8 @@ class MadeToolRemove:
             tool.state = "removed"
             tool.changed_at = now
             await cancel_triggers_of(session, [tool.id])
+            # Its things and places leave the world with it.
+            await world_tool_gone(session, tool.id, now)
             # A build under way for it ends with it; those who wait for it are woken
             # (``plans.after_build_id``), and its submission waiting for its checks is refused.
             ended = await session.execute(
