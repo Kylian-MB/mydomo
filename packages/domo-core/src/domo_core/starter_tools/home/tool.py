@@ -152,6 +152,22 @@ SYNC_TEMPLATE = """\
 {%- endfor -%}
 {{- {"floors": ns.floors, "areas": ns.areas, "things": ns.things} | tojson -}}
 """
+# The same, for a Home Assistant older than its floors (``floors()`` unknown: the template above
+# is refused, 400): the rooms on no floor, never the whole sync lost.
+NO_FLOORS_TEMPLATE = """{%- set ns = namespace(areas=[], things=[]) -%}
+{%- for area in areas() -%}
+{%- set ns.areas = ns.areas + [{"id": area, "name": area_name(area), "floor": none}] -%}
+{%- endfor -%}
+{%- for one in states -%}
+{%- set ns.things = ns.things + [{
+  "id": one.entity_id, "name": one.attributes.get("friendly_name") or "", "state": one.state,
+  "class": one.attributes.get("device_class") or "", "area": area_id(one.entity_id),
+  "at": one.last_changed.isoformat()}] -%}
+{%- endfor -%}
+{{- {"floors": [], "areas": ns.areas, "things": ns.things} | tojson -}}
+"""
+# What a sync says when the house's answer is not the whole house: nothing is changed.
+NOT_THE_HOUSE = "not the whole house"
 
 
 def quote(text):
@@ -550,15 +566,49 @@ def _listened(base, told):
         told["listen_refused"] = refused.reason
 
 
+def _read_house(base):
+    """What the house says of its floors, rooms and things (``_whole``): one template, or,
+    refused (a Home Assistant with no floors), the one without them. Empty for a trial's."""
+
+    def asked(template):
+        body = json.dumps({"template": template})
+        answer = _send("POST", base + "/api/template", JSON, body)
+        return {} if answer is None else _whole(_checked(answer))
+
+    try:
+        return asked(SYNC_TEMPLATE)
+    except Broken as broken:
+        if broken.args[0].get("status") != 400:
+            raise
+    return asked(NO_FLOORS_TEMPLATE)
+
+
+def _whole(house):
+    """``house`` when it is the whole house (its floors, rooms and things, each with its id);
+    ``Broken`` otherwise: a malformed or partial answer must change nothing in the world (what
+    it does not list would be gone)."""
+    lists = (
+        [house.get(key) for key in ("floors", "areas", "things")]
+        if isinstance(house, dict)
+        else [None]
+    )
+    whole = all(
+        isinstance(listed, list)
+        and all(isinstance(one, dict) and one.get("id") not in (None, "") for one in listed)
+        for listed in lists
+    )
+    if not whole:
+        raise Broken({"error": "home_assistant_answered", "status": 200, "said": NOT_THE_HOUSE})
+    return house
+
+
 def sync(base):
     """Puts the house in the world: floors, rooms, then every thing; what the house no longer
     lists is gone. The house is read first, once (one template), so that a house that does not
     answer never makes the world forget its things. The first sync wakes Domo as soon as it
     begins: a sync that fails half way must not lose it (the next one finds things already)."""
     first = not (_world({"do": "look", "most": 1}) or {}).get("things")
-    body = json.dumps({"template": SYNC_TEMPLATE})
-    house = _checked(_send("POST", base + "/api/template", JSON, body))
-    house = house if isinstance(house, dict) else {}
+    house = _read_house(base)
     places = _places_of(house)
     things = _things_of(house)
     _world({"do": "sync_begin"})

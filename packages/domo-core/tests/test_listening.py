@@ -540,6 +540,37 @@ async def test_a_listen_lost_by_the_gatekeeper_is_opened_again_and_sync_runs(
     assert ran_with(sandbox, "sync") == [{"do": "sync"}]
 
 
+async def tool_state(session_factory, tool: MadeTool, state: str) -> None:
+    async with session_factory() as writer:
+        row = await writer.get(MadeTool, tool.id)
+        assert row is not None
+        row.state = state
+        await writer.commit()
+
+
+async def test_a_tool_set_aside_then_restored_catches_up_on_what_it_missed(
+    session_factory, live_clock, alex
+):
+    """Set aside, a tool's listen is dropped (the house is not heard meanwhile); restored, it is
+    held again and its tool catches up at once, as after a reconnection."""
+    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
+    await opened(session_factory, "home")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(home=by_do(sync=answered(SYNC_BEGIN, LISTEN)))
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        await until(lambda: asyncio.sleep(0, gatekeeper.opened))
+        await tool_state(session_factory, tool, "set_aside")
+        await until(lambda: asyncio.sleep(0, listen_id in gatekeeper.closed))
+        assert ran_with(sandbox, "sync") == []
+        await tool_state(session_factory, tool, "ready")
+        await until(lambda: asyncio.sleep(0, ran_with(sandbox, "sync")))
+    assert [one.id for one in gatekeeper.opened] == [listen_id, listen_id]
+    assert ran_with(sandbox, "sync") == [{"do": "sync"}]
+
+
 # A tool of the assistant's own that is not ``home``: its listen names the operation that catches
 # up on what it may have missed (``catch_up``), or none.
 BELL_OPERATIONS: dict[str, Any] = {

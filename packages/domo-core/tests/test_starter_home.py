@@ -20,6 +20,7 @@ import jinja2
 import pytest
 from domo_common.sandbox_api import MAX_ASK_BYTES, RunRequest, RunResult
 from domo_core.madetools.models import MadeTool
+from domo_core.madetools.settings import SETTINGS
 from domo_core.madetools.starters import STARTERS, shipped
 from domo_core.world.match import matches, words_of
 from sqlalchemy import select
@@ -701,6 +702,17 @@ def test_the_sheet_is_what_the_brief_says():
     assert len(str(sheet["description"])) <= 200
 
 
+def test_home_s_bounds_fit_a_tool_that_hears_a_house():
+    """A door asked to be heard opens and shuts more than twenty times a day, and a household
+    acts on its house more than two hundred: past its bounds the tool is set aside and the house
+    goes deaf, so the starter carries its own (``settings``), above the start of every tool."""
+    [starter] = [one for one in shipped() if one.name == "home"]
+    own = starter.sheet["settings"]
+    assert own == {"wakes_per_day": 200, "launches_per_day": 2000}
+    assert own["wakes_per_day"] > SETTINGS["wakes_per_day"].start
+    assert own["launches_per_day"] > SETTINGS["launches_per_day"].start
+
+
 def dry_runner(request: RunRequest) -> RunResult:
     """What the sandbox does of a dry run: the code runs, ``out`` answers nothing."""
     stub = StubDomo(dry=True)
@@ -1014,3 +1026,72 @@ def test_a_first_sync_that_fails_after_one_put_has_woken_domo_and_the_next_does_
     home.stub.fail_put = None
     told = home.call(do="sync")
     assert told["things"] == 1800 and len(home.stub.woken) == 1
+
+
+# --- a sync whose answer is not the whole house changes nothing (A6) ----------------------------
+
+
+def answering(home: Home, answers: dict[str, dict[str, Any]]) -> list[str]:
+    """``home``'s requests to the house answered by ``answers`` (by template: the tool's own, or
+    the one with no floors), as a house that answers so would; the templates asked, in order."""
+    templates = tool_in(StubDomo())
+    by_text = {templates["SYNC_TEMPLATE"]: "floors", templates["NO_FLOORS_TEMPLATE"]: "no floors"}
+    asked: list[str] = []
+
+    def out(method: str, url: str, headers: Any = None, body: Any = None, account: Any = None):
+        which = by_text[json.loads(body)["template"]]
+        asked.append(which)
+        return answers[which]
+
+    home.stub.out = out  # type: ignore[method-assign]
+    return asked
+
+
+def test_a_sync_whose_answer_is_not_the_whole_house_changes_nothing_and_says_so(home: Home):
+    home.call(do="sync")
+    held = dict(home.stub.things)
+    wrong_bodies = [
+        "[]",
+        "null",
+        json.dumps({"floors": [], "areas": []}),
+        json.dumps({"floors": [], "areas": [], "things": "all"}),
+        json.dumps({"floors": [{"name": "Up"}], "areas": [], "things": []}),
+        json.dumps({"floors": [], "areas": [{"name": "Hall"}], "things": []}),
+        json.dumps({"floors": [], "areas": [], "things": [{"name": "Lamp"}, 3]}),
+    ]
+    for body in wrong_bodies:
+        home.stub.world_asked.clear()
+        answering(home, {"floors": {"status": 200, "headers": {}, "body": body}})
+        told = home.call(do="sync")
+        assert told["error"] == "home_assistant_answered", body
+        assert told["said"] == "not the whole house", body
+        assert (told["places"], told["things"], told["gone"]) == (0, 0, 0)
+        # Nothing was begun nor put: the world holds what it held.
+        assert [one["do"] for one in home.stub.world_asked] == ["look"], body
+        assert home.stub.things == held
+
+
+def test_a_house_with_no_floors_is_synced_with_its_rooms(home: Home):
+    """A Home Assistant older than its floors answers the tool's template with an error: the
+    rooms and things are read again without the floors, never the whole sync lost."""
+    house = app.ha_places()
+    alone = {**house, "floors": [], "areas": [{**one, "floor": None} for one in house["areas"]]}
+    asked = answering(
+        home,
+        {
+            "floors": {"status": 400, "headers": {}, "body": '{"message": "floors is undefined"}'},
+            "no floors": {"status": 200, "headers": {}, "body": json.dumps(alone)},
+        },
+    )
+    told = home.call(do="sync")
+    assert asked == ["floors", "no floors"]
+    assert "error" not in told
+    assert told["places"] == len(house["areas"]) and told["things"] == len(house["things"])
+    assert home.stub.places["area:kitchen"]["parent"] is None
+
+
+def test_a_sync_refused_for_another_reason_is_not_asked_again(home: Home):
+    asked = answering(home, {"floors": {"status": 401, "headers": {}, "body": '{"message": "no"}'}})
+    told = home.call(do="sync")
+    assert asked == ["floors"]
+    assert told["error"] == "home_assistant_answered" and told["status"] == 401

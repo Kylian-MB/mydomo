@@ -39,5 +39,5 @@
       "expected": {"places": 0, "things": 0, "gone": 0}
     }
   ],
-  "settings": {}
+  "settings": {"wakes_per_day": 200, "launches_per_day": 2000}
 }

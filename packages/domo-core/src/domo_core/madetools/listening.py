@@ -31,7 +31,8 @@ listen (``_Follower``):
   it restarted, and is held again at once), may have missed changes: its tool is launched with
   ``{"do": catch_up}``, the operation it named when it asked to listen (``Listen.catch_up``),
   one at a time; nothing when it named none. Every listen found when the supervisor starts
-  catches up too: the core was not listening while it was stopped;
+  catches up too: the core was not listening while it was stopped; and so does one held again
+  once its tool, set aside, is restored (it was not held meanwhile);
 * one audit line ``listen.heard`` (``HEARD``) per listen and per ``AUDIT_EVERY`` at most says what
   it heard since the last one: the events, the launches and what was dropped (by the gatekeeper,
   or here); never an event.
@@ -707,6 +708,9 @@ async def listen_supervisor(
     anew, one no longer open (or whose tool is no longer ready) is closed in the gatekeeper. Never
     raises but for its cancellation."""
     followers: dict[uuid.UUID, _Follower] = {}
+    # The listens dropped while still open (their tool set aside), as they were asked: held again
+    # (the tool restored), they catch up on what was not heard meanwhile.
+    dropped: dict[uuid.UUID, datetime] = {}
     # A listen whose follower failed: how many times in a row, and when it may be followed again.
     failed: dict[uuid.UUID, tuple[int, float]] = {}
     first = True
@@ -739,6 +743,8 @@ async def listen_supervisor(
                         catch_up_first = True
                     else:
                         failed.pop(one.id, None)
+                        if dropped.pop(one.id, None) == one.opened_at:
+                            catch_up_first = True
                     if found is not None:
                         await found.stop()
                     follower = _Follower(deps, gatekeeper, one, catch_up_first=catch_up_first)
@@ -750,6 +756,7 @@ async def listen_supervisor(
                     follower = followers.pop(gone)
                     await follower.stop()
                     if not follower.closed_for_good:
+                        dropped[gone] = follower.held.opened_at
                         with suppress(GatekeeperError):
                             await gatekeeper.close_listen(str(gone))
                 first = False
