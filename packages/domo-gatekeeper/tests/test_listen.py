@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from typing import Any
 
+import domo_gatekeeper.listen as listen_module
 import httpx
 import pytest
 from domo_common.gatekeeper_api import ListenBatch, ListenOpen, Zone
@@ -258,15 +259,29 @@ async def test_a_missing_path_or_a_value_that_is_not_a_scalar_is_omitted(vault):
     assert events == [{"entity": "sensor.a"}, {}, {"entity": 3, "state": None}]
 
 
-async def test_next_waits_at_most_a_second(vault):
+async def test_next_waits_at_most_a_second(vault, monkeypatch: pytest.MonkeyPatch):
+    """With nothing heard, ``next`` waits for something under a bound of a second
+    (``NEXT_SECONDS``), then answers an empty batch: the bound it waits under is checked, never a
+    clock, which a paused machine stretches."""
+    waits: list[float] = []
+
+    class Recording:
+        """``asyncio`` as the module reads it, its timeouts noted."""
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(asyncio, name)
+
+        def timeout(self, delay: float) -> asyncio.Timeout:
+            waits.append(delay)
+            return asyncio.timeout(delay)
+
     put_token(vault)
     async with FarSide(a_house_script([])) as far, listening(vault) as listens:
         await listens.open(listen_to(far.port))
-        started = time.monotonic()
-        batch = await listens.next("home.events", 0)
-        took = time.monotonic() - started
+        monkeypatch.setattr(listen_module, "asyncio", Recording())
+        batch = await asyncio.wait_for(listens.next("home.events", 0), 30)
     assert batch is not None and batch.events == []
-    assert 0.8 <= took <= 2.0
+    assert listen_module.NEXT_SECONDS in waits and listen_module.NEXT_SECONDS == 1.0
 
 
 async def test_next_answers_as_soon_as_an_event_comes(vault):

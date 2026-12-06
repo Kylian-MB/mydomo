@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import domo_core.madetools.listening as listening_module
 import pytest
 from domo_common.gatekeeper_api import ListenBatch, ListenOpen, OutRequest, OutResponse
 from domo_common.sandbox_api import JsonObject, RunRequest
@@ -706,9 +707,37 @@ class BrokenListens(FakeListens):
         raise RuntimeError("broken")
 
 
+class StillClock:
+    """The supervisor's monotonic clock, standing still until a test moves it: what a listen
+    waits for is checked by the readings of the listens it lets pass, never by a clock a paused
+    machine stretches."""
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
 async def test_a_listen_that_keeps_failing_is_followed_again_later_each_time_and_synced(
-    session_factory, live_clock, alex
+    session_factory, live_clock, alex, monkeypatch: pytest.MonkeyPatch
 ):
+    clock = StillClock()
+    monkeypatch.setattr(listening_module, "time", clock)
+    readings = [0]
+    read_listens = listening_module._to_hold  # noqa: SLF001 - what the supervisor reads
+
+    async def counted(deps: LaunchDeps) -> Any:
+        readings[0] += 1
+        return await read_listens(deps)
+
+    monkeypatch.setattr(listening_module, "_to_hold", counted)
+
+    async def readings_pass(count: int) -> None:
+        """``count`` more readings of the listens by the supervisor."""
+        until_then = readings[0] + count
+        await until(lambda: asyncio.sleep(0, readings[0] >= until_then))
+
     tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
     await opened(session_factory, "house")
     await house_account(session_factory, alex)
@@ -719,14 +748,21 @@ async def test_a_listen_that_keeps_failing_is_followed_again_later_each_time_and
         await listened(deps, tool)
         await until(lambda: asyncio.sleep(0, len(gatekeeper.opened) >= 2))
         # Followed again once, synced (what it heard meanwhile is lost), then it waits: the token
-        # is not sent again at every reading of the listens (every 50 ms here).
+        # is not sent again at every reading of the listens, however many pass.
         await until(lambda: asyncio.sleep(0, ran_with(sandbox, "sync")))
-        await asyncio.sleep(0.3)
+        await readings_pass(5)
         assert len(gatekeeper.opened) == 2
-        # Then once more, a second later at the earliest, and synced again.
-        await until(lambda: asyncio.sleep(0, len(gatekeeper.opened) >= 3), seconds=5)
+        # Once its wait has passed, followed once more, and synced again; then it waits longer.
+        clock.now += restart_wait(0)
+        await until(lambda: asyncio.sleep(0, len(gatekeeper.opened) >= 3))
         await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "sync")) >= 2))
-    assert len(gatekeeper.opened) <= 4
+        await readings_pass(5)
+        assert len(gatekeeper.opened) == 3
+        clock.now += restart_wait(0)
+        await readings_pass(5)
+        assert len(gatekeeper.opened) == 3
+        clock.now += restart_wait(1)
+        await until(lambda: asyncio.sleep(0, len(gatekeeper.opened) >= 4))
 
 
 async def test_a_when_trigger_fires_only_on_its_match(session_factory, live_clock, alex, dana):
