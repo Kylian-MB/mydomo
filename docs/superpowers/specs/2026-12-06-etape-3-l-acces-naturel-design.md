@@ -85,10 +85,25 @@ Une fonction pure, testée seule, qui répond **oui**, **non** ou **pas de règl
 5. Sinon : **pas de règle**, et c'est le jugement qui répond (3.4).
 
 Ce qui coûte, ne se défait pas ou touche la chose d'un autre n'est jamais « naturel » : il faut une clé,
-ou le jugement. **Pour un enfant, et pour quelqu'un que Domo ne reconnaît pas**, ce qui peut blesser ou
-ouvrir la maison (ce qui chauffe, la porte d'entrée, le garage, l'alarme) n'est pas naturel non plus :
-pas de verrou posé d'office, mais « pas de règle », donc Domo juge avec le contexte (son âge, un adulte
-à côté, l'heure). Un parent peut poser un verrou ou donner une clé pour ne plus qu'il juge.
+ou le jugement. **Pour un enfant**, ce qui peut blesser ou ouvrir la maison (ce qui chauffe, la porte
+d'entrée, le garage, l'alarme) n'est pas naturel non plus : pas de verrou posé d'office, mais « pas de
+règle », donc Domo juge avec le contexte (son âge, un adulte à côté, l'heure). Un parent peut poser un
+verrou ou donner une clé pour ne plus qu'il juge.
+
+**Deux voix à ne pas confondre.**
+
+- **Une voix inconnue** : personne que la maison connaît (le chemin de l'inconnu, 3.8). Pour elle :
+  - ce qui se commande à la main dans la pièce où elle est → oui (l'accès naturel) ;
+  - ce qui ouvre la maison (la porte d'entrée, le garage, l'alarme) → **non, par le code, sans juge** :
+    c'est le socle, « un inconnu n'entre pas » (décision 0020) ;
+  - tout autre geste de la maison (ce qui peut blesser sans ouvrir, comme le four ; ce qui coûte ; ce
+    qui ne se défait pas ; la chose de quelqu'un) → pas de règle, et Domo juge. Aucune clé ne peut
+    exister pour une voix inconnue : ce n'est pas un refus du socle, c'est le jugement.
+- **Une voix pas sûre** : sans doute quelqu'un de connu, mais Domo doute de qui. Ce n'est pas un
+  inconnu, et « un inconnu n'entre pas » ne la vise pas. Un geste naturel part comme pour tout le
+  monde. Pour ce qui tient à la personne qu'elle semble être (une clé à elle, une chose à elle, la
+  porte) : pas de règle, le juge avec le doute dans son dossier, puis une preuve si la chose est
+  sensible.
 
 **Une condition dite en mots** (« sauf si sa mère est là »). Ce que le code sait vérifier, Domo l'écrit
 en clair quand il pose la clé ou le verrou : une fin, des heures, un montant, un nombre de fois, « quand
@@ -229,8 +244,8 @@ une règle sur qui peut l'écrire :
 | **Un déclencheur, `domo.later`** (personne n'est là ; `madetools/triggers.py`, `launch.py`) | Le droit se juge **quand on pose le déclencheur**, dans le tour de celui qui le pose ou sur l'idée de Domo. Le déclencheur garde alors une clé à lui : cette opération, ces choses, pour cette personne. À chaque départ : le niveau 0 seul, aucun modèle (la promesse de l'étape 2 tient). Un verrou posé depuis gagne. Si la clé ne couvre plus, rien ne part et Domo est réveillé une fois, comme aujourd'hui |
 | **Les accords permanents** (`standing_agreements`, `madetools/yes.py`) | Des clés avec un montant, un nombre de fois, des jours |
 | **Les droits de Domo** (`for_domo`, `CLOSED_TO_DOMO`, `DOMO_NOT_BY_DEFAULT`, `NOT_ON_HIS_OWN`) | 3.3 |
-| **Une voix inconnue** (`policy/barrier.py` règle 1, `channels/voice/stranger.py`, `prompts/stranger.md`) | Le chemin de l'inconnu reste : rien sur la maison, aucun nom, un mot laissé à la personne de la page. Il gagne une seule chose : demander un geste de la maison, jugé comme « quelqu'un, dans telle pièce ». Naturel pour ce qui se commande à la main dans cette pièce ; le reste au juge ; jamais ce qui ouvre la maison, coûte, ne se défait pas ou est à quelqu'un (socle). Un micro sans pièce : aucun geste, comme aujourd'hui |
-| **Une voix pas sûre** (`barrier.py` règle 6, `judge_identity`, réglage `voice.ordinary_when_unsure`) | Pour un geste naturel, qui parle ne compte plus. Pour ce qui tient à la personne (une clé à elle, une chose à elle), le doute donne « pas de règle » : le juge, puis une preuve si la chose est sensible. Le réglage disparaît ; qui veut plus strict pose un verrou sur « quelqu'un que Domo ne reconnaît pas » |
+| **Une voix inconnue** (`policy/barrier.py` règle 1, `channels/voice/stranger.py`, `prompts/stranger.md`) | Personne que la maison connaît. Le chemin de l'inconnu reste : rien sur la maison, aucun nom, un mot laissé à la personne de la page. Il gagne un seul outil : un geste de la maison, décidé comme « quelqu'un, dans telle pièce » (3.2). Naturel pour ce qui se commande à la main dans cette pièce ; ce qui ouvre la maison : non, par le code (socle) ; tout autre geste (ce qui peut blesser, coûte, ne se défait pas, la chose de quelqu'un) : pas de règle, le juge. Rien d'autre ne lui est proposé : ni lire, ni acheter, ni régler. Un micro sans pièce : aucun geste, comme aujourd'hui |
+| **Une voix pas sûre** (`barrier.py` règle 6, `judge_identity`, réglage `voice.ordinary_when_unsure`) | Sans doute quelqu'un de connu, mais Domo doute de qui : ce n'est pas un inconnu (3.2). Pour un geste naturel, qui parle ne compte plus. Pour ce qui tient à la personne (une clé à elle, une chose à elle, la porte), le doute donne « pas de règle » : le juge, puis une preuve si la chose est sensible. Le réglage disparaît ; qui veut plus strict pose un verrou sur « quelqu'un que Domo ne reconnaît pas » |
 | **L'ouverture d'un lien** (`household/opening.py`), **le oui d'un autre adulte** (`confirmations/weighing.py`, `weighed_again.py`) | Lus par le juge unique (3.4) |
 | **Les routes des clients** (`/confirmations/{id}/approve`, `refuse`, `proof/options`, `prove`, et celle de l'API) | Gardées telles quelles : la page et `domo-talk` ne changent pas |
 | **Les cartes** (`texts/cards.py`, `card_heads.py`, table `card_texts`) | Gardées : une demande en attente a toujours sa carte, écrite pour son lecteur |
@@ -294,10 +309,10 @@ l'ordre, en une seule version :
 ## 4. Ce qui ne change pas
 
 Le socle : le cœur sans réseau, les secrets jamais montrés, le code de Domo jamais lancé dans le cœur,
-le contenu de dehors traité comme une donnée, le journal, les plafonds de dépense, les preuves vérifiées
-par le code, un seul propriétaire et sa succession, tes consignes et tes verrous avant tout jugement, un
-programme qui ne crée jamais de personne et ne parle jamais à quelqu'un (il ne peut demander que les
-actions d'une liste fermée). Les réglages de la maison. Les deux lecteurs de la voix (`attention`,
+le contenu de dehors traité comme une donnée, le journal, les plafonds de dépense, un inconnu qui
+n'entre pas, les preuves vérifiées par le code, un seul propriétaire et sa succession, tes consignes et
+tes verrous avant tout jugement, un programme qui ne crée jamais de personne et ne parle jamais à
+quelqu'un (il ne peut demander que les actions d'une liste fermée). Les réglages de la maison. Les deux lecteurs de la voix (`attention`,
 `whose_voice`) : ils disent si on lui parle et qui parle, pas ce qu'on a le droit de faire ; l'étape 4
 s'en occupe. Le déroulé du tour et la consigne (étape 4). La vérification du « c'est fait ».
 
@@ -356,7 +371,8 @@ Mes choix, à contredire :
     qu'il sait vérifier (3.2).
 12. Juge muet : une idée de Domo n'est pas faite ; avec des mots venus de dehors dans le tour, ou un
     doute sur qui parle, il demande (3.4).
-13. Une voix inconnue peut demander un geste naturel de la pièce où elle est, rien de plus (3.8).
+13. Une voix inconnue peut demander un geste de la maison, et rien d'autre : naturel dans la pièce où
+    elle est, jugé pour le reste, jamais ce qui ouvre la maison (3.2, 3.8).
 14. Un déclencheur est jugé quand on le pose, pas à chaque départ (3.8).
 
 ## 7. Ce qui prouve que c'est fini
@@ -370,7 +386,9 @@ Mes choix, à contredire :
   - « allume le salon » par toi, depuis le salon : toujours aucun appel pour décider, et le nombre de
     lectures en base entre l'appel de l'outil et son départ est mesuré, et plus petit qu'en 0.18.0.
 - Les scènes passent, dont : une voix inconnue dans le salon allume le salon mais ne lit pas tes
-  messages et n'ouvre pas la porte ; un enfant avec un verrou sur la console après 20 h ; un invité
+  messages, et la porte lui est refusée par le code sans appel au juge ; une voix inconnue dans la
+  cuisine demande d'éteindre le four, et c'est le juge qui répond ; une voix pas sûre demande la porte,
+  et le juge puis une preuve répondent ; un enfant avec un verrou sur la console après 20 h ; un invité
   devant le bureau verrouillé ; le voisin et le garage jusqu'à dimanche, puis lundi ; un enfant seul qui
   demande le four, puis avec un parent à côté ; un rôle posé puis retiré en une phrase ; l'enfant qui
   vient de sortir et a oublié la lumière ; un verrou qui cède devant un danger réel, et toi prévenu
