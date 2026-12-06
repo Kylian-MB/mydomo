@@ -20,9 +20,10 @@ one and each one reopened):
 4. The account is read from the vault each time: one value (never a user and a password),
    with a binding that allows that host and port, and in clear only towards the house or an
    opened port of the host machine. Its value goes only where a ``send`` of the opening has a
-   string value that is exactly ``"$secret"``, once in the whole opening: never inside a longer
-   string, never a key, never anything that comes back. A second use would let an opening have
-   an honest far side send the token back changed (reversed by a template, say).
+   string value that is exactly ``"$secret"``, and only as a login puts it: once, in the first
+   ``send``, as a top-level value of a flat object; never inside a longer string, never a key,
+   never anything that comes back. Anywhere else would let an opening have an honest far side
+   send the token back changed (reversed by a template, say).
 5. A message larger than ``MOST_MESSAGE_BYTES`` closes the connection (``too_big``) and is
    never read. A message is kept only when it is a JSON object that has every key and value of
    ``when``; then only the fields of ``keep``, scalars of ``MOST_KEPT_CHARS`` at most.
@@ -65,7 +66,9 @@ from domo_common.gatekeeper_api import (
     ListenBatch,
     ListenExpect,
     ListenOpen,
+    ListenSend,
     ListenState,
+    ListenStep,
     OutRefusalCode,
 )
 from domo_common.sandbox_api import JsonObject
@@ -207,6 +210,26 @@ def _secret_marks(value: JsonValue) -> int:
     if isinstance(value, dict):
         return sum(_secret_marks(item) for item in value.values())
     return 0
+
+
+def _secret_placed(opening: list[ListenStep]) -> bool:
+    """Whether the opening puts the account's value in, refused as ``bad_request`` when it does
+    so anywhere but where a login does: in the first ``send``, as one top-level value of a flat
+    object (every value a scalar). A second use, a nested one or one beside a structure is a
+    way to have the far side transform the token and send it back changed (reversed, spaced,
+    through a template), which no scrubbing can know all of."""
+    sends = [step.send for step in opening if isinstance(step, ListenSend)]
+    if any(_secret_marks(later) for later in sends[1:]):
+        raise OutRefused("bad_request")
+    if not sends or not _secret_marks(sends[0]):
+        return False
+    first = sends[0]
+    flat = all(
+        value is None or isinstance(value, str | int | float | bool) for value in first.values()
+    )
+    if not flat or list(first.values()).count(SECRET_MARK) != 1:
+        raise OutRefused("bad_request")
+    return True
 
 
 def _letters(text: str) -> str:
@@ -540,6 +563,10 @@ class Listens:
             raise OutRefused("closed_address")
         if url.fragment:
             raise OutRefused("bad_request")
+        # Before anything is looked up, read or connected.
+        placed = _secret_placed(ask.opening)
+        if placed and ask.account is None:
+            raise OutRefused("bad_request")
         host, port, address, zone = await self._relay.where(
             url.copy_with(scheme=_SCHEMES[scheme]), [ask.open]
         )
@@ -553,18 +580,9 @@ class Listens:
         if parsed is None or parsed.host.strip("[]") != host or parsed.port != port:
             # What the connection reads in the URL must be what was judged.
             raise OutRefused("bad_request")
-        marks = sum(
-            _secret_marks(step.send) for step in ask.opening if not isinstance(step, ListenExpect)
-        )
-        if marks > 1:
-            # Once: a second use of the token is a way to have the far side send it back changed
-            # (reversed, spaced, through a template), which no scrubbing can know all of.
-            raise OutRefused("bad_request")
         secret: str | None = None
         secrets: list[str]
         if ask.account is None:
-            if marks:
-                raise OutRefused("bad_request")
             secrets = await anyio.to_thread.run_sync(self._vault.values)
         else:
             secret, secrets = await anyio.to_thread.run_sync(

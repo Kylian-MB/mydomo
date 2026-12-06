@@ -113,7 +113,8 @@ async def test_dollar_secret_inside_a_longer_string_is_not_replaced(vault):
                 "access_token": "$secret",
                 "note": "Bearer $secret",
                 "$secret": "a key is never replaced",
-                "deep": ["$secret ", "$SECRET", {"x": "{{ $secret }}"}],
+                "spaced": "$secret ",
+                "shouted": "$SECRET",
             }
         },
         {"expect": {"type": "auth_ok"}},
@@ -128,9 +129,63 @@ async def test_dollar_secret_inside_a_longer_string_is_not_replaced(vault):
         "access_token": TOKEN,
         "note": "Bearer $secret",
         "$secret": "a key is never replaced",
-        # A whole value, and only it (once: see the test after).
-        "deep": ["$secret ", "$SECRET", {"x": "{{ $secret }}"}],
+        # A whole value, and only it (once: see the tests after).
+        "spaced": "$secret ",
+        "shouted": "$SECRET",
     }
+
+
+async def test_dollar_secret_only_in_the_first_send(vault):
+    put_token(vault)
+    later: list[dict[str, Any]] = [
+        {"expect": {"type": "auth_required"}},
+        {"send": {"type": "hello"}},
+        {"send": {"type": "auth", "access_token": "$secret"}},
+    ]
+    async with FarSide(a_house_script([])) as far, listening(vault) as listens:
+        with pytest.raises(OutRefused) as caught:
+            await listens.open(listen_to(far.port, opening=later))
+        assert caught.value.code == "bad_request"
+    assert far.connections == 0
+
+
+@pytest.mark.parametrize(
+    "send",
+    [
+        {"type": "auth", "auth": {"access_token": "$secret"}},
+        {"type": "render_template", "variables": ["$secret"]},
+        {"type": "auth", "access_token": "$secret", "extra": {"template": "{{ t[::-1] }}"}},
+        {"type": "auth", "access_token": "$secret", "list": [1, 2]},
+    ],
+)
+async def test_dollar_secret_in_a_nested_or_non_flat_message_is_refused(vault, send):
+    put_token(vault)
+    reads: list[str] = []
+    real_reveal = vault.reveal_bound
+
+    def noted(ref: str):
+        reads.append(ref)
+        return real_reveal(ref)
+
+    vault.reveal_bound = noted  # type: ignore[method-assign]
+    async with FarSide(a_house_script([])) as far, listening(vault) as listens:
+        with pytest.raises(OutRefused) as caught:
+            await listens.open(listen_to(far.port, opening=[{"send": send}]))
+        assert caught.value.code == "bad_request"
+    # Refused before the vault is read or anything connects.
+    assert reads == [] and far.connections == 0
+
+
+async def test_the_house_opening_is_still_accepted(vault):
+    put_token(vault)
+    async with (
+        FarSide(a_house_script([an_event("light.hall", "on")])) as far,
+        listening(vault) as listens,
+    ):
+        await listens.open(listen_to(far.port))
+        events, _ = await batches_until(listens, "home.events", at_least(1))
+    assert far.received[0] == {"type": "auth", "access_token": TOKEN}
+    assert events == [{"entity": "light.hall", "state": "on"}]
 
 
 async def test_dollar_secret_twice_in_an_opening_is_refused(vault):
