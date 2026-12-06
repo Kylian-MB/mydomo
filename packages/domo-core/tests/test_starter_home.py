@@ -333,12 +333,9 @@ def test_act_groups_by_domain_and_reads_back_wanted_and_got(home: Home):
     # One service call for each domain, never a second act.
     assert posts == ["api/services/switch/turn_off", "api/services/sensor/turn_off"]
     assert home.stub.asked[:2] == [("POST", path) for path in posts]
-    # Then each thing is read back, once.
-    assert [path for method, path in home.stub.asked[2:]] == [
-        "api/states/switch.office",
-        "api/states/sensor.r0006",
-        "api/states/switch.hall",
-    ]
+    # What the house said it changed is its own state of them; the rest is read back, once:
+    # done is what the house holds, never what was asked.
+    assert [path for method, path in home.stub.asked[2:]] == ["api/states/sensor.r0006"]
     by_id = {thing["id"]: thing for thing in found["things"]}
     assert by_id["switch.office"] == {
         "id": "switch.office",
@@ -365,6 +362,7 @@ def test_act_on_the_relays_tells_the_sensor_did_not_change(on_relays: Home):
     found = on_relays.call(do="act", ids=["switch.r03", RELAY_SENSOR], state="on")
     by_id = {thing["id"]: thing for thing in found["things"]}
     # The house answers 200 and nothing: only what is read back says what happened.
+    assert [path for method, path in on_relays.stub.asked if method == "GET"]
     assert by_id["switch.r03"]["wanted"] == "on" and by_id["switch.r03"]["got"] == "on"
     sensor = by_id[RELAY_SENSOR]
     assert sensor["wanted"] == "on" and sensor["got"] != sensor["wanted"]
@@ -894,9 +892,8 @@ def test_act_on_a_place_acts_on_what_can_take_the_gesture_there(home: Home):
     assert [one["id"] for one in found["things"]] == ["switch.living_room"]
     assert found["things"][0]["got"] == "on" and "needs" not in found
     assert fake_states()["switch.living_room"]["state"] == "on"
-    assert [path for method, path in home.stub.asked if method == "POST"] == [
-        "api/services/switch/turn_on"
-    ]
+    # One request to the house: it said the switch changed, nothing is read again.
+    assert home.stub.asked == [("POST", "api/services/switch/turn_on")]
     # A kind the room has nothing of: nothing is sent, and what can be acted on there is told.
     app.reset_house(["switch.living_room"])
     home.stub.asked.clear()
@@ -909,6 +906,13 @@ def test_act_on_a_place_acts_on_what_can_take_the_gesture_there(home: Home):
     assert salon["place_unknown"] is True and "Living room" in salon["places"]
     assert salon["error"] == NOTHING_SENT
     assert salon["needs"]["world_set"]["names"] == ["salon"]
+    # The cold « salon » (item 11): the act itself, on the place he judges meant, is offered
+    # first, the same gesture, so that he acts on the one that fits without asking; naming it
+    # is for next time.
+    assert list(salon["needs"]) == ["t_home", "world_set"]
+    assert salon["needs"]["t_home"] == {
+        "do": "act", "place": "<the place it means, above>", "state": "on"
+    }  # fmt: skip
     # Ids given: the room changes nothing.
     both = home.call(do="act", ids=["switch.office"], place="Living room", state="off")
     assert [one["id"] for one in both["things"]] == ["switch.office"]
@@ -931,7 +935,10 @@ def test_act_on_a_room_acts_on_the_room_of_that_very_name_only(home: Home):
     assert small == {
         "things": [], "more": 0, "places_fit": True, "places": ["Small bedroom"],
         "error": NOTHING_SENT,
-        "needs": {"world_set": {"place_name": "<the place it means, above>", "names": ["small"]}},
+        "needs": {
+            "t_home": {"do": "act", "place": "<the place it means, above>", "state": "off"},
+            "world_set": {"place_name": "<the place it means, above>", "names": ["small"]},
+        },
     }  # fmt: skip
     # A look by place stays as it was.
     assert home.call(do="look", place="Small bedroom")["things"]

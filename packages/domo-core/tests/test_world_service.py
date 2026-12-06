@@ -536,3 +536,24 @@ async def test_a_state_s_moment_from_a_tool_is_never_far_in_the_future(session):
     assert row.state == {"state": "on"} and row.state_at <= later + timedelta(minutes=5)
     after = [("light.desk", {"state": "off"}, later + timedelta(minutes=6))]
     assert (await service.apply(session, tool.id, states=after, now=later)).states == 1
+
+
+async def test_a_room_s_look_reads_that_room_and_a_miss_still_widens_to_the_house(session):
+    """An act on a room reads that room's things alone (a big house is never read whole for it);
+    what it does not find there widens, as any look, to the things of no known room."""
+    tool = await tool_named(session)
+    await service.apply(
+        session,
+        tool.id,
+        places=[SeenPlace("room_1", "Office", None), SeenPlace("room_2", "Hall", None)],
+        things=[
+            light("light.desk", place="room_1"),
+            light("light.hall", place="room_2", name="Hall lamp"),
+            Seen("switch.r01", None, "switch", None, None, TURN, None),
+        ],
+        now=NOW,
+    )
+    office = await service.look(session, room="office")
+    assert [one.ref for one in office.things] == ["lights:light.desk"] and not office.widened
+    missed = await service.look(session, room="office", kind="switch")
+    assert missed.widened and [one.ref for one in missed.things] == ["lights:switch.r01"]

@@ -3,8 +3,9 @@
 It reads and acts through Home Assistant's REST API with ``domo.out``, as the account named
 ``home`` (the address is the house's own, the token is in the vault: the gatekeeper puts it in
 the request, the program never sees it). ``look`` reads things' states, filtered where they are
-read; ``act`` does one gesture on several things and reads each one back, so the result says what
-was wanted and what was got, and says when nothing was sent (``error``: an act that reached
+read; ``act`` does one gesture on several things and takes each one's state from the house
+(the states its answer says changed, the others read back), so the result says what was wanted
+and what was got, and says when nothing was sent (``error``: an act that reached
 nothing never reads as done) (with no ids, on the things of the ``place`` it names wholly, never
 one whose name only holds the words, that can take the gesture, or on those of the whole house
 not already in the state asked, 50 at most: an act on a room is judged on that room's things,
@@ -55,6 +56,8 @@ FIRST_NAMES = [
     {"place_name": "<a place above>", "names": [_OWN_NAME]},
     {"kind": "<a kind above>", "kind_names": [_OWN_NAME]},
 ]
+# How the place Domo judges meant is written in a call the result offers him.
+MEANT = "<the place it means, above>"
 # An http or https address: its scheme, host (an IPv6 literal in brackets) and port.
 _ADDRESS = re.compile(r"^(https?)://(?:[^@/?#]*@)?(\[[^\]/]*\]|[^/:?#]+)(?::(\d+))?", re.IGNORECASE)
 # Most things one look gives back: the rest is counted, never listed.
@@ -317,7 +320,7 @@ def _held_in(place, by="place"):
     return held, [], False
 
 
-def _unknown_place(place, rooms, fit=False):
+def _unknown_place(place, rooms, fit=False, act=None):
     """What a look in a place the world does not hold gives: the places it holds, and the call
     that gives the one meant the name ``place`` (Domo judges which, and names it once: the next
     look finds it). When the words fit several places (``fit``), those are told as
@@ -326,7 +329,12 @@ def _unknown_place(place, rooms, fit=False):
     told = {"things": [], "more": 0, "places_fit" if fit else "place_unknown": True}
     if rooms:
         told["places"] = rooms
-        named = {"place_name": "<the place it means, above>", "names": [place]}
+        if act is not None:
+            # An act: the same gesture on the place he judges meant comes first (« salon » for
+            # « Living room »: he acts on the one that fits); naming it is for the next time.
+            gesture = {key: act[key] for key in ("kind", "state", "service", "data") if key in act}
+            NEEDED["t_" + TOOL] = {"do": "act", "place": MEANT, **gesture}
+        named = {"place_name": MEANT, "names": [place]}
         NEEDED["world_set"] = named
     return told
 
@@ -366,7 +374,7 @@ def _in_place(given, service):
     place = str(given["place"])
     held, rooms, fit = _held_in(place, by="room")
     if not held:
-        return None, {**_unknown_place(place, rooms, fit), "error": NOTHING_SENT}
+        return None, {**_unknown_place(place, rooms, fit, given), "error": NOTHING_SENT}
     can = [one for name, one in held.items() if service in CAN.get(name.partition(".")[0], [])]
     kind = given.get("kind")
     ids = [
@@ -435,29 +443,39 @@ def act(given, base):
         if "." in name:
             by_domain.setdefault(name.partition(".")[0], []).append(name)
     errors = []
+    # What the house says it changed: its own states of them, after the service (Home Assistant
+    # answers a service with the states that changed while it ran).
+    read = {}
     for domain, names in by_domain.items():
         body = json.dumps({**data, "entity_id": names})
         path = "/api/services/" + quote(domain) + "/" + quote(service)
         try:
-            _checked(_send("POST", base + path, JSON, body))
+            changed = _checked(_send("POST", base + path, JSON, body))
         except Broken as broken:
             errors.append({"domain": domain, **broken.args[0]})
-    # What the house answers to a service is not trusted: each thing is read back, once (one by
-    # one for a few, from the whole listing for more: one request).
-    try:
-        read = {got["id"]: got for got in _read_some(base, [n for n in ids if "." in n])}
-        failed = None
-    except Broken as broken:
-        read, failed = {}, broken.args[0]
+            continue
+        for one in changed if isinstance(changed, list) else []:
+            if isinstance(one, dict) and one.get("entity_id") in names:
+                read[one["entity_id"]] = _thing(one)
+    # What was asked is never taken for done: a thing the house did not say it changed (already
+    # so, or a house that answers nothing) is read back, once (one by one for a few, from the
+    # whole listing for more: one request).
+    failed = None
+    unsaid = [n for n in ids if "." in n and n not in read]
+    if unsaid:
+        try:
+            read.update({got["id"]: got for got in _read_some(base, unsaid)})
+        except Broken as broken:
+            failed = broken.args[0]
     things = []
     for name in ids:
         thing = {"id": name, "name": "", "wanted": state or service, "got": "unknown"}
         if "." not in name:
             thing["error"] = NOT_A_THING
-        elif failed is not None:
-            thing["error"] = failed
         elif name in read:
             thing["name"], thing["got"] = read[name]["name"], read[name]["state"]
+        elif failed is not None:
+            thing["error"] = failed
         things.append(thing)
     told = {"things": things, **told}
     if errors:

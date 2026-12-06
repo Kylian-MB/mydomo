@@ -506,6 +506,38 @@ async def around(session: AsyncSession, person_id: uuid.UUID, now: datetime) -> 
 # --- what a search finds --------------------------------------------------------------------
 
 
+async def _room_rows(
+    session: AsyncSession,
+    room: str,
+    of_tool: Sequence[Any],
+    places: Iterable[Place],
+    now: datetime | None,
+) -> list[tuple[Thing, ThingSeen]] | None:
+    """The things a look by ``room`` needs: those of the places the words name wholly or fit
+    (the places holding things searched, read first, by their ids alone); ``None`` when no place
+    is named so nor fits (the look then reads what it widens to)."""
+    holding = set(
+        (
+            await session.execute(
+                select(Thing.place_id)
+                .where(Thing.gone_at.is_(None), Thing.place_id.is_not(None), *of_tool)
+                .distinct()
+            )
+        ).scalars()
+    )
+    live = [row for row in places if row.id in holding and row.gone_at is None]
+    said = _whole(room)
+    named = [row for row in live if str(row.id) == room.strip()] or [
+        row for row in live if said in {_whole(name) for name in [row.name, *row.names]}
+    ]
+    wanted = named or [row for row in live if matches(room, [row.name, *row.names])]
+    if not wanted:
+        return None
+    return await _rows_shown(
+        session, [*of_tool, Thing.place_id.in_([row.id for row in wanted])], now
+    )
+
+
 async def _things(session: AsyncSession, where: Sequence[Any]) -> list[ThingSeen]:
     return [shown for _row, shown in await _rows_shown(session, where)]
 
@@ -576,9 +608,15 @@ async def look(
     and the places whose names hold the words (or are named so) are told, ``widened`` and ``fit``
     set, for Domo to pick; when none holds them, as a place nobody holds. ``place`` may be a
     place's id too. Places told are told apart when they share their name (``PlaceTold``)."""
-    shown = await _rows_shown(session, [] if tool_id is None else [Thing.tool_id == tool_id], now)
+    of_tool = [] if tool_id is None else [Thing.tool_id == tool_id]
     kinds = {row.kind: row.names for row in (await session.execute(select(WorldKind))).scalars()}
     place_rows = {row.id: row for row in (await session.execute(select(Place))).scalars()}
+    # An act on a room reads that room's things alone (``_room_rows``): a big house is never read
+    # whole for it; every other look reads the things searched.
+    in_rooms = (
+        None if room is None else await _room_rows(session, room, of_tool, place_rows.values(), now)
+    )
+    shown = in_rooms if in_rooms is not None else await _rows_shown(session, of_tool, now)
 
     def told(rows: Iterable[Place]) -> list[PlaceTold]:
         return _places_told(rows, place_rows.values(), shown)[:most]
@@ -639,6 +677,9 @@ async def look(
     asked = any(value is not None for value in (words, place, kind, state, can, room))
     if not found and asked:
         widened = True
+        if room is not None:
+            # What a miss widens to is the whole of the things searched, not the room's.
+            shown = await _rows_shown(session, of_tool, now)
 
         def kept(thing: Thing) -> bool:
             if can is not None and can not in thing.can:
