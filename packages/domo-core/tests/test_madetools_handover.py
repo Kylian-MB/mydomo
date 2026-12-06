@@ -36,7 +36,8 @@ from domo_core.madetools.handover import (
     deliver_runs,
     launch_in_a_turn,
 )
-from domo_core.madetools.launch import HOUSE, ForWhom, LaunchDeps, launch
+from domo_core.madetools.launch import HOUSE, ForWhom, LaunchDeps, Launched, launch
+from domo_core.madetools.means import Chain
 from domo_core.madetools.models import (
     ActionKind,
     MadeTool,
@@ -434,6 +435,47 @@ async def test_a_wake_whose_turn_cannot_run_is_kept_and_told_once_later(
     live_clock.advance(timedelta(hours=2))
     await deliver_runs(deps)
     assert len(woken) == 1
+
+
+async def test_a_kept_wake_of_a_tool_that_filled_the_world_keeps_the_core_s_sentence(
+    session_factory, live_clock, alex
+):
+    """A wake the turn could not take is kept, then given by the upkeep: the tool that filled the
+    world is still told as such (the core's sentence on names follows it), and only that one."""
+    lamps = await add_tool(session_factory, "lamps")
+    woken: Woken = []
+    deps = deps_of(session_factory, live_clock, FakeSandbox(), woken, runs=[False, True])
+    said = [("lamps", [{"places": 3}]), ("other", [{"n": 1}])]
+    await handover._told_or_kept(deps, alex.id, AskingTool.of(lamps), said, frozenset({"lamps"}))
+    assert woken == []
+    live_clock.advance(handover.retold_after(1) + timedelta(seconds=1))
+    await deliver_runs(deps)
+    assert woken == [
+        (
+            alex.id,
+            [ToolWake("lamps", {"places": 3}, filled_world=True), ToolWake("other", {"n": 1})],
+        )
+    ]
+
+
+async def test_a_run_handed_over_that_filled_the_world_keeps_the_sentence_when_told_later(
+    session_factory, live_clock, alex
+):
+    """A run a turn stopped waiting for, whose launch filled the world: told when it ends, or
+    later by the upkeep when that turn could not run, it carries the core's sentence on names."""
+    lamps = await add_tool(session_factory, "lamps")
+    now = live_clock()
+    run_id = await add_run(session_factory, lamps, alex, status="running", handed_over_at=now)
+    woken: Woken = []
+    deps = deps_of(session_factory, live_clock, FakeSandbox(), woken, runs=[False, True])
+    chain = Chain(filled_world={"lamps"})
+    launched = Launched("done", {"things": 3})
+    await handover._finish(deps, run_id, AskingTool.of(lamps), launched, chain, alex.id)
+    assert woken == []
+    live_clock.advance(handover.retold_after(1) + timedelta(seconds=1))
+    await deliver_runs(deps)
+    told = ToolWake("lamps", {"status": "done", "result": {"things": 3}}, filled_world=True)
+    assert woken == [(alex.id, [told])]
 
 
 async def test_a_run_handed_over_whose_turn_cannot_run_stays_claimed_and_is_retried(

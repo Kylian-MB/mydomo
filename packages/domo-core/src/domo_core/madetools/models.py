@@ -402,7 +402,8 @@ class MadeToolRun(Base):
     ``madetools.handover.HAND_OVER_SECONDS``, or the turn was stopped), from the moment it was
     handed over (``handed_over_at``, ``running``). Once the launch ended (``finished_at``): how it
     ended (``status``), what it gave back (``result``) and what the programs of its chain asked to
-    tell that person (``also``, a list of ``{"tool", "content"}``). A ``wake`` is what tools
+    tell that person (``also``, a list of ``{"tool", "content"}``, and ``{"tool", "filled_world":
+    true}`` for a tool whose launch first filled the world). A ``wake`` is what tools
     asked to tell a person (``also`` alone; ``tool_id`` is the first of them) whose turn could not
     run when they asked: kept ended (``done``) for the upkeep to try again.
 
