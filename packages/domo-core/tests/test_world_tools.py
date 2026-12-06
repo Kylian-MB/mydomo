@@ -109,6 +109,19 @@ async def test_world_set_renames_a_place_and_holds_over_a_sync(ctx: ToolContext,
     assert found["things"][0]["place"] == "Bureau"
 
 
+async def test_a_room_given_a_name_is_found_by_it_whatever_its_accents_and_capitals(
+    ctx: ToolContext,
+):
+    """The first sync's names: a room keeps the house system's name and is given the household's
+    (``names``); a look by that name finds its things, accents and capitals aside."""
+    await call(ctx, "world_set", place_name="Office", names=["Séjour"])
+    for said in ("séjour", "SEJOUR", "Sejour"):
+        found = await call(ctx, "world_look", place=said)
+        assert [thing["ref"] for thing in found["things"]] == ["home:light.desk"], said
+        assert found["widened"] is False
+        assert found["things"][0]["place"] == "Office"
+
+
 async def test_world_set_a_microphone_s_place(ctx: ToolContext, session_factory):
     heard = replace(
         ctx, speaker=Speaker(person_id=ctx.person.id, channel="voice", microphone="ab12:cd34")

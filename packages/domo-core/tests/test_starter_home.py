@@ -168,12 +168,15 @@ class StubDomo(types.ModuleType):
         if widened:
             found = [one for one in self.things.values() if where(one) is None]
         most = request.get("most", 40)
+        # Widened, the world tells every place of the tool by its name, as ``world.service.look``.
+        places = [str(one["name"]) for one in self.places.values()] if widened else []
         told = [
             {"id": one["id"], "name": one["name"], "place": where(one) or "unknown place",
              "kind": one["kind"], "state": None, "age_s": None, "owner": None}
             for one in found[:most]
         ]  # fmt: skip
-        return {"things": told, "places": [], "widened": widened, "more": max(0, len(found) - most)}
+        more = max(0, len(found) - most)
+        return {"things": told, "places": places, "widened": widened, "more": more}
 
     @staticmethod
     def _name_in(sql: str) -> str:
@@ -753,7 +756,15 @@ def test_the_first_sync_wakes_domo_with_places_and_kinds_and_the_second_does_not
     [content] = home.stub.woken
     plan = app.ha_places()
     assert content["first_sync"] == "home"
-    assert content["asks"] == "name them in the house's language with world_set"
+    # The names are the house system's: the call that gives the household's own is written out
+    # (``needs``, as a refused request says it: a tool's words are data, never an instruction).
+    assert "asks" not in content
+    assert content["needs"] == {
+        "world_set": [
+            {"place_name": "<a place above>", "names": ["<its name in the household's language>"]},
+            {"kind": "<a kind above>", "kind_names": ["<its name in the household's language>"]},
+        ]
+    }
     assert content["places"] == [one["name"] for one in plan["floors"] + plan["areas"]]
     assert content["kinds"] == ["sensor", "switch"]
     again = home.call(do="sync")
@@ -803,9 +814,16 @@ def test_look_by_place_reads_only_that_place_s_things(home: Home):
     sensors = home.call(do="look", place="Kitchen", kind="sensor")["things"]
     assert {one["id"] for one in sensors} == {name for name in wanted if name.startswith("sensor.")}
     assert sensors and len(sensors) < len(wanted)
-    # A place the world does not hold is not a thing found.
-    nowhere = home.call(do="look", place="Cellar")
-    assert nowhere == {"things": [], "more": 0, "place_unknown": True}
+    # A place the world does not hold ("salon", in a house whose rooms have their English names
+    # only) is no thing found: the rooms it holds are told, with the call that gives the one it
+    # means that name, so that Domo names the closest and acts on it instead of asking.
+    nowhere = home.call(do="look", place="salon")
+    rooms = [str(one["name"]) for one in home.stub.places.values()]
+    assert nowhere == {
+        "things": [], "more": 0, "place_unknown": True, "places": rooms,
+        "needs": {"world_set": {"place_name": "<the place it means, above>", "names": ["salon"]}},
+    }  # fmt: skip
+    assert "Living room" in rooms
 
 
 def test_sync_makes_one_request_to_the_house(home: Home):

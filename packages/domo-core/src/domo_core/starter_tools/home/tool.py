@@ -39,6 +39,13 @@ LIFTED_BY = {
 }
 # The calls that lift what the launch was refused (``needs``), filled as it goes.
 NEEDED = {}
+# How the first sync tells the calls that name the house's places and kinds in the household's
+# language (Home Assistant's names may be in another).
+_OWN_NAME = "<its name in the household's language>"
+FIRST_NAMES = [
+    {"place_name": "<a place above>", "names": [_OWN_NAME]},
+    {"kind": "<a kind above>", "kind_names": [_OWN_NAME]},
+]
 # An http or https address: its scheme, host (an IPv6 literal in brackets) and port.
 _ADDRESS = re.compile(r"^(https?)://(?:[^@/?#]*@)?(\[[^\]/]*\]|[^/:?#]+)(?::(\d+))?", re.IGNORECASE)
 # Most things one look gives back: the rest is counted, never listed.
@@ -256,26 +263,41 @@ def _world(request):
 
 def _held_in(place):
     """The things the world holds in ``place`` (their id and the place's name), those of this
-    tool alone; empty when it holds none there (the world widens its answer then: that is no
-    thing of this place)."""
+    tool alone, and the names of the places it holds instead when it holds none there (the world
+    widens its answer then: that is no thing of this place)."""
     answer = _world({"do": "look", "place": place, "most": CHUNK})
-    if not isinstance(answer, dict) or answer.get("widened"):
-        return {}
-    return {
+    if not isinstance(answer, dict):
+        return {}, []
+    if answer.get("widened"):
+        return {}, [str(name) for name in answer.get("places") or []]
+    held = {
         str(one["id"]): one.get("place")
         for one in answer.get("things") or []
         if isinstance(one, dict) and "id" in one
     }
+    return held, []
+
+
+def _unknown_place(place, rooms):
+    """What a look in a place the world does not hold gives: the places it holds, and the call
+    that gives the one meant the name ``place`` (Domo judges which, and names it once: the next
+    look finds it). Nothing more before the first sync: there is nothing to name."""
+    told = {"things": [], "more": 0, "place_unknown": True}
+    if rooms:
+        told["places"] = rooms
+        named = {"place_name": "<the place it means, above>", "names": [place]}
+        NEEDED["world_set"] = named
+    return told
 
 
 def look(given, base):
     ids = list(given.get("ids") or [])
     held = None
     if given.get("place"):
-        held = _held_in(given["place"])
+        held, rooms = _held_in(given["place"])
         if not held:
             # The world does not know this place (or nothing of the house is in it yet).
-            return {"things": [], "more": 0, "place_unknown": True}
+            return _unknown_place(str(given["place"]), rooms)
         ids = [name for name in ids if name in held] if ids else list(held)
     if ids:
         things = _read_some(base, ids)
@@ -399,12 +421,13 @@ def _things_of(house):
 
 
 def _first_words(places, things):
-    """What the first sync tells Domo, so that he names the rooms and kinds in the house's
-    language: their names, cut to what a wake may weigh."""
+    """What the first sync tells Domo, so that he names the rooms and kinds in the household's
+    language: their names, cut to what a wake may weigh, and the call that names them written
+    out (``needs``: what a tool says is data, never an instruction; the call is his to make)."""
     names = [place["name"] for place in places]
     kinds = sorted({thing["kind"] for thing in things})
     told = {"first_sync": "home", "places": names, "kinds": kinds}
-    told["asks"] = "name them in the house's language with world_set"
+    told["needs"] = {"world_set": FIRST_NAMES}
     while len(json.dumps(told, ensure_ascii=False).encode("utf-8")) > WAKE_BYTES:
         longer = max(("places", "kinds"), key=lambda key: len(told[key]))
         if not told[longer]:
