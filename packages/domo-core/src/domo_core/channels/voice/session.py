@@ -186,6 +186,7 @@ from domo_core.conversation.service import (
 )
 from domo_core.conversation.speaker import Clue, Speaker, standing, voice_against
 from domo_core.conversation.tool_wakes import WakeEnd, tool_wake_end
+from domo_core.db import read_or_nothing
 from domo_core.identity.clues import kept_clues
 from domo_core.llm.speech.client import Print
 from domo_core.llm.types import JsonObject
@@ -197,6 +198,7 @@ from domo_core.policy.settings import (
 )
 from domo_core.prompts import ToolWake
 from domo_core.texts.view import person_texts
+from domo_core.world.service import heard_at
 
 logger = logging.getLogger(__name__)
 
@@ -1031,6 +1033,8 @@ class VoiceSession:
         """The quick judgement on ``heard`` (see the module docstring): whether it goes its usual
         way (said to him); otherwise what became of it is done here (the caller keeps the
         voice's visit). For a voice nobody knows, the last lines given are the page person's."""
+        # Where it was heard, when the microphone has a place: the person heard is there.
+        place = await self._heard_at(who, speaker, heard)
         attention = await open_attention(self._deps, page)
         if attention is None:
             if not await self._after_a_gesture():
@@ -1066,6 +1070,7 @@ class VoiceSession:
             microphone=self._microphone,
             exchanged=exchanged,
             speaking_at=speaking_at(),
+            place=place,
         )
         judged = await attention.weigh(moment)
         if moment.speaking:
@@ -1089,6 +1094,27 @@ class VoiceSession:
         )
         self._not_for_him(who, heard, sure=sure)
         return False
+
+    async def _heard_at(
+        self, who: Person | None, speaker: Speaker, heard: HeardUtterance
+    ) -> str | None:
+        """The place of this microphone (``world.service.heard_at``); a known speaker heard here
+        is in it. A world that cannot be read gives no place, and the sentence goes on."""
+        async with self._deps.turn.session_factory() as session:
+            place = await read_or_nothing(
+                session,
+                "place of the microphone",
+                lambda: heard_at(
+                    session,
+                    self._microphone,
+                    None if who is None else who.id,
+                    standing(speaker),
+                    heard.at,
+                ),
+                None,
+            )
+            await session.commit()
+        return place
 
     async def _exchanged(self, person: Person) -> list[Exchanged]:
         """The last lines between ``person`` and the assistant, oldest first."""

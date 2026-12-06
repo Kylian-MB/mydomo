@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +18,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.accounts.models import Person
 from domo_core.madetools.models import MadeTool
 from domo_core.world.match import folded, matches
-from domo_core.world.models import STATE_MAX_BYTES, Place, Presence, Thing, WorldKind
+from domo_core.world.models import (
+    STATE_MAX_BYTES,
+    MicrophonePlace,
+    Place,
+    Presence,
+    Thing,
+    WorldKind,
+)
 
 # What a thing with no place is called in what the model reads (there is no row for it).
 UNKNOWN_PLACE = "unknown place"
@@ -683,6 +690,59 @@ async def set_kind(session: AsyncSession, kind: str, names: list[str], now: date
     return row
 
 
+async def set_microphone(
+    session: AsyncSession, microphone: str, place: str, now: datetime
+) -> Place:
+    """The microphone ``microphone`` (a page's id for it) is in ``place``, named as people say it
+    (made, as a place of no tool, when it is new)."""
+    row = await _place_named(session, place, make=True, now=now)
+    assert row is not None
+    kept = await session.get(MicrophonePlace, microphone)
+    if kept is None:
+        session.add(MicrophonePlace(microphone=microphone, place_id=row.id, set_at=now))
+    else:
+        kept.place_id, kept.set_at = row.id, now
+    await session.flush()
+    return row
+
+
+async def microphone_place(session: AsyncSession, microphone: str) -> str | None:
+    """The name of the place of ``microphone``; ``None`` when nobody placed it."""
+    return await session.scalar(
+        select(Place.name)
+        .join(MicrophonePlace, MicrophonePlace.place_id == Place.id)
+        .where(MicrophonePlace.microphone == microphone)
+    )
+
+
+# How sure a presence a microphone heard is, by how sure the house is of the voice
+# (``conversation.speaker.standing``): an unknown voice says nobody is there.
+HEARD_SURE: Final = {"sure": 0.9, "unsure": 0.5}
+
+
+async def heard_at(
+    session: AsyncSession,
+    microphone: str,
+    person_id: uuid.UUID | None,
+    standing: str,
+    now: datetime,
+) -> str | None:
+    """The name of the place of ``microphone`` (``None``: nobody placed it); and, when a known
+    person was heard there (``standing`` sure or unsure), that person is in it (presence
+    ``microphone``, as sure as ``HEARD_SURE`` says)."""
+    row = await session.scalar(
+        select(Place)
+        .join(MicrophonePlace, MicrophonePlace.place_id == Place.id)
+        .where(MicrophonePlace.microphone == microphone)
+    )
+    if row is None:
+        return None
+    sure = HEARD_SURE.get(standing)
+    if person_id is not None and sure is not None:
+        await _be_in(session, person_id, row.id, "microphone", sure, None, now)
+    return row.name
+
+
 async def forget_presence_of(session: AsyncSession, person_id: uuid.UUID) -> None:
     """Drops a person's presence rows (the cascade of their removal does the same)."""
     await session.execute(delete(Presence).where(Presence.person_id == person_id))
@@ -690,6 +750,8 @@ async def forget_presence_of(session: AsyncSession, person_id: uuid.UUID) -> Non
 
 __all__ = [
     "AROUND_MOST", "Applied", "Around", "Looked", "NoSuchPlace", "NoSuchThing", "PresenceSeen",
-    "Seen", "SeenPlace", "ThingSeen", "UNKNOWN_PLACE", "apply", "around", "here", "look",
-    "set_kind", "set_place", "set_thing", "sync_begin", "sync_end",
+    "Seen", "SeenPlace", "ThingSeen", "UNKNOWN_PLACE", "apply", "around", "heard_at", "here",
+    "look",
+    "microphone_place", "set_kind", "set_microphone", "set_place", "set_thing", "sync_begin",
+    "sync_end",
 ]  # fmt: skip

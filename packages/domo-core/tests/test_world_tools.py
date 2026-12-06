@@ -1,0 +1,208 @@
+"""Domo looks in the world and corrects it himself (``world_look``, ``world_set``): one call finds
+a room he learned, a miss widens and says so, a thing he names is found by that name after, a
+kind gets the house's words, a microphone gets its room and a told presence is kept."""
+
+from dataclasses import replace
+from typing import Any, cast
+
+import pytest
+from domo_core.conversation.speaker import Speaker
+from domo_core.madetools.launch import LaunchDeps
+from domo_core.madetools.models import MadeTool
+from domo_core.madetools.offered import MadeToolOffer
+from domo_core.madetools.risks import OperationsNotRight, kept_operations, read_operations
+from domo_core.policy.subjects import keys_of
+from domo_core.tools.context import InvalidArguments, ToolContext
+from domo_core.tools.registry import TOOLS
+from domo_core.world import service
+from domo_core.world.models import MicrophonePlace, Place, Presence, Thing
+from domo_core.world.service import Seen, SeenPlace
+from sqlalchemy import select
+
+TURN = ["turn_on", "turn_off"]
+RELAYS = [f"switch.r{number:02d}" for number in range(1, 11)] + [
+    "relay.cellar_board_2_channel_11",
+    "relay.cellar_board_2_channel_12",
+]
+
+
+async def a_house(session_factory, clock) -> None:
+    """A tool ``home`` with an office lamp and twelve relays of no known room, committed."""
+    async with session_factory() as writer:
+        tool = MadeTool(name="home", description="Home.", parameters={"type": "object"})
+        writer.add(tool)
+        await writer.flush()
+        things = [Seen(id_, None, "switch", None, None, TURN, None) for id_ in RELAYS] + [
+            Seen("light.desk", "Desk", "light", "room_1", {"state": "on"}, TURN, None)
+        ]
+        await service.apply(
+            writer, tool.id, places=[SeenPlace("room_1", "Office", None)], things=things,
+            now=clock(),
+        )  # fmt: skip
+        await writer.commit()
+
+
+async def call(ctx: ToolContext, name: str, /, **arguments: Any) -> dict[str, Any]:
+    tool = TOOLS[name]
+    await tool.describe(arguments, ctx.actor, ctx)
+    outcome = await tool.execute(arguments, ctx)
+    assert outcome.status == "done"
+    return dict(outcome.model_result)
+
+
+@pytest.fixture
+async def ctx(tool_context: ToolContext, session_factory) -> ToolContext:
+    await a_house(session_factory, tool_context.clock)
+    return tool_context
+
+
+async def test_the_tools_say_what_they_are():
+    look, set_ = TOOLS["world_look"], TOOLS["world_set"]
+    assert (look.action_type, set_.action_type) == ("world.look", "world.set")
+    assert len(look.definition.description) <= 400
+    assert len(set_.definition.description) <= 300
+
+
+async def test_world_look_finds_the_learned_room_in_one_call(ctx: ToolContext):
+    found = await call(ctx, "world_look", words="office")
+    assert [thing["ref"] for thing in found["things"]] == ["home:light.desk"]
+    assert found["things"][0]["place"] == "Office"
+    assert found["widened"] is False
+
+
+async def test_world_look_widens_on_a_miss_and_says_so(ctx: ToolContext):
+    found = await call(ctx, "world_look", words="bureau")
+    assert found["widened"] is True
+    refs = {thing["ref"] for thing in found["things"]}
+    assert "home:relay.cellar_board_2_channel_11" in refs
+    assert "home:light.desk" not in refs
+
+
+async def test_world_set_names_a_relay_and_the_next_look_finds_it(ctx: ToolContext):
+    ref = "home:relay.cellar_board_2_channel_11"
+    await call(ctx, "world_set", thing=ref, place="bureau")
+    found = await call(ctx, "world_look", words="bureau")
+    assert [thing["ref"] for thing in found["things"]] == [ref]
+    assert found["widened"] is False
+
+
+async def test_world_set_names_a_kind_in_the_house_language(ctx: ToolContext):
+    await call(ctx, "world_set", kind="switch", kind_names=["interrupteur", "relais"])
+    found = await call(ctx, "world_look", kind="relais")
+    assert len(found["things"]) == 12
+    assert found["widened"] is False
+
+
+async def test_world_set_renames_a_place_and_holds_over_a_sync(ctx: ToolContext, session_factory):
+    await call(ctx, "world_set", place_name="Office", name="Bureau", names=["office"])
+    # The source tells its own name again.
+    async with session_factory() as writer:
+        tool = (await writer.execute(select(MadeTool).where(MadeTool.name == "home"))).scalar_one()
+        await service.apply(
+            writer, tool.id, places=[SeenPlace("room_1", "Office", None)], now=ctx.clock()
+        )
+        await writer.commit()
+    found = await call(ctx, "world_look", place="bureau")
+    assert [thing["ref"] for thing in found["things"]] == ["home:light.desk"]
+    assert found["things"][0]["place"] == "Bureau"
+
+
+async def test_world_set_a_microphone_s_place(ctx: ToolContext, session_factory):
+    heard = replace(
+        ctx, speaker=Speaker(person_id=ctx.person.id, channel="voice", microphone="ab12:cd34")
+    )
+    await call(heard, "world_set", microphone="this", place="Kitchen")
+    async with session_factory() as reader:
+        row = await reader.get(MicrophonePlace, "ab12:cd34")
+        assert row is not None
+        place = await reader.get(Place, row.place_id)
+        assert place is not None and place.name == "Kitchen"
+        assert await service.microphone_place(reader, "ab12:cd34") == "Kitchen"
+    # Not a voice turn: a plain reason, never an exception.
+    outcome = await TOOLS["world_set"].execute({"microphone": "this", "place": "Hall"}, ctx)
+    assert outcome.status == "failed"
+    assert "microphone" in str(outcome.model_result["reason"])
+
+
+async def test_world_set_here_records_a_told_presence(ctx: ToolContext, session_factory):
+    await call(ctx, "world_set", here={"person": ctx.person.display_name, "place": "Office"})
+    async with session_factory() as reader:
+        [row] = (await reader.execute(select(Presence))).scalars().all()
+        assert (row.person_id, row.source) == (ctx.person.id, "told")
+        around = await service.around(reader, ctx.person.id, ctx.clock())
+        assert around is not None and around.place == "Office"
+
+
+async def test_world_set_takes_one_target_and_says_why_otherwise(ctx: ToolContext):
+    tool = TOOLS["world_set"]
+    for arguments in (
+        {},
+        {"thing": "home:light.desk", "kind": "light"},
+        {"thing": "home:nothing.here", "name": "x"},
+        {"thing": "home:light.desk", "owner": "Nobody of that name"},
+        {"place_name": "No such room", "name": "x"},
+    ):
+        outcome = await tool.execute(arguments, ctx)
+        assert outcome.status == "failed", arguments
+        assert outcome.model_result["reason"], arguments
+
+
+async def test_world_set_owner_is_the_house_or_a_person(ctx: ToolContext):
+    shown = await call(ctx, "world_set", thing="home:light.desk", owner=ctx.person.display_name)
+    assert shown["thing"]["owner"] == ctx.person.display_name
+    shown = await call(ctx, "world_set", thing="home:light.desk", owner="house")
+    assert shown["thing"]["owner"] is None
+
+
+async def test_bad_arguments_are_the_model_s_form(ctx: ToolContext):
+    with pytest.raises(InvalidArguments):
+        await TOOLS["world_look"].describe({"words": 3}, ctx.actor, ctx)
+    with pytest.raises(InvalidArguments):
+        await TOOLS["world_set"].describe({"here": "kitchen"}, ctx.actor, ctx)
+
+
+# --- the things a tool's act is about -----------------------------------------------------------
+
+ACTS_ON_IDS = {
+    "look": {"says": "reads things", "risks": []},
+    "act": {"says": "acts on things", "risks": ["physical"], "targets": "ids"},
+}
+
+
+def test_an_operation_says_which_argument_carries_its_things():
+    read = read_operations(ACTS_ON_IDS)
+    assert read["act"].targets == "ids"
+    assert read["look"].targets is None
+    assert kept_operations(read) == ACTS_ON_IDS
+    with pytest.raises(OperationsNotRight):
+        read_operations({"act": {"says": "acts", "risks": [], "targets": "Not a name!"}})
+
+
+async def offer_of_home(session_factory) -> MadeToolOffer:
+    async with session_factory() as writer:
+        tool = (await writer.execute(select(MadeTool).where(MadeTool.name == "home"))).scalar_one()
+        tool.operations = ACTS_ON_IDS
+        await writer.flush()
+        offer = MadeToolOffer(tool, cast(LaunchDeps, None))
+        await writer.commit()
+        return offer
+
+
+async def test_an_act_on_known_things_is_described_with_them(ctx: ToolContext, session_factory):
+    offer = await offer_of_home(session_factory)
+    async with session_factory() as reader:
+        ids = {
+            row.source_id: str(row.id) for row in (await reader.execute(select(Thing))).scalars()
+        }
+    five = RELAYS[:5]
+    described = await offer.describe({"ids": [*five, "light.unknown"]}, ctx.actor, ctx)
+    assert described.facts["things"] == " ".join(ids[source] for source in five)
+    assert keys_of(described, None, ctx.person.id) == tuple(
+        f"thing:{ids[source]}" for source in five
+    )
+    # Six known things, or none: the act stays about the tool.
+    six = await offer.describe({"ids": [*RELAYS[:6]]}, ctx.actor, ctx)
+    assert "things" not in six.facts
+    assert keys_of(six, None, ctx.person.id) == ("tool:home",)
+    none = await offer.describe({"ids": ["light.unknown"]}, ctx.actor, ctx)
+    assert "things" not in none.facts

@@ -60,6 +60,9 @@ CORE: Final[frozenset[str]] = frozenset(
         "models_choose",
         "think_more",
         "shelf_look",
+        # The house's things and places: a plain act on the house starts by finding them.
+        "world_look",
+        "world_set",
         TOOLS_OPEN,
     }
 )

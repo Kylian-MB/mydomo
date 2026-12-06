@@ -688,8 +688,10 @@ class Card:
 # The budget of what a plain turn declares to the model: the core of tools and one tool of his,
 # as JSON, in characters (against about 133 000 for the whole registry). One figure for the two
 # tests that weigh it. It is a budget, not a round number: every call carries this weight, so it
-# is raised knowingly, with what the new words cost, never to make a test pass.
-CORE_WEIGHT_BUDGET = 42_000
+# is raised knowingly, with what the new words cost, never to make a test pass. Raised by 1 000 for
+# the world (step 2: ``world_look`` and ``world_set``, about 1 650 characters, their schemas kept
+# bare: the code checks lengths).
+CORE_WEIGHT_BUDGET = 43_000
 
 
 def dump(item: HistoryItem) -> dict[str, Any]:

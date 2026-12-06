@@ -1,6 +1,6 @@
-"""The world: places, things, the kinds of things and presence; a device may have a place.
+"""The world: places, things, the kinds of things, presence and the places of microphones.
 
-Four tables (``world.models``) and ``devices.place_id``. No data is migrated: no row has a place.
+Five tables (``world.models``). No data is migrated: nothing has a place yet.
 Going back down drops them (the assistant is not installed anywhere yet: this is for a
 development database).
 
@@ -162,20 +162,23 @@ def upgrade() -> None:
     )
     op.create_index("ix_presence_person_id", "presence", ["person_id"])
 
-    op.add_column("devices", sa.Column("place_id", sa.Uuid(), nullable=True))
-    op.create_foreign_key(
-        op.f("fk_devices_place_id_places"),
-        "devices",
-        "places",
-        ["place_id"],
-        ["id"],
-        ondelete="SET NULL",
+    op.create_table(
+        "microphone_places",
+        sa.Column("microphone", sa.Text(), nullable=False),
+        sa.Column("place_id", sa.Uuid(), nullable=False),
+        sa.Column("set_at", sa.DateTime(timezone=True), server_default=_NOW, nullable=False),
+        sa.ForeignKeyConstraint(
+            ["place_id"],
+            ["places.id"],
+            name=op.f("fk_microphone_places_place_id_places"),
+            ondelete="CASCADE",
+        ),
+        sa.PrimaryKeyConstraint("microphone", name=op.f("pk_microphone_places")),
     )
 
 
 def downgrade() -> None:
-    op.drop_constraint(op.f("fk_devices_place_id_places"), "devices", type_="foreignkey")
-    op.drop_column("devices", "place_id")
+    op.drop_table("microphone_places")
     op.drop_table("presence")
     op.drop_table("world_kinds")
     op.drop_table("things")

@@ -195,6 +195,9 @@ async def test_the_model_only_sees_tools_allowed_for_the_role(guest_chat):
         "voice_unlearn",
         # And his own reading of how someone speaks (Task 23).
         "speaker_manner_note",
+        # And what he looks for and corrects in the world of the house (step 2, spec 3.5).
+        "world_look",
+        "world_set",
     ]
 
 

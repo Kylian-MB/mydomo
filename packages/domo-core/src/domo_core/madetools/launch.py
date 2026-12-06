@@ -126,6 +126,7 @@ from domo_core.policy.catalog import (
     MADE_FACTS_WITHOUT_A_YES,
     MADE_PREFIX,
     NO_RISK,
+    THINGS_FACT,
     PolicyTables,
     Risks,
 )
@@ -345,19 +346,28 @@ def action_type_of(name: str) -> str:
 
 
 def described(
-    name: str, facts: Mapping[str, FactValue] | None = None, *, for_house: bool = False
+    name: str,
+    facts: Mapping[str, FactValue] | None = None,
+    *,
+    for_house: bool = False,
+    things: str | None = None,
 ) -> DescribedAction:
     """What a launch of the tool ``name`` does, for the barrier: it reads and computes in the
     household, and acts on nothing; its facts (``catalog.MADE_FACTS``) say the yes it carries, when
     it carries one (``facts``), else that it carries none, and whether it is for the house
-    (``for_house``: the subject of the launch is then the house's, ``policy.subjects``)."""
+    (``for_house``: the subject of the launch is then the house's, ``policy.subjects``); and the
+    things of the house it acts on, when they are known (``things``, ``catalog.THINGS_FACT``)."""
     return DescribedAction(
         connector="core",
         action_type=action_type_of(name),
         target=None,
         effect="read",
         destination="household",
-        facts={**(MADE_FACTS_WITHOUT_A_YES if facts is None else facts), "for_house": for_house},
+        facts={
+            **(MADE_FACTS_WITHOUT_A_YES if facts is None else facts),
+            "for_house": for_house,
+            **({} if things is None else {THINGS_FACT: things}),
+        },
     )
 
 

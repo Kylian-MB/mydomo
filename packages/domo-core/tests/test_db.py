@@ -115,6 +115,7 @@ def test_every_table_is_declared_on_the_shared_base():
         "things",
         "world_kinds",
         "presence",
+        "microphone_places",
     }
 
 

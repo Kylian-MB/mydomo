@@ -145,3 +145,15 @@ class Presence(Base):
     sure: Mapped[float] = mapped_column(REAL)
     since: Mapped[datetime]
     until: Mapped[datetime | None]
+
+
+class MicrophonePlace(Base):
+    """The place of a microphone (a page's own id for the one it listens with, ``channels.voice``):
+    what Domo learned ("this microphone is in the living room", ``world_set``). A voice heard there
+    is in that place (``Moment.place``, presence ``microphone``)."""
+
+    __tablename__ = "microphone_places"
+
+    microphone: Mapped[str] = mapped_column(Text(), primary_key=True)
+    place_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("places.id", ondelete="CASCADE"))
+    set_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())

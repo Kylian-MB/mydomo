@@ -137,6 +137,7 @@ from domo_core.tools.voice_tools import (
     VoiceStopListening,
     VoiceUnlearn,
 )
+from domo_core.tools.world_tools import WorldLook, WorldSet
 
 __all__ = ["TOOLS", "InternalTool", "InvalidArguments", "tools_for"]
 
@@ -275,6 +276,9 @@ _TOOLS: tuple[InternalTool, ...] = (
     VoiceUnlearn(),
     # The assistant's own reading of how someone speaks (Task 23): a weak clue of his, never shown.
     SpeakerMannerNote(),
+    # The world of the house (step 2, spec 3.5): what he looks for in it and corrects.
+    WorldLook(),
+    WorldSet(),
 )
 
 TOOLS: Mapping[str, InternalTool] = MappingProxyType(

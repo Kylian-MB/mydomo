@@ -1112,6 +1112,53 @@ class ShelfLine:
     minutes_old: int
 
 
+@dataclass(frozen=True)
+class AroundLine:
+    """A thing of the place the person is in, as the context tells it: its name, its kind and
+    its last known state (``None``: not known)."""
+
+    name: str
+    kind: str
+    state: str | None
+
+
+@dataclass(frozen=True)
+class AroundNote:
+    """Where the person is (``world.service.around``): the place, its things and who else is
+    there (``world.service.SOMEONE`` for someone nobody knows)."""
+
+    place: str
+    things: tuple[AroundLine, ...]
+    people: tuple[str, ...]
+
+
+# The things of the place told at most: the rest is searched (``world_look``).
+MAX_AROUND_SHOWN: Final = 15
+# The longest a name of the world is told in that block (a source writes them: never a paragraph).
+_AROUND_NAME_CHARS: Final = 60
+_SPACES: Final = re.compile(r"\s+")
+
+
+def _world_word(value: str) -> str:
+    """A name of the world on one line, short: what a source called a thing cannot pass for a
+    line of its own."""
+    one_line = _SPACES.sub(" ", str(sendable(value))).strip()
+    return one_line[:_AROUND_NAME_CHARS]
+
+
+def around_block(around: AroundNote) -> str:
+    """The block of where the person is: ``Where you are``, then the place and its things
+    (``MAX_AROUND_SHOWN`` at most), then who else is there."""
+    things = ", ".join(
+        f"{_world_word(thing.name)} ({_world_word(thing.kind)}"
+        + ("" if thing.state is None else f", {_world_word(thing.state)}")
+        + ")"
+        for thing in around.things[:MAX_AROUND_SHOWN]
+    )
+    people = ", ".join(_world_word(name) for name in around.people) or "nobody else"
+    return f"Where you are\n{_world_word(around.place)}: {things}\nHere: {people}"
+
+
 # What a turn that offers a tool of his own is told of the calls of one answer
 # (``chat.agent.TOGETHER_AT_ONCE``, ``MAX_CALLS_PER_ANSWER``; ``conversation.turn``).
 _OWN_TOOL_PREFIX: Final = "t_"
@@ -1432,8 +1479,12 @@ def build_system_prompt(
     expiring: AboutToExpire | None = None,
     speaking: str | None = None,
     shelf: Sequence[ShelfLine] = (),
+    around: AroundNote | None = None,
 ) -> str:
     """The system prompt of one turn: the fixed text and a ``Context`` block about the moment.
+
+    Where the person is (``around``: the place, its things and who else is there), when the
+    house knows it, is a block of its own after the plans (``around_block``).
 
     The context says who is speaking (the name, which the person chose, is given as data), the
     name they call Domo by when they gave him one (``calls_domo``, spec 6.7: one line, the
@@ -1706,6 +1757,8 @@ def build_system_prompt(
     planned = _plan_lines(plans)
     if planned:
         blocks.append("\n".join(planned))
+    if around is not None:
+        blocks.append(around_block(around))
     if pending:
         listed = [
             {name: sendable(value) for name, value in asdict(request).items()}

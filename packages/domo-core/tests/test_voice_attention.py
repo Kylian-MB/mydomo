@@ -50,6 +50,8 @@ from domo_core.policy.settings import HEAR_OUTSIDE_KEY, VOICE_GESTURE_KEY, updat
 from domo_core.proofs.kinds import PROOF_KINDS, SpokenPhraseProof, phrase_ref
 from domo_core.proofs.service import agree
 from domo_core.tools.context import ToolContext
+from domo_core.world import service as world_service
+from domo_core.world.models import Presence
 from fakes import FakeChatModel, is_judge_call
 from sqlalchemy import select
 from voice_session_support import (
@@ -859,3 +861,25 @@ async def test_a_child_marked_record_is_a_child_in_the_voice_proof_and_the_word_
     monkeypatch.setattr(stranger_module, "ToolContext", recording)
     await stranger_module._leave_word(h.deps, paul.id, "A word.")  # noqa: SLF001
     assert [actor.child for actor in built] == [True]
+
+
+async def test_a_microphone_with_a_place_gives_moment_place(house, owner, session_factory):
+    """A microphone Domo placed (``world_set``) tells the judgement its room, and a known speaker
+    heard there is in that room (presence ``microphone``, as sure as the voice is)."""
+    h = await house()
+    page = h.page(MIC)
+    await page.hears("Hello.")
+    assert "place" not in h.attention.asked[-1]
+    async with session_factory() as writer:
+        await world_service.set_microphone(writer, MIC, "Kitchen", h.clock())
+        await writer.commit()
+    await page.hears("Turn on the light.")
+    assert h.attention.asked[-1]["place"] == "Kitchen"
+    async with session_factory() as reader:
+        [row] = (
+            await reader.execute(select(Presence).where(Presence.person_id == owner.id))
+        ).scalars()
+        assert row.source == "microphone"
+        assert round(row.sure, 2) in (0.5, 0.9)  # a REAL column
+        around = await world_service.around(reader, owner.id, h.clock())
+        assert around is not None and around.place == "Kitchen"

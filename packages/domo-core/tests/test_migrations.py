@@ -92,6 +92,7 @@ ALL_TABLES = {
     "things",
     "world_kinds",
     "presence",
+    "microphone_places",
 }
 # The tables of iteration 1a: what the database holds one revision before the household.
 TABLES_OF_1A = {

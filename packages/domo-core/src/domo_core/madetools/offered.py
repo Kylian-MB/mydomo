@@ -92,7 +92,7 @@ from domo_core.plans.models import Plan
 from domo_core.plans.schedule import as_local
 from domo_core.policy.actions import DescribedAction, FactValue
 from domo_core.policy.asks import Asked, AskedBy
-from domo_core.policy.catalog import Risks
+from domo_core.policy.catalog import MOST_THINGS, Risks
 from domo_core.policy.facts import OUTCOME_UNKNOWN, STOPPED_FOR_A_YES
 from domo_core.policy.rights import Approver, load_rights
 from domo_core.policy.roles import Actor
@@ -106,6 +106,7 @@ from domo_core.tools.context import (
     ToolOutcome,
     WaitsForAYes,
 )
+from domo_core.world.models import Thing
 
 # How many tools set aside the context of a turn names at most, the latest first (and as many
 # builds abandoned).
@@ -194,6 +195,14 @@ class MadeToolOffer:
         self._risky_acts: tuple[str, ...] = tuple(
             operation.says for operation in declared.values() if operation.risks.risky_physical
         )
+        # The arguments that carry the identifiers of the things its operations act on.
+        self._targets: tuple[str, ...] = tuple(
+            dict.fromkeys(
+                operation.targets
+                for operation in declared.values()
+                if operation.targets is not None
+            )
+        )
 
     def risky_acts(self) -> tuple[str, ...]:
         """What each operation of the tool that acts in the house and was not declared harmless
@@ -243,8 +252,36 @@ class MadeToolOffer:
         if found is None:
             self._checked(arguments)
             # For the house in a turn Domo acts in on his own (``execute``).
-            return described(self._name, for_house=ctx.on_his_own)
+            return described(
+                self._name, for_house=ctx.on_his_own, things=await self._things(arguments, ctx)
+            )
         return described(self._name, yes_facts(found), for_house=found.for_person_id is None)
+
+    async def _things(self, arguments: JsonObject, ctx: ToolContext) -> str | None:
+        """The ids of the things of this tool the call names in its arguments that carry them
+        (``Operation.targets``), separated by single spaces, in the order named, when there are
+        1 to ``MOST_THINGS`` known ones (unknown identifiers are skipped); ``None`` otherwise:
+        the call is then about the tool (``catalog.THINGS_FACT``). One read."""
+        named: list[str] = []
+        for argument in self._targets:
+            given: object = arguments.get(argument)
+            if isinstance(given, str):
+                named.append(given)
+            elif isinstance(given, list):
+                named.extend(item for item in cast(list[object], given) if isinstance(item, str))
+        if not named:
+            return None
+        async with ctx.session_factory() as session:
+            rows = await session.execute(
+                select(Thing.source_id, Thing.id).where(
+                    Thing.tool_id == self._id, Thing.source_id.in_(set(named))
+                )
+            )
+            ids = {source_id: thing_id for source_id, thing_id in rows.all()}
+        known = list(dict.fromkeys(str(ids[source]) for source in named if source in ids))
+        if not 1 <= len(known) <= MOST_THINGS:
+            return None
+        return " ".join(known)
 
     async def waits_for(self, arguments: JsonObject, ctx: ToolContext) -> WaitsForAYes | None:
         """What the call waits for (``AsksItsYes``, ``waits_for_its_yes``)."""

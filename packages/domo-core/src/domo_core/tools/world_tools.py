@@ -1,0 +1,367 @@
+"""``world_look`` and ``world_set``: Domo looks for the things and places of the house, and corrects
+what a source told of them (spec 3.5, 3.7).
+
+``world_look`` searches the world in one read (``world.service.look``): by words (a name, a room,
+a kind, an identifier, without telling accents or capitals apart) and filters. It is never empty
+when the house has things: a miss gives the things with no known room, marked ``widened``. A thing
+is named ``<tool>:<id>``, the reference Domo acts on it with, through that tool.
+
+``world_set`` corrects one target per call: a thing (its name, other names, room, whose it is), a
+place (its name, other names, the place that holds it), a microphone of a voice turn (``"this"``:
+its room), a kind of thing (the words of the house's language for it), or who is where. What it
+sets on a thing or a place is kept over a new sync (``locked``). A call that names no target,
+several, or something that does not exist answers a plain reason the model reads, never an
+exception: Domo judges what to do with it. Only the form of the arguments is the model's mistake
+(``InvalidArguments``).
+
+Both are Domo's own knowledge, in anyone's turn, like his memory: never judged nor shown
+(``policy.catalog``). ``world_set`` is written as the person of the turn's correction, or Domo's
+own in a turn he acts in on his own.
+"""
+
+import uuid
+from dataclasses import asdict
+from typing import Final, Literal, cast
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from domo_core.audit.log import append_audit
+from domo_core.household.service import resolve_person
+from domo_core.llm.types import JsonObject, ToolDefinition
+from domo_core.policy.actions import DescribedAction
+from domo_core.policy.roles import Actor
+from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
+from domo_core.world import service
+from domo_core.world.service import NoSuchPlace, NoSuchThing, ThingSeen
+
+WORLD_LOOK_ACTION_TYPE: Final = "world.look"
+WORLD_SET_ACTION_TYPE: Final = "world.set"
+
+# The longest text an argument holds, and how many other names a call gives at most.
+MAX_TEXT: Final = 200
+MAX_NAMES: Final = 20
+# The microphone of the voice turn itself (the only one Domo can name: he is never told an id).
+THIS_MICROPHONE: Final = "this"
+# How sure a presence someone told is.
+TOLD_SURE: Final = 0.8
+# Whose a thing is, when it is nobody's in particular.
+HOUSE: Final = "house"
+
+# A silent act of his: no card of its own (``catalog.SILENT_ACTIONS``).
+_SILENT_CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
+
+_LOOK_ARGUMENTS: Final = ("words", "place", "kind", "state", "can")
+_TARGETS: Final = ("thing", "place_name", "microphone", "kind", "here")
+# What each target may change besides itself.
+_CHANGES: Final[dict[str, frozenset[str]]] = {
+    "thing": frozenset({"name", "names", "place", "owner"}),
+    "place_name": frozenset({"name", "names", "place"}),
+    "microphone": frozenset({"place"}),
+    "kind": frozenset({"kind_names"}),
+    "here": frozenset[str](),
+}
+_SET_ARGUMENTS: Final[frozenset[str]] = frozenset(_TARGETS).union(*_CHANGES.values())
+
+
+def _text_property(description: str | None = None) -> JsonObject:
+    """A text argument: its lengths are checked by the code (``_text``), not sent with every
+    call."""
+    return (
+        {"type": "string"}
+        if description is None
+        else {"type": "string", "description": description}
+    )
+
+
+def _names_property(description: str | None = None) -> JsonObject:
+    listed: JsonObject = {"type": "array", "items": {"type": "string"}}
+    return listed if description is None else {**listed, "description": description}
+
+
+def _text(arguments: JsonObject, name: str) -> str | None:
+    value: object = arguments.get(name)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise InvalidArguments("invalid", f"{name} is a text")
+    if len(value) > MAX_TEXT:
+        raise InvalidArguments("too_long", f"{name} holds at most {MAX_TEXT} characters")
+    return value.strip()
+
+
+def _names(arguments: JsonObject, name: str) -> list[str] | None:
+    value: object = arguments.get(name)
+    if value is None:
+        return None
+    listed = cast(list[object], value) if isinstance(value, list) else None
+    if listed is None or len(listed) > MAX_NAMES:
+        raise InvalidArguments("invalid", f"{name} is a list of {MAX_NAMES} texts at most")
+    names: list[str] = []
+    for given in listed:
+        if not isinstance(given, str) or not given.strip() or len(given) > MAX_TEXT:
+            raise InvalidArguments("invalid", f"{name} is a list of texts")
+        names.append(given.strip())
+    return names
+
+
+def _seen(thing: ThingSeen) -> JsonObject:
+    return asdict(thing)
+
+
+class WorldLook:
+    """Find things and places of the house."""
+
+    definition = ToolDefinition(
+        name="world_look",
+        description=(
+            "Find things and places of the house: by words (name, room, kind, id), any language, "
+            "no need for accents. Empty answer never: when nothing matches you get the things "
+            "with no known room (widened). Things are named `<tool>:<id>`; act on them with that "
+            "tool."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "words": _text_property(),
+                "place": _text_property(),
+                "kind": _text_property(),
+                "state": _text_property("on, off..."),
+                "can": _text_property("turn_on..."),
+            },
+            "additionalProperties": False,
+        },
+    )
+    action_type = WORLD_LOOK_ACTION_TYPE
+
+    @staticmethod
+    def _asked(arguments: JsonObject) -> dict[str, str | None]:
+        if set(arguments) - set(_LOOK_ARGUMENTS):
+            raise InvalidArguments("invalid", "world_look takes words, place, kind, state, can")
+        return {name: _text(arguments, name) for name in _LOOK_ARGUMENTS}
+
+    async def describe(
+        self, arguments: JsonObject, actor: Actor, ctx: ToolContext
+    ) -> DescribedAction:
+        self._asked(arguments)
+        return DescribedAction(
+            connector="core",
+            action_type=self.action_type,
+            target=None,
+            effect="read",
+            destination="household",
+        )
+
+    async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
+        asked = self._asked(arguments)
+        async with ctx.session_factory() as session:
+            looked = await service.look(
+                session,
+                words=asked["words"],
+                place=asked["place"],
+                kind=asked["kind"],
+                state=asked["state"],
+                can=asked["can"],
+                now=ctx.clock(),
+            )
+        return ToolOutcome(
+            status="done",
+            model_result={
+                "things": [_seen(thing) for thing in looked.things],
+                "places": list(looked.places),
+                "widened": looked.widened,
+                "more": looked.more,
+            },
+            card=_SILENT_CARD,
+        )
+
+
+class _NotDone(Exception):
+    """A call that cannot be done as it is: ``reason`` is what the model reads."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _form(arguments: JsonObject) -> None:
+    """Checks the form of a call (the model's mistake otherwise): known arguments of their types."""
+    if set(arguments) - _SET_ARGUMENTS:
+        raise InvalidArguments("invalid", f"world_set takes {', '.join(sorted(_SET_ARGUMENTS))}")
+    for name in ("thing", "place_name", "microphone", "name", "place", "owner", "kind"):
+        _text(arguments, name)
+    for name in ("names", "kind_names"):
+        _names(arguments, name)
+    here: object = arguments.get("here")
+    if here is not None:
+        if not isinstance(here, dict) or set(cast(dict[str, object], here)) - {"person", "place"}:
+            raise InvalidArguments("invalid", 'here is {"person": a name or null, "place": ...}')
+        told = cast(JsonObject, here)
+        if told.get("person") is not None:
+            _text(told, "person")
+        if _text(told, "place") is None:
+            raise InvalidArguments("invalid", "here needs a place")
+
+
+def _target(arguments: JsonObject) -> Literal["thing", "place_name", "microphone", "kind", "here"]:
+    named = [name for name in _TARGETS if arguments.get(name) is not None]
+    if len(named) != 1:
+        raise _NotDone(
+            "nothing was set: give exactly one of thing, place_name, microphone, kind, here"
+        )
+    target = named[0]
+    others = {name for name in arguments if name != target and arguments[name] is not None}
+    if others - _CHANGES[target]:
+        raise _NotDone(
+            f"nothing was set: with {target}, give only "
+            f"{', '.join(sorted(_CHANGES[target])) or 'nothing else'}"
+        )
+    return cast(Literal["thing", "place_name", "microphone", "kind", "here"], target)
+
+
+class WorldSet:
+    """Correct the world: a thing, a place, a microphone, a kind, who is where."""
+
+    definition = ToolDefinition(
+        name="world_set",
+        description=(
+            "Correct the house, one target per call: rename or move a thing or a room, say "
+            "whose a thing is, name a kind in the house's language, place this microphone, say "
+            "who is where. Your corrections hold over a new sync."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "thing": _text_property("<tool>:<id>"),
+                "place_name": _text_property("A room to correct"),
+                "microphone": {"type": "string", "enum": [THIS_MICROPHONE]},
+                "name": _text_property(),
+                "names": _names_property("All its other names"),
+                "place": _text_property("Its room"),
+                "owner": _text_property('"house" or a person'),
+                "kind": _text_property(),
+                "kind_names": _names_property(),
+                "here": {
+                    "type": "object",
+                    "description": "person null: someone",
+                    "properties": {
+                        "person": {"type": ["string", "null"]},
+                        "place": _text_property(),
+                    },
+                    "required": ["place"],
+                    "additionalProperties": False,
+                },
+            },
+            "additionalProperties": False,
+        },
+    )
+    action_type = WORLD_SET_ACTION_TYPE
+
+    async def describe(
+        self, arguments: JsonObject, actor: Actor, ctx: ToolContext
+    ) -> DescribedAction:
+        _form(arguments)
+        return DescribedAction(
+            connector="core",
+            action_type=self.action_type,
+            target=None,
+            effect="self_profile",
+            destination="household",
+        )
+
+    async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
+        _form(arguments)
+        try:
+            target = _target(arguments)
+            async with ctx.session_factory() as session:
+                result = await self._set(session, target, arguments, ctx)
+                # Last, before the commit: what was corrected, never a name or a place.
+                await append_audit(
+                    session,
+                    actor="domo" if ctx.on_his_own else f"person:{ctx.person.id}",
+                    action="world.set",
+                    details={"target": target},
+                )
+                await session.commit()
+        except _NotDone as not_done:
+            return ToolOutcome(
+                status="failed", model_result={"reason": not_done.reason}, card=_SILENT_CARD
+            )
+        return ToolOutcome(status="done", model_result=result, card=_SILENT_CARD)
+
+    async def _person(self, session: AsyncSession, name: str, ctx: ToolContext) -> uuid.UUID:
+        """The one person of the household ``name`` means, as the person of the turn names them;
+        ``_NotDone`` with why (nobody, or several: their names) otherwise."""
+        try:
+            return (await resolve_person(session, name, now=ctx.clock(), speaker=ctx.person.id)).id
+        except InvalidArguments as refused:
+            detail = f" ({refused.detail})" if refused.detail else ""
+            raise _NotDone(
+                f"nothing was set: no one person of the household has that name{detail}"
+            ) from None
+
+    async def _set(
+        self,
+        session: AsyncSession,
+        target: str,
+        arguments: JsonObject,
+        ctx: ToolContext,
+    ) -> JsonObject:
+        now = ctx.clock()
+        by = "domo" if ctx.on_his_own else f"person:{ctx.person.id}"
+        place = _text(arguments, "place")
+        match target:
+            case "thing":
+                ref = cast(str, _text(arguments, "thing"))
+                owner_name = _text(arguments, "owner")
+                owner: uuid.UUID | Literal["house"] | None = None
+                if owner_name is not None:
+                    owner = (
+                        "house"
+                        if owner_name.casefold() == HOUSE
+                        else await self._person(session, owner_name, ctx)
+                    )
+                try:
+                    shown = await service.set_thing(
+                        session, ref, name=_text(arguments, "name"),
+                        names=_names(arguments, "names"), place=place,
+                        owner=owner, by=by, now=now,
+                    )  # fmt: skip
+                except NoSuchThing:
+                    raise _NotDone(
+                        "nothing was set: no thing has that reference (world_look gives them)"
+                    ) from None
+                return {"thing": _seen(shown)}
+            case "place_name":
+                try:
+                    row = await service.set_place(
+                        session, cast(str, _text(arguments, "place_name")),
+                        name=_text(arguments, "name"), names=_names(arguments, "names"),
+                        parent=place, by=by, now=now,
+                    )  # fmt: skip
+                except NoSuchPlace:
+                    raise _NotDone(
+                        "nothing was set: no place has that name (world_look gives them)"
+                    ) from None
+                return {"place": row.name, "names": list(row.names)}
+            case "microphone":
+                microphone = None if ctx.speaker is None else ctx.speaker.microphone
+                if microphone is None:
+                    raise _NotDone("nothing was set: this turn was not heard through a microphone")
+                if place is None:
+                    raise _NotDone("nothing was set: say the place of the microphone")
+                row = await service.set_microphone(session, microphone, place, now)
+                return {"microphone": THIS_MICROPHONE, "place": row.name}
+            case "kind":
+                kind = cast(str, _text(arguments, "kind"))
+                names = _names(arguments, "kind_names")
+                if names is None:
+                    raise _NotDone("nothing was set: give kind_names, the house's words for it")
+                kept = await service.set_kind(session, kind, names, now)
+                return {"kind": kept.kind, "names": list(kept.names)}
+            case _:
+                told = cast(JsonObject, arguments["here"])
+                who = _text(told, "person") if told.get("person") is not None else None
+                person = None if who is None else await self._person(session, who, ctx)
+                where = cast(str, _text(told, "place"))
+                await service.here(session, person, where, "told", TOLD_SURE, now)
+                return {"here": {"person": who, "place": where}}

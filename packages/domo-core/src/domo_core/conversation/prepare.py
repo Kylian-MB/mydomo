@@ -185,6 +185,8 @@ from domo_core.prompts import (
     MAX_FORMER_RULES_SHOWN,
     MAX_OWED_SHOWN,
     AboutToExpire,
+    AroundLine,
+    AroundNote,
     ArrivalNote,
     DuePlan,
     HouseholdLine,
@@ -234,6 +236,7 @@ from domo_core.tools.rights_tools import writer_timeouts
 from domo_core.toolsdb.store import ToolsBase
 from domo_core.trust.service import Trust
 from domo_core.trust.shown import trust_shown
+from domo_core.world.service import around
 
 if TYPE_CHECKING:
     # Only for the types of ``TurnDeps``: the turns Domo starts are prepared here.
@@ -1599,6 +1602,11 @@ async def prepare_turn(
             (),
         )
         plans = () if elsewhere and not trusted_here else found_plans
+        # Where the person is, its things and who else is there, when the house knows it (spec
+        # 3.5): the rest of the house is searched (``world_look``).
+        whereabouts = await read_or_nothing(
+            session, "where they are", lambda: around_of(session, person.id, now), None
+        )
         page_id = request.speaker.page_person_id
         if page_id is not None:
             names = await _display_names(session, [page_id])
@@ -1855,6 +1863,7 @@ async def prepare_turn(
             speaking=speaking,
             # What is kept aside here, with its age: he judges whether to read again.
             shelf=() if shelf is None else shelf_lines(shelf, person.id, deps.clock()),
+            around=whereabouts,
         ),
         history=history,
         tools=tools,
@@ -1888,6 +1897,24 @@ async def prepare_turn(
         began=began,
     )
     return Turn(deps, prepared)
+
+
+async def around_of(
+    session: AsyncSession, person_id: uuid.UUID, now: datetime
+) -> AroundNote | None:
+    """Where the person is, as the context tells it (``world.service.around``); ``None`` when the
+    house knows no place for them."""
+    found = await around(session, person_id, now)
+    if found is None:
+        return None
+    return AroundNote(
+        place=found.place,
+        things=tuple(
+            AroundLine(name=thing.name or thing.ref, kind=thing.kind, state=thing.state)
+            for thing in found.things
+        ),
+        people=tuple(found.people),
+    )
 
 
 async def _same_name(

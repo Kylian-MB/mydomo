@@ -278,6 +278,10 @@ _KNOWN: Final[tuple[str, ...]] = (
     "memory.change",
     "memory.forget",
     "memory.search",
+    # What Domo looks for in the world of the house and corrects in it (step 2, spec 3.5): his
+    # knowledge, like his memory: in everyone's turn, never judged nor shown.
+    "world.look",
+    "world.set",
     # The plans Domo sets for himself (0.9.0, spec 6.9): everyone's turn may, never judged nor
     # shown; what he does once one is due is checked then.
     "plan.set",
@@ -414,6 +418,8 @@ _OWN_DEVICE_ACTIONS: Final = frozenset({"device.list", "device.remove"})
 MEMORY_ACTIONS: Final = frozenset(
     {"memory.keep", "memory.change", "memory.forget", "memory.search"}
 )
+# What Domo knows of the world of the house: he looks in it and corrects it, his judgement.
+WORLD_ACTIONS: Final = frozenset({"world.look", "world.set"})
 # The plans Domo sets for himself, in anyone's turn (spec 6.9: each person's own plans).
 PLAN_ACTIONS: Final = frozenset({"plan.set", "plan.change", "plan.cancel"})
 # The name the person calls Domo by, and the names they use for the others, theirs alone
@@ -609,6 +615,7 @@ _EVERYONES_ACTIONS: Final = (
     | _RECEIVED_NOTE_ACTIONS
     | _OWN_DEVICE_ACTIONS
     | MEMORY_ACTIONS
+    | WORLD_ACTIONS
     | PLAN_ACTIONS
     | NAME_ACTIONS
     | DELIVERY_ACTIONS
@@ -1077,6 +1084,7 @@ CHANGES_NOTHING: frozenset[str] = frozenset(
         "note.show",
         "device.list",
         *MEMORY_ACTIONS,
+        *WORLD_ACTIONS,
         *PLAN_ACTIONS,
         *NAME_ACTIONS,
         *DELIVERY_ACTIONS,
@@ -1125,6 +1133,7 @@ SILENT_ACTIONS: Final[frozenset[str]] = (
     | PEOPLE_READ_ACTIONS
     | {"people.directives_look", CHILD_AGREE}
     | MEMORY_ACTIONS
+    | WORLD_ACTIONS
     | PLAN_ACTIONS
     | NAME_ACTIONS
     | DELIVERY_ACTIONS
@@ -1221,6 +1230,13 @@ MADE_FACTS: Final[Mapping[str, FactType]] = MappingProxyType(
         "for_house": "boolean",
     }
 )
+# The things of the house a launch acts on (``madetools.offered``): their ids (``things``),
+# separated by single spaces, when its operation names the argument that carries them
+# (``targets``) and the call names between 1 and ``MOST_THINGS`` known things; otherwise not
+# said, and the launch is about the tool (``policy.subjects``). Never declared among
+# ``MADE_FACTS``: a limit does not read it.
+THINGS_FACT: Final = "things"
+MOST_THINGS: Final = 5
 # The facts of the yes of a launch, or of a program run by hand (``program.run``), that carries
 # none.
 MADE_FACTS_WITHOUT_A_YES: Final[Mapping[str, FactValue]] = MappingProxyType(
@@ -1675,6 +1691,8 @@ WEAKLY_FINE: Final[frozenset[str]] = frozenset(
         "models.choose",
         "models.refresh",
         "memory.keep",
+        # His look at the house and his corrections of it: what he knows, like a memory kept.
+        *WORLD_ACTIONS,
         "people.nickname_keep",
         "people.nickname_forget",
         "learning.note",

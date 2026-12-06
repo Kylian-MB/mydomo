@@ -28,8 +28,6 @@ class Device(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
     last_seen_at: Mapped[datetime | None]
     removed_at: Mapped[datetime | None]
-    # The place of this device (a microphone is in a room): what the person said or Domo learned.
-    place_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("places.id", ondelete="SET NULL"))
 
 
 class DevicePairing(Base):

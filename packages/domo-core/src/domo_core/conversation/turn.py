@@ -239,6 +239,7 @@ from domo_core.prompts import (
     NO_MEMORY,
     AboutToExpire,
     AgreementLine,
+    AroundNote,
     ArrivalNote,
     BeingBuilt,
     ChangeLine,
@@ -599,6 +600,8 @@ class Prompt:
     expiring: AboutToExpire | None = None
     speaking: str | None = None
     shelf: tuple[ShelfLine, ...] = ()
+    # Where the person is, when the house knows it (``world.service.around``).
+    around: AroundNote | None = None
 
     def build(
         self,
@@ -665,6 +668,7 @@ class Prompt:
             expiring=self.expiring,
             speaking=self.speaking,
             shelf=self.shelf,
+            around=self.around,
         )
 
 

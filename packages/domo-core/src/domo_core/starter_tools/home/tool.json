@@ -21,7 +21,7 @@
   },
   "operations": {
     "look": {"says": "reads things' states", "risks": [], "accounts": ["home"]},
-    "act": {"says": "acts on things and reads them back", "risks": ["physical"], "accounts": ["home"]},
+    "act": {"says": "acts on things and reads them back", "risks": ["physical"], "accounts": ["home"], "targets": "ids"},
     "sync": {"says": "reads the floors, rooms and where things stand", "risks": [], "accounts": ["home"]},
     "heard": {"says": "takes in what the house said", "risks": []}
   },
