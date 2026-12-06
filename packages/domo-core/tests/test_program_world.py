@@ -92,6 +92,22 @@ async def test_a_tool_puts_and_looks_at_its_own_things_only(session_factory, liv
     assert kitchen.parent_id == floor.id
 
 
+async def test_a_put_in_the_world_is_no_act_on_the_house(session_factory, live_clock, dana):
+    """A sync, or what the house said, puts Domo's own picture of the house: a launch that did
+    nothing more reached nothing of the house, and is told apart as what it kept."""
+
+    async def home(request: RunRequest, ask: FakeAsk) -> Any:
+        await ask(BEGIN)
+        await ask({"do": "world", "request": {"do": "put", "things": [thing("light.desk")]}})
+        return await ask({"do": "world", "request": {"do": "look", "kind": "light"}})
+
+    tool = await add_tool(session_factory, "lights")
+    deps = deps_of(session_factory, live_clock, by_program(lights=home), [])
+    came = await launched(deps, tool, dana)
+    assert (came.status, came.reached, came.kept_own) == ("done", False, True)
+    assert outcome_of(came).card["left"] == "own"
+
+
 async def test_a_put_naming_another_tool_s_thing_changes_nothing_of_it(
     session_factory, live_clock, dana
 ):

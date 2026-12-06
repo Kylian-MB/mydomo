@@ -946,11 +946,16 @@ def gap_message(
     spoken: bool,
     may_act: bool = True,
     again: bool = False,
+    reached_nothing: Sequence[str] = (),
+    kept_own: Sequence[str] = (),
+    earlier: Sequence[str] = (),
 ) -> str:
     """What he is shown when ``answer`` says something was just done and nothing was (twice in
     a turn at most: ``chat.agent.MOST_HANDED_BACK``):
     what he wrote, what took effect in the request (``took_effect``: the types, none of which
-    acts on anything), and that the choice is his: it may have been done earlier, he may do it
+    acts on anything), his tools that ran and acted on nothing told apart (``reached_nothing``,
+    and ``kept_own``: they only kept their own records), what acted in his recent earlier replies
+    (``earlier``), and that the choice is his: it may have been done there, he may do it
     now (judged like any act; only when he can: ``may_act``, tools and a round left), or he says
     what is true. It blocks nothing and never tells him to act. ``spoken``: the answer was said
     aloud already; ``again``: it is the answer that replaced one he was shown so."""
@@ -958,11 +963,21 @@ def gap_message(
     if len(quoted) > GAP_QUOTE_CHARS:
         quoted = quoted[:GAP_QUOTE_CHARS] + "…"
     effects = ", ".join(dict.fromkeys(took_effect)) or "nothing"
+    if reached_nothing:
+        effects += f"; ran and reached nothing: {', '.join(dict.fromkeys(reached_nothing))}"
+    if kept_own:
+        effects += f"; ran and only kept its own records: {', '.join(dict.fromkeys(kept_own))}"
+    before = (
+        f"Your recent earlier replies did: {', '.join(dict.fromkeys(earlier))} (their lines say "
+        "on what): if it was done there, say so."
+        if earlier
+        else "Your recent earlier replies acted on nothing either."
+    )
     said = (
         f"{GAP_MARKER} You wrote{' again' if again else ''}: "
         f"{json.dumps(quoted, ensure_ascii=False)}. In this request "
-        f"nothing was done that acts on anything (took effect: {effects}). If it was done in an "
-        "earlier reply, say so. If it was asked now and is not done, "
+        f"nothing was done that acts on anything (took effect: {effects}). {before} If it was "
+        "asked now and is not done, "
         + ("you may do it, or say what is true." if may_act else "say what is true.")
         + " Your new answer replaces that one."
     )

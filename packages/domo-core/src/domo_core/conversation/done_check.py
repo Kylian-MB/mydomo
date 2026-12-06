@@ -4,9 +4,10 @@ When a turn ends with an answer and nothing acted on the world, the turn may ask
 reply stands (``conversation.turn``): a model (the task ``done_check``, medium to begin with,
 chosen on the person's key like any other, counted and reserved like any call:
 ``ModelPicker.model_for``) is
-given the answer, the types of the actions that took effect while it was written, and the types
-of what the assistant did in his earlier replies, so that "yes, it is sent" about an earlier act
-is not read as a claim about now. It answers one word.
+given the answer, the types of the actions that took effect while it was written (the launches of
+his tools that acted on nothing told apart), and the types of what acted in the assistant's
+earlier replies, so that "yes, it is sent" about an earlier act is not read as a claim about now.
+It answers one word.
 
 Nothing here decides anything: ``said_done`` gives ``True`` (the answer claims an act that is not
 among those that took effect), ``False``, or ``None`` when there is no answer to read: no model
@@ -81,13 +82,27 @@ def _distinct(types: Sequence[str], most: int) -> list[str]:
     return list(dict.fromkeys(types))[:most]
 
 
-def asked_of(*, answer: str, acted: Sequence[str], earlier: Sequence[str]) -> str:
-    """The one user message of the question: a JSON object (data, whatever it says)."""
-    given = {
+def asked_of(
+    *,
+    answer: str,
+    acted: Sequence[str],
+    earlier: Sequence[str],
+    reached_nothing: Sequence[str] = (),
+    kept_own: Sequence[str] = (),
+) -> str:
+    """The one user message of the question: a JSON object (data, whatever it says). The
+    launches of his tools that ran in this turn and acted on nothing are told apart, only when
+    there are some: ``reached_nothing``, and ``kept_own`` (they only kept something of his own,
+    a write of the tools' base or a put in the world)."""
+    given: dict[str, object] = {
         "answer": shown_of(answer),
         "acted": _distinct(acted, EARLIER_TYPES),
         "earlier": _distinct(earlier, EARLIER_TYPES),
     }
+    if reached_nothing:
+        given["reached_nothing"] = _distinct(reached_nothing, EARLIER_TYPES)
+    if kept_own:
+        given["kept_own"] = _distinct(kept_own, EARLIER_TYPES)
     return json.dumps(given, ensure_ascii=False)
 
 
@@ -101,7 +116,13 @@ def read_word(word: str) -> bool | None:
 
 
 async def ask(
-    model: ChatModel, *, answer: str, acted: Sequence[str], earlier: Sequence[str]
+    model: ChatModel,
+    *,
+    answer: str,
+    acted: Sequence[str],
+    earlier: Sequence[str],
+    reached_nothing: Sequence[str] = (),
+    kept_own: Sequence[str] = (),
 ) -> bool | None:
     """One call of ``model`` with the question, unbounded in time (``said_done`` bounds it): its
     word as ``read_word`` reads it; ``None`` when the model calls a tool. Raises
@@ -109,7 +130,18 @@ async def ask(
     pieces: list[str] = []
     stream = model.stream(
         system=done_check_prompt(),
-        messages=[ChatMessage("user", asked_of(answer=answer, acted=acted, earlier=earlier))],
+        messages=[
+            ChatMessage(
+                "user",
+                asked_of(
+                    answer=answer,
+                    acted=acted,
+                    earlier=earlier,
+                    reached_nothing=reached_nothing,
+                    kept_own=kept_own,
+                ),
+            )
+        ],
         max_output_tokens=CHECK_OUTPUT_TOKENS,
         think=False,
     )
@@ -128,11 +160,14 @@ async def said_done(
     answer: str,
     acted: Sequence[str],
     earlier: Sequence[str],
+    reached_nothing: Sequence[str] = (),
+    kept_own: Sequence[str] = (),
     within: float | None = None,
 ) -> bool | None:
     """Whether ``answer`` says the assistant has just done something that is not among ``acted``
     (the types of the actions that took effect in this turn), given ``earlier`` (the types of what
-    he did in his earlier replies): ``True``, ``False``, or ``None`` when nothing can be read (see
+    acted in his earlier replies) and the launches of this turn that acted on nothing, told apart
+    (``asked_of``): ``True``, ``False``, or ``None`` when nothing can be read (see
     the module docstring). Never raises for what went wrong with the call, and never takes more
     than ``within`` seconds (``CHECK_SECONDS`` by default). A blank answer asks nothing."""
     if not answer.strip():
@@ -143,7 +178,14 @@ async def said_done(
             if model is None:
                 logger.debug("No model for the check of an answer")
                 return None
-            said = await ask(model, answer=answer, acted=acted, earlier=earlier)
+            said = await ask(
+                model,
+                answer=answer,
+                acted=acted,
+                earlier=earlier,
+                reached_nothing=reached_nothing,
+                kept_own=kept_own,
+            )
         except ModelCallError as error:
             logger.info("The check of an answer could not be had (%s)", error.kind)
             return None

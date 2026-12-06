@@ -235,7 +235,7 @@ from domo_core.policy.asks import Ask, most_demanding
 from domo_core.policy.catalog import MADE_PREFIX, PROGRAM_RUN, is_made, is_silent
 from domo_core.policy.catalog import shown as action_shown
 from domo_core.policy.decision import doubted
-from domo_core.policy.facts import effect_unknown, left_nothing
+from domo_core.policy.facts import effect_unknown, kept_own, left_nothing
 from domo_core.policy.rights import load_rights
 from domo_core.policy.roles import Actor, Role
 from domo_core.policy.settings import PolicySettings
@@ -763,8 +763,10 @@ class Prepared:
     # so the reply keeps both, and he is told to correct it in a few words.
     spoken: bool = False
     # The types of what he did in the earlier replies whose acts the history details, the newest
-    # first (types only): told to the check of an answer, so that "yes, it is sent" about an
-    # earlier act is not read as a claim about now.
+    # first (types only), but a launch of his tools that acted on nothing
+    # (``policy.facts.left_nothing``): told to the check of an answer and in what he is handed
+    # back, so that "yes, it is sent" about an earlier act is not read as a claim about now, and
+    # a false one is.
     earlier: tuple[str, ...] = ()
     # When the turn began to be prepared (``time.perf_counter``, at the start of
     # ``prepare_turn``): the log tells how long the turn took and how long before its first call
@@ -979,13 +981,17 @@ class Turn:
         # How many results of the turn were set aside on the shelf (``_set_aside``).
         self._kept_aside = 0
         # The check of an answer that says done (``_gap``). ``_effects``: the type of each call
-        # that ended done or waiting for a yes. ``_acts``: one of them acts on anything
+        # that ended done or waiting for a yes, but a launch of his tools that acted on nothing,
+        # told apart (``_reached_nothing``; ``_kept_own``: it only kept its own records,
+        # ``policy.facts.kept_own``). ``_acts``: one of them acts on anything
         # (``conversation.seen.acts_on_the_world``), or a call was given up on because it took
         # too long (whether it happened is unknown): such a turn is never checked, so nothing is
         # ever "done again" because of a gap. ``_gap_came_to``: what the log tells. While
         # ``_replacing``, he was asked again and nothing of his new answer got out yet: the first
         # stands; ``_replaced`` once it did (``_second_at``: where it begins in what is kept).
         self._effects: list[str] = []
+        self._reached_nothing: list[str] = []
+        self._kept_own: list[str] = []
         self._acts = False
         self._gap_came_to: Gap = "none"
         self._replacing = False
@@ -1545,9 +1551,7 @@ class Turn:
         await live.listener.emit(AnswerGiven())
         if not self._p.arrival:
             so_far.status = "complete"
-        claims = await said_done(
-            self._models, answer=answer, acted=self._effects, earlier=self._p.earlier
-        )
+        claims = await self._said_done(answer)
         so_far.status = "complete"
         again = self._gap_came_to == "shown"
         self._unchecked = False
@@ -1556,7 +1560,29 @@ class Turn:
             return None
         self._gap_came_to = "shown"
         self._gap_aloud = aloud
-        return gap_message(answer, self._effects, spoken=aloud, may_act=may_act, again=again)
+        return gap_message(
+            answer,
+            self._effects,
+            spoken=aloud,
+            may_act=may_act,
+            again=again,
+            reached_nothing=self._reached_nothing,
+            kept_own=self._kept_own,
+            earlier=self._p.earlier,
+        )
+
+    async def _said_done(self, answer: str) -> bool | None:
+        """Whether ``answer`` claims an act of now that nothing of the turn holds
+        (``done_check.said_done``), told what took effect, what acted on nothing (apart) and
+        what acted in the earlier replies."""
+        return await said_done(
+            self._models,
+            answer=answer,
+            acted=self._effects,
+            earlier=self._p.earlier,
+            reached_nothing=self._reached_nothing,
+            kept_own=self._kept_own,
+        )
 
     async def _replace(self, listener: Listener, so_far: _SoFar, held: HeldBack) -> None:
         """Something of the answer he gives after the gap is about to get out: from here on it
@@ -1596,9 +1622,10 @@ class Turn:
         stands claims an act. It is known when ``_gap`` checked it (an answer handed back once
         more whose replacement gave nothing); otherwise (the answer that replaced the last one
         handed back, ``chat.agent.MOST_HANDED_BACK``) the check is asked once more, about it.
-        When it claims an act, the log says so (``stayed``) and, only when he did nothing in the
-        earlier replies either (the code cannot tell a true "it was done before" from a false
-        "done"), the fact is noted (``said_done_nothing_done``). The reply goes as he wrote it."""
+        When it claims an act, the log says so (``stayed``) and the fact is noted
+        (``said_done_nothing_done``): the check was told what really acted in the earlier replies
+        (``Prepared.earlier``), and judged the claim is none of theirs nor of now. The reply goes
+        as he wrote it."""
         if (
             not self._replaced
             or so_far.status != "complete"
@@ -1613,14 +1640,11 @@ class Turn:
             second = "".join(so_far.received[self._second_at :])
             if not second.strip():
                 return
-            claims = await said_done(
-                self._models, answer=second, acted=self._effects, earlier=self._p.earlier
-            )
+            claims = await self._said_done(second)
             if claims is not True:
                 return
         self._gap_came_to = "stayed"
-        if not self._p.earlier:
-            await self._note_gap()
+        await self._note_gap()
 
     async def _note_gap(self) -> None:
         """Note that an answer said done with nothing done, twice in the turn: a fact of his own,
@@ -2448,12 +2472,17 @@ class Turn:
         if record.status == "done" and record.action_type in _WRITES_MEMORY:
             self._memories_written = True
         if record.action_type is not None and record.status in ("done", "waiting"):
-            # What took effect, for the check of an answer that says done (``_gap``).
-            self._effects.append(record.action_type)
-            # A launch done that reached nothing (it only began, read, or was refused before
-            # anything left) is no act, whatever it says.
-            if acts_on_the_world(record.action_type) and not left_nothing(record.card):
-                self._acts = True
+            if left_nothing(record.card):
+                # A launch done that acted on nothing (it only began, read, was refused before
+                # anything left, or kept its own records) is no act, whatever it says: told
+                # apart from what took effect, to the check and to him.
+                apart = self._kept_own if kept_own(record.card) else self._reached_nothing
+                apart.append(record.action_type)
+            else:
+                # What took effect, for the check of an answer that says done (``_gap``).
+                self._effects.append(record.action_type)
+                if acts_on_the_world(record.action_type):
+                    self._acts = True
         if record.status == "failed" and effect_unknown(record.card):
             # Given up on because it took too long, or a launch whose requests may already have
             # left: it may have happened all the same.

@@ -457,10 +457,8 @@ async def test_a_launch_done_that_sent_nothing_is_no_act_and_is_checked(turns: T
         # Refused, invalid or failed for a known reason: nothing happened.
         record_of("made.house", "refused"),
         record_of("made.house", "failed"),
-        # Done, though nothing it asked may have acted (``Launched.reached``).
-        record_of("made.house", "done", left="nothing"),
     ],
-    ids=["plan_set", "memory_keep", "a_read", "refused", "failed", "reached_nothing"],
+    ids=["plan_set", "memory_keep", "a_read", "refused", "failed"],
 )
 async def test_what_changes_nothing_is_checked_and_told_as_what_took_effect(
     turns: Turns, record: ActionRecord
@@ -474,6 +472,53 @@ async def test_what_changes_nothing_is_checked_and_told_as_what_took_effect(
     took_effect = [record.action_type] if record.status == "done" else []
     assert model.asked == [{"answer": DONE, "acted": took_effect, "earlier": []}]
     assert f"(took effect: {record.action_type if took_effect else 'nothing'})" in gap
+
+
+@pytest.mark.parametrize(
+    ("left", "key", "told"),
+    [
+        ("nothing", "reached_nothing", "ran and reached nothing: made.house"),
+        ("own", "kept_own", "ran and only kept its own records: made.house"),
+    ],
+    ids=["reached_nothing", "kept_only_its_own_records"],
+)
+async def test_a_launch_that_acted_on_nothing_is_handed_apart_never_as_what_took_effect(
+    turns: Turns, left: str, key: str, told: str
+):
+    # Done, though nothing it asked may have acted (``Launched.reached``): it is no act, and
+    # neither the check nor he are told it took effect.
+    model = Told(checks=["yes"])
+    turn = await turns.prepared(model)
+    live_of(turn)
+    turn._count(record_of("memory.keep", "done"))  # pyright: ignore[reportPrivateUsage]
+    turn._count(record_of("made.house", "done", left=left))  # pyright: ignore[reportPrivateUsage]
+    gap = await turn._gap(DONE)  # pyright: ignore[reportPrivateUsage]
+    assert gap is not None
+    assert model.asked == [
+        {"answer": DONE, "acted": ["memory.keep"], "earlier": [], key: ["made.house"]}
+    ]
+    assert f"(took effect: memory.keep; {told})" in gap
+
+
+async def test_the_earlier_replies_are_told_by_what_really_acted(turns: Turns):
+    # An earlier launch that reached nothing is not told as done before, to the check or to him.
+    await add_tool(turns.server.session_factory, "tally")
+    launch = ToolCall("c1", "t_tally", json.dumps(LUNCH))
+    await turns.run(Told([launch], ["Voilà."]), sandbox=FakeSandbox(program=only_begins))
+    model = Told([DONE], [SORRY], checks=["yes"])
+    await turns.run(model, "C'est fait ?")
+    assert model.asked[0] == {"answer": DONE, "acted": [], "earlier": []}
+    gap = model.calls[1][-1]
+    assert isinstance(gap, ChatMessage)
+    assert "Your recent earlier replies acted on nothing either." in gap.content
+    # What really acted is told, for him to say whether it was done there.
+    await turns.run(Told([RENAME], ["Voilà."]), "Renomme-moi.")
+    model = Told([DONE], [SORRY], checks=["yes"])
+    await turns.run(model, "C'est fait ?")
+    assert model.asked[0]["earlier"] == ["profile.rename"]
+    gap = model.calls[1][-1]
+    assert isinstance(gap, ChatMessage)
+    assert "Your recent earlier replies did: profile.rename" in gap.content
 
 
 async def test_a_turn_that_tells_a_decision_is_never_checked(turns: Turns):
@@ -522,13 +567,16 @@ def test_the_gap_s_words_never_say_act_now():
             assert push not in low
         # What is seen, and the choice left to him.
         assert "took effect: plan.set, memory.keep" in said_back
-        assert "If it was done in an earlier reply, say so." in said_back
+        assert "Your recent earlier replies acted on nothing either." in said_back
         assert "you may do it, or say what is true" in said_back
         assert said_back.endswith("say the correction in a few words.") is spoken
     # When he cannot act (no tool, no round left), he is not told he may.
     cannot = gap_message(DONE, [], spoken=False, may_act=False)
     assert "you may do it" not in cannot
     assert "If it was asked now and is not done, say what is true." in cannot
+    # What the earlier replies did is told, for him to say whether it was done there.
+    earlier = gap_message(DONE, [], spoken=False, earlier=["made.home", "plan.set"])
+    assert "Your recent earlier replies did: made.home, plan.set" in earlier
     # A long answer is quoted by its beginning: the whole of it is the message before.
     assert len(gap_message("x" * 5000, [], spoken=False)) < 1000
 
@@ -552,7 +600,7 @@ async def test_no_answer_of_the_model_leaves_the_reply_as_it_is(
     assert len(model.calls) == 1 and await turns.facts() == []
 
 
-async def test_a_gap_that_stays_is_noted_only_when_nothing_was_done_earlier(
+async def test_a_gap_that_stays_is_noted_whatever_was_done_earlier(
     turns: Turns, caplog: pytest.LogCaptureFixture
 ):
     caplog.set_level(logging.INFO, logger="domo_core.conversation.turn")
@@ -566,13 +614,13 @@ async def test_a_gap_that_stays_is_noted_only_when_nothing_was_done_earlier(
     assert await turns.kept() == ("Si, c'est fait.", "complete")
     assert gap_lines(caplog) == ["stayed"]
 
-    # He did something in an earlier reply: the code cannot tell a true "it was done before"
-    # from a false "done", and writes no fact.
+    # He did something in an earlier reply: the check is told what (``earlier``), and said
+    # the claim is none of it. Twice handed back, still claimed: noted all the same.
     await turns.run(Told([LIST], ["Voilà la maison."]), "Qui est là ?")
-    again = Told([DONE], ["Si, c'est fait."], checks=["yes", "yes"])
+    again = Told([DONE], ["C'est bien fait, dans ma réponse d'avant."], checks=["yes", "yes"])
     await turns.run(again)
     assert again.asked[1]["earlier"] == ["household.list"]
-    assert len(await turns.facts()) == 1
+    assert len(await turns.facts()) == 2
     assert gap_lines(caplog)[-1] == "stayed"
 
 

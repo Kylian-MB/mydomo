@@ -305,6 +305,9 @@ class Launched:
     # it only began, read or asked what was refused before it left: nothing it did can have
     # changed anything, and the turn never counts it as an act (``offered.outcome_of``).
     reached: bool = field(default=True, compare=False)
+    # A launch ``done`` that reached nothing: whether it kept something of Domo's own, a write of
+    # the tools' base or a put in the world (``Means.kept_own``): no act on the house either.
+    kept_own: bool = field(default=False, compare=False)
     # A launch ``done`` that put its tool's things in the world when it held none of them
     # (``Means.filled_world``): what it gives back is followed by the core's sentence on names.
     filled_world: bool = field(default=False, compare=False)
@@ -1189,7 +1192,11 @@ def _came_of(
         try:
             result = result_of(ran.output, settings["result_bytes"])
             launched = Launched(
-                "done", result, reached=means.reached, filled_world=means.filled_world
+                "done",
+                result,
+                reached=means.reached,
+                kept_own=means.kept_own,
+                filled_world=means.filled_world,
             )
             return launched, None
         except NotAResult as wrong:

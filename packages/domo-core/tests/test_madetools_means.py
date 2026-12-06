@@ -43,6 +43,7 @@ from domo_core.madetools.means import (
     Means,
 )
 from domo_core.madetools.models import MadeTool, MadeToolTrigger
+from domo_core.madetools.offered import outcome_of
 from domo_core.madetools.risks import read_operations
 from domo_core.madetools.settings import SETTINGS, set_for_tool
 from domo_core.prompts import ToolWake
@@ -878,11 +879,24 @@ async def test_a_launch_done_says_whether_anything_it_asked_may_have_acted(
         await ask({"do": "later", "at": at, "arguments": {}})
         return "set"
 
-    sandbox = by_program(reads=reads, refused=refused, acts=acts)
+    async def keeps(request: RunRequest, ask: FakeAsk) -> Any:
+        # « Allume le salon » with the address given again: the address is kept in the tools'
+        # base, and the room is unknown: nothing left for the house.
+        await ask(BEGIN)
+        await ask(
+            {"do": "write", "sql": "CREATE TABLE kept (v text)", "params": [], "space": "mine"}
+        )
+        return "kept"
+
+    sandbox = by_program(reads=reads, refused=refused, acts=acts, keeps=keeps)
     deps = deps_of(session_factory, live_clock, sandbox, [], tools_base=tools_base)
     # A begin and reads leave nothing; a request refused before it left neither.
     for name in ("reads", "refused"):
         came = await launched(deps, await add_tool(session_factory, name), dana)
-        assert (came.status, came.reached) == ("done", False), name
+        assert (came.status, came.reached, came.kept_own) == ("done", False, False), name
     came = await launched(deps, await add_tool(session_factory, "acts"), dana)
     assert (came.status, came.result, came.reached) == ("done", "set", True)
+    # A write of its own base is no act: told apart, as what it kept of Domo's own.
+    came = await launched(deps, await add_tool(session_factory, "keeps"), dana)
+    assert (came.status, came.reached, came.kept_own) == ("done", False, True)
+    assert outcome_of(came).card["left"] == "own"

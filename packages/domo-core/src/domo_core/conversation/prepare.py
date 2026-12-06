@@ -177,7 +177,7 @@ from domo_core.plans.models import Plan
 from domo_core.plans.schedule import as_local
 from domo_core.plans.service import builds_waited_on, waiting_of
 from domo_core.policy.catalog import MADE_PREFIX, PolicyTables, on_his_own_tables, shown
-from domo_core.policy.facts import effect_unknown
+from domo_core.policy.facts import effect_unknown, left_nothing
 from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import RightsTable, load_rights
 from domo_core.policy.roles import Actor, Role, as_role, domo_actor
@@ -1350,14 +1350,16 @@ async def prepare_turn(
             gave are the newest that kept something of an action, within a share of those
             characters (``detailed_lines``). And whether one of those detailed lines shows what
             a program gave (``ToolContext.history_shows_tool_data``). And the types of what he
-            did in those replies, the newest first (``Prepared.earlier``: types only)."""
+            did in those replies, the newest first, but a launch of his tools that acted on
+            nothing (``Prepared.earlier``: types only)."""
             detailed = detailed_lines(acted, chars=history_chars // SEEN_HISTORY_SHARE)
             earlier = tuple(
                 dict.fromkeys(
                     action.action_type
                     for reply_id in detailed
                     for action in actions.get(reply_id, ())
-                    if action.status == "done"
+                    # A launch of his tools that acted on nothing did not do it.
+                    if action.status == "done" and not left_nothing(action.summary)
                 )
             )[:EARLIER_TYPES]
             tool_data = any(

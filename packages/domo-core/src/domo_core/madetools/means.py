@@ -557,19 +557,31 @@ _MAY_HAVE_LEFT: Final = frozenset({"too_slow", "too_big", "unreachable", "bad_re
 
 def _reaches(ask: ProgramAsk, begun: Operation | None) -> bool:
     """Whether ``ask``, once carried out, may have acted on anything: every request but a begin,
-    a read of the tools' base, a look at the world, and a request out that only reads or goes
-    under an operation ``begun`` that declares no risk (a sync, a search sent as a POST)."""
+    a read or a write of the tools' base, anything asked of the world (a look, or a put: Domo's
+    own picture of the house, ``_keeps``), and a request out that only reads or goes under an
+    operation ``begun`` that declares no risk (a sync, a search sent as a POST)."""
     match ask:
-        case BeginAsk() | ReadAsk():
+        case BeginAsk() | ReadAsk() | WriteAsk() | WorldAsk():
             return False
         case OutAsk(method=method):
             if begun is not None and begun.risks == Risks():
                 return False
             return method.upper() not in _READ_METHODS
+        case _:
+            return True
+
+
+def _keeps(ask: ProgramAsk) -> bool:
+    """Whether ``ask``, once carried out, kept something of Domo's own: a write of the tools'
+    base, or a put in the world (what a sync or the house's news say). No act on the house: a
+    launch that did nothing more is told apart (``Launched.kept_own``)."""
+    match ask:
+        case WriteAsk():
+            return True
         case WorldAsk(request=request):
             return request.get("do") != "look"
         case _:
-            return True
+            return False
 
 
 def _carried_out(answer: JsonObject, ask: ProgramAsk, handed: bool) -> bool:
@@ -608,11 +620,15 @@ class Means:
         self.requests = 0
         self.reads = 0
         # Whether a request of this run that may act was carried out (``_reaches``): anything
-        # but a begin, a read of the tools' base or of the world, a request out that only reads
+        # but a begin, a read or a write of the tools' base, what is asked of the world, a
+        # request out that only reads
         # or goes under an operation that declares no risk, and what was refused before it could
         # act (``_carried_out``: an outcome unknown counts; a dry run carries out nothing). A
         # launch done that reached nothing is never counted as an act (``launch.Launched.reached``).
         self.reached = False
+        # Whether a request of this run kept something of Domo's own once carried out
+        # (``_keeps``): a write of the tools' base, a put in the world.
+        self.kept_own = False
         # Whether the request answered now was handed to the gatekeeper to be sent.
         self._handed = False
         # Whether this run put the tool's things in the world when it held none of them (a first
@@ -686,6 +702,7 @@ class Means:
                 and _carried_out(answer, ask, self._handed)
             ):
                 self.reached = self.reached or _reaches(ask, self._begun)
+                self.kept_own = self.kept_own or _keeps(ask)
             return answer
         finally:
             kind = ask_kind(ask)
