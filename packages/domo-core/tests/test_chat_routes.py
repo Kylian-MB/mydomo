@@ -685,14 +685,19 @@ async def test_the_stream_is_not_cached_or_buffered(chat_client, use_model):
 
 
 async def test_the_reply_is_streamed_as_it_comes(chat_client, use_model, session):
-    use_model(FakeChatModel(["a", "b", "c"], delay_s=1.0))
+    # The model gives "b" and "c" only once the reader has "a": a reply sent only at its end
+    # never comes, and the read fails after ``WAIT_SECONDS``. No clock is read, so a pause of the
+    # machine cannot make the first piece look late.
+    go_on = asyncio.Event()
+    use_model(FakeChatModel(["a", "b", "c"], go_on=go_on))
     msg_id = await post_message(chat_client, "hi")
-    loop = asyncio.get_running_loop()
-    started = loop.time()
-    first = await consume_sse(chat_client, f"/chat/stream/{msg_id}", stop_after_events=1)
-    assert first == [SseEvent("delta", "a")]
-    assert loop.time() - started < 0.8  # the first piece did not wait for the others
+    try:
+        first = await consume_sse(chat_client, f"/chat/stream/{msg_id}", stop_after_events=1)
+    finally:
+        go_on.set()
+    assert first == [SseEvent("delta", "a")]  # the first piece did not wait for the others
     await wait_for_status(session, msg_id, {"complete"})  # and the reply went on to its end
+    assert (await get_message(session, msg_id)).content == "abc"
 
 
 async def test_the_model_gets_the_prompt_the_history_and_the_limit(

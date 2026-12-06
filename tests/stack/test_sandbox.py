@@ -367,44 +367,87 @@ def has_memory(stack: StackInfo) -> int:
     return int(result.stdout.strip())
 
 
+# How long the core waits for the two runs to be both ready, or for a run to start or to take a
+# place. Long enough for a pause of a shared build machine (11 s seen); a run that never comes
+# still ends the test.
+WAIT_SECONDS = 30
+# What a run of the next test asks less than all the launcher gives: the launcher's own memory,
+# which it leaves out (``GET /machine``), moves a little from one request to the next, and a run
+# that asked more than it gives at that moment would be refused (``not_here``) before it began.
+# Each run is still allowed far more than half the wall: together they meet the wall first.
+LAUNCHER_MOVES_MB = 64
+# The CPU cap of a run of ``max_seconds`` 60 ends it at 61 s of its own time: a run ended sooner
+# than that, counted on the wall clock, was not ended by it.
+WALL_TEST_MAX_SECONDS = 60
+CPU_CAP_SECONDS = WALL_TEST_MAX_SECONDS + 1
+
+# Allocates 2 GB, as ``ALLOCATE_2_GB`` does, once the core says to go: two of them begin together
+# (a run that started a second late would otherwise meet its own cap alone, and free it, before
+# the other one came).
+FILL_TOGETHER = """
+import domo
+
+def run(entry):
+    domo.begin("ready")
+    chunks = []
+    for _ in range(32):
+        chunks.append(b"x" * (64 * 1024 * 1024))
+    return {"held": len(chunks)}
+"""
+
 # Run in the core's container: two runs at once, each allowed what the launcher gives the runs in
-# all, and every request refused; prints their results.
+# all; each is told to go once both are ready (or after ``WAIT_SECONDS``). Prints their results,
+# or what the client raised for one, as a JSON list.
 SEND_AT_ONCE = (
     "import asyncio, json, sys\n"
     "from pathlib import Path\n"
     "from domo_common.sandbox_api import RunRequest\n"
-    "from domo_core.sandbox_client import REFUSE_ALL, SandboxClient, new_http_client\n"
+    "from domo_core.sandbox_client import SandboxClient, new_http_client\n"
     "async def main():\n"
     f"    http = new_http_client(Path({SOCKET!r}))\n"
     "    client = SandboxClient(http)\n"
     "    body = json.loads(sys.argv[1])\n"
-    "    ran = await asyncio.gather(*(client.run(RunRequest(**body), answer=REFUSE_ALL)\n"
-    "                                 for _ in range(2)))\n"
+    "    both = asyncio.Barrier(2)\n"
+    "    async def go(ask):\n"
+    "        try:\n"
+    f"            async with asyncio.timeout({WAIT_SECONDS}):\n"
+    "                await both.wait()\n"
+    "        except TimeoutError:\n"
+    "            pass\n"
+    "        return {'ok': None}\n"
+    "    ran = await asyncio.gather(*(client.run(RunRequest(**body), answer=go)\n"
+    "                                 for _ in range(2)), return_exceptions=True)\n"
     "    await http.aclose()\n"
-    "    print(json.dumps([result.model_dump(mode='json') for result in ran]))\n"
+    "    print(json.dumps([{'raised': repr(result)} if isinstance(result, BaseException)\n"
+    "                      else result.model_dump(mode='json') for result in ran]))\n"
     "asyncio.run(main())\n"
 )
 
 
 def test_runs_that_fill_the_container_together_stop_at_its_wall(stack):
-    """Two runs, each allowed all the launcher gives the runs (the container's 1536 MB, no swap,
-    less the launcher's own), together meet the container's memory limit: the kernel kills one of
-    them (a run is the first it ends, ``oom_score_adj`` 1000), never the launcher, which answers
-    an ordinary run after. The compose file says so; this is the proof.
+    """Two runs, each allowed nearly all the launcher gives the runs (the container's 1536 MB, no
+    swap, less the launcher's own), together meet the container's memory limit: the kernel kills
+    one of them (a run is the first it ends, ``oom_score_adj`` 1000), never the launcher, which
+    answers an ordinary run after. The compose file says so; this is the proof.
 
     Only the container can end it this way: the kernel's OOM kill is a signal with no answer and
     that the sandbox did not send: ``ended_by_machine`` (ruling R32), never ``killed``. The CPU
-    cap is a signal too, but only after ``max_seconds`` + 1 = 61 s: the kill must come long
-    before."""
-    body = {"code": ALLOCATE_2_GB, "entry": {}, "max_seconds": 60, "memory_mb": has_memory(stack)}
+    cap is a signal too, but only after ``max_seconds`` + 1 = 61 s: the kill must come before."""
+    body = {
+        "code": FILL_TOGETHER,
+        "entry": {},
+        "max_seconds": WALL_TEST_MAX_SECONDS,
+        "memory_mb": has_memory(stack) - LAUNCHER_MOVES_MB,
+    }
     result = stack.exec("core", ["python", "-c", SEND_AT_ONCE, json.dumps(body)])
     assert result.returncode == 0, result.stderr[-2000:]
     answers = json.loads(result.stdout)
+    assert all("raised" not in answer for answer in answers), answers
     print("runs at the wall:", [(a["status"], a["seconds"]) for a in answers])
     assert "ended_by_machine" in {answer["status"] for answer in answers}, answers
     killed = next(answer for answer in answers if answer["status"] == "ended_by_machine")
     assert killed["error"] is None and "memory is the likely cause" in killed["note"], killed
-    assert killed["seconds"] < 30, killed
+    assert killed["seconds"] < CPU_CAP_SECONDS, killed
     assert stack.inspect("sandbox")["State"]["Running"] is True
     [after] = sent(stack, ordinary_run())
     assert after["status"] == "done" and after["output"] == {"result": 42}, after
@@ -638,61 +681,110 @@ IPC_OF_RUN_ACCOUNTS = (
 
 # --- the places a turn waits for ---------------------------------------------------------------
 
+# A run that holds its place until the core lets it go: it says when it holds it, then asks to be
+# let go, and the core answers when it chooses. Nothing hangs on a clock: a paused machine only
+# makes everything later, never in another order.
 HOLD_A_PLACE = """
-def run(entry):
-    import time
-    started = time.time()
-    time.sleep(entry["seconds"])
-    return {"started": started, "ended": time.time()}
-"""
-WHEN_STARTED = "def run(entry):\n    import time\n    return {'started': time.time()}\n"
+import domo
 
-# Run in the core: four runs hold the four places (they end one after the other), then a run
-# without the header queues, then one a turn waits for: when the first place comes free, it goes to
-# the one the turn waits for, though it came later.
+def run(entry):
+    domo.begin("holds")
+    domo.begin("let go")
+    return {}
+"""
+WHEN_STARTED = 'import domo\n\ndef run(entry):\n    domo.begin("started")\n    return {}\n'
+# How long the core leaves a run it sent to reach the launcher's queue before the next step: the
+# request is written at once, this only leaves the launcher time to read it.
+QUEUE_SECONDS = 2
+
+# Run in the core: four runs hold the four places, then a run without the header queues, then one
+# a turn waits for. The core lets the first holder go: its place goes to the one the turn waits
+# for, though it came later, and the other one takes the turn's place once it is over. The others
+# are let go once both started. Prints what the core saw, in order (``seen``), and the results.
 SLOTS = (
     "import asyncio, json\n"
     "from pathlib import Path\n"
     "from domo_common.sandbox_api import RunRequest\n"
-    "from domo_core.sandbox_client import REFUSE_ALL, SandboxClient, new_http_client\n"
+    "from domo_core.sandbox_client import SandboxClient, new_http_client\n"
     f"HOLD = {HOLD_A_PLACE!r}\n"
     f"PROBE = {WHEN_STARTED!r}\n"
+    "HOLDERS = [f'hold{place}' for place in range(4)]\n"
+    "seen = []\n"
+    "holds = {name: asyncio.Event() for name in HOLDERS}\n"
+    "let_go = {name: asyncio.Event() for name in HOLDERS}\n"
+    "started = {name: asyncio.Event() for name in ('turn', 'other', 'first')}\n"
+    "def answerer(name):\n"
+    "    async def answer(ask):\n"
+    "        if ask['operation'] == 'let go':\n"
+    "            await let_go[name].wait()\n"
+    "            seen.append(f'{name} let go')\n"
+    "        else:\n"
+    "            seen.append(f'{name} {ask[\"operation\"]}')\n"
+    "            if name in holds:\n"
+    "                holds[name].set()\n"
+    "            else:\n"
+    "                started[name].set()\n"
+    "                started['first'].set()\n"
+    "        return {'ok': None}\n"
+    "    return answer\n"
+    "async def waited(event):\n"
+    "    try:\n"
+    f"        async with asyncio.timeout({WAIT_SECONDS}):\n"
+    "            await event.wait()\n"
+    "    except TimeoutError:\n"
+    "        pass  # what the core saw says it\n"
     "async def main():\n"
     f"    http = new_http_client(Path({SOCKET!r}))\n"
     "    client = SandboxClient(http)\n"
-    "    async def send(body, turn=False):\n"
-    "        request = RunRequest(**body)\n"
-    "        result = await client.run(request, answer=REFUSE_ALL, waited_by_a_turn=turn)\n"
+    "    async def send(name, code, turn=False):\n"
+    "        request = RunRequest(code=code, entry={}, max_seconds=60)\n"
+    "        result = await client.run(request, answer=answerer(name), waited_by_a_turn=turn)\n"
     "        return result.model_dump(mode='json')\n"
-    "    tasks = {}\n"
-    "    for place, seconds in enumerate((12, 18, 24, 30)):\n"
-    "        body = {'code': HOLD, 'entry': {'seconds': seconds}, 'max_seconds': 60}\n"
-    "        tasks[f'hold{place}'] = asyncio.create_task(send(body))\n"
-    "    await asyncio.sleep(3)\n"
-    "    tasks['other'] = asyncio.create_task(send({'code': PROBE, 'entry': {}}))\n"
-    "    await asyncio.sleep(1)\n"
-    "    tasks['turn'] = asyncio.create_task(send({'code': PROBE, 'entry': {}}, turn=True))\n"
+    "    tasks = {name: asyncio.create_task(send(name, HOLD)) for name in HOLDERS}\n"
+    "    try:\n"
+    "        for name in HOLDERS:\n"
+    "            await waited(holds[name])\n"
+    "        seen.append('other sent')\n"
+    "        tasks['other'] = asyncio.create_task(send('other', PROBE))\n"
+    f"        await asyncio.sleep({QUEUE_SECONDS})\n"
+    "        seen.append('turn sent')\n"
+    "        tasks['turn'] = asyncio.create_task(send('turn', PROBE, turn=True))\n"
+    f"        await asyncio.sleep({QUEUE_SECONDS})\n"
+    "        let_go['hold0'].set()\n"
+    "        await waited(started['first'])\n"
+    "        if started['turn'].is_set():\n"
+    "            await waited(started['other'])\n"
+    "    finally:\n"
+    "        for event in let_go.values():\n"
+    "            event.set()\n"
     "    answers = {name: await task for name, task in tasks.items()}\n"
     "    await http.aclose()\n"
-    "    print(json.dumps(answers))\n"
+    "    print(json.dumps({'seen': seen, 'answers': answers}))\n"
     "asyncio.run(main())\n"
 )
 
 
 def test_a_run_a_turn_waits_for_takes_the_first_free_place(stack):
+    """The order is what the core saw through the runs' channels, not their clocks: a run says
+    it started before it can end, and a place comes free only once its run is over."""
     result = stack.exec("core", ["python", "-c", SLOTS])
     assert result.returncode == 0, result.stderr[-2000:]
-    answers = json.loads(result.stdout)
+    ran = json.loads(result.stdout)
+    answers, seen = ran["answers"], ran["seen"]
+    print("the places:", seen)
     assert all(answer["status"] == "done" for answer in answers.values()), answers
-    out = {name: answer["output"] for name, answer in answers.items()}
-    print("the places:", out)
-    # Every place was held when the two came: neither started before the first holder ended.
-    assert out["turn"]["started"] >= out["hold0"]["ended"] - 0.5
-    assert out["other"]["started"] >= out["hold0"]["ended"] - 0.5
-    # The turn's run, sent a second after the other, took the first place that came free; the
-    # other one waited for the next (the turn's own, a moment later).
-    assert out["turn"]["started"] < out["other"]["started"]
-    assert out["turn"]["started"] < out["hold1"]["ended"]
+
+    def at(event: str) -> int:
+        assert event in seen, (event, seen)
+        return seen.index(event)
+
+    # Every place was held when the two came: neither started before the first holder let go.
+    assert all(at(f"hold{place} holds") < at("other sent") for place in range(4)), seen
+    assert at("other sent") < at("turn sent") < at("hold0 let go"), seen
+    assert at("hold0 let go") < at("turn started") and at("hold0 let go") < at("other started")
+    # The turn's run, sent after the other, took the first place that came free; the other one
+    # waited for the next (the turn's own, once it was over: no other holder had let go yet).
+    assert at("turn started") < at("other started") < at("hold1 let go"), seen
 
 
 # --- the routes around the import check, run for real --------------------------------------------
