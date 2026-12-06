@@ -1,7 +1,8 @@
 # Le projet livre des moyens, Domo crée ses connexions
 
-Décidé le 2026-12-06. État : en vigueur ; le début à l'étape 2 de la restructuration, le chantier « Domo
-crée ses connexions » après ton essai ; les outils partagés entre installations : plus tard.
+Décidé le 2026-12-06. État : en vigueur ; le début construit à l'étape 2 de la restructuration
+(0.18.0), le chantier « Domo crée ses connexions » après ton essai ; les outils partagés entre
+installations : plus tard.
 
 Précise : la décision 0025 (« Home Assistant est le premier outil de départ ») et la décision 0029 (les
 outils de départ).
@@ -77,7 +78,13 @@ autre connexion toute faite n'est livrée.
 > de commande sur une tablette ou un téléphone ?)
 
 - Dès l'étape 2 : Domo sait construire seul la connexion à un appareil du réseau qui parle le langage
-  du web, quand on lui donne son adresse.
+  du web, quand on lui donne son adresse. C'est prouvé en deux moitiés à la 0.18.0 : un outil
+  d'origine « Domo », sans aucun privilège d'outil livré, lit un faux appareil, le commande, l'écoute
+  et se rattrape seul après une coupure (sans modèle) ; et un vrai modèle écrit un tel outil qui passe
+  les contrôles du code et la vraie relecture, trois fois sur trois. Une fois lancé, cet outil est
+  traité exactement comme `home`.
+- Deux limites à cette date : seulement le langage du web (requêtes et écoute WebSocket) ; et un outil
+  que Domo écrit tient en 20 000 caractères au départ, quand `home` en fait 35 000.
 - Les cinq étapes restent comme prévu, et ton essai vient à leur fin (décision 0022).
 - Le chantier « Domo crée ses connexions » vient ensuite, avec ce que ton essai aura montré.
 
@@ -86,5 +93,8 @@ autre connexion toute faite n'est livrée.
 - Ce que Domo sait déjà construire, les moyens qui manquent et ce que ça change à chaque étape :
   `docs/superpowers/specs/2026-12-06-revue-du-plan-domo-cree-ses-connexions.md`.
 - Aujourd'hui : `madetools/` (construire un outil), `outward/` et `domo_gatekeeper/out.py` (sortir),
-  `packages/domo-sandbox/` (là où son code tourne).
+  `domo_gatekeeper/listen.py` (écouter), `world/` (le monde que tout outil peut remplir),
+  `packages/domo-sandbox/` (là où son code tourne). La consigne qui lui apprend à écrire un outil :
+  `prompts/toolmaking.md`. Les deux preuves : `tests/e2e/test_the_house.py` (la connexion qu'il
+  construit lui-même) et `packages/domo-core/tests/eval/test_toolmaking_eval.py`.
 - Les écrans et les téléphones : décisions 0013 et 0016.

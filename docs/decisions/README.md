@@ -44,4 +44,4 @@ une seule page, avec une ligne « Remplace ». Les pages 0031 et 0032 ont été 
 | [0030](0030-un-enfant-et-ce-qui-peut-blesser-domo-juge.md) | Un enfant et ce qui peut blesser : Domo juge | 2026-12-06 | en vigueur, à construire (étape 3 de la restructuration) |
 | [0031](0031-domo-donne-des-acces-par-des-roles.md) | Domo donne des accès par des rôles | 2026-11-24 | en vigueur |
 | [0032](0032-rien-n-est-converti-tant-que-rien-n-est-installe.md) | Tant que rien n'est installé pour de vrai, rien n'est converti | 2026-11-03 | en vigueur, jusqu'à ta première installation réelle |
-| [0033](0033-le-projet-livre-des-moyens-domo-cree-ses-connexions.md) | Le projet livre des moyens, Domo crée ses connexions | 2026-12-06 | en vigueur ; le début à l'étape 2, le chantier après ton essai ; les outils partagés : plus tard |
+| [0033](0033-le-projet-livre-des-moyens-domo-cree-ses-connexions.md) | Le projet livre des moyens, Domo crée ses connexions | 2026-12-06 | en vigueur ; le début construit à l'étape 2 (0.18.0), le chantier après ton essai ; les outils partagés : plus tard |

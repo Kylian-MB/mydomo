@@ -28,3 +28,6 @@ Précisée par : la décision 0033 (le projet livre des moyens ; un outil de dé
 - `docs/superpowers/specs/2026-12-05-etape-2-la-maison-et-la-bibliotheque-design.md`, parties 3.2 et 3.3.
 - `madetools/starters.py` : l'installation d'un outil livré, « Domo garde le sien », et l'outil
   `tool_take_starter` pour reprendre la version du projet. `starter_tools/home/` : le seul outil livré.
+- Limite à la 0.18.0 : `home` pèse 35 000 caractères, et un outil que Domo écrit en a 20 000 au plus au
+  départ (le réglage `code_chars`). Pour garder une version changée de `home`, il faut monter ce
+  réglage, ou que sa version soit plus courte.

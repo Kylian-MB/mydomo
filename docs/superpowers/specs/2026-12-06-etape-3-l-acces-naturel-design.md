@@ -251,7 +251,9 @@ lui, ou appareil par appareil par des outils que Domo construit (décision 0033)
   pour toute chose : une serrure et une lumière sont jugées pareil, « déverrouille » sans cible vise
   toutes les serrures, et un geste nommé à la main (un service et des identifiants) part tel quel.
   Ici, chaque chose visée passe par `access/` avec son genre et le geste demandé ; une chose que le
-  monde ne connaît pas n'a pas d'accès naturel.
+  monde ne connaît pas n'a pas d'accès naturel. À la 0.18.0, un geste sur plusieurs choses est jugé
+  pour l'outil, et ce que la maison a appris sur chacune est lu quand même (`ruled_things`) : c'est
+  l'attente que cette étape remplace.
 - **Ce que cette étape ajoute au monde** : deux marques par chose (se commande à la main, peut blesser
   ou ouvrir), à qui est une pièce, et rien d'autre. « Depuis quand elle est partie » et « avec qui » se
   lisent dans les présences fermées, que l'étape 2 garde déjà.

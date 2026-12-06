@@ -73,7 +73,7 @@ Jusqu'à l'étape 3, le code porte aussi des protections propres à un enfant (`
 | `policy/` | le catalogue des actions et leurs risques (`catalog.py`, `open_catalog.py`), qui demande (`roles.py`), les droits, les limites, la décision ; et aussi les réglages de la maison (`settings.py`) |
 | `confirmations/` | les demandes qui attendent un oui, le juge du oui (`judge.py`, `case.py`), les suites d'actions (`chain.py`) |
 | `people/`, `accounts/`, `household/`, `identity/`, `devices/`, `proofs/`, `trust/` | les personnes et leurs fiches, les comptes, les rôles créés, les consignes du propriétaire, les indices sur qui parle, les appareils confiés, les preuves, la confiance |
-| `world/` | le monde : les pièces (`places`), les choses (`things`), leurs genres, la présence, la pièce d'un micro. Ce qu'une source dit n'est pas la vérité : ce que l'assistant ou une personne a corrigé tient contre une nouvelle lecture. La recherche (`world_look`) se fait dans le code, sans tenir compte des accents ni des majuscules |
+| `world/` | le monde : les pièces (`places`), les choses (`things`), leurs genres, la présence, la pièce d'un micro. Ce qu'une source dit n'est pas la vérité : ce que l'assistant ou une personne a corrigé tient contre une nouvelle lecture. La recherche (`world_look`) se fait dans le code, sans tenir compte des accents ni des majuscules. Chaque nom dit de qui il vient (`named_by`) : écrit par une source, c'est une donnée, jamais une consigne, et le tour qui le lit est marqué comme portant un contenu de dehors. Les choses d'un outil retiré quittent le monde avec lui |
 | `tools/` | les outils internes de l'assistant (`registry.py`), proposés par familles (`families.py`) ; parmi eux `world_look` et `world_set`, et `library_look` |
 | `madetools/`, `toolsdb/`, `outward/` | les outils que l'assistant se crée : construction et contrôles, lancement, déclencheurs, base de données à lui, adresses ouvertes et comptes de service ; l'index de la bibliothèque (`library_index.py`), les écoutes vues du cœur (`listening.py`), l'installation des outils livrés (`starters.py`) |
 | `starter_tools/` | les outils livrés avec le projet, un dossier chacun (`tool.json`, `tool.py`). Un seul : `home`, pour Home Assistant. Il ne se sert que des moyens qu'un outil de l'assistant a aussi |
@@ -101,10 +101,21 @@ flux et appelle des outils, quatre tours d'outils au plus → le canal rend les 
 type d'action, la personne et ses droits → pour ce qui change quelque chose, le juge du oui (un appel à un
 modèle moyen) dit : faire, demander un oui, prévenir, demander un oui ferme, une preuve, ou ne pas faire
 → l'action part, ou une demande attend → le journal. Lancer un outil de l'assistant dans un tour
-n'appelle pas le juge, sauf quand il n'est pas sûr de qui parle ou que le geste coûte.
+n'appelle pas le juge, sauf quand il n'est pas sûr de qui parle ou que le geste coûte. Un geste sur
+une seule chose est jugé pour cette chose ; sur plusieurs (une pièce, toute la maison), il est jugé
+pour l'outil, et ce que la maison a appris sur chacune des choses touchées est lu quand même.
+
+**Dire ce qui est fait.** Un lancement qui n'a rien atteint (il a seulement lu, ou tout a été refusé
+avant de partir) n'est pas un geste ; un lancement dont on ignore l'issue (réponse trop lente ou trop
+grosse après l'envoi) n'est jamais compté comme « rien de fait ». Quand une réponse dit qu'une chose
+vient d'être faite et que rien n'a agi dans le tour, elle est retirée et l'assistant répond à
+nouveau, deux fois au plus (`chat/agent.py`, `MOST_HANDED_BACK`). Le code n'écrit jamais ses mots :
+la réponse qui reste part telle quelle, et le fait est noté.
 
 **Un outil de l'assistant.** Un `MadeTool` est du Python avec une fonction `run(entry)`, des opérations
-qui déclarent leurs risques (coûte, ne se défait pas, physique, sort), et des exemples. Il est construit
+qui déclarent leurs risques (coûte, ne se défait pas, physique, sort), et des exemples. Une requête
+faite avec un compte se déclare d'après ce qu'elle fait, jamais d'après sa méthode : lire ne déclare
+rien, commander une chose de la maison est physique. Il est construit
 par un modèle, contrôlé (arguments, imports, analyse, essais à blanc, relecture), puis proposé au tour
 sous le nom `t_<nom>`. Pendant qu'il tourne, il rappelle le cœur par le module `domo` : `begin` (dire
 quelle opération il commence, et ce qu'elle coûte), `act` (une action du catalogue), `tool` (un autre
@@ -123,17 +134,28 @@ refusée dit l'appel exact qui la débloque (`needs`).
 
 **La maison.** L'outil `home` se branche dans la conversation : l'adresse est dite, le jeton saisi au
 coffre. `sync` range les pièces et toutes les choses dans le monde, nommées ou non ; `look` lit ;
-`act` fait un geste sur des choses, sur une pièce ou sur toute la maison en un appel, puis relit
-chaque chose et rend ce qui était voulu et ce qui est obtenu ; `heard` reçoit les événements. Le tour
-ne porte que la pièce de la personne, ce qui s'y trouve et qui est là, comme des données.
+`act` fait un geste sur des choses, sur une pièce ou sur toute la maison en un appel, et rend pour
+chaque chose ce qui était voulu et ce que la maison dit : l'état qu'elle annonce avoir changé, et
+pour le reste une relecture. Il dit quand rien n'est parti, et combien de choses il a laissées au-delà
+de cinquante. `heard` reçoit les événements. Un rangement dont la réponse n'est pas toute la maison ne
+change rien au monde. Le tour ne porte que la pièce de la personne, ce qui s'y trouve et qui est là,
+comme des données.
+
+Quand un lancement range pour la première fois les choses d'un outil dans le monde, quel que soit
+l'outil, le cœur ajoute une phrase à lui (`WORLD_FILLED_NAMING`) : les mots des personnes sont
+comparés dans le code aux noms du monde, donc une pièce nommée dans une autre langue que celle de la
+maison n'est pas trouvée par leurs mots. C'est un fait, pas un ordre : l'assistant juge quoi nommer.
+Une présence qu'un outil écrit a pour source `house_system`, et ne dépasse pas 0,75.
 
 **Sans personne.** La boucle de fond lance les déclencheurs des outils (heure, arrivée, retour) sans
 modèle : la barrière décide pour celui qui a posé le déclencheur, et ce qui demanderait un oui ne part
 pas. Elle réveille l'assistant pour un plan échu ou le résultat d'un outil ; il décide alors de parler,
 d'agir ou de ne rien faire. Un quatrième déclencheur, `event`, lance l'opération d'un outil quand son
 écoute reçoit quelque chose : par lots d'une seconde, sans appel à un modèle, un seul lancement à la
-fois par déclencheur. Quand une écoute se rouvre, le cœur relance l'opération de rattrapage que
-l'outil a nommée, et aucune s'il n'en a pas nommé.
+fois par déclencheur. Quand une écoute a pu manquer quelque chose (elle s'est rouverte, des événements
+ont été perdus en route, un lancement a échoué, l'outil mis de côté revient), le cœur relance
+l'opération de rattrapage que l'outil a nommée, et aucune s'il n'en a pas nommé : une à la fois, douze
+par heure et par écoute au plus.
 
 **La voix.** Le navigateur envoie le son → le service de parole le transcrit → un petit modèle dit si la
 phrase s'adresse à l'assistant → le même tour qu'à l'écrit → la réponse est dite phrase par phrase. Une
@@ -147,6 +169,11 @@ personne de la page (`channels/voice/stranger.py`).
   0033).
 - Un verrou de porte et une lumière sont jugés de la même façon : un geste déclare « physique », sans
   effet propre à la chose. L'étape 3 juge chose par chose.
+- L'outil livré `home` pèse 35 000 caractères ; un outil que l'assistant écrit en a 20 000 au plus au
+  départ (`code_chars`). Tant que ce réglage n'est pas monté, il ne peut ni écrire un outil de cette
+  taille, ni garder une version changée de `home` (décision 0029).
+- Quand l'assistant répond « c'était fait dans ma réponse d'avant » à une réponse retirée, rien ne le
+  compare à ce que ses réponses d'avant ont vraiment fait. Repris à l'étape 4.
 - Un programme qui a marché n'est pas gardé comme appel direct : il faut encore le construire comme un
   outil. Une présence ne finit pas d'elle-même quand son capteur se tait. Les deux sont repris aux
   étapes 3 et 4.
