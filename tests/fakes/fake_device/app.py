@@ -84,7 +84,11 @@ places in the request. It answers, on ``FAKE_DEVICE_PORT`` (8000), in JSON:
   subscription>, "type": "event", "event": {"event_type": "state_changed", "data":
   {"entity_id", "old_state", "new_state"}, ...}}``. ``POST /api/__events`` (token needed; it is
   not Home Assistant's) takes ``[{"entity_id", "state"}]``: a thing the house has takes that
-  state, one it does not is told with no ``old_state`` (and kept nowhere). With
+  state, one it does not is told with no ``old_state`` (and kept nowhere). An event may also
+  give a ``"name"``: the friendly name told in that event alone (kept nowhere: the next event of
+  the thing says its own name again), the event told even when the state does not change. In the
+  state and the name, ``$token`` (``ECHO_MARK``) stands for the house's own token: a house that
+  echoes the token it was given, for the tests that prove it never goes further. With
   ``FAKE_DEVICE_CHATTER=<n>`` every subscription is also told ``n`` changes a second of power
   sensors that exist nowhere else (``sensor.power_<k>``): a house that never stops talking.
 * ``GET /echo``: what it received in ``Authorization`` and ``Via`` (the header as it came and in
@@ -134,6 +138,8 @@ PLAIN_SWITCHES = (
     "toilet",
 )
 STATES = ("on", "off")
+# What stands for the house's token in an event a test makes up (``POST /api/__events``).
+ECHO_MARK = "$token"
 # When every thing is said to have changed last, after a reset.
 _AT_RESET = "2026-11-27T21:14:03Z"
 
@@ -588,13 +594,27 @@ def _told[T](change: Callable[[], T]) -> T:
     return done
 
 
-def _made_up(entity: str, state: str) -> None:
+def _echoed(text: str) -> str:
+    """``text`` with ``ECHO_MARK`` replaced by the house's token."""
+    return text.replace(ECHO_MARK, TOKEN)
+
+
+def _made_up(entity: str, state: str, name: str | None = None) -> None:
     """A change a test makes up: a thing the house has takes ``state``; one it does not is
-    told with no state before, and kept nowhere."""
+    told with no state before, and kept nowhere. With ``name``, the event says that friendly
+    name (kept nowhere) and is told even when the state does not change. ``ECHO_MARK`` in the
+    state or the name is the house's token."""
+    state = _echoed(state)
+    named = None if name is None else {"friendly_name": _echoed(name)}
     with _lock:
         found = _ha_things().get(entity)
     if found is None:
-        new = {"entity_id": entity, "state": state, "attributes": {}, "last_changed": _now()}
+        new = {
+            "entity_id": entity,
+            "state": state,
+            "attributes": named or {},
+            "last_changed": _now(),
+        }
         _tell([(entity, None, new)])
         return
 
@@ -611,7 +631,16 @@ def _made_up(entity: str, state: str) -> None:
                 if thing["id"] not in _changed:
                     _changed.append(thing["id"])
 
-    _told(change)
+    if named is None:
+        _told(change)
+        return
+    with _lock:
+        old = _ha_state(entity, found[0])
+    change()
+    with _lock:
+        new = _ha_state(entity, found[0])
+    new["attributes"] = {**new["attributes"], **named}
+    _tell([(entity, old, new)])
 
 
 def _chatter(socket: _Socket, subscription: int, many: int) -> None:
@@ -926,7 +955,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"named": True})
 
     def _made_up(self, raw: bytes) -> None:
-        """Changes a test makes up (``[{"entity_id", "state"}]``), told in order."""
+        """Changes a test makes up (``[{"entity_id", "state"}]``, maybe a ``"name"``), told in
+        order."""
         try:
             asked: Any = json.loads(raw or b"[]")
         except ValueError:
@@ -935,12 +965,13 @@ class Handler(BaseHTTPRequestHandler):
             isinstance(one, dict)
             and isinstance(one.get("entity_id"), str)
             and isinstance(one.get("state"), str)
+            and isinstance(one.get("name", ""), str)
             for one in asked
         ):
             self._send(400, {"error": 'events are [{"entity_id": ..., "state": ...}]'})
             return
         for one in asked:
-            _made_up(one["entity_id"], one["state"])
+            _made_up(one["entity_id"], one["state"], one.get("name"))
         self._send(200, {"events": len(asked)})
 
     def _websocket(self) -> None:

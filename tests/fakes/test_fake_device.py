@@ -756,6 +756,36 @@ def test_an_act_is_heard_as_a_state_changed(ha: int):
     assert refused.status_code == 401
 
 
+def test_a_made_up_event_may_say_a_name_and_echo_the_token(ha: int):
+    with subscribed(ha) as connection:
+        made = httpx.post(
+            f"http://127.0.0.1:{ha}/api/__events",
+            json=[
+                {"entity_id": "switch.hall", "state": "on", "name": "Hall $token"},
+                {"entity_id": "switch.office", "state": "$token"},
+            ],
+            headers={"Authorization": f"Bearer {TOKEN}"},
+            timeout=10,
+        )
+        assert made.status_code == 200
+        # The state did not change, and the event is told all the same, with the name given.
+        named = ws_received(connection)["event"]["data"]
+        assert named["entity_id"] == "switch.hall"
+        assert named["new_state"]["state"] == "on"
+        assert named["new_state"]["attributes"]["friendly_name"] == f"Hall {TOKEN}"
+        echoed = ws_received(connection)["event"]["data"]
+        assert echoed["new_state"]["state"] == TOKEN
+    # The name was said in that event alone.
+    assert app.ha_state("switch.hall")["attributes"]["friendly_name"] == "Hall"  # type: ignore[index]
+    refused = httpx.post(
+        f"http://127.0.0.1:{ha}/api/__events",
+        json=[{"entity_id": "switch.hall", "state": "on", "name": 3}],
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        timeout=10,
+    )
+    assert refused.status_code == 400
+
+
 def test_chatter_sends_about_n_a_second(ha: int, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(app, "CHATTER", 20)
     with subscribed(ha) as connection:
