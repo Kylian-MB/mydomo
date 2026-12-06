@@ -191,7 +191,7 @@ secret. Any local server with an OpenAI-compatible chat API fits (llama.cpp's
 is enough. Its speed was not measured in this branch's trials: they measured the speech parts
 alone, from the end of a sentence to the first sound of the answer without the chat model, at
 about 2.2 s with a graphics card and 3.4 to 5.1 s on a busy processor
-(`docs/superpowers/followups/2026-11-24-voice-trials.md`); the chat model's time adds to that.
+(`docs/history/followups/2026-11-24-voice-trials.md`); the chat model's time adds to that.
 Nothing of it is bundled here. "At home" is
 the gatekeeper's zone of its address (the house, or the machine that hosts the assistant). Without
 such a model, the voice stays off until the owner chooses to let what is heard go to a provider

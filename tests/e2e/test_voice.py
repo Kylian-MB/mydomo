@@ -6,7 +6,7 @@ repository): Alex, Dana, Paul, Sam and Tom on two microphones, a cold Alex, Paul
 through the real speech service (a plain local process, see ``voice.env``) and the core's own
 ``read_voice`` and ``learn`` on a throwaway PostgreSQL (the core tests' image; no stack). What is
 measured is written beside the set (``DOMO_VOICE_TRIALS_RESULTS``) and copied by hand into
-``docs/superpowers/followups/2026-11-24-voice-trials.md``.
+``docs/history/followups/2026-11-24-voice-trials.md``.
 
 Opt-in like every ``speech_models`` test: ``DOMO_SPEECH_TEST_MODELS=1``, the set built, the
 service ready at ``DOMO_VOICE_TRIALS_URL``. Skipped otherwise (the build machine has no models).
