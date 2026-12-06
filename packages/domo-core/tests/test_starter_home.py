@@ -35,6 +35,9 @@ RELAY_SENSOR = "binary_sensor.alarm_zone_12_contact"
 # What an act that sent nothing says, and a thing nothing was sent for (the tool's own words).
 NOTHING_SENT = "nothing was sent to the house"
 NOT_A_THING = "no thing of the house has this id (its domain, a dot, its name): nothing was sent"
+NOT_IN_THE_HOUSE = (
+    "the house has no thing with this id (world_look gives them): it did nothing for it"
+)
 
 
 class Refused(Exception):  # noqa: N818 - the name a program reads
@@ -300,6 +303,7 @@ def test_look_by_a_device_class_finds_the_sensor_on_the_relays(on_relays: Home):
 def test_look_by_ids_reads_each_one(home: Home):
     few = home.call(do="look", ids=["switch.office", "switch.hall", "switch.nowhere"])
     assert [thing["id"] for thing in few["things"]] == ["switch.office", "switch.hall"]
+    assert few["missing"] == ["switch.nowhere"]
     # Up to five, one read each; never the whole listing.
     assert home.stub.asked == [
         ("GET", "api/states/switch.office"),
@@ -309,6 +313,7 @@ def test_look_by_ids_reads_each_one(home: Home):
     ids = [f"switch.{name}" for name in app.PLAIN_SWITCHES[:8]]
     many = home.call(do="look", ids=ids)
     assert [thing["id"] for thing in many["things"]] == ids
+    assert "missing" not in many
     assert home.stub.asked == [("GET", "api/states")]
 
 
@@ -371,13 +376,39 @@ def test_act_on_the_relays_tells_the_sensor_did_not_change(on_relays: Home):
 def test_act_on_an_unknown_id_says_unknown(home: Home):
     found = home.call(do="act", ids=["switch.nowhere", "switch.office"], state="on")
     by_id = {thing["id"]: thing for thing in found["things"]}
+    # The house answered 404 for it: it says there is no such thing, not a quiet "unknown".
     assert by_id["switch.nowhere"] == {
         "id": "switch.nowhere",
         "name": "",
         "wanted": "on",
         "got": "unknown",
+        "error": NOT_IN_THE_HOUSE,
     }
-    assert by_id["switch.office"]["got"] == "on"
+    assert by_id["switch.office"]["got"] == "on" and "error" not in by_id["switch.office"]
+    # One thing was reached: the act itself is not an act that reached nothing.
+    assert "error" not in found
+
+
+def test_act_on_only_missing_ids_reached_nothing(home: Home):
+    found = home.call(do="act", ids=["switch.nowhere", "switch.nowhere2"], state="on")
+    assert found["error"] == NOTHING_SENT
+    assert [thing["error"] for thing in found["things"]] == [NOT_IN_THE_HOUSE] * 2
+
+
+def test_act_on_many_missing_ids_is_read_from_the_whole_listing(home: Home):
+    ids = [f"switch.{name}" for name in app.PLAIN_SWITCHES[:6]] + ["switch.nowhere"]
+    found = home.call(do="act", ids=ids, state="on")
+    by_id = {thing["id"]: thing for thing in found["things"]}
+    assert by_id["switch.nowhere"]["error"] == NOT_IN_THE_HOUSE
+    assert all("error" not in by_id[name] for name in ids[:-1])
+    assert "error" not in found
+
+
+def test_act_on_the_relays_tells_the_made_up_id_is_not_a_thing(on_relays: Home):
+    found = on_relays.call(do="act", ids=["switch.r03", "switch.r11"], state="on")
+    by_id = {thing["id"]: thing for thing in found["things"]}
+    assert by_id["switch.r11"]["error"] == NOT_IN_THE_HOUSE
+    assert "error" not in by_id["switch.r03"]
 
 
 def test_look_with_a_wrong_token_says_so(home: Home):
@@ -452,7 +483,7 @@ def test_the_address_of_a_base_is_its_host_and_port():
 
 def test_a_missing_id_is_not_an_error_for_look(home: Home):
     found = home.call(do="look", ids=["switch.nowhere"])
-    assert found == {"things": [], "more": 0}
+    assert found == {"things": [], "more": 0, "missing": ["switch.nowhere"]}
 
 
 def test_act_with_a_wrong_token_says_so(home: Home):

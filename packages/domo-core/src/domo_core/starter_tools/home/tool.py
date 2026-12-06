@@ -69,6 +69,10 @@ ACT_MOST = 50
 # an act that reached nothing never reads as done.
 NOTHING_SENT = "nothing was sent to the house"
 NOT_A_THING = "no thing of the house has this id (its domain, a dot, its name): nothing was sent"
+# The house answered it has no such thing (an off-line thing still has a state): told as it is.
+NOT_IN_THE_HOUSE = (
+    "the house has no thing with this id (world_look gives them): it did nothing for it"
+)
 # Up to this many ids are read one by one; more are read from the whole listing.
 ONE_BY_ONE = 5
 SERVICES = {"on": "turn_on", "off": "turn_off"}
@@ -242,14 +246,18 @@ def _send(method, url, headers, body):
         raise Broken({"error": "refused", "reason": refused.reason}) from None
 
 
+# What a 404 gives where it may (a trial's answer is ``None``: nothing is known of the house).
+GONE = object()
+
+
 def _checked(answer, missing_is_none=False):
-    """The data of a good answer; ``None`` for a trial's, and for a 404 when it may be; ``Broken``
-    for any other answer (a wrong token, a wrong address: that is not "nothing there")."""
+    """The data of a good answer; ``None`` for a trial's, ``GONE`` for a 404 when it may be;
+    ``Broken`` for any other answer (a wrong token, a wrong address: not "nothing there")."""
     if answer is None:
         return None
     status = answer.get("status") if isinstance(answer, dict) else None
     if status == 404 and missing_is_none:
-        return None
+        return GONE
     if status != 200:
         raise Broken({"error": "home_assistant_answered", "status": status})
     try:
@@ -278,15 +286,19 @@ def _thing(one):
 
 
 def _read_some(base, ids):
-    """The things of ``ids`` (a missing one is left out), read one by one or from the listing."""
+    """The things of ``ids`` (a missing one is left out), read one by one or from the listing,
+    and the ids the house says it has no thing of."""
     if len(ids) <= ONE_BY_ONE:
         found = [_get(base, "/api/states/" + quote(name), True) for name in ids]
-        return [_thing(one) for one in found if isinstance(one, dict)]
+        things = [_thing(one) for one in found if isinstance(one, dict)]
+        return things, [n for n, one in zip(ids, found, strict=True) if one is GONE]
     listed = _get(base, "/api/states")
     wanted = set(ids)
     if not isinstance(listed, list):
-        return []
-    return [_thing(one) for one in listed if one.get("entity_id") in wanted]
+        return [], []
+    things = [_thing(one) for one in listed if one.get("entity_id") in wanted]
+    held = {one["id"] for one in things}
+    return things, [name for name in ids if name not in held]
 
 
 def _world(request):
@@ -348,8 +360,9 @@ def look(given, base):
             # The world does not know this place (or nothing of the house is in it yet).
             return _unknown_place(str(given["place"]), rooms, fit)
         ids = [name for name in ids if name in held] if ids else list(held)
+    missing = []
     if ids:
-        things = _read_some(base, ids)
+        things, missing = _read_some(base, ids)
     else:
         listed = _get(base, "/api/states")
         things = [_thing(one) for one in listed] if isinstance(listed, list) else []
@@ -363,7 +376,10 @@ def look(given, base):
         for thing in things:
             thing["place"] = (held.get(thing["id"]) or {}).get("place")
     told = [{k: v for k, v in t.items() if k != "device_class"} for t in things[:MOST_THINGS]]
-    return {"things": told, "more": max(0, len(things) - MOST_THINGS)}
+    told = {"things": told, "more": max(0, len(things) - MOST_THINGS)}
+    if missing:
+        told["missing"] = missing
+    return told
 
 
 def _in_place(given, service):
@@ -442,6 +458,7 @@ def act(given, base):
         # An id without a domain is no thing of Home Assistant's: nothing is sent for it.
         if "." in name:
             by_domain.setdefault(name.partition(".")[0], []).append(name)
+    by_domain_ids = [name for names in by_domain.values() for name in names]
     errors = []
     # What the house says it changed: its own states of them, after the service (Home Assistant
     # answers a service with the states that changed while it ran).
@@ -461,10 +478,12 @@ def act(given, base):
     # so, or a house that answers nothing) is read back, once (one by one for a few, from the
     # whole listing for more: one request).
     failed = None
+    absent = []
     unsaid = [n for n in ids if "." in n and n not in read]
     if unsaid:
         try:
-            read.update({got["id"]: got for got in _read_some(base, unsaid)})
+            got, absent = _read_some(base, unsaid)
+            read.update({one["id"]: one for one in got})
         except Broken as broken:
             failed = broken.args[0]
     things = []
@@ -476,11 +495,14 @@ def act(given, base):
             thing["name"], thing["got"] = read[name]["name"], read[name]["state"]
         elif failed is not None:
             thing["error"] = failed
+        elif name in absent:
+            thing["error"] = NOT_IN_THE_HOUSE
         things.append(thing)
     told = {"things": things, **told}
     if errors:
         told["errors"] = errors
-    if not by_domain:
+    # An act that reached nothing never reads as done: no id of a thing, or every one missing.
+    if not by_domain or set(absent) >= set(by_domain_ids):
         told["error"] = NOTHING_SENT
     return told
 
