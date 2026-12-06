@@ -623,3 +623,16 @@ def test_the_house_endpoints_are_unchanged(house: httpx.Client):
     raw = house.get("/house/states").content
     assert hashlib.sha256(raw).hexdigest() == HOUSE_AS_BEFORE
     assert house.get("/relays/asked").json() == []
+
+
+def test_an_api_act_on_the_relays_is_kept_in_what_was_asked(ha_relays: httpx.Client):
+    ha_relays.post("/api/services/switch/turn_on", json={"entity_id": "switch.r01"})
+    ha_relays.post("/api/services/switch/turn_off", json={"entity_id": [SENSOR, "light.nowhere"]})
+    ha_relays.post("/api/services/switch/toggle", json={"entity_id": LONG_RELAYS[0]})
+    ha_relays.post("/relays/act", json={"ids": ["r02"], "state": "on"})
+    assert ha_relays.get("/relays/asked").json() == [
+        {"ids": ["r01"], "state": "on"},
+        {"ids": [SENSOR, "light.nowhere"], "state": "off"},
+        {"ids": [LONG_RELAYS[0]], "state": "toggle"},
+        {"ids": ["r02"], "state": "on"},
+    ]

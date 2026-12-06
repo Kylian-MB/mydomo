@@ -57,8 +57,10 @@ places in the request. It answers, on ``FAKE_DEVICE_PORT`` (8000), in JSON:
   service ``turn_on``, ``turn_off`` or ``toggle`` switches the switches named, whatever the
   domain of the URL, and answers the list of the states that changed (400 for what cannot be
   read, then nothing is switched); an entity that is no switch or does not exist is left alone.
-  On the relays it answers 200 and ``[]`` whatever happens (the house that lies) and still
-  switches the relays named. ``POST /api/template`` answers (as text, like Home Assistant) only
+  On the relays it answers 200 and ``[]`` whatever happens, keeps the call in ``/relays/asked``
+  (the relays by their ``/relays`` ids, ``toggle`` as the state ``"toggle"``) (the
+  house that lies) and still switches the relays named. ``POST /api/template`` answers (as
+  text, like Home Assistant) only
   the one template of ``SYNC_TEMPLATE``, with the JSON it would render, ``{"floors": [{"id",
   "name"}], "areas": [{"id", "name", "floor"}], "entities": {"<entity_id>": "<area_id>"}}``; any
   other template: 400. Entity ids: the house keeps its ``/house`` ids (``switch.<name>``,
@@ -592,11 +594,22 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(entities, str):
             entities = [entities]
         readable = isinstance(entities, list) and all(isinstance(name, str) for name in entities)
+        if lies:
+            self._keep_asked(service, entities if readable else None)
         if service not in ("turn_on", "turn_off", "toggle") or not readable:
             self._send(200 if lies else 400, [] if lies else {"message": "Bad service call."})
             return
         changed = ha_serve(service, entities)
         self._send(200, [] if lies else changed)
+
+    def _keep_asked(self, service: str, entities: list[str] | None) -> None:
+        """Keep a service call on the relays in ``/relays/asked``, as an act: one id list per
+        call, the relays by their own ids (what a replay reads), the others as they came."""
+        by_entity = {_relay_entity(name): name for name in RELAYS}
+        ids = None if entities is None else [by_entity.get(name, name) for name in entities]
+        state = {"turn_on": "on", "turn_off": "off"}.get(service, service)
+        with _lock:
+            _asked.append({"ids": ids, "state": state})
 
     def _api_template(self, raw: bytes) -> None:
         """Render the one template the fake knows, as text, like Home Assistant."""
