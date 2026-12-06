@@ -18,6 +18,7 @@ from domo_core.confirmations.case import (
     TRUST_FACTS,
     Gathered,
     KnownLine,
+    RulesLeftOut,
     SubjectState,
     gather,
     line_json,
@@ -762,3 +763,38 @@ async def test_an_act_on_several_things_reads_the_lessons_of_each_of_them(sessio
         "The hall lamp flickers",
         "Ask first before the lock",
     }
+
+
+async def test_lessons_on_its_things_past_the_limit_are_counted_never_dropped_silently(
+    session, add_person
+):
+    """More lessons on the things an act touches than the case holds: the newest are shown first,
+    and the case says how many were left out on which thing, so the judge knows the act is under
+    rules it cannot all see. Within the limit, nothing is said."""
+    _, asker, _ = await household(add_person)
+    lamp, lock = str(uuid.uuid4()), str(uuid.uuid4())
+    for n in range(CASE_LINES + 1):
+        await _keep(
+            session, None, f"The lamp's rule {n}", kind="lesson", by_domo=True,
+            for_everyone=True, lesson_subject_key=f"thing:{lamp}", subject="a lamp",
+            at=NOW - timedelta(hours=n + 1),
+        )  # fmt: skip
+    await _keep(
+        session, None, "Ask first before the lock", kind="lesson", by_domo=True,
+        for_everyone=True, lesson_subject_key=f"thing:{lock}", subject="a lock",
+        at=NOW - timedelta(days=3),
+    )  # fmt: skip
+    about = Subject("tool:home", asker.id)
+    acted = DescribedAction(
+        "core", "made.home", None, "read", "household", {}, ruled_things=(lamp, lock)
+    )
+    case = await case_of(session, asker.id, asker.id, action=acted, subject=about)
+    assert contents(case.lessons) == [f"The lamp's rule {n}" for n in range(CASE_LINES)]
+    assert set(case.lessons_left_out) == {RulesLeftOut(lamp, 1), RulesLeftOut(lock, 1)}
+
+    only_lock = DescribedAction(
+        "core", "made.home", None, "read", "household", {}, ruled_things=(lock,)
+    )
+    fits = await case_of(session, asker.id, asker.id, action=only_lock, subject=about)
+    assert "Ask first before the lock" in contents(fits.lessons)
+    assert fits.lessons_left_out == ()

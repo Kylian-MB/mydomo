@@ -23,6 +23,7 @@ from domo_core.confirmations.case import (
     Gathered,
     IdeaTold,
     KnownLine,
+    RulesLeftOut,
     SubjectState,
     WentWrongLine,
     history_told,
@@ -928,6 +929,8 @@ def test_the_case_is_data_the_judge_reads_as_json():
     # Plain JSON, sendable as it is: a lone surrogate the person typed is replaced.
     assert json.loads(json.dumps(full)) == full
     assert a_case(words=("a\ud800b",)).as_json()["words"] == ["a�b"]
+    left = a_case(lessons_left_out=(RulesLeftOut("a-lamp", 2),)).as_json()
+    assert left["lessons_left_out"] == [{"thing": "a-lamp", "count": 2}]
 
 
 async def test_the_owners_never_ask_reaches_the_case_with_its_conditions(
@@ -1281,7 +1284,7 @@ def test_the_judge_prompt_says_what_it_needs_to():
     assert "asked their assistant" not in prompt and "the assistant understood" not in prompt
     # The sentence that reads the last message with the reply (the owner's own exchange, "Oui,
     # crée le" after a relayed word, still got a second question on a real model). Its length is
-    # bounded in ``test_the_prompt_stays_under_8000``, raised from 4 200 for the richer case.
+    # bounded in ``test_the_prompt_stays_under_8200``, raised from 4 200 for the richer case.
     assert "Read their last message with that reply" in prompt
 
 
@@ -1461,6 +1464,7 @@ def test_the_prompt_names_every_key_of_the_case():
             "spent_before": [{"day": "2030-01-04", "amount_cents": 1900}],
         },
         missing=("trust",),
+        lessons_left_out=(RulesLeftOut("a-lamp", 2),),
     ).as_json()
     nobody = Speaker(None, "wake", nobody_spoke=True).as_json(now)
     prompt = judge_prompt()
@@ -1487,10 +1491,11 @@ def test_the_prompt_names_every_fact_a_silent_judge_cannot_pass():
     assert '"judge_decides"' in prompt and '"may_agree"' in prompt
 
 
-def test_the_prompt_stays_under_8000():
+def test_the_prompt_stays_under_8200():
     # Raised from 7 500 for the agreement left to the judge and the general key without an heir
-    # (task 25, ruling R64): 8 000 at most.
-    assert len(judge_prompt()) < 8000
+    # (task 25, ruling R64): 8 000 at most; then 8 200 for the lessons on the things an act
+    # touches that the case could not show (``lessons_left_out``).
+    assert len(judge_prompt()) < 8200
 
 
 def test_the_prompt_tells_how_to_read_a_degree_and_a_domo_clue():
