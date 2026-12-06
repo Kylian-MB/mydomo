@@ -1,0 +1,740 @@
+"""The house heard with no model (0.18.0, spec 3.4): a tool asks to hear a device with
+``domo.listen``, the core keeps the listen open in the gatekeeper (``madetools.listening``) and
+hands what it hears, in batches of a second at most, to the tool's own ``event`` trigger
+(``heard``), and to the ``event`` triggers other tools set with ``domo.when``.
+
+The gatekeeper is a fake held in this process (``FakeListens``: what it was asked to open, and the
+batches a test makes it hear); the sandbox is a ``FakeSandbox`` whose programs are coroutines, but
+for the ``heard`` of the first test, which is the real ``home`` tool's code run against the core's
+answers. Nothing in this path asks a model: nobody is woken, no wake is asked."""
+
+import asyncio
+import dataclasses
+import json
+import sys
+import time
+import types
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from domo_common.gatekeeper_api import ListenBatch, ListenOpen, OutRequest, OutResponse
+from domo_common.sandbox_api import JsonObject, RunRequest
+from domo_core.accounts.models import Person
+from domo_core.audit.models import AuditEntry
+from domo_core.gatekeeper_client import ListenLost
+from domo_core.madetools.launch import HOUSE, ForWhom, LaunchDeps, launch
+from domo_core.madetools.listening import listen_supervisor
+from domo_core.madetools.models import Listen, MadeTool, MadeToolTrigger
+from domo_core.madetools.settings import set_for_tool
+from domo_core.madetools.starters import STARTERS
+from domo_core.outward.models import ServiceAccount, account_ref
+from domo_core.outward.service import open_address
+from domo_core.world.models import Presence, Thing
+from domo_core.world.service import Seen, SeenPlace, apply
+from fakes import FakeAsk, FakeRefused, FakeSandbox
+from sqlalchemy import select
+from test_madetools_handover import add_tool, by_program, deps_of
+
+HOME_SHEET: dict[str, Any] = json.loads((STARTERS / "home" / "tool.json").read_text("utf-8"))
+HOME_CODE = (STARTERS / "home" / "tool.py").read_text("utf-8")
+HA_HOST = "192.168.1.30"
+HA_PORT = 8123
+HA_WS = f"ws://{HA_HOST}:{HA_PORT}/api/websocket"
+OPENING: list[JsonObject] = [
+    {"expect": {"type": "auth_required"}},
+    {"send": {"type": "auth", "access_token": "$secret"}},
+    {"expect": {"type": "auth_ok"}},
+    {"send": {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}},
+]
+KEEP: dict[str, str] = {
+    "id": "event.data.entity_id",
+    "state": "event.data.new_state.state",
+    "at": "event.data.new_state.last_changed",
+    "name": "event.data.new_state.attributes.friendly_name",
+}
+LISTEN: dict[str, Any] = {
+    "do": "listen",
+    "url": HA_WS,
+    "opening": OPENING,
+    "keep": KEEP,
+    "when": {"type": "event"},
+    "then": "heard",
+    "account": "home",
+}
+SYNC_BEGIN: JsonObject = {"do": "begin", "operation": "sync"}
+
+
+@pytest.fixture
+async def alex(add_member) -> Person:
+    return await add_member("Alex", "owner")
+
+
+@pytest.fixture
+async def dana(add_member, alex) -> Person:
+    return await add_member("Dana", "adult")
+
+
+class FakeListens:
+    """The gatekeeper's listens, in this process: each listen it was asked to open (``opened``),
+    those closed (``closed``), and, by listen, the batches a test makes it hear (``hear``,
+    ``reopen``, ``lose``, ``close``), handed one per ``next``; a ``next`` with nothing to hand
+    waits a little and answers an empty batch, as the gatekeeper does after its second. Its
+    lookups (``out`` with ``resolve_only``) lead to the house."""
+
+    def __init__(self) -> None:
+        self.opened: list[ListenOpen] = []
+        self.closed: list[str] = []
+        self._queues: dict[str, asyncio.Queue[ListenBatch | str]] = {}
+        self._numbered: dict[str, int] = {}
+        self.nexts = 0
+
+    def _queue(self, listen_id: str) -> "asyncio.Queue[ListenBatch | str]":
+        return self._queues.setdefault(listen_id, asyncio.Queue())
+
+    async def open_listen(self, ask: ListenOpen) -> None:
+        self.opened.append(ask)
+        self._queue(ask.id)
+
+    async def listen_next(self, listen_id: str, after: int) -> ListenBatch:
+        self.nexts += 1
+        queue = self._queue(listen_id)
+        try:
+            async with asyncio.timeout(0.05):
+                item = await queue.get()
+        except TimeoutError:
+            return ListenBatch(events=[], last=after, dropped=0, state="open")
+        if item == "lost":
+            raise ListenLost
+        assert isinstance(item, ListenBatch)
+        return item
+
+    async def close_listen(self, listen_id: str) -> bool:
+        self.closed.append(listen_id)
+        return True
+
+    async def out(self, request: OutRequest) -> OutResponse:
+        assert request.resolve_only, "a listen sends nothing through the relay"
+        return OutResponse(status=0, headers={}, body_b64="", zone="house", hops=0)
+
+    def hear(
+        self,
+        listen_id: str,
+        events: list[JsonObject],
+        *,
+        state: str = "open",
+        dropped: int = 0,
+        reason: str | None = None,
+    ) -> None:
+        last = self._numbered.get(listen_id, 0) + len(events)
+        self._numbered[listen_id] = last
+        self._queue(listen_id).put_nowait(
+            ListenBatch(
+                events=events,
+                last=last,
+                dropped=dropped,
+                state=state,  # type: ignore[arg-type]
+                reason=reason,
+            )
+        )
+
+    def drained(self, listen_id: str) -> bool:
+        """Whether every batch made for ``listen_id`` was handed over."""
+        return self._queue(listen_id).empty()
+
+    def reopen(self, listen_id: str) -> None:
+        self.hear(listen_id, [], state="reopened")
+
+    def lose(self, listen_id: str) -> None:
+        self._queue(listen_id).put_nowait("lost")
+
+
+def event(id_: str, state: str, **more: Any) -> JsonObject:
+    return {"id": id_, "state": state, "at": None, "name": None, **more}
+
+
+async def until[T](check: Callable[[], Awaitable[T]], seconds: float = 5.0) -> T:
+    """What ``check`` gives once it is something, waited for ``seconds`` at most."""
+    deadline = time.monotonic() + seconds
+    while True:
+        found = await check()
+        if found:
+            return found
+        if time.monotonic() > deadline:
+            raise AssertionError("not in time")
+        await asyncio.sleep(0.02)
+
+
+@asynccontextmanager
+async def supervising(deps: LaunchDeps, gatekeeper: FakeListens) -> AsyncIterator[None]:
+    """The supervisor of the listens running while the block runs, then stopped."""
+    stop = asyncio.Event()
+    task = asyncio.create_task(listen_supervisor(deps, gatekeeper, stop=stop, every=0.05))
+    try:
+        yield
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, 10)
+
+
+def no_wake(woken: list[Any]) -> list[Any]:
+    """The wakes a test's launches gave: any one would be a turn of a model."""
+    return woken
+
+
+def deps_with(
+    session_factory, clock, sandbox: FakeSandbox, gatekeeper: FakeListens, woken: list[Any]
+) -> LaunchDeps:
+    return dataclasses.replace(
+        deps_of(session_factory, clock, sandbox, woken), gatekeeper=gatekeeper
+    )
+
+
+async def opened(session_factory, tool_name: str, host: str = HA_HOST, port: int = HA_PORT) -> None:
+    async with session_factory() as writer:
+        await open_address(
+            writer,
+            tool_name=tool_name,
+            host=host,
+            port=port,
+            on_host=False,
+            by="domo",
+            now=datetime.now(UTC),
+        )
+        await writer.commit()
+
+
+async def house_account(session_factory, giver: Person) -> ServiceAccount:
+    """The house's account ``home``, bound to Home Assistant's address."""
+    async with session_factory() as writer:
+        row = ServiceAccount(
+            name="home",
+            person_id=None,
+            ref=account_ref(uuid.uuid4()),
+            hosts=[{"host": HA_HOST, "port": HA_PORT}],
+            place={"kind": "header", "name": "authorization", "template": "Bearer {value}"},
+            given_by=giver.id,
+            for_guests=False,
+            for_domo=True,
+        )
+        writer.add(row)
+        await writer.commit()
+        return row
+
+
+def answered(*asks: JsonObject) -> Callable[[RunRequest, FakeAsk], Awaitable[Any]]:
+    """A program that asks each of ``asks`` and gives back each answer, or its refusal."""
+
+    async def program(request: RunRequest, ask: FakeAsk) -> Any:
+        met: list[Any] = []
+        for question in asks:
+            try:
+                met.append(await ask(question))
+            except FakeRefused as refused:
+                met.append({"refused": refused.reason})
+        return met
+
+    return program
+
+
+async def listened(deps: LaunchDeps, tool: MadeTool, person: Person | None = None) -> str:
+    """``tool`` launched to listen (``do: start`` in the tests' programs): the listen's id."""
+    came = await launch(
+        deps,
+        tool.id,
+        arguments={"do": "start"},
+        for_whom=HOUSE if person is None else ForWhom(person),
+        cause="trigger",
+    )
+    assert came.status == "done", came.result
+    [_, answer] = came.result  # type: ignore[misc]
+    assert isinstance(answer, dict) and "listen" in answer, answer
+    return str(answer["listen"])
+
+
+Program = Callable[[RunRequest, FakeAsk], Awaitable[Any]]
+
+
+def by_do(**programs: Program) -> Program:
+    """A tool's program by the ``do`` of its arguments: ``start`` begins ``sync`` and listens to
+    Home Assistant unless another one is given; a ``do`` not named gives back nothing."""
+
+    async def program(request: RunRequest, ask: FakeAsk) -> Any:
+        arguments = request.entry["arguments"]
+        assert isinstance(arguments, dict)
+        what = str(arguments.get("do"))
+        found = programs.get(what)
+        if found is None and what == "start":
+            found = answered(SYNC_BEGIN, LISTEN)
+        return None if found is None else await found(request, ask)
+
+    return program
+
+
+def ran_with(sandbox: FakeSandbox, what: str) -> list[JsonObject]:
+    """The arguments of each run of ``do: what``, in order."""
+    found = [request.entry["arguments"] for request in sandbox.runs]
+    return [one for one in found if isinstance(one, dict) and one.get("do") == what]  # type: ignore[misc]
+
+
+# --- the real home tool, run against the core's answers ----------------------------------------
+
+
+class _Refused(Exception):  # noqa: N818 - the name a program reads
+    def __init__(self, reason: str, detail: str | None = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.detail = detail
+
+
+def real_home() -> Program:
+    """The ``home`` tool's own code, run in a thread with a module ``domo`` whose functions ask
+    the core through the run's ``ask``, as the sandbox's do."""
+
+    async def program(request: RunRequest, ask: FakeAsk) -> Any:
+        loop = asyncio.get_running_loop()
+
+        def asked(do: str, fields: dict[str, Any]) -> Any:
+            async def asking() -> Any:
+                return await ask({"do": do, **fields})
+
+            future = asyncio.run_coroutine_threadsafe(asking(), loop)
+            try:
+                return future.result(timeout=30)
+            except FakeRefused as refused:
+                raise _Refused(refused.reason, refused.detail) from None
+
+        module = types.ModuleType("domo")
+        module.Refused = _Refused  # type: ignore[attr-defined]
+        module.dry_run = False  # type: ignore[attr-defined]
+        module.begin = lambda operation, amount_cents=None: asked(  # type: ignore[attr-defined]
+            "begin", {"operation": operation, "amount_cents": amount_cents}
+        )
+        module.read = lambda sql, params=(), space="common": asked(  # type: ignore[attr-defined]
+            "read", {"sql": sql, "params": list(params), "space": space}
+        )
+        module.write = lambda sql, params=(), space="common": asked(  # type: ignore[attr-defined]
+            "write", {"sql": sql, "params": list(params), "space": space}
+        )
+        module.wake = lambda content: asked("wake", {"content": content})  # type: ignore[attr-defined]
+        module.world = lambda request: asked("world", {"request": request})  # type: ignore[attr-defined]
+        names: dict[str, Any] = {"__name__": "home_tool"}
+        held = sys.modules.get("domo")
+        sys.modules["domo"] = module
+        try:
+            exec(compile(HOME_CODE, "tool.py", "exec"), names)
+        finally:
+            if held is None:
+                del sys.modules["domo"]
+            else:
+                sys.modules["domo"] = held
+        return await asyncio.to_thread(names["run"], request.entry)
+
+    return program
+
+
+async def seeded(session_factory, tool: MadeTool) -> None:
+    """The hall of the house, with its desk light and its motion sensor, as a sync left them."""
+    async with session_factory() as writer:
+        await apply(
+            writer,
+            tool.id,
+            places=[SeenPlace(source_id="area:hall", name="Hall", parent_source_id=None)],
+            things=[
+                Seen("light.desk", "Desk", "light", "area:hall", {"state": "off"}, [], None),
+                Seen(
+                    "binary_sensor.hall_motion",
+                    "Hall motion",
+                    "motion",
+                    "area:hall",
+                    {"state": "off"},
+                    [],
+                    None,
+                ),
+            ],  # fmt: skip
+            now=datetime.now(UTC),
+        )
+        await writer.commit()
+
+
+async def desk_state(session_factory) -> Any:
+    async with session_factory() as reader:
+        desk = (await reader.scalars(select(Thing).where(Thing.source_id == "light.desk"))).one()
+        return desk.state
+
+
+async def someone(session_factory) -> list[Presence]:
+    async with session_factory() as reader:
+        found = await reader.scalars(select(Presence).where(Presence.person_id.is_(None)))
+        return list(found.all())
+
+
+async def test_an_event_changes_a_thing_s_state_and_a_presence_without_a_model(
+    session_factory, live_clock, alex
+):
+    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
+    await opened(session_factory, "home")
+    account = await house_account(session_factory, alex)
+    await seeded(session_factory, tool)
+    gatekeeper = FakeListens()
+    woken: list[Any] = []
+    sandbox = by_program(home=by_do(heard=real_home()))
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, woken)
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        await until(lambda: asyncio.sleep(0, gatekeeper.opened))
+        [held] = gatekeeper.opened
+        # What the gatekeeper holds: the tool's address, its account by reference alone, the
+        # opening as the tool wrote it (the secret by its mark), the zone the core judged.
+        assert held.id == listen_id
+        assert held.url == HA_WS
+        assert (held.open.host, held.open.port) == (HA_HOST, HA_PORT)
+        assert held.account == account.ref
+        assert [step.model_dump() for step in held.opening] == OPENING
+        assert held.keep == KEEP and held.when == {"type": "event"}
+        assert held.expect_zone == "house"
+        gatekeeper.hear(
+            listen_id,
+            [
+                event("light.desk", "on", at="2030-01-01T12:00:01+00:00"),
+                event("binary_sensor.hall_motion", "on"),
+            ],
+        )
+
+        async def desk_on_and_someone_in_the_hall() -> bool:
+            here = [one for one in await someone(session_factory) if one.until is None]
+            return await desk_state(session_factory) == {"state": "on"} and len(here) == 1
+
+        await until(desk_on_and_someone_in_the_hall)
+        [presence] = await someone(session_factory)
+        assert (presence.source, presence.sure) == ("home", pytest.approx(0.6))
+        gatekeeper.hear(listen_id, [event("binary_sensor.hall_motion", "off")])
+
+        async def nobody_left() -> bool:
+            return all(one.until is not None for one in await someone(session_factory))
+
+        await until(nobody_left)
+    # No turn of a model anywhere: nobody woken, no wake asked, and Domo not judged by a model.
+    assert no_wake(woken) == []
+    assert not [ask for ask in sandbox.asks if ask.get("do") == "wake"]
+    heard = ran_with(sandbox, "heard")
+    assert len(heard) == 2
+    assert heard[0]["events"][0]["id"] == "light.desk"  # type: ignore[index]
+
+
+async def test_events_arriving_during_a_run_are_merged_into_the_next(
+    session_factory, live_clock, alex
+):
+    gate = asyncio.Event()
+    started = asyncio.Event()
+
+    async def held_heard(request: RunRequest, ask: FakeAsk) -> Any:
+        await ask({"do": "begin", "operation": "heard"})
+        started.set()
+        await gate.wait()
+        return None
+
+    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
+    await opened(session_factory, "home")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(home=by_do(heard=held_heard))
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        gatekeeper.hear(listen_id, [event("light.a", "on")])
+        await asyncio.wait_for(started.wait(), 5)
+        # While the first run waits, two batches come: they wait together for the next run.
+        gatekeeper.hear(listen_id, [event("light.b", "on")])
+        gatekeeper.hear(listen_id, [event("light.c", "on"), event("light.b", "off")])
+        await until(lambda: asyncio.sleep(0, gatekeeper.drained(listen_id)))
+        await asyncio.sleep(0.2)
+        gate.set()
+        await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "heard")) == 2))
+        await asyncio.sleep(0.2)
+    runs = ran_with(sandbox, "heard")
+    assert len(runs) == 2
+    assert [(one["id"], one["state"]) for one in runs[1]["events"]] == [  # type: ignore[index, union-attr]
+        ("light.b", "on"),
+        ("light.c", "on"),
+        ("light.b", "off"),
+    ]
+
+
+async def test_two_heard_runs_of_one_listen_never_overlap(session_factory, live_clock, alex):
+    running = 0
+    most = 0
+
+    async def slow_heard(request: RunRequest, ask: FakeAsk) -> Any:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.1)
+        running -= 1
+        return None
+
+    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
+    await opened(session_factory, "home")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(home=by_do(heard=slow_heard))
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        for number in range(12):
+            gatekeeper.hear(listen_id, [event(f"light.l{number}", "on")])
+            await asyncio.sleep(0.03)
+
+        async def all_heard() -> bool:
+            heard = ran_with(sandbox, "heard")
+            return sum(len(one["events"]) for one in heard) == 12 and running == 0  # type: ignore[arg-type, misc]
+
+        await until(all_heard)
+    assert most == 1
+    # Merged: fewer runs than batches, none of the events lost.
+    assert len(ran_with(sandbox, "heard")) < 12
+
+
+async def test_a_reopened_listen_runs_sync(session_factory, live_clock, alex):
+    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
+    await opened(session_factory, "home")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(home=by_do(sync=answered(SYNC_BEGIN, LISTEN)))
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        await until(lambda: asyncio.sleep(0, gatekeeper.opened))
+        assert ran_with(sandbox, "sync") == []
+        gatekeeper.reopen(listen_id)
+        await until(lambda: asyncio.sleep(0, ran_with(sandbox, "sync")))
+        await asyncio.sleep(0.3)
+    # Synced once; the sync's own listen, the same, opened nothing again.
+    assert ran_with(sandbox, "sync") == [{"do": "sync"}]
+    assert len(gatekeeper.opened) == 1
+
+
+async def test_a_listen_lost_by_the_gatekeeper_is_opened_again_and_sync_runs(
+    session_factory, live_clock, alex
+):
+    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
+    await opened(session_factory, "home")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(home=by_do(sync=answered(SYNC_BEGIN, LISTEN)))
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        await until(lambda: asyncio.sleep(0, gatekeeper.opened))
+        gatekeeper.lose(listen_id)
+        await until(lambda: asyncio.sleep(0, len(gatekeeper.opened) == 2))
+        await until(lambda: asyncio.sleep(0, ran_with(sandbox, "sync")))
+        # Heard again after it was opened again.
+        gatekeeper.hear(listen_id, [event("light.a", "on")])
+        await until(lambda: asyncio.sleep(0, ran_with(sandbox, "heard")))
+    assert [one.id for one in gatekeeper.opened] == [listen_id, listen_id]
+    assert ran_with(sandbox, "sync") == [{"do": "sync"}]
+
+
+async def test_a_closed_listen_is_never_opened_again(session_factory, live_clock, alex):
+    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
+    await opened(session_factory, "home")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(home=by_do())
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        await until(lambda: asyncio.sleep(0, gatekeeper.opened))
+        gatekeeper.hear(listen_id, [], state="closed", reason="account_not_found")
+
+        async def closed() -> Listen | None:
+            async with session_factory() as reader:
+                row = await reader.get(Listen, uuid.UUID(listen_id))
+                return row if row is not None and row.state == "closed" else None
+
+        row = await until(closed)
+        await asyncio.sleep(0.3)
+    assert row is not None and row.last_error == "account_not_found"
+    assert len(gatekeeper.opened) == 1
+    assert ran_with(sandbox, "sync") == []
+
+
+async def test_a_when_trigger_fires_only_on_its_match(session_factory, live_clock, alex, dana):
+    alarm_set = answered(
+        {"do": "begin", "operation": "run"},
+        {
+            "do": "when",
+            "listen_tool": "home",
+            "match": {"id": "alarm_control_panel.house", "state": "armed_away"},
+            "arguments": {"n": 7},
+        },
+    )
+    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
+    lights = await add_tool(session_factory, "lights")
+    await opened(session_factory, "home")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(home=by_do(), lights=by_do(start=alarm_set))
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        came = await launch(
+            deps, lights.id, arguments={"do": "start"}, for_whom=ForWhom(dana), cause="trigger"
+        )
+        assert came.status == "done"
+        [_, set_] = came.result  # type: ignore[misc]
+        assert isinstance(set_, dict) and "trigger" in set_, set_
+        gatekeeper.hear(
+            listen_id,
+            [
+                event("alarm_control_panel.house", "disarmed"),
+                event("light.hall", "armed_away"),
+                event("alarm_control_panel.house", "armed_away"),
+            ],
+        )
+        await until(lambda: asyncio.sleep(0, len(sandbox.runs) >= 4))
+        await asyncio.sleep(0.3)
+    lights_runs = [
+        request.entry
+        for request in sandbox.runs
+        if request.entry["arguments"].get("n") == 7  # type: ignore[union-attr]
+    ]
+    [entry] = lights_runs
+    assert entry["arguments"] == {
+        "n": 7,
+        "events": [event("alarm_control_panel.house", "armed_away")],
+    }
+    # Launched for whom it was set.
+    assert entry["for"] == "Dana"
+    async with session_factory() as reader:
+        of_lights = select(MadeToolTrigger).where(MadeToolTrigger.tool_id == lights.id)
+        trigger = (await reader.scalars(of_lights)).one()
+    assert (trigger.kind, trigger.match) == (
+        "event",
+        {"id": "alarm_control_panel.house", "state": "armed_away"},
+    )
+
+
+async def test_listen_to_an_address_not_open_is_refused(session_factory, live_clock, alex):
+    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
+    await opened(session_factory, "home", HA_HOST, 9999)
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(
+        home=by_do(
+            start=answered(
+                SYNC_BEGIN,
+                LISTEN,
+                {**LISTEN, "url": f"wss://{HA_HOST}:{HA_PORT}/api/websocket"},
+                {**LISTEN, "url": "ws://example.com:8123/api/websocket"},
+            )
+        )
+    )
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    came = await launch(deps, tool.id, arguments={"do": "start"}, for_whom=HOUSE, cause="trigger")
+    assert came.result == [
+        None,
+        {"refused": "closed_address"},
+        {"refused": "closed_address"},
+        {"refused": "closed_address"},
+    ]
+    async with session_factory() as reader:
+        assert (await reader.scalars(select(Listen))).all() == []
+
+
+async def test_then_must_be_a_riskless_operation_of_the_tool(session_factory, live_clock, alex):
+    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
+    await opened(session_factory, "home")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(
+        home=by_do(
+            start=answered(
+                SYNC_BEGIN, {**LISTEN, "then": "act"}, {**LISTEN, "then": "nothing_like_it"}
+            )
+        )
+    )
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    came = await launch(deps, tool.id, arguments={"do": "start"}, for_whom=HOUSE, cause="trigger")
+    assert came.result == [None, {"refused": "not_riskless"}, {"refused": "unknown_operation"}]
+    async with session_factory() as reader:
+        assert (await reader.scalars(select(Listen))).all() == []
+
+
+async def test_event_launches_do_not_use_up_the_day_s_launches(session_factory, live_clock, alex):
+    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
+    async with session_factory() as writer:
+        row = await writer.get(MadeTool, tool.id)
+        assert row is not None
+        await set_for_tool(writer, row, {"launches_per_day": 3})
+        await writer.commit()
+    await opened(session_factory, "home")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(home=by_do())
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        for number in range(6):
+            gatekeeper.hear(listen_id, [event(f"light.l{number}", "on")])
+            await until(lambda n=number: asyncio.sleep(0, len(ran_with(sandbox, "heard")) > n))
+    async with session_factory() as reader:
+        row = await reader.get(MadeTool, tool.id)
+        assert row is not None
+    assert len(ran_with(sandbox, "heard")) == 6
+    # Only the launch that listened was counted; the tool is still ready.
+    assert (row.state, row.launches_today) == ("ready", 1)
+
+
+async def heard_lines(session_factory) -> list[AuditEntry]:
+    async with session_factory() as reader:
+        found = await reader.scalars(
+            select(AuditEntry).where(AuditEntry.action == "listen.heard").order_by(AuditEntry.id)
+        )
+        return list(found.all())
+
+
+async def test_the_journal_has_one_line_a_minute_per_listen(session_factory, live_clock, alex):
+    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
+    await opened(session_factory, "home")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(home=by_do())
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with session_factory() as reader:
+        before = len((await reader.scalars(select(AuditEntry))).all())
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        async with session_factory() as reader:
+            listened_lines = len((await reader.scalars(select(AuditEntry))).all())
+        for number in range(5):
+            gatekeeper.hear(listen_id, [event(f"light.l{number}", "on")], dropped=1)
+            await until(lambda n=number: asyncio.sleep(0, len(ran_with(sandbox, "heard")) > n))
+        await asyncio.sleep(0.2)
+        assert len(await heard_lines(session_factory)) == 1
+        live_clock.advance(timedelta(seconds=61))
+        gatekeeper.hear(listen_id, [event("light.z", "on")])
+        await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "heard")) == 6))
+        await until(lambda: heard_lines_more_than(session_factory, 1))
+    lines = await heard_lines(session_factory)
+    assert len(lines) == 2
+    assert all(line.actor == "domo" for line in lines)
+    assert all(line.details["tool"] == "home" for line in lines)
+
+    def summed(key: str) -> int:
+        return sum(int(str(line.details[key])) for line in lines)
+
+    assert (summed("events"), summed("dropped"), summed("launches")) == (6, 5, 6)
+    # Nothing else of the event launches is written: not one line a launch.
+    async with session_factory() as reader:
+        after = len((await reader.scalars(select(AuditEntry))).all())
+    assert after - listened_lines == 2
+    assert listened_lines > before
+
+
+async def heard_lines_more_than(session_factory, count: int) -> bool:
+    return len(await heard_lines(session_factory)) > count

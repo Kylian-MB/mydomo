@@ -170,20 +170,24 @@ from domo_core.madetools.asks import (
     AskNotRight,
     BeginAsk,
     LaterAsk,
+    ListenAsk,
     OutAsk,
     ProgramAsk,
     ReadAsk,
     ToolAsk,
     WakeAsk,
+    WhenAsk,
     WorldAsk,
     WriteAsk,
     read_ask,
 )
 from domo_core.madetools.launch import ForWhom, LaunchDeps, launch, set_aside_audited
+from domo_core.madetools.listening import DRY_ID, event_trigger, keep_listen, zone_of
 from domo_core.madetools.models import (
     OFFERED_PREFIX,
     DeclaredSpending,
     LaunchStop,
+    Listen,
     MadeTool,
 )
 from domo_core.madetools.program_actions import (
@@ -193,6 +197,7 @@ from domo_core.madetools.program_actions import (
     trigger_arguments,
 )
 from domo_core.madetools.risks import Operation, minimum_risks
+from domo_core.madetools.schema import schema_problem
 from domo_core.madetools.service import count_wake, tool_named
 from domo_core.madetools.settings import hit, span, starts, told, wait_for
 from domo_core.madetools.yes import (
@@ -531,6 +536,8 @@ ASK_KINDS: Final[Mapping[type, str]] = {
     WakeAsk: "wake",
     OutAsk: "out",
     WorldAsk: "world",
+    ListenAsk: "listen",
+    WhenAsk: "when",
 }
 
 
@@ -670,6 +677,10 @@ class Means:
                 return await self._out(ask)
             case WorldAsk():
                 return await self._world(ask)
+            case ListenAsk():
+                return await self._listen(ask)
+            case WhenAsk():
+                return await self._when(ask)
 
     async def _tried(self, ask: ProgramAsk) -> JsonObject:
         """A request of a dry run (see the module docstring): refused for its form as for real,
@@ -722,6 +733,12 @@ class Means:
                 except WorldNotRight as wrong:
                     return _refused(wrong.reason, wrong.detail)
                 return {"ok": {"dry_run": True}}
+            case ListenAsk():
+                # Its operation and its form as for real; nothing is kept nor opened.
+                refused = self._then_refused(ask)
+                return refused if refused is not None else {"ok": {"listen": DRY_ID}}
+            case WhenAsk():
+                return {"ok": {"trigger": DRY_ID}}
 
     # --- judging ---------------------------------------------------------------------------------
 
@@ -1325,6 +1342,116 @@ class Means:
         except WorldNotRight as wrong:
             return _refused(wrong.reason, wrong.detail)
         return {"ok": answer}
+
+    # --- hearing ---------------------------------------------------------------------------------
+
+    def _then_refused(self, ask: ListenAsk) -> JsonObject | None:
+        """Why a listen is refused for its form: no operation begun, or a ``then`` that is no
+        operation of the tool, or one with a risk (what it hears launches it with nobody's word,
+        as often as the device speaks)."""
+        if self._begun is None:
+            return _refused("no_operation", NO_OPERATION)
+        then = self._scope.operations.get(ask.then)
+        if then is None:
+            return _refused("unknown_operation", UNKNOWN_OPERATION)
+        if then.risks != NO_RISK:
+            return _refused(
+                "not_riskless", "what a listen hears launches an operation with no risk only"
+            )
+        return None
+
+    async def _listen(self, ask: ListenAsk) -> JsonObject:
+        """A listen (``madetools.listening``): its form, its address open for the tool, the zone
+        it leads to, judged as a request out that writes nothing, its account one this launch
+        may use; then kept, in place of the tool's listen at that address, for the supervisor to
+        have the gatekeeper hold it."""
+        if self._doubted:
+            # What it hears launches the tool again, as a launch for later would.
+            return _refused("needs_agreement", NOT_LATER_WHEN_UNSURE)
+        refused = self._then_refused(ask)
+        if refused is not None:
+            return refused
+        tool_id = self._scope.tool_id
+        if tool_id is None:
+            return _refused("no_tool", "a program that is no tool's hears nothing")
+        host, port = ask.address
+        async with self._deps.session_factory() as session:
+            open_now = await open_for(session, self._scope.tool_name)
+        if not any(o.host.strip("[]") == host and o.port == port for o in open_now):
+            return _refused("closed_address")
+        gatekeeper = self._deps.gatekeeper
+        if gatekeeper is None:
+            return _refused("unreachable")
+        try:
+            zone = await zone_of(gatekeeper, open_now, host, port, ask.http_url)
+        except OutRefused as refusal:
+            return _refused(refusal.refusal)
+        internet = zone != "host" and (literal_zone(host) == "internet" or zone == "internet")
+        if internet and not self._declares_outward:
+            return _refused("risk_not_declared", OUTWARD_NOT_DECLARED)
+        facts: dict[str, FactValue] = {
+            "zone": "internet" if internet else "house",
+            "writes": False,
+            "with_account": ask.account is not None,
+        }
+        refused = await self._judged(_program_action(PROGRAM_OUT, facts), ask, audited=True)
+        if refused is not None:
+            return refused
+        if ask.account is not None:
+            found = await self._account_ref(ask.account, _OutTrace(host, port, "GET", 0))
+            if not isinstance(found, str):
+                return found
+        begun = self._begun
+        assert begun is not None
+        async with self._deps.session_factory() as session:
+            row = await session.get(MadeTool, tool_id, with_for_update=True)
+            if row is None or row.state != "ready":
+                return _refused("no_such_tool", "the tool is no longer ready")
+            problem = schema_problem(row.parameters, {"do": ask.then, "events": []})
+            if problem is not None:
+                return _refused("invalid", f"the tool cannot be given what it hears: {problem}")
+            listen_id = await keep_listen(session, row, ask, begun.name, self._deps.clock())
+            await session.commit()
+        return {"ok": {"listen": str(listen_id)}}
+
+    async def _when(self, ask: WhenAsk) -> JsonObject:
+        """An ``event`` trigger of this tool on the listen of ``listen_tool``, judged as a launch
+        for later is, for whom this launch runs."""
+        if self._doubted:
+            return _refused("needs_agreement", NOT_LATER_WHEN_UNSURE)
+        refused = await self._judged(_program_action(PROGRAM_LATER), ask, audited=True)
+        if refused is not None:
+            return refused
+        tool_id = self._scope.tool_id
+        if tool_id is None:
+            return _refused("no_tool", "a program that is no tool's is not launched again")
+        person = self._scope.for_whom.person
+        async with self._deps.session_factory() as session:
+            listen_id = await session.scalar(
+                select(Listen.id)
+                .join(MadeTool, MadeTool.id == Listen.tool_id)
+                .where(MadeTool.name == ask.listen_tool, Listen.state == "open")
+                .order_by(Listen.opened_at.desc(), Listen.id)
+                .limit(1)
+            )
+            if listen_id is None:
+                return _refused("no_listen", "that tool hears nothing now")
+            row = await session.get(MadeTool, tool_id, with_for_update=True)
+            if row is None or row.state != "ready":
+                return _refused("no_such_tool", "the tool is no longer ready")
+            try:
+                trigger = await event_trigger(
+                    session,
+                    row,
+                    listen_id=listen_id,
+                    match=ask.match,
+                    for_person_id=None if person is None else person.id,
+                    arguments=ask.arguments,
+                )
+            except InvalidArguments as wrong:
+                return _refused(wrong.code, wrong.detail, wrong.setting)
+            await session.commit()
+        return {"ok": {"trigger": str(trigger.id)}}
 
     async def _tool_refused(self, reason: str) -> None:
         """The audit entry of a tool asked and refused before any launch: the asking tool's name

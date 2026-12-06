@@ -63,6 +63,9 @@ class StubDomo(types.ModuleType):
         # A put that fails: the number of the put (from 1) the core refuses.
         self.fail_put: int | None = None
         self.puts = 0
+        # The listens asked (``domo.listen``, as its arguments), and a refusal for the next.
+        self.listened: list[dict[str, Any]] = []
+        self.refuse_listen: str | None = None
 
     def begin(self, operation: str, amount_cents: int | None = None) -> None:
         self.begun.append(operation)
@@ -94,6 +97,24 @@ class StubDomo(types.ModuleType):
 
     def wake(self, content: Any) -> None:
         self.woken.append(content)
+
+    def listen(
+        self,
+        url: str,
+        opening: list[dict[str, Any]],
+        keep: dict[str, str],
+        when: dict[str, Any] | None = None,
+        then: str = "heard",
+        account: str | None = None,
+    ) -> dict[str, str] | None:
+        """What the core answers a tool's ``domo.listen``: the listen's id (a trial's too)."""
+        self.listened.append(
+            {"url": url, "opening": opening, "keep": keep, "when": when, "then": then,
+             "account": account}
+        )  # fmt: skip
+        if self.refuse_listen is not None:
+            raise Refused(self.refuse_listen)
+        return {"listen": "00000000-0000-0000-0000-000000000001"}
 
     def world(self, request: dict[str, Any]) -> dict[str, Any]:
         """What the core answers a tool's ``domo.world``: the bounds it holds (a list is 300 at
@@ -154,12 +175,19 @@ class StubDomo(types.ModuleType):
         ]  # fmt: skip
         return {"things": told, "places": [], "widened": widened, "more": max(0, len(found) - most)}
 
+    @staticmethod
+    def _name_in(sql: str) -> str:
+        """The row of the tool's table a statement names: what Domo asked to hear, or the
+        address."""
+        return "hear" if "'hear'" in sql else "base"
+
     def write(self, sql: str, params: list[Any] | None = None, space: str = "common") -> None:
         if sql.startswith("INSERT"):
-            self.kept["base"] = str((params or [""])[0])
+            self.kept[self._name_in(sql)] = str((params or [""])[0])
 
     def read(self, sql: str, params: Any = (), space: str = "common") -> list[dict[str, str]]:
-        return [{"value": self.kept["base"]}] if "base" in self.kept else []
+        name = self._name_in(sql)
+        return [{"value": self.kept[name]}] if name in self.kept else []
 
 
 def tool_in(stub: StubDomo) -> dict[str, Any]:
@@ -391,10 +419,128 @@ def test_the_address_is_kept_for_the_next_calls(home: Home):
     assert nothing["things"] == [] and "base" in nothing["error"]
 
 
-def test_heard_is_to_come(home: Home):
-    assert home.call(do="heard", events=[]) == {"todo": True}
-    assert home.stub.begun == ["heard"]
-    assert home.stub.asked == []
+def heard_by(stub: StubDomo, events: list[Any]) -> Any:
+    return tool_in(stub)["run"]({"arguments": {"do": "heard", "events": events}})
+
+
+def said(id_: str, state: str, at: str | None = None, name: str | None = None) -> dict[str, Any]:
+    """An event as the listen keeps it: the fields of the home tool's ``keep``."""
+    return {"id": id_, "state": state, "at": at, "name": name}
+
+
+def put_of(stub: StubDomo, key: str) -> list[Any]:
+    """Every item of ``key`` the tool put in the world, in order."""
+    return [item for one in stub.world_asked if one["do"] == "put" for item in one.get(key) or []]
+
+
+def test_sync_opens_the_listen_with_the_secret_by_reference(home: Home):
+    told = home.call(do="sync")
+    # What a sync says is unchanged: the listen is opened at its end, quietly.
+    assert set(told) == {"places", "things", "gone"}
+    [listened] = home.stub.listened
+    port = home.base.rpartition(":")[2]
+    assert listened == {
+        "url": f"ws://127.0.0.1:{port}/api/websocket",
+        "opening": [
+            {"expect": {"type": "auth_required"}},
+            {"send": {"type": "auth", "access_token": "$secret"}},
+            {"expect": {"type": "auth_ok"}},
+            {"send": {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}},
+        ],
+        "keep": {
+            "id": "event.data.entity_id",
+            "state": "event.data.new_state.state",
+            "at": "event.data.new_state.last_changed",
+            "name": "event.data.new_state.attributes.friendly_name",
+        },
+        "when": {"type": "event"},
+        "then": "heard",
+        "account": "home",
+    }
+    # The token never: the gatekeeper puts it where the mark stands.
+    assert TOKEN not in json.dumps(listened)
+    # After the world's sync ended.
+    assert home.stub.world_asked[-1]["do"] == "sync_end"
+    ws_url_of = tool_in(StubDomo())["ws_url_of"]
+    assert ws_url_of("https://ha.example.org:8443") == "wss://ha.example.org:8443/api/websocket"
+    assert ws_url_of("http://ha.local:8123") == "ws://ha.local:8123/api/websocket"
+    # A listen refused is said, the sync itself done.
+    home.stub.refuse_listen = "closed_address"
+    again = home.call(do="sync")
+    assert again["listen_refused"] == "closed_address" and again["gone"] == 0
+
+
+def test_heard_keeps_the_last_state_of_each_thing():
+    stub = StubDomo()
+    told = heard_by(
+        stub,
+        [
+            said("light.desk", "on", "2026-12-06T10:00:00.123456+00:00", "Desk"),
+            said("person.someone", "home"),
+            said("light.hall", "on"),
+            said("light.desk", "off", "2026-12-06T10:00:02+00:00"),
+            said("light.hall", "on", "not a time"),
+            {"id": "light.broken"},
+            "not an event",
+        ],
+    )
+    assert told == {"states": 3}
+    assert stub.begun == ["heard"]
+    assert put_of(stub, "states") == [
+        {"id": "light.desk", "state": {"state": "off"}, "at": "2026-12-06T10:00:02+00:00"},
+        # A person's thing keeps where Home Assistant says they are.
+        {"id": "person.someone", "state": {"state": "home"}, "at": None},
+        # A time that cannot be read is no time: the world's now.
+        {"id": "light.hall", "state": {"state": "on"}, "at": None},
+    ]
+    assert put_of(stub, "presence") == [] and put_of(stub, "left") == []
+    # Nothing woke Domo: he asked to hear nothing.
+    assert stub.woken == []
+    assert stub.asked == []
+    assert heard_by(StubDomo(), []) == {"states": 0}
+
+
+def test_a_motion_sensor_on_puts_someone_in_its_place():
+    stub = StubDomo()
+    stub.things = {
+        "binary_sensor.hall_motion": {"id": "binary_sensor.hall_motion", "name": None,
+                                      "kind": "motion", "place": "area:hall"},
+        "binary_sensor.office": {"id": "binary_sensor.office", "name": None,
+                                 "kind": "occupancy", "place": "area:office"},
+        "binary_sensor.front_door": {"id": "binary_sensor.front_door", "name": None,
+                                     "kind": "door", "place": "area:hall"},
+    }  # fmt: skip
+    heard_by(
+        stub,
+        [
+            said("binary_sensor.hall_motion", "on"),
+            said("binary_sensor.front_door", "on"),
+            said("binary_sensor.office", "off"),
+        ],
+    )
+    someone = {"person": None, "place": None, "sure": 0.6, "source": "home"}
+    assert put_of(stub, "presence") == [{**someone, "thing": "binary_sensor.hall_motion"}]
+    # The one turning off ends the someone it put there; a door says nobody is anywhere.
+    assert put_of(stub, "left") == ["binary_sensor.office"]
+    stub.world_asked.clear()
+    heard_by(stub, [said("binary_sensor.hall_motion", "off")])
+    assert put_of(stub, "presence") == []
+    assert put_of(stub, "left") == ["binary_sensor.hall_motion"]
+    # Nothing that senses anyone: the world is not asked what senses.
+    stub.world_asked.clear()
+    heard_by(stub, [said("light.desk", "on")])
+    assert [one["do"] for one in stub.world_asked] == ["put"]
+
+
+def test_heard_wakes_domo_only_for_what_he_asked_to_hear():
+    stub = StubDomo()
+    run = tool_in(stub)["run"]
+    assert run({"arguments": {"do": "heard", "ids": ["lock.front"]}}) == {"hearing": ["lock.front"]}
+    heard_by(stub, [said("light.desk", "on"), said("lock.front", "unlocked")])
+    assert stub.woken == [{"heard": [said("lock.front", "unlocked")]}]
+    assert run({"arguments": {"do": "heard", "ids": []}}) == {"hearing": []}
+    heard_by(stub, [said("lock.front", "locked")])
+    assert len(stub.woken) == 1
 
 
 def worlds_functions() -> dict[str, Any]:

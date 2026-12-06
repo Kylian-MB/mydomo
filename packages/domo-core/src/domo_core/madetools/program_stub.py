@@ -71,3 +71,22 @@ def out(
 def world(request: dict[str, object]) -> object:
     """Puts what this tool saw of the house in the world, or reads what it put there."""
     raise NotImplementedError(_ONLY_IN_THE_SANDBOX)
+
+
+def listen(
+    url: str,
+    opening: list[dict[str, object]],
+    keep: dict[str, str],
+    when: dict[str, object] | None = None,
+    then: str = "heard",
+    account: str | None = None,
+) -> object:
+    """Hears a device of the house at an open address, its events handed to ``then``."""
+    raise NotImplementedError(_ONLY_IN_THE_SANDBOX)
+
+
+def when(
+    listen_tool: str, match: dict[str, object], arguments: dict[str, object] | None = None
+) -> object:
+    """Has this tool launched when what another tool listens to says ``match``."""
+    raise NotImplementedError(_ONLY_IN_THE_SANDBOX)

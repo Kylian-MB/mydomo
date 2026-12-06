@@ -61,6 +61,7 @@ ALL_TABLES = {
     "made_tool_versions",
     "hand_runs",
     "made_tool_triggers",
+    "listens",
     "made_tool_runs",
     "action_kinds",
     "tool_builds",

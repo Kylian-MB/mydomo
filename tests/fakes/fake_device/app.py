@@ -73,7 +73,20 @@ places in the request. It answers, on ``FAKE_DEVICE_PORT`` (8000), in JSON:
   ``living_room`` named ``"Living room"``, ``ground_floor`` named ``"Ground floor"``; without,
   ``area_<n>`` and ``floor_<n>`` with an empty name. Each plain switch stands in its own room,
   one sensor in four stands in a room, the other things in none. The relays have no area and no
-  floor. ``POST /api/__events`` is reserved (it is not Home Assistant's).
+  floor.
+* Home Assistant's WebSocket (``GET /api/websocket``, the protocol of RFC 6455 written here with
+  the standard library: the handshake, text frames, the client's masking, ping and close): it
+  says ``auth_required``, takes ``{"type": "auth", "access_token": <FAKE_DEVICE_TOKEN>}``
+  (``auth_ok``; any other token: ``auth_invalid``, then it closes), answers ``{"type": "ping"}``
+  with a ``pong`` and ``subscribe_events`` with a ``result``; from then on every change of a
+  state Home Assistant shows (an act through ``/api``, ``/house`` or ``/relays``, a reset, or one
+  made up with ``POST /api/__events``) is told as Home Assistant tells it: ``{"id": <the
+  subscription>, "type": "event", "event": {"event_type": "state_changed", "data":
+  {"entity_id", "old_state", "new_state"}, ...}}``. ``POST /api/__events`` (token needed; it is
+  not Home Assistant's) takes ``[{"entity_id", "state"}]``: a thing the house has takes that
+  state, one it does not is told with no ``old_state`` (and kept nowhere). With
+  ``FAKE_DEVICE_CHATTER=<n>`` every subscription is also told ``n`` changes a second of power
+  sensors that exist nowhere else (``sensor.power_<k>``): a house that never stops talking.
 * ``GET /echo``: what it received in ``Authorization`` and ``Via`` (the header as it came and in
   base64), in the body and in an ``X-Echo-Authorization`` header: what a device that echoes its
   token would give back. No token needed.
@@ -85,11 +98,13 @@ It never writes what it receives anywhere: no access log. Never part of an insta
 """
 
 import base64
+import hashlib
 import json
 import os
+import struct
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -195,6 +210,10 @@ def _house_things() -> list[tuple[str, str]]:
 
 
 def reset_house(off: Sequence[str] = ()) -> bool:
+    return _told(lambda: _reset_house(off))
+
+
+def _reset_house(off: Sequence[str] = ()) -> bool:
     """The house as a pass finds it: every switch on, one sensor in ten on, nothing changed; the
     things of ``off`` start off. ``False``, and nothing is reset, when one of them does not
     exist."""
@@ -229,6 +248,10 @@ _asked: list[dict[str, object]] = []
 
 
 def reset_relays(on: Sequence[str] = ()) -> bool:
+    return _told(lambda: _reset_relays(on))
+
+
+def _reset_relays(on: Sequence[str] = ()) -> bool:
     """The relays as a pass finds them: every thing off, no name but the sensor's, nothing
     asked; the relays of ``on`` start on. ``False``, and nothing is reset, when one of them is
     no relay."""
@@ -260,6 +283,12 @@ def _listed(query: Mapping[str, list[str]]) -> list[str] | None:
 
 # What Home Assistant is told about, by ``FAKE_DEVICE_HA_HOUSE``: the house or the relays.
 HA_HOUSE = os.environ.get("FAKE_DEVICE_HA_HOUSE", "house")
+# How many changes of power sensors a second each subscription is told, besides the real ones.
+CHATTER = int(os.environ.get("FAKE_DEVICE_CHATTER", "0") or 0)
+HA_VERSION = "2026.12.0"
+# The WebSocket's own constant (RFC 6455), and its opcodes.
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+_TEXT, _CLOSE, _PING, _PONG = 0x1, 0x8, 0x9, 0xA
 # The one template the fake renders: the ``home`` tool's own, which reads the floors, the areas
 # and every thing with where it stands. It renders ``{"floors": [{"id", "name"}], "areas": [{"id",
 # "name", "floor"}], "things": [{"id", "name", "state", "class", "area"}]}`` (``name`` and
@@ -408,6 +437,10 @@ def ha_state(entity: str) -> dict[str, Any] | None:
 def ha_serve(service: str, entities: Sequence[str]) -> list[dict[str, Any]]:
     """Switch what a service names and give the states that changed. Whatever is no switch or
     does not exist is left alone."""
+    return _told(lambda: _ha_serve(service, entities))
+
+
+def _ha_serve(service: str, entities: Sequence[str]) -> list[dict[str, Any]]:
     changed: list[dict[str, Any]] = []
     with _lock:
         things = _ha_things()
@@ -433,6 +466,174 @@ def ha_serve(service: str, entities: Sequence[str]) -> list[dict[str, Any]]:
 
 def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+# --- what the WebSocket's subscribers are told --------------------------------------------------
+
+
+class _Socket:
+    """One WebSocket connection: frames written whole, one writer at a time."""
+
+    def __init__(self, handler: BaseHTTPRequestHandler) -> None:
+        self._handler = handler
+        self._write = threading.Lock()
+        self.closed = threading.Event()
+
+    def send(self, opcode: int, payload: bytes) -> bool:
+        """A frame sent (never masked: the server's); ``False`` once the other side is gone."""
+        size = len(payload)
+        if size < 126:
+            head = struct.pack("!BB", 0x80 | opcode, size)
+        elif size < 65536:
+            head = struct.pack("!BBH", 0x80 | opcode, 126, size)
+        else:
+            head = struct.pack("!BBQ", 0x80 | opcode, 127, size)
+        with self._write:
+            if self.closed.is_set():
+                return False
+            try:
+                self._handler.wfile.write(head + payload)
+                self._handler.wfile.flush()
+            except OSError:
+                self.closed.set()
+                return False
+        return True
+
+    def send_json(self, message: object) -> bool:
+        return self.send(_TEXT, json.dumps(message).encode("utf-8"))
+
+    def receive(self) -> tuple[int, bytes] | None:
+        """The next whole message (its opcode and its payload, unmasked), or ``None`` when the
+        connection ended."""
+        opcode, parts = None, []
+        while True:
+            head = self._handler.rfile.read(2)
+            if len(head) < 2:
+                return None
+            fin, code = head[0] & 0x80, head[0] & 0x0F
+            masked, size = head[1] & 0x80, head[1] & 0x7F
+            if size == 126:
+                size = struct.unpack("!H", self._handler.rfile.read(2))[0]
+            elif size == 127:
+                size = struct.unpack("!Q", self._handler.rfile.read(8))[0]
+            mask = self._handler.rfile.read(4) if masked else b"\0\0\0\0"
+            data = self._handler.rfile.read(size)
+            if len(data) < size:
+                return None
+            data = bytes(byte ^ mask[place % 4] for place, byte in enumerate(data))
+            if code >= 0x8:
+                # A control frame may come between the parts of a message.
+                return code, data
+            if code != 0:
+                opcode = code
+            parts.append(data)
+            if fin:
+                return (opcode or _TEXT), b"".join(parts)
+
+
+# The subscriptions: each connection, and the id it subscribed with.
+_subscribers: list[tuple[_Socket, int]] = []
+_subscribers_lock = threading.Lock()
+
+
+def _states_shown() -> dict[str, dict[str, Any]]:
+    """Every state Home Assistant shows, by entity. Call with the lock held."""
+    return {entity: _ha_state(entity, thing) for entity, (thing, _) in _ha_things().items()}
+
+
+def _event(
+    subscription: int, entity: str, old: dict[str, Any] | None, new: dict[str, Any]
+) -> dict[str, Any]:
+    return {
+        "id": subscription,
+        "type": "event",
+        "event": {
+            "event_type": "state_changed",
+            "data": {"entity_id": entity, "old_state": old, "new_state": new},
+            "origin": "LOCAL",
+            "time_fired": _now(),
+        },
+    }
+
+
+def _tell(changes: Sequence[tuple[str, dict[str, Any] | None, dict[str, Any]]]) -> None:
+    """Each change told to every subscription, in order."""
+    with _subscribers_lock:
+        listening = list(_subscribers)
+    for socket, subscription in listening:
+        for entity, old, new in changes:
+            if not socket.send_json(_event(subscription, entity, old, new)):
+                break
+
+
+def _told[T](change: Callable[[], T]) -> T:
+    """``change`` done, and what it changed of the states Home Assistant shows told to the
+    subscriptions (nothing is compared while nobody listens)."""
+    with _subscribers_lock:
+        nobody = not _subscribers
+    if nobody:
+        return change()
+    with _lock:
+        before = _states_shown()
+    done = change()
+    with _lock:
+        after = _states_shown()
+    _tell(
+        [
+            (entity, before.get(entity), state)
+            for entity, state in after.items()
+            if entity not in before or before[entity]["state"] != state["state"]
+        ]
+    )
+    return done
+
+
+def _made_up(entity: str, state: str) -> None:
+    """A change a test makes up: a thing the house has takes ``state``; one it does not is
+    told with no state before, and kept nowhere."""
+    with _lock:
+        found = _ha_things().get(entity)
+    if found is None:
+        new = {"entity_id": entity, "state": state, "attributes": {}, "last_changed": _now()}
+        _tell([(entity, None, new)])
+        return
+
+    def change() -> None:
+        with _lock:
+            thing = found[0]
+            if thing["state"] == state:
+                return
+            thing["state"] = state
+            if HA_HOUSE == "relays":
+                _relays_changed[thing["id"]] = _now()
+            else:
+                thing["changed"] = _now()
+                if thing["id"] not in _changed:
+                    _changed.append(thing["id"])
+
+    _told(change)
+
+
+def _chatter(socket: _Socket, subscription: int, many: int) -> None:
+    """``many`` changes a second of power sensors, told to one subscription until it ends."""
+    step = 1.0 / many
+    due = time.monotonic()
+    told = 0
+    while not socket.closed.is_set():
+        due += step
+        wait = due - time.monotonic()
+        if wait > 0 and socket.closed.wait(wait):
+            return
+        entity = f"sensor.power_{told % 10}"
+        new = {
+            "entity_id": entity,
+            "state": str(100 + told % 37),
+            "attributes": {"unit_of_measurement": "W"},
+            "last_changed": _now(),
+        }
+        if not socket.send_json(_event(subscription, entity, None, new)):
+            return
+        told += 1
 
 
 reset_house()
@@ -486,6 +687,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"slow": True})
         elif url.path == "/endless":
             self._endless()
+        elif url.path == "/api/websocket":
+            # Its token is said in the WebSocket, as Home Assistant's is.
+            self._websocket()
         elif not self._authorized():
             self._send(401, {"error": "unauthorized"})
         elif url.path == "/api/" or url.path.startswith("/api/states"):
@@ -546,6 +750,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._send(401, {"error": "unauthorized"})
             return
+        if url.path == "/api/__events":
+            self._made_up(raw)
+            return
         if url.path.startswith("/api/services/") or url.path == "/api/template":
             time.sleep(DELAY_SECONDS)
             if url.path == "/api/template":
@@ -562,7 +769,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/house/act":
             time.sleep(DELAY_SECONDS)
-            self._act(raw)
+            _told(lambda: self._act(raw))
             return
         if url.path == "/relays/reset":
             time.sleep(DELAY_SECONDS)
@@ -573,7 +780,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/relays/act":
             time.sleep(DELAY_SECONDS)
-            self._act_on_relays(raw)
+            _told(lambda: self._act_on_relays(raw))
             return
         if url.path == "/relays/name":
             time.sleep(DELAY_SECONDS)
@@ -717,6 +924,110 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "no such thing"})
         else:
             self._send(200, {"named": True})
+
+    def _made_up(self, raw: bytes) -> None:
+        """Changes a test makes up (``[{"entity_id", "state"}]``), told in order."""
+        try:
+            asked: Any = json.loads(raw or b"[]")
+        except ValueError:
+            asked = None
+        if not isinstance(asked, list) or not all(
+            isinstance(one, dict)
+            and isinstance(one.get("entity_id"), str)
+            and isinstance(one.get("state"), str)
+            for one in asked
+        ):
+            self._send(400, {"error": 'events are [{"entity_id": ..., "state": ...}]'})
+            return
+        for one in asked:
+            _made_up(one["entity_id"], one["state"])
+        self._send(200, {"events": len(asked)})
+
+    def _websocket(self) -> None:
+        """Home Assistant's WebSocket (see the module docstring), until the other side goes."""
+        self.close_connection = True
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        if self.headers.get("Upgrade", "").lower() != "websocket" or not key:
+            self._send(400, {"error": "a websocket only"})
+            return
+        accept = base64.b64encode(hashlib.sha1((key + _WS_GUID).encode()).digest()).decode()
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept)
+        self.end_headers()
+        self.wfile.flush()
+        socket = _Socket(self)
+        try:
+            self._spoken(socket)
+        finally:
+            socket.closed.set()
+            with _subscribers_lock:
+                _subscribers[:] = [one for one in _subscribers if one[0] is not socket]
+
+    def _spoken(self, socket: _Socket) -> None:
+        socket.send_json({"type": "auth_required", "ha_version": HA_VERSION})
+        said = self._message(socket)
+        if not (
+            isinstance(said, dict)
+            and said.get("type") == "auth"
+            and bool(TOKEN)
+            and said.get("access_token") == TOKEN
+        ):
+            socket.send_json({"type": "auth_invalid", "message": "Invalid access token"})
+            socket.send(_CLOSE, struct.pack("!H", 1000))
+            return
+        socket.send_json({"type": "auth_ok", "ha_version": HA_VERSION})
+        while True:
+            said = self._message(socket)
+            if said is None:
+                return
+            if not isinstance(said, dict):
+                continue
+            number, kind = said.get("id"), said.get("type")
+            if kind == "ping":
+                socket.send_json({"id": number, "type": "pong"})
+            elif kind == "subscribe_events" and isinstance(number, int):
+                socket.send_json({"id": number, "type": "result", "success": True, "result": None})
+                with _subscribers_lock:
+                    _subscribers.append((socket, number))
+                if CHATTER > 0:
+                    threading.Thread(
+                        target=_chatter, args=(socket, number, CHATTER), daemon=True
+                    ).start()
+            else:
+                socket.send_json(
+                    {
+                        "id": number,
+                        "type": "result",
+                        "success": False,
+                        "error": {"code": "unknown_command", "message": "Unknown command."},
+                    }
+                )
+
+    def _message(self, socket: _Socket) -> Any:
+        """The next text message, read as JSON (``{}`` when it is not); pings are answered on
+        the way. ``None`` once the connection ends or is closed."""
+        while True:
+            try:
+                received = socket.receive()
+            except (OSError, struct.error):
+                return None
+            if received is None:
+                return None
+            opcode, data = received
+            if opcode == _CLOSE:
+                socket.send(_CLOSE, data[:2])
+                return None
+            if opcode == _PING:
+                socket.send(_PONG, data)
+                continue
+            if opcode == _PONG:
+                continue
+            try:
+                return json.loads(data.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                return {}
 
     def _endless(self) -> None:
         self.send_response(200)

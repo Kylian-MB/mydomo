@@ -12,7 +12,9 @@ A request is an object whose ``do`` is one of:
 * ``put`` with ``places`` (``id``, ``name``, ``parent``), ``things`` (``id``, ``name``, ``kind``,
   ``place``, ``state``, ``can``, ``source_name``), ``states`` (``id``, ``state``, ``at``) and
   ``presence`` (``person``, ``place``, ``thing``, ``sure``, ``source``), each a list of
-  ``MOST_ITEMS`` at most (the tool sends a big house in pieces).
+  ``MOST_ITEMS`` at most (the tool sends a big house in pieces), and ``left``: the identifiers of
+  this tool's things that no longer sense anyone (a motion sensor turned off, 0.18.0): the
+  presence of someone they put in their place ends (answered as ``left``, the presences ended).
 
 What is not right is refused with a reason: ``not_valid`` (a form, an unknown ``do``, a
 malformed item, a person who does not exist) or ``too_big`` (a list of more than ``MOST_ITEMS``);
@@ -25,11 +27,12 @@ from datetime import UTC, datetime
 from typing import Any, Final
 
 from domo_common.sandbox_api import JsonObject
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
 from domo_core.world import service
+from domo_core.world.models import Presence, Thing
 from domo_core.world.service import PRESENCE_SOURCES, PresenceSeen, Seen, SeenPlace
 
 # The most items of one list of a ``put``: past it the tool sends in pieces.
@@ -77,6 +80,7 @@ class Put:
         default_factory=lambda: list[tuple[str, dict[str, Any], datetime | None]]()
     )
     presence: list[PresenceSeen] = field(default_factory=lambda: list[PresenceSeen]())
+    left: list[str] = field(default_factory=lambda: list[str]())
 
 
 type WorldRequest = Look | SyncBegin | SyncEnd | Put
@@ -192,6 +196,18 @@ def _presence(item: Mapping[str, Any]) -> PresenceSeen:
     )
 
 
+def _left(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise _wrong("left is a list")
+    if len(value) > MOST_ITEMS:
+        raise WorldNotRight(
+            "too_big", f"left is {MOST_ITEMS} items at most: send a big list in pieces"
+        )
+    return [_text(one, "each of left") for one in value]
+
+
 def read(request: JsonObject) -> WorldRequest:
     """What ``request`` asks. Raises ``WorldNotRight`` when it is not right."""
     do = request.get("do")
@@ -209,12 +225,13 @@ def read(request: JsonObject) -> WorldRequest:
             _only(request, str(do), {"do"}, {"do"})
             return SyncBegin() if do == "sync_begin" else SyncEnd()
         case "put":
-            _only(request, "put", {"do"}, {"do", "places", "things", "states", "presence"})
+            _only(request, "put", {"do"}, {"do", "places", "things", "states", "presence", "left"})
             return Put(
                 places=[_place(one) for one in _items(request.get("places"), "places")],
                 things=[_thing(one) for one in _items(request.get("things"), "things")],
                 states=[_state(one) for one in _items(request.get("states"), "states")],
                 presence=[_presence(one) for one in _items(request.get("presence"), "presence")],
+                left=_left(request.get("left")),
             )
         case _:
             raise _wrong("do is one of look, sync_begin, put, sync_end")
@@ -265,12 +282,15 @@ async def do(
                 presence=asked.presence,
                 now=now,
             )
-            return {
+            answer: JsonObject = {
                 "places": applied.places,
                 "things": applied.things,
                 "states": applied.states,
                 "presence": applied.presence,
             }
+            if asked.left:
+                answer["left"] = await _nobody_left(session, tool_id, asked.left, now)
+            return answer
 
 
 async def _persons_exist(session: AsyncSession, seen: list[PresenceSeen]) -> None:
@@ -281,3 +301,27 @@ async def _persons_exist(session: AsyncSession, seen: list[PresenceSeen]) -> Non
     found = set((await session.scalars(select(Person.id).where(Person.id.in_(wanted)))).all())
     if wanted - found:
         raise _wrong("a presence names a person who does not exist")
+
+
+async def _nobody_left(
+    session: AsyncSession, tool_id: uuid.UUID, source_ids: list[str], now: datetime
+) -> int:
+    """The open presences of someone (no person) that the things ``source_ids`` of the tool
+    ``tool_id`` put in their place end at ``now``: they sense nobody any more. How many ended."""
+    things = await session.scalars(
+        select(Thing.id).where(Thing.tool_id == tool_id, Thing.source_id.in_(set(source_ids)))
+    )
+    details = [str(one) for one in things.all()]
+    if not details:
+        return 0
+    ended = await session.execute(
+        update(Presence)
+        .where(
+            Presence.person_id.is_(None),
+            Presence.until.is_(None),
+            Presence.detail.in_(details),
+        )
+        .values(until=now)
+        .returning(Presence.id)
+    )
+    return len(ended.all())

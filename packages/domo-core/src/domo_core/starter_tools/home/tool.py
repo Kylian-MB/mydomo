@@ -5,11 +5,18 @@ It reads and acts through Home Assistant's REST API with ``domo.out``, as the ac
 the request, the program never sees it). ``look`` reads things' states, filtered where they are
 read; ``act`` does one gesture on several things and reads each one back, so the result says what
 was wanted and what was got; ``sync`` puts the floors, the rooms and every thing of the house in
-the world (``domo.world``), and ``look`` by place reads the things the world holds in that place;
-``heard`` comes later."""
+the world (``domo.world``), and ``look`` by place reads the things the world holds in that place.
+
+A sync ends by asking to hear the house (``domo.listen``): Home Assistant's websocket, opened
+with the token the gatekeeper puts where ``$secret`` stands, every change of state kept as its
+``id``, ``state``, ``at`` and ``name``. What is heard comes back to ``heard`` in batches, with no
+model: the last state of each thing goes in the world, a sensor that senses someone puts someone
+in its place (and takes them out when it turns off). Domo is woken only for the things he asked
+to hear (``heard`` with ``ids`` and no events: none by default)."""
 
 import json
 import re
+from datetime import datetime
 
 import domo
 
@@ -49,6 +56,31 @@ KEEP_ONE = (
     "ON CONFLICT (name) DO UPDATE SET value = $1"
 )
 KEPT = "SELECT value FROM home_base WHERE name = 'base'"
+# What Domo asked to hear (a JSON list of ids), in the same table.
+KEEP_HEAR = (
+    "INSERT INTO home_base (name, value) VALUES ('hear', $1) "
+    "ON CONFLICT (name) DO UPDATE SET value = $1"
+)
+KEPT_HEAR = "SELECT value FROM home_base WHERE name = 'hear'"
+# What a listen to Home Assistant plays when it opens: its own websocket dance, the token where
+# the mark stands (put in by the gatekeeper, never seen here), then every change of state.
+OPENING = [
+    {"expect": {"type": "auth_required"}},
+    {"send": {"type": "auth", "access_token": "$secret"}},
+    {"expect": {"type": "auth_ok"}},
+    {"send": {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}},
+]
+HEARD_KEEP = {
+    "id": "event.data.entity_id",
+    "state": "event.data.new_state.state",
+    "at": "event.data.new_state.last_changed",
+    "name": "event.data.new_state.attributes.friendly_name",
+}
+# The kinds of things that sense someone in their place, how sure that makes the house, and
+# where they live in Home Assistant.
+SENSING = ("motion", "occupancy", "presence")
+SOMEONE_SURE = 0.6
+SENSORS = "binary_sensor."
 
 # What the house says of its floors, rooms and things, in Home Assistant's template language,
 # so that a sync is one request (the whole of ``/api/states``, with every attribute, may weigh
@@ -334,6 +366,29 @@ def _first_words(places, things):
     return told
 
 
+def ws_url_of(base):
+    """The address of Home Assistant's websocket at ``base``: ``wss`` for ``https``, ``ws``
+    for ``http``."""
+    scheme, _, rest = base.partition("://")
+    return ("wss" if scheme.lower() == "https" else "ws") + "://" + rest + "/api/websocket"
+
+
+def _listened(base, told):
+    """The house heard from now on (asked again at each sync: the same listen costs nothing);
+    a refusal is said in what the sync tells."""
+    try:
+        domo.listen(
+            ws_url_of(base),
+            OPENING,
+            HEARD_KEEP,
+            when={"type": "event"},
+            then="heard",
+            account=ACCOUNT,
+        )
+    except domo.Refused as refused:
+        told["listen_refused"] = refused.reason
+
+
 def sync(base):
     """Puts the house in the world: floors, rooms, then every thing; what the house no longer
     lists is gone. The house is read first, once (one template), so that a house that does not
@@ -358,7 +413,95 @@ def sync(base):
         _world({"do": "put", "things": chunk})
     ended = _world({"do": "sync_end"})
     told["gone"] = int(ended.get("gone", 0)) if isinstance(ended, dict) else 0
+    _listened(base, told)
     return told
+
+
+def _at(value):
+    """The moment of a change, as the world takes it; ``None`` (the world's now) when it cannot
+    be read."""
+    if not isinstance(value, str):
+        return None
+    try:
+        at = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return at.isoformat() if at.tzinfo is not None else None
+
+
+def _to_hear():
+    """The ids Domo asked to hear (none by default)."""
+    try:
+        found = domo.read(KEPT_HEAR)
+    except domo.Refused:
+        return []
+    if not (isinstance(found, list) and found and isinstance(found[0], dict)):
+        return []
+    try:
+        ids = json.loads(found[0].get("value") or "[]")
+    except ValueError:
+        return []
+    return [str(one) for one in ids] if isinstance(ids, list) else []
+
+
+def _sensing(ids):
+    """Which of ``ids`` are things of the world that sense someone."""
+    found = set()
+    for kind in SENSING:
+        answer = _world({"do": "look", "kind": kind, "most": CHUNK})
+        if not isinstance(answer, dict) or answer.get("widened"):
+            continue
+        for one in answer.get("things") or []:
+            if isinstance(one, dict) and one.get("kind") == kind and one.get("id") in ids:
+                found.add(one["id"])
+    return found
+
+
+def heard(given):
+    """What the house said (``events``): the last state of each thing in the world, someone in
+    the place of a sensor that senses them (gone when it turns off), and Domo woken with what he
+    asked to hear. ``ids`` with no events: what he asks to hear from now on."""
+    events = given.get("events")
+    if events is None and "ids" in given:
+        ids = [str(one) for one in given.get("ids") or []]
+        domo.write(KEEP)
+        domo.write(KEEP_HEAR, [json.dumps(ids)])
+        return {"hearing": ids}
+    last = {}
+    for one in events or []:
+        if not isinstance(one, dict):
+            continue
+        name, state = one.get("id"), one.get("state")
+        if not isinstance(name, str) or not name or not isinstance(state, str):
+            continue
+        last[name] = one
+    states = [
+        {"id": name, "state": {"state": one["state"]}, "at": _at(one.get("at"))}
+        for name, one in last.items()
+    ]
+    for chunk in _chunks(states):
+        _world({"do": "put", "states": chunk})
+    switched = [name for name in last if name.startswith(SENSORS)]
+    if switched:
+        sensing = _sensing(set(switched))
+        here = [
+            {"person": None, "place": None, "sure": SOMEONE_SURE, "source": ACCOUNT,
+             "thing": name}
+            for name in switched
+            if name in sensing and last[name]["state"] == "on"
+        ]  # fmt: skip
+        left = [name for name in switched if name in sensing and last[name]["state"] == "off"]
+        if here or left:
+            _world({"do": "put", "presence": here, "left": left})
+    wanted = set(_to_hear()) if last else set()
+    told = [one for one in events or [] if isinstance(one, dict) and one.get("id") in wanted]
+    answer = {"states": len(states)}
+    if told:
+        try:
+            domo.wake({"heard": told})
+        except domo.Refused as refused:
+            answer["wake_refused"] = refused.reason
+    return answer
 
 
 def run(entry):
@@ -366,7 +509,10 @@ def run(entry):
     what = given["do"]
     domo.begin(what)
     if what == "heard":
-        return {"todo": True}
+        try:
+            return heard(given)
+        except Broken as broken:
+            return {"states": 0, **broken.args[0]}
     base = _base(given)
     if not base:
         return {"things": [], "error": "give the address of Home Assistant (base) the first time"}

@@ -71,6 +71,8 @@ PROGRAM_FUNCTIONS: Final = (
     "wake",
     "out",
     "world",
+    "listen",
+    "when",
 )
 
 # How a run ended: ``killed`` only when the sandbox tried to end it and could not;

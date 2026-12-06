@@ -14,6 +14,8 @@ from typing import Any
 import httpx
 import pytest
 from domo_core.memory.service import refuses_secret_shapes
+from websockets.exceptions import ConnectionClosed
+from websockets.sync.client import connect
 
 from tests.fakes.fake_device import app
 from tests.fakes.fake_device.serving import served
@@ -323,7 +325,8 @@ def test_the_relays_need_the_token_and_wait_the_delay(
     began = time.monotonic()
     relays.post("/relays/act", json={"ids": ["r01"], "state": "on"})
     relays.get("/relays/states", params={"ids": "r01"})
-    assert time.monotonic() - began >= 0.4
+    # Two waits of 0.2 s, with the slack of a clock that ticks every 16 ms or so.
+    assert time.monotonic() - began >= 0.35
 
 
 # The house of before, with rooms that must be learned and ids as long as real ones.
@@ -647,3 +650,119 @@ def test_an_api_act_on_the_relays_is_kept_in_what_was_asked(ha_relays: httpx.Cli
         {"ids": [LONG_RELAYS[0]], "state": "toggle"},
         {"ids": ["r02"], "state": "on"},
     ]
+
+
+# --- Home Assistant's WebSocket: what the home tool listens to -------------------------------
+
+
+@pytest.fixture
+def ha(monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
+    """The house as Home Assistant, served: its port."""
+    monkeypatch.setattr(app, "TOKEN", TOKEN)
+    monkeypatch.setattr(app, "DELAY_SECONDS", 0.0)
+    monkeypatch.setattr(app, "HA_HOUSE", "house")
+    monkeypatch.setattr(app, "CHATTER", 0)
+    app.reset_house()
+    with served() as port:
+        yield port
+
+
+def ws_received(connection: Any, seconds: float = 5.0) -> dict[str, Any]:
+    return json.loads(connection.recv(timeout=seconds))
+
+
+def subscribed(port: int) -> Any:
+    """A connection that went through the opening of the home tool's listen."""
+    connection = connect(f"ws://127.0.0.1:{port}/api/websocket", open_timeout=5)
+    assert ws_received(connection)["type"] == "auth_required"
+    connection.send(json.dumps({"type": "auth", "access_token": TOKEN}))
+    assert ws_received(connection)["type"] == "auth_ok"
+    subscribe = {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}
+    connection.send(json.dumps(subscribe))
+    assert ws_received(connection) == {"id": 1, "type": "result", "success": True, "result": None}
+    return connection
+
+
+def test_the_websocket_speaks_the_auth_and_subscribe_dance(ha: int):
+    with connect(f"ws://127.0.0.1:{ha}/api/websocket", open_timeout=5) as wrong:
+        hello = ws_received(wrong)
+        assert hello["type"] == "auth_required" and "ha_version" in hello
+        wrong.send(json.dumps({"type": "auth", "access_token": "not-the-token"}))
+        refused = ws_received(wrong)
+        assert refused["type"] == "auth_invalid"
+        # Then it closes, as Home Assistant does.
+        with pytest.raises(ConnectionClosed):
+            wrong.recv(timeout=5)
+    with subscribed(ha) as connection:
+        # A ping of Home Assistant's protocol, and one of the WebSocket's.
+        connection.send(json.dumps({"id": 2, "type": "ping"}))
+        assert ws_received(connection) == {"id": 2, "type": "pong"}
+        connection.ping().wait(5)
+    # Nothing is told before the subscription: an act there is not heard.
+    with connect(f"ws://127.0.0.1:{ha}/api/websocket", open_timeout=5) as early:
+        assert ws_received(early)["type"] == "auth_required"
+        early.send(json.dumps({"type": "auth", "access_token": TOKEN}))
+        assert ws_received(early)["type"] == "auth_ok"
+        app.ha_serve("turn_off", ["switch.office"])
+        with pytest.raises(TimeoutError):
+            early.recv(timeout=0.3)
+
+
+def test_an_act_is_heard_as_a_state_changed(ha: int):
+    with subscribed(ha) as connection:
+        answer = httpx.post(
+            f"http://127.0.0.1:{ha}/api/services/switch/turn_off",
+            json={"entity_id": "switch.office"},
+            headers={"Authorization": f"Bearer {TOKEN}"},
+            timeout=10,
+        )
+        assert answer.status_code == 200
+        told = ws_received(connection)
+        assert told["id"] == 1 and told["type"] == "event"
+        happened = told["event"]
+        assert happened["event_type"] == "state_changed"
+        data = happened["data"]
+        assert data["entity_id"] == "switch.office"
+        assert data["old_state"]["state"] == "on"
+        assert data["new_state"]["state"] == "off"
+        assert data["new_state"]["entity_id"] == "switch.office"
+        assert "last_changed" in data["new_state"] and "attributes" in data["new_state"]
+        # A change made up by a test: one the house has, then one it does not.
+        made = httpx.post(
+            f"http://127.0.0.1:{ha}/api/__events",
+            json=[
+                {"entity_id": "switch.hall", "state": "off"},
+                {"entity_id": "binary_sensor.hall_motion", "state": "on"},
+            ],
+            headers={"Authorization": f"Bearer {TOKEN}"},
+            timeout=10,
+        )
+        assert made.status_code == 200
+        first, second = ws_received(connection), ws_received(connection)
+        assert first["event"]["data"]["entity_id"] == "switch.hall"
+        assert app.ha_state("switch.hall")["state"] == "off"  # type: ignore[index]
+        assert second["event"]["data"]["new_state"]["state"] == "on"
+        assert second["event"]["data"]["entity_id"] == "binary_sensor.hall_motion"
+        # A reset is heard too: what it changed back.
+        app.reset_house()
+        back = {ws_received(connection)["event"]["data"]["entity_id"] for _ in range(2)}
+        assert back == {"switch.office", "switch.hall"}
+    # Without the token, nothing is made up.
+    refused = httpx.post(f"http://127.0.0.1:{ha}/api/__events", json=[], timeout=10)
+    assert refused.status_code == 401
+
+
+def test_chatter_sends_about_n_a_second(ha: int, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(app, "CHATTER", 20)
+    with subscribed(ha) as connection:
+        began = time.monotonic()
+        heard = 0
+        while time.monotonic() - began < 2.0:
+            try:
+                told = json.loads(connection.recv(timeout=0.5))
+            except TimeoutError:
+                continue
+            assert told["event"]["data"]["entity_id"].startswith("sensor.power_")
+            heard += 1
+    # About 20 a second, give or take 30 %.
+    assert 28 <= heard <= 52

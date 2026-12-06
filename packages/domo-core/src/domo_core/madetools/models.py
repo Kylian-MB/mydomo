@@ -37,7 +37,8 @@ from domo_core.db import Base
 Origin = Literal["domo", "project", "starter"]
 ToolState = Literal["ready", "set_aside", "removed"]
 VersionState = Literal["checking", "ready", "refused"]
-TriggerKind = Literal["time", "arrival", "return"]
+TriggerKind = Literal["time", "arrival", "return", "event"]
+ListenState = Literal["open", "closed"]
 TriggerState = Literal["waiting", "done", "cancelled"]
 BuildState = Literal["waiting", "building", "ready", "abandoned"]
 
@@ -193,19 +194,56 @@ class HandRun(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
 
 
+class Listen(Base):
+    """A device of the house a tool listens to (0.18.0, ``madetools.listening``): a WebSocket the
+    gatekeeper holds open for the core at ``url`` (an open address of the tool's), played with the
+    ``opening`` the tool wrote (the account's secret by its mark, ``account`` the name of the
+    account, never its value), the messages that have every key and value of ``when`` kept as the
+    fields of ``keep``. What it hears goes to the ``event`` triggers on it, the tool's own first
+    (``MadeToolTrigger.listen_id``). ``operation`` is the operation it was asked under. One per
+    tool and address: asking again replaces it in place (the triggers on it stay). ``open``
+    while it is to be held; ``closed`` for good once the gatekeeper gave it up for a reason that
+    would come back (``last_error``, its code): reopening it would only hand the far side the
+    token again. When it was (re)opened (``opened_at``: a change of it opens it again in the
+    gatekeeper) and when it last heard something (``last_event_at``, written once a minute at
+    most). It goes with its tool."""
+
+    __tablename__ = "listens"
+    __table_args__ = (
+        CheckConstraint("state IN ('open', 'closed')", name="state_values"),
+        Index("uq_listens_tool_id_url", "tool_id", "url", unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=func.gen_random_uuid())
+    tool_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("made_tools.id", ondelete="CASCADE"))
+    url: Mapped[str]
+    opening: Mapped[list[object]] = mapped_column(JSONB)
+    keep: Mapped[dict[str, object]] = mapped_column(JSONB)
+    when: Mapped[dict[str, object]] = mapped_column(JSONB)
+    account: Mapped[str | None]
+    operation: Mapped[str]
+    state: Mapped[ListenState] = mapped_column(Text(), server_default=text("'open'"))
+    opened_at: Mapped[datetime]
+    last_event_at: Mapped[datetime | None]
+    last_error: Mapped[str | None]
+
+
 class MadeToolTrigger(Base):
     """When a tool launches by itself: at a time (``due_at``, ``repeat`` an iCalendar rule), when
-    someone arrives, or when someone returns (``returner_id``: whose return), with the
-    ``arguments`` Domo gave it, for someone (``for_person_id``: the person it launches for;
-    none, the house). A trigger for someone who left waits, neither fired nor moved, until they
-    come back (``madetools.triggers``). When it last fired (``last_fired_at``) and when it was set
-    (``created_at``): an arrival trigger fires for the people who joined since. A firing the
-    sandbox did not answer is tried again: how many times in a row (``missed_tries``) and since
-    when (``missed_since``)."""
+    someone arrives, when someone returns (``returner_id``: whose return), or when a listen hears
+    something (``event``: ``listen_id``, the events whose fields equal ``match``, all of them
+    without one), with the ``arguments`` Domo gave it, for someone (``for_person_id``: the person
+    it launches for; none, the house). A trigger for someone who left waits, neither fired nor
+    moved, until they come back (``madetools.triggers``). When it last fired (``last_fired_at``)
+    and when it was set (``created_at``): an arrival trigger fires for the people who joined
+    since. A firing the sandbox did not answer is tried again: how many times in a row
+    (``missed_tries``) and since when (``missed_since``). An ``event`` trigger is never due by
+    time: the listen's supervisor fires it (``madetools.listening``)."""
 
     __tablename__ = "made_tool_triggers"
     __table_args__ = (
-        CheckConstraint("kind IN ('time', 'arrival', 'return')", name="kind_values"),
+        CheckConstraint("kind IN ('time', 'arrival', 'return', 'event')", name="kind_values"),
+        CheckConstraint("kind <> 'event' OR listen_id IS NOT NULL", name="event_needs_listen"),
         CheckConstraint("missed_tries >= 0", name="missed_tries_positive"),
         CheckConstraint("state IN ('waiting', 'done', 'cancelled')", name="state_values"),
         CheckConstraint(
@@ -222,6 +260,7 @@ class MadeToolTrigger(Base):
         Index("ix_made_tool_triggers_returner_id", "returner_id"),
         Index("ix_made_tool_triggers_for_person_id", "for_person_id"),
         Index("ix_made_tool_triggers_due_at", "due_at", postgresql_where=text("state = 'waiting'")),
+        Index("ix_made_tool_triggers_listen_id", "listen_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=func.gen_random_uuid())
@@ -241,6 +280,10 @@ class MadeToolTrigger(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
     missed_tries: Mapped[int] = mapped_column(server_default=text("0"))
     missed_since: Mapped[datetime | None]
+    listen_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("listens.id", ondelete="CASCADE")
+    )
+    match: Mapped[dict[str, object] | None] = mapped_column(JSONB)
 
 
 LaunchCause = Literal["turn", "trigger", "tool"]

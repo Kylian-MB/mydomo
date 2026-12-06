@@ -82,6 +82,7 @@ def test_every_table_is_declared_on_the_shared_base():
         "made_tool_versions",
         "hand_runs",
         "made_tool_triggers",
+        "listens",
         "made_tool_runs",
         "action_kinds",
         "tool_builds",
