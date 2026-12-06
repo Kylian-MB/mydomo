@@ -66,6 +66,7 @@ from domo_core.llm.choices import (
     HOUSEHOLD_SCOPE,
     MAX_MEMORY_CHARS,
     MAX_REVIEW_AFTER_MINUTES,
+    MAX_REVIEW_EVERY_MESSAGES,
     MAX_TRUST_PERCENT,
     MIN_HISTORY_CHARS,
     MIN_OUTPUT_TOKENS,
@@ -124,6 +125,7 @@ _CHANGES: Final = (
     "memory_core_chars",
     "memory_recall_chars",
     "review_after_minutes",
+    "review_every_messages",
     "trust_start_percent",
     "thinking",
 )
@@ -135,6 +137,9 @@ _NOT_YOUR_KEY: Final = (
 )
 _REVIEW_IS_THE_HOUSEHOLDS: Final = (
     "review_after_minutes is the household's: choose it with scope household"
+)
+_REVIEW_EVERY_IS_THE_HOUSEHOLDS: Final = (
+    "review_every_messages is the household's: choose it with scope household"
 )
 _TRUST_START_IS_THE_HOUSEHOLDS: Final = (
     "trust_start_percent is the household's: choose it with scope household"
@@ -201,6 +206,25 @@ def _review_minutes(arguments: JsonObject) -> int | None:
         raise InvalidArguments("invalid", f"{name} must be a whole number")
     if not 0 <= value <= MAX_REVIEW_AFTER_MINUTES:
         raise InvalidArguments("invalid", f"{name} is 0 (never) to {MAX_REVIEW_AFTER_MINUTES}")
+    return value
+
+
+def _review_messages(arguments: JsonObject) -> int | Literal["default"] | None:
+    """Every how many messages of the person a review runs during a talk, if given: 0 (never
+    during a talk) to ``MAX_REVIEW_EVERY_MESSAGES``, or ``default`` (the choice taken away). Not
+    ``_whole``: 0 is a choice here, not a lever taken away."""
+    name = "review_every_messages"
+    if name not in arguments:
+        return None
+    value = arguments[name]
+    if value == _DEFAULT_LEVEL:
+        return _DEFAULT_LEVEL
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise InvalidArguments("invalid", f"{name} must be a whole number or default")
+    if not 0 <= value <= MAX_REVIEW_EVERY_MESSAGES:
+        raise InvalidArguments(
+            "invalid", f"{name} is 0 (never during a talk) to {MAX_REVIEW_EVERY_MESSAGES}"
+        )
     return value
 
 
@@ -279,6 +303,7 @@ class _Choice:
     memory_core_chars: int | None
     memory_recall_chars: int | None
     review_after_minutes: int | None
+    review_every_messages: int | Literal["default"] | None
     trust_start_percent: int | None
     thinking: Effort | Literal["default"] | None
     failed_task: TaskKind | None
@@ -296,6 +321,7 @@ class _Choice:
             "memory_core_chars": self.memory_core_chars,
             "memory_recall_chars": self.memory_recall_chars,
             "review_after_minutes": self.review_after_minutes,
+            "review_every_messages": self.review_every_messages,
             "trust_start_percent": self.trust_start_percent,
             "thinking": self.thinking,
         }
@@ -323,6 +349,12 @@ class _Choice:
             # 0 is a size of memory (nothing given), kept as it is.
             return before if value is None else value
 
+        every = choices.review_every_messages
+        if self.review_every_messages is not None:
+            every = (
+                None if self.review_every_messages == _DEFAULT_LEVEL else self.review_every_messages
+            )
+
         thinking = choices.thinking
         if self.thinking is not None:
             thinking = None if self.thinking == _DEFAULT_LEVEL else self.thinking
@@ -337,6 +369,7 @@ class _Choice:
             memory_core_chars=size(self.memory_core_chars, choices.memory_core_chars),
             memory_recall_chars=size(self.memory_recall_chars, choices.memory_recall_chars),
             review_after_minutes=size(self.review_after_minutes, choices.review_after_minutes),
+            review_every_messages=every,
             trust_start_percent=size(self.trust_start_percent, choices.trust_start_percent),
         )
 
@@ -380,6 +413,7 @@ def _choice_of(arguments: JsonObject) -> _Choice:
         memory_core_chars=_memory_size(arguments, "memory_core_chars"),
         memory_recall_chars=_memory_size(arguments, "memory_recall_chars"),
         review_after_minutes=_review_minutes(arguments),
+        review_every_messages=_review_messages(arguments),
         trust_start_percent=_trust_percent(arguments),
         thinking=_thinking_named(arguments),
         failed_task=failed_task,
@@ -389,6 +423,8 @@ def _choice_of(arguments: JsonObject) -> _Choice:
         raise InvalidArguments("invalid", "models_choose was asked to change nothing")
     if choice.scope == "my_key" and choice.review_after_minutes is not None:
         raise InvalidArguments("invalid", _REVIEW_IS_THE_HOUSEHOLDS)
+    if choice.scope == "my_key" and choice.review_every_messages is not None:
+        raise InvalidArguments("invalid", _REVIEW_EVERY_IS_THE_HOUSEHOLDS)
     if choice.scope == "my_key" and choice.trust_start_percent is not None:
         raise InvalidArguments("invalid", _TRUST_START_IS_THE_HOUSEHOLDS)
     return choice
@@ -485,7 +521,9 @@ class ModelsChoose:
             "(memory_core_chars) and what you remember about the subject (memory_recall_chars), 0 "
             "for nothing. How many minutes without a message make a conversation quiet enough for "
             "you to go back over it and sort what you remember (review_after_minutes, 0 for "
-            "never; the household's alone). Where your trust in someone you have no fact about "
+            "never; the household's alone). review_every_messages: during a conversation, go back "
+            "over it every so many messages of the person (12 to begin with, 0 never). Where your "
+            "trust in someone you have no fact about "
             "starts, in percent (trust_start_percent; the household's alone). How much you think "
             "before you answer or act (thinking): none, low, medium, high; it holds for every "
             "step of a request, thinking is paid like an answer and makes each step slower. And "
@@ -585,7 +623,18 @@ class ModelsChoose:
                     "maximum": MAX_REVIEW_AFTER_MINUTES,
                     "description": (
                         "How many minutes without a message before you go back over a "
-                        "conversation; 0 never. Only with scope household."
+                        "conversation; 0 never, not even every so many messages. Only with "
+                        "scope household."
+                    ),
+                },
+                "review_every_messages": {
+                    "type": ["integer", "string"],
+                    "minimum": 0,
+                    "maximum": MAX_REVIEW_EVERY_MESSAGES,
+                    "description": (
+                        "Every how many messages of the person you go back over a conversation "
+                        "while they talk; 0 never during a talk, default to take your choice "
+                        "away. Only with scope household."
                     ),
                 },
                 "trust_start_percent": {

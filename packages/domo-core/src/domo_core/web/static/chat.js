@@ -23,6 +23,9 @@
    - when a turn changed the name the person calls the assistant by, the stream says so before its end
      (the "frame" event: the new brand, title and placeholder, as plain texts), and the page puts
      them in place as text;
+   - when the assistant answers again in the place of his last answer (the "replace" event), the
+     words of that reply become what stands of them (its data, as text) and the words that follow
+     complete them again; its cards stay;
    - the connection errors of the browser, which arrive as events named "error" like the server's
      own, are not swapped into the page (they have no text);
    - every SINCE_EVERY_MS, when no reply of the page is streaming and no message is being sent,
@@ -188,6 +191,18 @@
       // Nothing is swapped: the texts go in their places.
       event.preventDefault();
       followTheName(event.detail.data);
+      return;
+    }
+    if (event.detail.type === "replace") {
+      // The assistant answers again in the place of his last answer: nothing is swapped, the
+      // words of this reply become what stands of them (the data, as text: the rounds before
+      // that answer, often nothing) and what follows completes them again.
+      event.preventDefault();
+      var reply = event.target && event.target.closest ? event.target.closest(".message") : null;
+      var words = reply ? reply.querySelector(".message-text") : null;
+      if (words) {
+        words.textContent = event.detail.data;
+      }
       return;
     }
     stickToEnd = atEnd();

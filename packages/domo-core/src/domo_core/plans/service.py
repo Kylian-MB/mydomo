@@ -45,7 +45,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
 from domo_core.madetools.models import BuildState, MadeTool, ToolBuild
-from domo_core.memory.service import SecretRefused, refuses_secret_shapes
+from domo_core.memory.service import (
+    SecretRefused,
+    refuses_secret_shapes,
+    refuses_secrets_beside_thing_ids,
+)
 from domo_core.people import reach
 from domo_core.plans.models import Plan
 from domo_core.plans.schedule import catch_up, next_after, remaining, valid_repeat, with_count
@@ -107,7 +111,8 @@ def _check_why(why: str) -> None:
         raise Blank("why")
     if len(why) > MAX_WHY:
         raise TooLong("why")
-    if refuses_secret_shapes(why):
+    # Why a plan is set may name the thing to act on: its identifier is no secret here.
+    if refuses_secrets_beside_thing_ids(why):
         raise SecretRefused
 
 

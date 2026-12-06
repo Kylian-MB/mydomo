@@ -38,7 +38,7 @@ class ModelCall(Base):
         CheckConstraint(
             "task IN ('conversation', 'judge', 'intent', 'rights_writer', 'key_check', 'upkeep', "
             "'writing', 'checking', 'arrival', 'memory', 'toolmaking', 'tool_review', "
-            "'hear', 'say', 'voice_print', 'attention', 'heard_sorting')",
+            "'hear', 'say', 'voice_print', 'attention', 'heard_sorting', 'done_check')",
             name="task_values",
         ),
         CheckConstraint("status IN ('reserved', 'settled')", name="status_values"),

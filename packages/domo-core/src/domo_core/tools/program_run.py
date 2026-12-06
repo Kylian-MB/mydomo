@@ -71,7 +71,7 @@ from domo_core.madetools.risks import (
 from domo_core.madetools.risks import read_operations as read_declared
 from domo_core.madetools.service import fingerprint
 from domo_core.madetools.settings import held, told, value
-from domo_core.memory.service import refuses_secret_shapes
+from domo_core.memory.service import refuses_secrets_beside_thing_ids
 from domo_core.policy.actions import DescribedAction, FactValue
 from domo_core.policy.catalog import MADE_FACTS_WITHOUT_A_YES, PROGRAM_RUN
 from domo_core.policy.rights import load_rights
@@ -147,7 +147,9 @@ class _Given:
             raise InvalidArguments(
                 "too_long", f"the arguments have more than {MAX_ARGUMENTS_CHARS} characters"
             )
-        if any(refuses_secret_shapes(text) for text in _strings(given)):
+        # The arguments may name the thing to act on: its identifier is no secret here (the
+        # code is still read whole for a secret shape by its own checks).
+        if any(refuses_secrets_beside_thing_ids(text) for text in _strings(given)):
             raise InvalidArguments("not_possible", _SECRET)
         operations = arguments["operations"]
         if not isinstance(operations, dict):

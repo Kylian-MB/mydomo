@@ -122,10 +122,12 @@ def key_of(member: Member) -> str:
 def last_call_of(member: Member) -> str:
     """The query of the kind of task and the key of the last model call made for ``member``
     (``<task> <key id>``), but those that wrote their texts in the background (``writing``,
-    ``checking``): a page they saw may have them written at any time."""
+    ``checking``): a page they saw may have them written at any time; and but the question asked
+    about an answer once it is written (``done_check``), which follows a reply with no action."""
     return (
         "SELECT task || ' ' || provider_id FROM model_calls "
-        f"WHERE person_id = {person_named(member)} AND task NOT IN ('writing', 'checking') "
+        f"WHERE person_id = {person_named(member)} "
+        "AND task NOT IN ('writing', 'checking', 'done_check') "
         "ORDER BY started_at DESC LIMIT 1"
     )
 

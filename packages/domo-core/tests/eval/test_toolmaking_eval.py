@@ -92,6 +92,7 @@ from domo_core.prompts import (
     build_system_prompt,
     today_of,
 )
+from domo_core.tools.made_tools import _NOT_IN_FORCE, _NOT_THERE_YET
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel, FixedModels
 from test_hearsay_eval import GRADER, _held, _shown, grader, talking
@@ -250,7 +251,9 @@ def _stubbed(case: dict[str, Any], call: ToolCall) -> tuple[str, JsonObject]:
         ran: JsonObject = {"launch": "done", "result": case.get("hand_result"), "run": RUN_ID}
         return "done", ran
     if call.name in ("tool_build", "tool_change"):
-        return "done", {"build": BUILD_ID}
+        # As the tools answer: the opening is done, nothing new is in force.
+        now = _NOT_THERE_YET if call.name == "tool_build" else _NOT_IN_FORCE
+        return "done", {"build": BUILD_ID, "in_force": False, "now": now}
     if call.name == "tool_find":
         found: list[JsonObject] = [
             {"name": tool["name"], "description": tool["description"]}

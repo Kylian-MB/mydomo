@@ -222,12 +222,15 @@ async def test_a_call_is_run_in_the_sandbox_and_shown_nowhere(
     assert 'data-tool="t_split"' not in (await adult_chat.get("/chat")).text
     # never judged by the yes-judge,
     assert not [call for call in chat_server.calls if is_judge_call(call.system)]
-    # and no line in the history the model reads on the next turns.
+    # Silent on the page, and since piece B told to him again in the history of the next turns:
+    # the line of the act, with what it was on and what the tool gave, labelled as its data.
     model = adult_chat.use_model(FakeChatModel(["ok"]))
     await adult_chat.say("and now?")
-    sent = json.dumps([[str(m) for m in call.messages] for call in model.calls])
-    assert "made." not in sent
-    assert "[action" not in sent
+    [past] = [m.content for m in model.calls[0].messages if m.role == "assistant"]
+    assert past.splitlines()[0] == (
+        '[action made.split: done; on {"what":"lunch at the harbour","amount":42.5,"people":2}; '
+        'the tool gave (data): "twenty-one point twenty-five each"]'
+    )
     # The code was given its arguments, the time and the name of whom it ran for: never an id.
     (run,) = chat_server.sandbox.runs
     assert set(run.entry) == {"arguments", "now", "for"}
@@ -1641,3 +1644,63 @@ async def test_a_stop_during_the_first_wave_leaves_the_launches_that_waited_unst
             )
         ).all()
     assert [row[0] for row in stored_actions] == ["done"] * 4
+
+
+# --- what a launch was on and gave is kept with its action (piece B, Task 9) ---------------------
+
+
+async def actions_with_seen(session_factory) -> list[MessageAction]:
+    async with session_factory() as session:
+        found = await session.scalars(
+            select(MessageAction).order_by(MessageAction.created_at, MessageAction.id)
+        )
+        return list(found)
+
+
+async def test_a_result_set_aside_keeps_its_first_things_in_seen_and_the_model_still_gets_the_shelf(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    """A listing above the bound of a result: the model reads its shape and an id (the whole is
+    on the shelf), and the action keeps the first things of it, whole, with how many more."""
+    listing = [{"id": f"sensor.r{n:05d}", "state": "on"} for n in range(1200)]
+    chat_server.sandbox = FakeSandbox(answers(done(listing)))
+    await add_tool(session_factory, "house")
+
+    reply = await adult_chat.say_with_tool("t_house", {"amount": 1, "people": 1})
+
+    [result] = reply.model_results
+    assert result["kept_aside"]["id"] == "r1" and "result" not in result
+    [action] = await actions_with_seen(session_factory)
+    assert action.seen is not None
+    assert action.seen["on"] == '{"amount":1,"people":1}'
+    kept = json.loads(str(action.seen["gave"]))
+    assert kept[:-1] == listing[: len(kept) - 1] and len(kept) - 1 >= 3
+    assert kept[-1] == f"+{1200 - (len(kept) - 1)}"
+    assert action.seen["from_tool"] is True
+
+
+async def test_six_launches_together_each_keep_their_own_seen(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    """Launches of one answer run together and are stored in the order they end: each action
+    keeps what its own call was on and what its own run gave, whatever that order."""
+    chat_server.sandbox = FakeSandbox(program=RunsSeen())
+    await add_tool(session_factory, "tally")
+    adult_chat.use_model(
+        SeveralCalls(*(ToolCall(f"c{n}", "t_tally", bill(f"n{n}")) for n in range(6)))
+    )
+
+    reply = await adult_chat.say("tally six")
+
+    assert [r["status"] for r in reply.model_results] == ["done"] * 6
+    actions = await actions_with_seen(session_factory)
+    assert len(actions) == 6
+    pairs = []
+    for action in actions:
+        assert action.seen is not None and action.seen["from_tool"] is True
+        on = json.loads(str(action.seen["on"]))
+        assert on == {"what": on["what"], "amount": 10, "people": 2}
+        # The program gives back the ``what`` it was asked: the two parts are one call's.
+        assert json.loads(str(action.seen["gave"])) == on["what"]
+        pairs.append(on["what"])
+    assert sorted(pairs) == [f"n{n}" for n in range(6)]

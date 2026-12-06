@@ -13,16 +13,26 @@ changed; for ``switch.*``, every switch is as it says at the end and nothing but
 changed: a pass starts with a few of them the other way, ``run.START_ON``). On the branch the
 log adds the thinking tokens and the time to the first word.
 
+Since piece B a pass also keeps the calls of the other tasks by task (``other_tasks``: how many
+and their seconds, the check of an answer, ``done_check``, among them), the seconds from the end
+of the last call of the conversation's model to the turn settled (``after_last_word_seconds``:
+what the check adds to a reply with no action), how many memories the turn kept
+(``memory_keeps``), whether it listed the house before it acted (``listed_first``) and what the
+log tells of the check (``gap``). A series with nothing expected (``--no-action``) is right when
+nothing changed. A replay of the owner's example (``replay``) is a line of its own, summed apart
+(``replay.replay_summary``).
+
 What was read is kept too, not only summed: ``each_call`` (per call of the conversation's model:
 when it began since the message, how long, its tokens, and from the log its first item, its
 level, its thinking and whether it could call a tool), ``each_launch`` (the tool, the name of
 the operation its program began, when it began, how long: names and times, never an argument of
 a call), ``each_action`` (the tool of each action and when it was recorded),
-``prepared_seconds`` and ``reply`` (the words of the turn: the bench's own house, no real
-person). Where the product writes no such log line (before this piece), what only the log tells
-is ``None``. ``timings`` are the lines the three services write of their own steps
-(``domo_common.timing``, shown because the measure asks for them): per line the service, the
-work and the milliseconds of each step.
+``prepared_seconds``, ``reply`` (the first 300 characters of the words of the turn, ``None``
+when not read: the bench's own house, no real person) and ``operations`` (the operation each
+launch began, as a replay turn keeps them). Where the product writes no such log line (before
+this piece), what only the log tells is ``None``. ``timings`` are the lines the three services
+write of their own steps (``domo_common.timing``, shown because the measure asks for them): per
+line the service, the work and the milliseconds of each step.
 
 A summary (``summary``, ``report``) is given per series, and apart for the passes made after a
 pause: the median and the worst time of the passes that did the right thing (a pass that did
@@ -116,7 +126,10 @@ def _is_right(rows: Rows, expected: Mapping[str, str]) -> bool:
     thing named changed (a pass starts with it the other way, ``run.off_at_start``) and is in
     the state asked, and no other thing changed. With ``switch.*``, every switch that is not
     named is in that state at the end, and what else changed is switches alone (those the pass
-    found the other way): strict, a single switch left makes the pass wrong."""
+    found the other way): strict, a single switch left makes the pass wrong. With nothing
+    expected (a phrase that acts on nothing), right when nothing changed."""
+    if not expected:
+        return not rows.changed
     named = {name: state for name, state in expected.items() if name != EVERY_SWITCH}
     every = expected.get(EVERY_SWITCH)
     if not named and every is None:
@@ -159,7 +172,9 @@ _TURN_ENDED: Final = re.compile(
     r"turn ended: reply=(?P<reply>[0-9a-f-]{36}) status=(?P<status>\S+) "
     r"seconds=(?P<seconds>\d+\.\d+) prepared=(?P<prepared>\d+\.\d+) "
     r"model_calls=(?P<model_calls>\d+) actions=(?P<actions>\d+) "
-    r"kept_aside=(?P<kept_aside>\d+) tools_declared=(?P<tools_declared>\d+)\s*$"
+    r"kept_aside=(?P<kept_aside>\d+) tools_declared=(?P<tools_declared>\d+)"
+    # What the check of the answer came to, since piece B (not read here).
+    r"(?: gap=\S+)?\s*$"
 )
 
 
@@ -204,6 +219,56 @@ def read_log(text: str) -> tuple[list[dict[str, object]], list[dict[str, object]
                 }
             )
     return calls, turns
+
+
+_GAP: Final = re.compile(r"turn ended: reply=\S+ .* gap=(?P<gap>\S+)\s*$")
+
+
+def gaps_of(text: str) -> list[str]:
+    """What the check of the answer came to, for each ``turn ended`` line of the log that tells
+    it (since piece B: ``none``, ``shown``, ``stayed``), in order."""
+    return [found["gap"] for line in text.splitlines() if (found := _GAP.search(line))]
+
+
+# The operations of a tool that list the house, and the one that acts (both shapes of the tool).
+_LISTING: Final = ("list", "list_all", "list_kind")
+_ACTING: Final = "act"
+MEMORY_KEEP: Final = "memory_keep"
+
+
+def listed_first(each_launch: Sequence[Mapping[str, object]]) -> bool:
+    """Whether a launch listed the house before the first launch that acted (or at all, when
+    none acted)."""
+    for launch in each_launch:
+        operation = launch.get("operation")
+        if operation == _ACTING:
+            return False
+        if operation in _LISTING:
+            return True
+    return False
+
+
+def other_tasks(calls: Sequence[Row]) -> dict[str, dict[str, object]]:
+    """The calls of the tasks other than the conversation's, by task in the order they first
+    came: how many, and their seconds (reserved to settled), summed."""
+    found: dict[str, dict[str, object]] = {}
+    for call in sorted(calls, key=lambda one: _number(one, "started")):
+        task = str(call.get("task"))
+        if task == CONVERSATION:
+            continue
+        seconds = _number(call, "settled") - _number(call, "started") if call.get("settled") else 0
+        one = found.setdefault(task, {"calls": 0, "seconds": 0.0})
+        one["calls"] = int(str(one["calls"])) + 1
+        one["seconds"] = round(float(str(one["seconds"])) + seconds, 3)
+    return found
+
+
+def _after_last_word(rows: Rows, conversation: Sequence[Row]) -> float | None:
+    """From the end of the last call of the conversation's model to the turn settled."""
+    settled = [_number(call, "settled") for call in conversation if call.get("settled")]
+    if rows.ended_at is None or not settled:
+        return None
+    return round(rows.ended_at - max(settled), 3)
 
 
 _TIMED: Final = re.compile(
@@ -330,6 +395,35 @@ def _each_launch(
     return found
 
 
+def usd_of(calls: Sequence[Row]) -> str:
+    """What the calls ``calls`` cost, of every task, in dollars with six decimals (the
+    ``usd`` of a pass)."""
+    total = sum((Decimal(str(call.get("cost_usd") or "0")) for call in calls), Decimal(0))
+    return f"{total:.6f}"
+
+
+def usd_sum(values: Iterable[object]) -> str:
+    """The sum of ``usd`` values as ``usd_of`` writes them (``None`` counts nothing)."""
+    total = sum((Decimal(str(value or "0")) for value in values), Decimal(0))
+    return f"{total:.6f}"
+
+
+# How much of a reply a replay keeps per turn: enough to see why he did not act.
+REPLY_CHARS: Final = 300
+
+
+def reply_shown(reply: str | None, chars: int = REPLY_CHARS) -> str | None:
+    """The first ``chars`` characters of a reply (``None``: not read)."""
+    return None if reply is None else reply[:chars]
+
+
+def operations_of(rows: Rows) -> list[object]:
+    """The operation each launch of the turn began, in order (``None`` where none was read):
+    names only, never an argument of a call."""
+    launches = _each_launch(rows.launches, rows.begins, rows.asked_at)
+    return [launch["operation"] for launch in launches]
+
+
 def measured(
     rows: Rows,
     expected: Mapping[str, str],
@@ -350,7 +444,6 @@ def measured(
     )
     done = [action for action in rows.actions if action.get("status") == "done"]
     at = sorted(_number(action, "at") for action in rows.actions)
-    usd = sum((Decimal(str(call.get("cost_usd") or "0")) for call in rows.calls), Decimal(0))
     found: Pass = {
         "label": label,
         "phrase": phrase,
@@ -369,14 +462,15 @@ def measured(
         "cache_read": sum(_whole(call, "cache_read_tokens") for call in conversation),
         "cache_write": sum(_whole(call, "cache_write_tokens") for call in conversation),
         "tokens_out": sum(_whole(call, "output_tokens") for call in conversation),
-        "usd": f"{usd:.6f}",
+        "usd": usd_of(rows.calls),
         "launches": len(rows.launches),
         "discarded": _discarded(conversation, rows.actions),
         "held_the_listing": any(
             _whole(call, "input_tokens") > LISTING_TOKENS for call in conversation[1:]
         ),
         "acted": bool(done),
-        "right": bool(done) and _is_right(rows, expected),
+        # A phrase that acts on nothing (``--no-action``) is right when nothing changed.
+        "right": (bool(done) or not expected) and _is_right(rows, expected),
         "changed": list(rows.changed),
         "each_call": _each_call(conversation, rows.log, rows.asked_at),
         "each_launch": _each_launch(rows.launches, rows.begins, rows.asked_at),
@@ -388,7 +482,10 @@ def measured(
             }
             for action in sorted(rows.actions, key=lambda action: _number(action, "at"))
         ],
-        "reply": rows.reply,
+        # His answer, its first ``REPLY_CHARS`` characters, and what his launches began: why a
+        # pass did not act is read there, as in a replay turn (``run.turn_read``).
+        "reply": reply_shown(rows.reply),
+        "operations": operations_of(rows),
         "timings": [
             *read_timings(rows.log, "core"),
             *(
@@ -399,6 +496,12 @@ def measured(
         ],
     }
     found.update(_from_the_log(rows.log))
+    gaps = gaps_of(rows.log)
+    found["gap"] = gaps[-1] if gaps else None
+    found["other_tasks"] = other_tasks(rows.calls)
+    found["after_last_word_seconds"] = _after_last_word(rows, conversation)
+    found["memory_keeps"] = sum(1 for action in done if action.get("tool") == MEMORY_KEEP)
+    found["listed_first"] = listed_first(cast(list[Mapping[str, object]], found["each_launch"]))
     return found
 
 
@@ -573,6 +676,7 @@ def summary(passes: Iterable[Pass]) -> list[dict[str, object]]:
     """One summary per series (a label, a phrase, a level, warm or not and with which second
     words), the passes made after a pause apart, in the order the series first appear."""
     told: list[dict[str, object]] = []
+    passes = [one for one in passes if one.get("kind") != "replay"]
     for (label, phrase, level, warm, warm_phrase, paused), ones in _series_of(passes).items():
         right = [one for one in ones if one["right"]]
         times = [
@@ -606,17 +710,53 @@ def summary(passes: Iterable[Pass]) -> list[dict[str, object]]:
                 "by_model_calls": dict(sorted(by_calls.items())),
                 "discarded": sum(int(str(one["discarded"])) for one in ones),
                 "held_the_listing": sum(1 for one in ones if one["held_the_listing"]),
-                "usd": f"{sum((Decimal(str(one['usd'])) for one in ones), Decimal(0)):.6f}",
+                "usd": usd_sum(one["usd"] for one in ones),
                 "timeline": timeline(right),
                 "ours": ours(right),
+                # Since piece B: the calls of the other tasks summed by task, how much later a
+                # reply ends after its last word, and the passes that acted with no listing.
+                "other_tasks": summed_tasks(ones),
+                "after_last_word_median": _median(
+                    one.get("after_last_word_seconds")
+                    for one in ones
+                    if one.get("after_last_word_seconds") is not None
+                ),
+                "listed_first": sum(1 for one in ones if one.get("listed_first")),
+                "acted_without_listing": sum(
+                    1 for one in ones if one["acted"] and not one.get("listed_first")
+                ),
+                "gap_shown": sum(1 for one in ones if one.get("gap") in ("shown", "stayed")),
             }
         )
     return told
 
 
+def summed_tasks(ones: Iterable[Pass]) -> dict[str, dict[str, object]]:
+    """The calls of the other tasks of the passes ``ones``, summed by task: how many, their
+    seconds, and the median seconds of one call."""
+    calls: Counter[str] = Counter()
+    seconds: dict[str, float] = {}
+    for one in ones:
+        tasks = one.get("other_tasks")
+        if not isinstance(tasks, dict):
+            continue
+        for task, value in cast(dict[str, dict[str, object]], tasks).items():
+            calls[task] += int(str(value.get("calls") or 0))
+            seconds[task] = seconds.get(task, 0.0) + float(str(value.get("seconds") or 0))
+    return {
+        task: {
+            "calls": count,
+            "seconds": round(seconds[task], 3),
+            "per_call": round(seconds[task] / count, 3) if count else None,
+        }
+        for task, count in calls.items()
+    }
+
+
 def report(passes: Iterable[Pass]) -> str:
     """The summaries in words, one paragraph per series."""
     lines: list[str] = []
+    passes = list(passes)
     for series in summary(passes):
         when = "after a pause" if series["after_a_pause"] else "back to back"
         kind = f"{series['label']}, {series['level'] or 'level not said'}"
@@ -662,6 +802,25 @@ def report(passes: Iterable[Pass]) -> str:
             times = work["times"]
             shown = int(times) if isinstance(times, float) and times.is_integer() else times
             lines.append(f"    {work['service']} {work['what']} x{shown}: {steps}")
+        lines.append(
+            f"  {series['acted_without_listing']} passes acted with no listing, "
+            f"{series['listed_first']} listed first; after the last word "
+            f"{_absent(series['after_last_word_median'])} (median); "
+            f"{series['gap_shown']} answers shown back"
+        )
+        for task, told_task in cast(dict[str, dict[str, object]], series["other_tasks"]).items():
+            lines.append(
+                f"  other calls {task}: {told_task['calls']}, {told_task['seconds']} s "
+                f"({_absent(told_task['per_call'])} each)"
+            )
+    replays = [one for one in passes if one.get("kind") == "replay"]
+    if replays:
+        # Imported here: the replay's module reads nothing of this one at its import either.
+        from scripts.turn_bench.replay import replay_summary
+
+        lines.append("replays of the owner's example:")
+        for name, value in replay_summary(replays).items():
+            lines.append(f"  {name}: {value}")
     return "\n".join(lines)
 
 

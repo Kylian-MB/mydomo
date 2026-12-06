@@ -64,7 +64,9 @@ household comes with their trust (spec 6.4, ``trust.shown.trust_shown``).
 A text with the shape of a key, a token, a link with a secret or a device code is refused
 (``memory.service.SecretRefused``), and nothing is written: the result tells Domo that it looks
 like a secret, and that he may say it differently if it is not one (an ordinary text may have that
-shape: a long word with a digit, a twelve-digit number).
+shape: a long word with a digit, a twelve-digit number). A thing's identifier, plainly one
+(``memory.service.is_a_thing_id``), is not read as a token there: what he is taught of a thing
+of the house is kept with its id (ruling B30); a secret beside it is still refused.
 
 The audit log keeps that a memory was kept (``memory.kept``), changed (``memory.changed``) or
 forgotten (``memory.forgotten``), with ids and the kind alone, never the subject or the content;
@@ -96,6 +98,7 @@ from domo_core.memory.service import (
     get,
     keep,
     refuses_secret_shapes,
+    refuses_secrets_beside_thing_ids,
     source_of,
     told_unconfirmed,
     unconfirmed,
@@ -161,7 +164,9 @@ def origin_for(ctx: ToolContext, their_words: str | None, content: str | None = 
     own words when ``their_words`` (1 000 characters at most) is a passage of their message, word
     for word (``exact_text_from``); else someone else's words when the turn was given words that
     are not theirs (``told_outside``); else their own words when the turn answers a message of
-    theirs (``reply_message_id``); else what Domo deduced (a turn he started himself). With text
+    theirs (``reply_message_id``), unless the history of the turn shows a tool's data
+    (``history_shows_tool_data``: then only a passage makes it theirs, and it is deduced
+    otherwise); else what Domo deduced (a turn he started himself). With text
     from outside in the turn, their own words only when ``content`` is that passage. In a turn
     nobody wrote in that holds a program's text (a tool woke him, or one gave text), it is from
     outside (``external``): no person's words, least of all the conversation's person's (a note
@@ -176,7 +181,10 @@ def origin_for(ctx: ToolContext, their_words: str | None, content: str | None = 
     elif ctx.outside_text:
         origin = "others_words"
     elif ctx.reply_message_id is not None:
-        origin = "own_words"
+        # A turn that answers them. While its history shows a tool's data
+        # (``ToolContext.history_shows_tool_data``), that is not enough: without a passage of
+        # their message (checked above), what he keeps is what he deduced, never their words.
+        origin = "deduced" if ctx.history_shows_tool_data else "own_words"
     else:
         origin = "deduced"
     return _more_cautious(origin, "unsure_voice") if ctx.unsure_words else origin
@@ -239,7 +247,7 @@ def _more_cautious(old: Origin, new: Origin) -> Origin:
 def _text(value: object, name: str, limit: int, *, lines: bool) -> str:
     """``value`` without the spaces around it: a text of 1 to ``limit`` characters, plain (on one
     line, or on several with ``lines``). ``InvalidArguments`` otherwise; a text with the shape of a
-    secret is refused too (``SECRET_REFUSED``)."""
+    secret is refused too (``SECRET_REFUSED``), a thing's identifier in it excepted."""
     if not isinstance(value, str):
         raise InvalidArguments("invalid", f"{name} is a text")
     text = value.replace("\r\n", "\n").strip()
@@ -252,7 +260,7 @@ def _text(value: object, name: str, limit: int, *, lines: bool) -> str:
         raise InvalidArguments(
             "invalid", f"{name} has a control character, a separator or a direction mark"
         )
-    if refuses_secret_shapes(text):
+    if refuses_secrets_beside_thing_ids(text):
         raise InvalidArguments("invalid", SECRET_REFUSED)
     return text
 

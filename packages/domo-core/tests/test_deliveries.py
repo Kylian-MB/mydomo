@@ -18,7 +18,7 @@ from domo_core.channels.page.abilities import PAGE
 from domo_core.chat.models import Message
 from domo_core.config import CoreSettings
 from domo_core.conversation.channel import ListenerGone
-from domo_core.conversation.events import Ended, Event, Words
+from domo_core.conversation.events import AnswerGiven, Ended, Event, Words
 from domo_core.conversation.listeners import Fanout, Listeners
 from domo_core.conversation.prepare import TurnDeps
 from domo_core.conversation.service import Conversation, fetched_since
@@ -234,7 +234,7 @@ async def test_a_delivery_error_never_breaks_a_turn(
             owner, reply.id, request_of(owner, chat_server.clock(), PAGE), listener
         )
         await idle(deps)
-        assert listener.events == [Words("Hel"), Words("lo"), Ended("complete")]
+        assert listener.events == [Words("Hel"), Words("lo"), AnswerGiven(), Ended("complete")]
         kept = await stored(chat_server.session_factory, reply.id)
         assert (kept.content, kept.status) == ("Hello", "complete")
         # Coming to get it works all the same.

@@ -335,6 +335,22 @@ def house_texts(request: pytest.FixtureRequest) -> None:
 
 
 @pytest.fixture(autouse=True)
+def answers_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A turn asks a model one question more after every reply with no action: does the answer
+    say something was just done (``conversation.turn.Turn._gap``)? The scripted models of the
+    tests would give that call their next entry, and every count of calls would be one more. So
+    in a test the question gets no answer, which leaves every reply as it was written (what a
+    house with no model for the task has). A module that tests the check defines a fixture of
+    this name that does nothing (``test_done_gap``), and its model answers the question apart;
+    the whole stack answers it by a rule (``tests/fakes/fake_llm``)."""
+
+    async def no_answer(*args: object, **kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr("domo_core.conversation.turn.said_done", no_answer)
+
+
+@pytest.fixture(autouse=True)
 def _reset_database_after_test(request: pytest.FixtureRequest) -> Iterator[None]:
     """Wipe what a test committed, when it used the database (and only then: no Docker needed
     by the tests that do not touch it)."""

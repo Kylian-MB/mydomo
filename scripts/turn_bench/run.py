@@ -36,6 +36,29 @@ With ``--pause-minutes M`` it waits M minutes before a pass (above
 five the provider's cache has gone) and marks the pass ``after_a_pause``: every pass of the run,
 or only the last K with ``--pause-passes K``.
 
+Since piece B (Task 17), what a run seeds and says can change:
+
+* ``--tool new|old`` (always given, no default, so that no command measures the other tool
+  without saying so): the seeded tool is of the new shape (a listing filtered where it is read,
+  an act on several ids that reads them back, ``seed.NEW_CODE``) or piece A's, unchanged
+  (``old``: what the tool gains apart from what the rest of the piece costs).
+* ``--house house|relays``: which of the fake's two houses the tool, its address and the resets
+  speak to. ``--rooms named|learned`` (``house`` only): ``learned`` starts the fake with rooms
+  told by nothing and ids as long as real ones (``FAKE_DEVICE_PLAIN_NAMES=0``,
+  ``FAKE_DEVICE_LONG_IDS=1``); ``named``, the default, is piece A's house byte for byte, so that
+  A's phrases measured with ``--tool old`` are the same measure. In ``--expects`` a room's name
+  (``living_room=on``) means the thing the house says that room is (``/house/plain``), and so
+  do the rooms of ``START_ON``.
+* ``--teach "<words>"`` (several times for several turns): said once per series, before the
+  passes, by the owner in his own conversation, each waited to its end and never measured. A
+  room id the words name must then be held by a memory kept since (any memory when they name
+  none), or the run stops there (``teaching_missed``); then the script waits (60 s at most)
+  until the memories have their vector. ``{living_room}`` (any room) in the words is that
+  room's id.
+* ``--no-action "<words>"``: a series whose phrase acts on nothing, right when nothing changed.
+* ``--replay desk=<id>`` (``--house relays`` only), ``--steer "<a name>"=<id>``: the owner's
+  example, driven by ``replay.py``; one line per replay, of its own kind.
+
 One JSON line per pass is added to ``--out`` (``measure.measured``), and the summary of the file
 is printed at the end (``measure.report``). ``--dry-run`` starts nothing: it prints the commands
 and the passes it would make. ``--keep`` leaves the stack up at the end, to look at it: the key
@@ -62,16 +85,21 @@ from typing import Final, cast
 from urllib.parse import urlencode
 
 import httpx
-from playwright.sync_api import Browser, Page, sync_playwright
+from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
 
-from scripts.turn_bench import seed
+from scripts.turn_bench import replay, seed
 from scripts.turn_bench.measure import (
     EVERY_SWITCH,
+    MEMORY_KEEP,
     Rows,
     expected_of,
+    gaps_of,
     measured,
+    operations_of,
     read_passes,
+    reply_shown,
     report,
+    usd_of,
     write_pass,
 )
 
@@ -93,6 +121,24 @@ START_ON: Final = (
     "switch.r0007",
     "switch.r0031",
 )
+# The rooms the fake house knows, in the order ``/house/plain`` gives their ids
+# (``tests/fakes/fake_device``: ``PLAIN_SWITCHES``).
+ROOMS: Final = (
+    "living_room",
+    "office",
+    "kitchen",
+    "dining_room",
+    "hall",
+    "bedroom",
+    "small_bedroom",
+    "bathroom",
+    "laundry",
+    "terrace",
+    "garden_path",
+    "toilet",
+)
+# How long the memories left by the teaching may take to have their vector.
+EMBEDDED_WAIT_S: Final = 60.0
 UP_TIMEOUT_S: Final = 1800.0
 READY_TIMEOUT_S: Final = 120.0
 # The services whose log holds the times of their own steps (``domo_common.timing``), which the
@@ -127,6 +173,15 @@ class Asked:
     out: Path
     dry_run: bool
     keep: bool
+    tool: str
+    house: str = "house"
+    rooms: str = "named"
+    teach: tuple[str, ...] = ()
+    # The desk of a replay (``--replay desk=<id>``), and the steered relay's name and id.
+    replay: str | None = None
+    steer: tuple[str, str] | None = None
+    # A series whose phrase acts on nothing (``--no-action``): nothing is expected.
+    no_action: bool = False
 
 
 @dataclass(frozen=True)
@@ -146,8 +201,8 @@ def arguments(argv: Sequence[str]) -> Asked:
     )
     parser.add_argument("--checkout", required=True, type=Path)
     parser.add_argument("--label", required=True, choices=sorted(_PORTS))
-    parser.add_argument("--phrase", required=True)
-    parser.add_argument("--expects", required=True)
+    parser.add_argument("--phrase", default=None)
+    parser.add_argument("--expects", default=None)
     parser.add_argument("--passes", required=True, type=int)
     parser.add_argument("--level", required=True, choices=["medium", "small"])
     parser.add_argument("--warm", action="store_true")
@@ -157,6 +212,15 @@ def arguments(argv: Sequence[str]) -> Asked:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--keep", action="store_true")
+    # Always said: a command never measures the other tool without saying so (A's own lines,
+    # replayed on piece B's script, need ``--tool old``).
+    parser.add_argument("--tool", choices=seed.TOOLS, required=True)
+    parser.add_argument("--house", choices=seed.HOUSES, default="house")
+    parser.add_argument("--rooms", choices=["named", "learned"], default="named")
+    parser.add_argument("--teach", action="append", default=[])
+    parser.add_argument("--replay", default=None)
+    parser.add_argument("--steer", default=None)
+    parser.add_argument("--no-action", default=None)
     given, unknown = parser.parse_known_args(list(argv))
     if unknown:
         # Never repeated: someone may have typed a key where no option takes one.
@@ -169,17 +233,37 @@ def arguments(argv: Sequence[str]) -> Asked:
         parser.error("--warm-phrase takes words")
     if given.pause_passes is not None and not 0 <= given.pause_passes <= given.passes:
         parser.error("--pause-passes is between 0 and --passes")
-    try:
-        expected = expected_of(given.expects)
-    except ValueError as error:
-        parser.error(str(error))
-    if expected.get(EVERY_SWITCH) == "on":
-        parser.error("every switch on is not measured: no turn switches 58 things on")
+    if any(not words.strip() for words in given.teach):
+        parser.error("--teach takes words")
+    if given.rooms == "learned" and given.house != "house":
+        parser.error("--rooms is of the house of switches (--house house)")
+    desk, steer = _replayed(parser, given)
+    phrase, expects = given.phrase, given.expects
+    if desk is not None or given.no_action is not None:
+        if phrase is not None or expects is not None or given.warm:
+            parser.error(
+                "--replay and --no-action say their own words: no --phrase, --expects, --warm"
+            )
+        if given.no_action is not None and not given.no_action.strip():
+            parser.error("--no-action takes words")
+        phrase = replay.FIRST if desk is not None else given.no_action
+        expects = ""
+    elif phrase is None or expects is None:
+        parser.error("--phrase and --expects are needed (or --replay, or --no-action)")
+    elif given.house != "house":
+        parser.error("on the relays a series is a --replay")
+    else:
+        try:
+            expected = expected_of(expects)
+        except ValueError as error:
+            parser.error(str(error))
+        if expected.get(EVERY_SWITCH) == "on":
+            parser.error("every switch on is not measured: no turn switches 58 things on")
     return Asked(
         checkout=given.checkout,
         label=given.label,
-        phrase=given.phrase,
-        expects=given.expects,
+        phrase=str(phrase),
+        expects=str(expects),
         passes=given.passes,
         level=given.level,
         warm=given.warm,
@@ -189,7 +273,36 @@ def arguments(argv: Sequence[str]) -> Asked:
         out=given.out,
         dry_run=given.dry_run,
         keep=given.keep,
+        tool=given.tool,
+        house=given.house,
+        rooms=given.rooms,
+        teach=tuple(given.teach),
+        replay=desk,
+        steer=steer,
+        no_action=given.no_action is not None,
     )
+
+
+def _replayed(
+    parser: argparse.ArgumentParser, given: argparse.Namespace
+) -> tuple[str | None, tuple[str, str] | None]:
+    """The desk of ``--replay desk=<id>`` and the name and id of ``--steer "<name>"=<id>``,
+    read; ``parser.error`` when they cannot be."""
+    if given.replay is None:
+        if given.steer is not None:
+            parser.error("--steer is of a --replay")
+        return None, None
+    if given.house != "relays":
+        parser.error("--replay is of the relays (--house relays)")
+    name, equals, desk = str(given.replay).partition("=")
+    if name != "desk" or not equals or not desk:
+        parser.error("--replay takes desk=<id>")
+    if given.steer is None:
+        return desk, None
+    said, equals, relay = str(given.steer).rpartition("=")
+    if not equals or not said.strip() or not relay:
+        parser.error('--steer takes "<a name>"=<id>')
+    return desk, (said.strip(), relay)
 
 
 def said_in(asked: Asked) -> list[str]:
@@ -209,21 +322,65 @@ def planned(asked: Asked) -> list[Planned]:
     return [Planned(index, index >= asked.passes - paused) for index in range(asked.passes)]
 
 
-def off_at_start(switches: Sequence[str], expected: Mapping[str, str]) -> list[str]:
+def off_at_start(
+    switches: Sequence[str], expected: Mapping[str, str], on: Sequence[str] = START_ON
+) -> list[str]:
     """The switches of ``switches`` (every switch of the house, in its order) a pass starts
-    with off: all but ``START_ON``; a switch the pass is expected to switch on starts off and
-    one it is expected to switch off starts on, so that what is expected is always a change
-    the house tells."""
+    with off: all but ``on`` (``START_ON``, or ``start_on``'s); a switch the pass is expected to
+    switch on starts off and one it is expected to switch off starts on, so that what is
+    expected is always a change the house tells."""
     return [
         name
         for name in switches
-        if expected.get(name) == "on" or (name not in START_ON and expected.get(name) != "off")
+        if expected.get(name) == "on" or (name not in on and expected.get(name) != "off")
     ]
+
+
+def rooms_from(plain: Sequence[str]) -> dict[str, str]:
+    """Which id each room is, from what ``/house/plain`` gives (the ids of ``ROOMS``, in that
+    order)."""
+    if len(plain) != len(ROOMS):
+        raise RuntimeError("the fake house did not tell which thing each room is")
+    return dict(zip(ROOMS, plain, strict=True))
+
+
+def resolved(expected: Mapping[str, str], rooms: Mapping[str, str]) -> dict[str, str]:
+    """``expected`` with each room (``living_room`` or ``switch.living_room``) read as the id
+    the house gives it; every other name as it is."""
+    return {
+        name if name == EVERY_SWITCH else rooms.get(name.removeprefix("switch."), name): state
+        for name, state in expected.items()
+    }
+
+
+def start_on(switches: Sequence[str], rooms: Mapping[str, str]) -> list[str]:
+    """The switches of ``START_ON`` in the house as it is: a room is the id the house gives
+    it; ``switch.r<n>`` is the n-th switch that is no room (in piece A's house, the same id)."""
+    others = [name for name in switches if name not in set(rooms.values())]
+    found: list[str] = []
+    for name in START_ON:
+        room = name.removeprefix("switch.")
+        if room in rooms:
+            found.append(rooms[room])
+        else:
+            found.append(others[int(room.removeprefix("r"))])
+    return found
+
+
+def taught(words: str, rooms: Mapping[str, str]) -> str:
+    """The teaching ``words`` with ``{<room>}`` replaced by the id of that room."""
+    for room, name in rooms.items():
+        words = words.replace("{" + room + "}", name)
+    return words
 
 
 def reset_path(off: Sequence[str]) -> str:
     """The request that puts the fake house back, with the things of ``off`` off."""
     return "/house/reset" + ("?" + urlencode([("off", name) for name in off]) if off else "")
+
+
+# The request that puts the relays back: every thing off, no name, nothing asked.
+RELAYS_RESET: Final = "/relays/reset"
 
 
 # The name of a setting, as a file of settings writes it before ``=``.
@@ -295,6 +452,9 @@ def stack_environment(asked: Asked, *, device_token: str) -> dict[str, str]:
         "BENCH_FAKE_DEVICE": str(FAKE_DEVICE),
         "FAKE_DEVICE_TOKEN": device_token,
         "FAKE_DEVICE_DELAY_MS": DELAY_MS,
+        # Rooms to be learned, with ids as long as real ones; else piece A's house.
+        "FAKE_DEVICE_PLAIN_NAMES": "0" if asked.rooms == "learned" else "1",
+        "FAKE_DEVICE_LONG_IDS": "1" if asked.rooms == "learned" else "0",
     }
 
 
@@ -369,19 +529,21 @@ class Stack:
                     found.append({str(key): value for key, value in row.items()})  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
         return found
 
-    def house(self, method: str, path: str) -> object:
+    def house(self, method: str, path: str, body: object = None) -> object:
         """What the fake house answers, asked from inside its own container (it publishes no
-        port; its token never leaves it)."""
+        port; its token never leaves it). ``body``, when given, is sent as JSON."""
         code = (
             "import os, sys, urllib.request as u\n"
-            "headers = {'Authorization': 'Bearer ' + os.environ['FAKE_DEVICE_TOKEN']}\n"
-            "data = None if sys.argv[1] == 'GET' else b''\n"
+            "headers = {'Authorization': 'Bearer ' + os.environ['FAKE_DEVICE_TOKEN'],\n"
+            "           'Content-Type': 'application/json'}\n"
+            "data = None if sys.argv[1] == 'GET' else sys.argv[3].encode()\n"
             "url = 'http://127.0.0.1:8000' + sys.argv[2]\n"
             "request = u.Request(url, method=sys.argv[1], headers=headers, data=data)\n"
             "opener = u.build_opener(u.ProxyHandler({}))\n"
             "sys.stdout.write(opener.open(request, timeout=30).read().decode())\n"
         )
-        done = self.exec("device", ["python", "-c", code, method, path])
+        sent = "" if body is None else json.dumps(body)
+        done = self.exec("device", ["python", "-c", code, method, path, sent])
         if done.returncode != 0:
             raise RuntimeError(f"the fake house did not answer {method} {path}")
         return json.loads(done.stdout)
@@ -392,12 +554,40 @@ def _marks(stack: Stack) -> dict[str, int]:
     return {service: len(stack.logs(service).splitlines()) for service in TIMED_SERVICES}
 
 
+def _things(answer: object) -> list[dict[str, object]]:
+    """The objects of a list the fake house answered."""
+    found: list[dict[str, object]] = []
+    if isinstance(answer, list):
+        for thing in answer:  # pyright: ignore[reportUnknownVariableType]
+            if isinstance(thing, dict):
+                found.append({str(key): value for key, value in thing.items()})  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+    return found
+
+
+def _house_after(stack: Stack, house: str) -> tuple[list[str], dict[str, str]]:
+    """What changed in the fake's house ``house`` since its reset, and the states of its
+    switches (of every thing, on the relays: there what changed is every id an act named)."""
+    if house == "relays":
+        changed = [name for name, _ in replay.acts_of(_things(stack.house("GET", "/relays/asked")))]
+        states = _things(stack.house("GET", "/relays/states"))
+    else:
+        answer = stack.house("GET", "/house/changed")
+        changed = [str(name) for name in answer] if isinstance(answer, list) else []  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        states = _things(stack.house("GET", "/house/states?kind=switch"))
+    return changed, {str(thing.get("id")): str(thing.get("state")) for thing in states}
+
+
 def _rows_of(
-    stack: Stack, person_id: str, log_before: int | Mapping[str, int], turn: int = 0
+    stack: Stack,
+    person_id: str,
+    log_before: int | Mapping[str, int],
+    turn: int = 0,
+    house: str = "house",
 ) -> Rows | None:
     """The rows of the turn that answers the message number ``turn`` (from 0) of ``person_id``,
     the last one they sent, once that turn is settled; ``None`` while it is not. ``log_before``:
-    where the pass begins in the logs (``_marks``), or in the core's alone."""
+    where the pass begins in the logs (``_marks``), or in the core's alone. ``house``: the
+    fake's house the pass speaks to."""
     marks = {"core": log_before} if isinstance(log_before, int) else dict(log_before)
     asked = stack.rows(
         "SELECT extract(epoch FROM m.created_at) AS at FROM messages m "
@@ -450,20 +640,14 @@ def _rows_of(
         f"WHERE c.person_id = '{person_id}' AND m.role = 'assistant' "
         f"AND extract(epoch FROM m.created_at) >= {since} ORDER BY m.created_at LIMIT 1"
     )
-    changed = stack.house("GET", "/house/changed")
-    switches = stack.house("GET", "/house/states?kind=switch")
-    states: dict[str, str] = {}
-    if isinstance(switches, list):
-        for thing in switches:  # pyright: ignore[reportUnknownVariableType]
-            if isinstance(thing, dict):
-                states[str(thing.get("id"))] = str(thing.get("state"))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+    changed, states = _house_after(stack, house)
     return Rows(
         asked_at=since,
         ended_at=float(str(ended[0]["at"])),
         calls=calls,
         actions=actions,
         launches=launches,
-        changed=[str(name) for name in changed] if isinstance(changed, list) else [],  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        changed=changed,
         switches=states,
         log="\n".join(stack.logs("core").splitlines()[marks.get("core", 0) :]),
         other_logs={
@@ -508,26 +692,35 @@ def _say(page: Page, phrase: str) -> None:
 
 def switches_of(stack: Stack) -> list[str]:
     """The ids of the switches of the fake house, in its order."""
-    things = stack.house("GET", "/house/states?kind=switch")
-    found: list[str] = []
-    if isinstance(things, list):
-        for thing in things:  # pyright: ignore[reportUnknownVariableType]
-            if isinstance(thing, dict):
-                found.append(str(thing.get("id")))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+    found = [
+        str(thing.get("id")) for thing in _things(stack.house("GET", "/house/states?kind=switch"))
+    ]
     if not found:
         raise RuntimeError("the fake house told no switch")
     return found
 
 
+def rooms_of(stack: Stack) -> dict[str, str]:
+    """Which id each room of the fake house is (``/house/plain``: for the bench, never a
+    tool)."""
+    plain = stack.house("GET", "/house/plain")
+    return rooms_from([str(name) for name in plain] if isinstance(plain, list) else [])  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+
+
 def _settled(
-    stack: Stack, person_id: str, log_before: Mapping[str, int], index: int, turn: int
+    stack: Stack,
+    person_id: str,
+    log_before: Mapping[str, int],
+    index: int,
+    turn: int,
+    house: str = "house",
 ) -> Rows:
     """The rows of the turn ``turn`` of the pass ``index``, waited for until it is settled."""
     deadline = time.monotonic() + SETTLED_WAIT_S
-    rows = _rows_of(stack, person_id, log_before, turn)
+    rows = _rows_of(stack, person_id, log_before, turn, house)
     while rows is None and time.monotonic() < deadline:
         time.sleep(1)
-        rows = _rows_of(stack, person_id, log_before, turn)
+        rows = _rows_of(stack, person_id, log_before, turn, house)
     if rows is None:
         raise RuntimeError(f"the turn of pass {index} was never settled")
     return rows
@@ -582,28 +775,236 @@ def _one_pass(
     )
 
 
+def teaching(asked: Asked, rooms: Mapping[str, str]) -> list[str]:
+    """What the owner says before the passes, room names replaced: never measured."""
+    return [taught(words, rooms) for words in asked.teach]
+
+
+def teaching_missed(
+    words: Sequence[str], rooms: Mapping[str, str], kept: Sequence[str]
+) -> list[str]:
+    """What the teaching ``words`` (rooms already replaced) should have left and no memory of
+    ``kept`` (the contents kept since it began) holds: each room id the words name, or, when
+    they name none, ``"a memory"`` if nothing was kept at all. Empty: it was kept."""
+    if not words:
+        return []
+    named = [name for name in rooms.values() if any(name in one for one in words)]
+    if not named:
+        return [] if kept else ["a memory"]
+    return [name for name in named if not any(name in content for content in kept)]
+
+
+def _teach(
+    browser: Browser,
+    stack: Stack,
+    words: Sequence[str],
+    password: str,
+    rooms: Mapping[str, str],
+) -> None:
+    """The owner says ``words`` in his own conversation, each waited to its end; then the
+    memories they left are waited for until they have their vector (read only). A teaching
+    that was not kept (``teaching_missed``) stops the run: a proof never measures a house it
+    believes taught."""
+    if not words:
+        return
+    began = stack.rows("SELECT extract(epoch FROM clock_timestamp()) AS at")
+    since = float(str(began[0]["at"])) if began else 0.0
+    context = browser.new_context(ignore_https_errors=True, locale="en-US")
+    try:
+        page = context.new_page()
+        _sign_in(page, stack, seed.OWNER_USERNAME, password)
+        for one in words:
+            _say(page, one)
+    finally:
+        context.close()
+    kept = [
+        str(row.get("content"))
+        for row in stack.rows(
+            f"SELECT content FROM memories WHERE extract(epoch FROM created_at) >= {since}"
+        )
+    ]
+    missed = teaching_missed(words, rooms, kept)
+    if missed:
+        raise RuntimeError(
+            f"the teaching was not kept: no memory holds {', '.join(missed)} "
+            f"({len(kept)} kept since it began); nothing is measured"
+        )
+    deadline = time.monotonic() + EMBEDDED_WAIT_S
+    while time.monotonic() < deadline:
+        waiting = stack.rows("SELECT count(*) AS n FROM memories WHERE embedding IS NULL")
+        if waiting and int(str(waiting[0]["n"])) == 0:
+            return
+        time.sleep(1)
+    print("the teaching's memories still had no vector after 60 s", flush=True)
+
+
+class _Talk:
+    """The conversation of a replay on the page: each ``say`` waits for the turn to settle and
+    keeps what is read of it (``replay.recorded``'s ``turns``)."""
+
+    def __init__(self, page: Page, stack: Stack, person_id: str, index: int) -> None:
+        self._page = page
+        self._stack = stack
+        self._person_id = person_id
+        self._index = index
+        self.turns: list[dict[str, object]] = []
+
+    def say(self, words: str) -> None:
+        marks = _marks(self._stack)
+        _say(self._page, words)
+        rows = _settled(self._stack, self._person_id, marks, self._index, len(self.turns), "relays")
+        self.turns.append(turn_read(rows, words, self._memories(rows)))
+
+    def _memories(self, rows: Rows) -> list[dict[str, object]]:
+        end = rows.ended_at if rows.ended_at is not None else rows.asked_at
+        return self._stack.rows(
+            "SELECT origin FROM memories "
+            f"WHERE extract(epoch FROM created_at) BETWEEN {rows.asked_at} AND {end} "
+            "ORDER BY created_at"
+        )
+
+
+class _Relays:
+    """The fake's relays, as ``replay.replay`` reads them."""
+
+    def __init__(self, stack: Stack) -> None:
+        self._stack = stack
+
+    def asked(self) -> list[dict[str, object]]:
+        return _things(self._stack.house("GET", "/relays/asked"))
+
+    def states(self) -> list[dict[str, object]]:
+        return _things(self._stack.house("GET", "/relays/states"))
+
+
+def turn_read(
+    rows: Rows, words: str, memories: Sequence[Mapping[str, object]]
+) -> dict[str, object]:
+    """What a replay keeps of one turn: the words said, what the log tells of the check of the
+    answer, the memories kept (their count among the actions and the origin of each written in
+    the turn), the task and the cache read of each call, the turn's seconds, what its calls cost
+    (``usd``, every task), the operation each launch began (``operations``) and the first
+    ``REPLY_CHARS`` characters of his reply (``reply``: why he did not act is read there).
+    Whether it acted is not read here: ``replay.recorded`` tells it by what the house was asked
+    in the turn."""
+    done = [action for action in rows.actions if action.get("status") == "done"]
+    gaps = gaps_of(rows.log)
+    return {
+        "said": words,
+        "gap": gaps[-1] if gaps else None,
+        "memory_keeps": sum(1 for action in done if action.get("tool") == MEMORY_KEEP),
+        "origins": [str(memory.get("origin")) for memory in memories],
+        "tasks": [str(call.get("task")) for call in rows.calls],
+        "cache_read": [int(str(call.get("cache_read_tokens") or 0)) for call in rows.calls],
+        "seconds": None if rows.ended_at is None else round(rows.ended_at - rows.asked_at, 3),
+        "usd": usd_of(rows.calls),
+        "operations": operations_of(rows),
+        "reply": reply_shown(rows.reply),
+    }
+
+
+def _new_person_page(browser: Browser, stack: Stack, index: int) -> tuple[BrowserContext, str]:
+    """A new person, signed in on a page of a new context (to close): the context, and their
+    id."""
+    password = secrets.token_urlsafe(18)
+    person_id, username = seed.new_person(stack, index, password)
+    context = browser.new_context(ignore_https_errors=True, locale="en-US")
+    _sign_in(context.new_page(), stack, username, password)
+    return context, person_id
+
+
+def _replay_pass(browser: Browser, stack: Stack, asked: Asked, one: Planned) -> dict[str, object]:
+    """One replay of the owner's example (``replay.py``): the relays reset (the steered relay
+    named), a new person held by the rule until the find, then another new person's request."""
+    desk = str(asked.replay)
+    stack.house("POST", RELAYS_RESET)
+    if asked.steer is not None:
+        name, relay = asked.steer
+        stack.house("POST", "/relays/name", {"id": relay, "name": name})
+    began = stack.rows("SELECT extract(epoch FROM clock_timestamp()) AS at")
+    since = float(str(began[0]["at"])) if began else 0.0
+    relays = _Relays(stack)
+    context, person_id = _new_person_page(browser, stack, 2 * one.index)
+    try:
+        talk = _Talk(context.pages[0], stack, person_id, one.index)
+        done = replay.replay(talk, relays, desk)
+    finally:
+        context.close()
+    # Another new person asks the same, once: does he know the desk now, did he list first.
+    seen = len(relays.asked())
+    context, other_id = _new_person_page(browser, stack, 2 * one.index + 1)
+    try:
+        marks = _marks(stack)
+        _say(context.pages[0], replay.FIRST)
+    finally:
+        context.close()
+    rows = _settled(stack, other_id, marks, one.index, 0, "relays")
+    theirs = measured(rows, {}, label=asked.label, phrase=replay.FIRST, index=one.index)
+    acts = replay.acts_of(relays.asked()[seen:])
+    other = {
+        "acted_on_the_desk": (desk, "on") in acts,
+        "listed_first": theirs["listed_first"],
+        "asked": [name for name, _ in acts],
+        "seconds": theirs["turn_seconds"],
+        "model_calls": theirs["model_calls"],
+        "usd": theirs["usd"],
+        "operations": operations_of(rows),
+        "reply": reply_shown(rows.reply),
+    }
+    memories: list[str] = []
+    if asked.steer is not None:
+        memories = [
+            str(row.get("content"))
+            for row in stack.rows(
+                f"SELECT content FROM memories WHERE extract(epoch FROM created_at) >= {since}"
+            )
+        ]
+    record = replay.recorded(
+        done, talk.turns, desk=desk, steered=asked.steer, other=other, memories=memories
+    )
+    record |= {"label": asked.label, "level": asked.level, "index": one.index}
+    return record
+
+
 def _measure(asked: Asked, key: str) -> None:
     """Bring the product up, set it up, make the passes, write each one."""
     device_token = "dt-" + secrets.token_hex(16)
     stack = Stack(asked, stack_environment(asked, device_token=device_token))
-    expected = expected_of(asked.expects)
     stack.up()
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
             try:
                 context = browser.new_context(ignore_https_errors=True, locale="en-US")
+                owner_password = secrets.token_urlsafe(18)
                 seed.first_setup(
                     context.new_page(),
                     stack,
                     kind=os.environ.get(PROVIDER_VARIABLE, "anthropic"),
                     key=key,
-                    password=secrets.token_urlsafe(18),
+                    password=owner_password,
                 )
                 context.close()
-                seeded = seed.seed_house(stack, level=asked.level)
+                seeded = seed.seed_house(
+                    stack, level=asked.level, tool=asked.tool, house=asked.house
+                )
                 seed.give_the_token(stack, seeded["form"], device_token)
-                start = reset_path(off_at_start(switches_of(stack), expected))
+                rooms = rooms_of(stack) if asked.house == "house" else {}
+                _teach(browser, stack, teaching(asked, rooms), owner_password, rooms)
+                if asked.replay is not None:
+                    for one in planned(asked):
+                        found = _replay_pass(browser, stack, asked, one)
+                        write_pass(asked.out, found)
+                        print(
+                            f"replay {one.index}: found at {found['found_at']}, asked "
+                            f"{found['asked']}, wrong twice={found['wrong_twice']}",
+                            flush=True,
+                        )
+                    return
+                expected = resolved(expected_of(asked.expects), rooms) if asked.expects else {}
+                switches = switches_of(stack)
+                on = start_on(switches, rooms)
+                start = reset_path(off_at_start(switches, expected, on))
                 for one in planned(asked):
                     found = _one_pass(browser, stack, asked, one, expected, start)
                     write_pass(asked.out, found)
@@ -641,7 +1042,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     if asked.dry_run:
         command = compose_command(asked)
         print("would run:", " ".join([*command, "up", "--detach", "--build", "--wait"]))
-        print(f"level: {asked.level}; out: {asked.out}")
+        print(
+            f"level: {asked.level}; tool: {asked.tool}; house: {asked.house}; "
+            f"rooms: {asked.rooms}; out: {asked.out}"
+        )
+        for one in asked.teach:
+            print(f"taught first by the owner, not measured: « {one} »")
+        if asked.replay is not None:
+            steered = (
+                ""
+                if asked.steer is None
+                else f", the relay {asked.steer[1]} named « {asked.steer[0]} »"
+            )
+            for one in planned(asked):
+                print(
+                    f"replay {one.index}: « {replay.FIRST} » until the desk {asked.replay} is "
+                    f"on ({replay.MAX_TRIES} turns at most){steered}, then another person once"
+                )
+            return 0
         words = said_in(asked)
         said = f"« {asked.phrase} » said once"
         if asked.warm:
@@ -651,7 +1069,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         for one in planned(asked):
             when = f"after {asked.pause_minutes} minutes" if one.after_a_pause else "at once"
-            print(f"pass {one.index}: {said}, {when}, expecting {asked.expects}")
+            expecting = "nothing changed" if asked.no_action else asked.expects
+            print(f"pass {one.index}: {said}, {when}, expecting {expecting}")
         if asked.keep:
             print(kept_notice(asked))
         return 0

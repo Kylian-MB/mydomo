@@ -70,6 +70,11 @@ injected. It answers ``POST /v1/chat/completions``, streamed (server-sent events
   ``decline: WEIGHING_DECLINE_REASON``; anything else (a case it cannot read included) gets
   ``WEIGHING_RUN``: the yes is enough, so that every other yes runs as before. It never calls a
   tool.
+* A call of the check of an answer (its system prompt's first line starts with
+  ``DONE_CHECK_FIRST_LINE``, the first words of the core's ``prompts/done_check.md``) reads the
+  JSON it is sent: ``DONE_CHECK_YES`` when its ``answer`` holds ``DONE_CHECK_MARKER``, else
+  ``DONE_CHECK_NO`` (a message it cannot read included), so that every other reply stands as it
+  was written. It never calls a tool, and is not a request of the conversation (``/seen``).
 * A call of an arrival turn (the person just came back: the last user message ends with
   ``ARRIVAL_MARKER``, the core's ``conversation.prepare.ARRIVAL_MARKER``, after the person's last
   message when it got no answer) gets nothing at all (an empty reply, no text and no call): Domo
@@ -99,13 +104,16 @@ injected. It answers ``POST /v1/chat/completions``, streamed (server-sent events
   general key, to give one: its system prompt starts with ``UPKEEP_FIRST_SENTENCE``, the first
   sentence of the core's ``prompts/upkeep.md``) gets ``Fake upkeep`` (``UPKEEP_REPLY``), whatever
   the person wrote. It never calls a tool.
-* A last user message that starts with ``#steps `` (``STEPS_PREFIX``) followed by a JSON list is
-  a script, for the tests of a turn of several steps: each call of the conversation's model
-  plays its next step, counted from the answers already made since that message. A step is
+* A last user message whose last line (``command_line``: the person's words may come before it)
+  starts with ``#steps `` (``STEPS_PREFIX``) followed by a JSON list is a script, for the tests
+  of a turn of several steps: each call of the conversation's model plays its next step, counted
+  from the answers already made since that message. A step is
   ``{"calls": [{"name": ..., "arguments": ...}, ...]}`` (one answer that makes all of them: the
   arguments are an object, or a text passed on as it is) or ``{"say": "<text>"}``. A step of
   calls when no tool may be called gets ``STEPS_MAY_NOT_CALL``; past its last step the script
-  gets ``STEPS_DONE``. A script that cannot be read is an ordinary message.
+  gets ``STEPS_DONE``. A script that cannot be read is an ordinary message. The message the
+  core adds when the check of an answer said yes (it starts with ``GAP_MARKER``) is not the
+  person's: the script goes on across it, the answer it was shown counted as a step played.
 * A request that offers tools and whose last user message is ``/by_hand_then_build <json>``
   (``BY_HAND_COMMAND``, on its last line: Domo does a request by hand and builds himself the tool
   for next time, in the same turn), where the JSON is ``{"run": <the arguments of
@@ -187,11 +195,15 @@ environment it answers 404, like a server that gives no list of its models.
 
 ``GET /seen`` (``SEEN_PATH``, no key needed: it holds sizes and ids of the code, never a word)
 gives, per request of the conversation received since the last ``DELETE /seen`` (every call but
-those of the reader, the judge, the writers, the checker, the toolmaker and its reviewer), in
+those of the reader, the judge, the writers, the checker, the toolmaker, its reviewer and the
+check of an answer), in
 order: ``{"chars": <the size of the request>, "tools": <how many it declared>,
 "biggest_message": <the size of its biggest message>, "kept_aside": [<the ids of the results it
 holds that were kept aside>], "kept_told": [<the ids its context says are kept aside>], "script":
-<whether its last user message is a script of steps>}``.
+<whether its last user message is a script of steps>, "action_on": <whether a message holds
+a line of an action with what it was on (``[action `` and ``; on ``)>}``. With ``?holds=<a
+text>`` (several times for several texts) each request also says ``"action_holds"``: whether one
+such line holds every text given; the line itself is never given.
 
 ``GET /health`` answers 200 (the container's health check). Anything else is a 404.
 
@@ -212,6 +224,7 @@ import uuid
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, ClassVar, Final, cast
+from urllib.parse import parse_qs
 
 # The first line of the prompt of the core's isolated reader (confirmations/intent.py reads
 # prompts/confirm_classifier.md): a call whose system prompt starts with it is the reader's.
@@ -275,6 +288,17 @@ WEIGHING_FIRST_LINE: Final = (
     "You weigh one yes given in a household, before what it agrees to is done."
 )
 WEIGHING_RUN: Final = "run"
+# The first words of the prompt of the core's check of an answer (conversation/done_check.py
+# reads prompts/done_check.md): a call whose system prompt starts with them is that check's.
+DONE_CHECK_FIRST_LINE: Final = "You check one answer of a household assistant."
+# In the answer it is shown: the check says the answer claims an act of now.
+DONE_CHECK_MARKER: Final = "DONE-CLAIM"
+DONE_CHECK_YES: Final = "yes"
+DONE_CHECK_NO: Final = "no"
+# What starts the message the core adds when the check said yes (the core's
+# ``prompts.GAP_MARKER``): the system's words, not the person's. A script of steps goes on
+# across it.
+GAP_MARKER: Final = "[the system, not the person: your answer was checked before it stands]"
 # In what a request does (a name it gives, say): the weighing asks the owner, or declines.
 WEIGHING_OWNER_MARKER: Final = "Ask Alex"
 WEIGHING_DECLINE_MARKER: Final = "Never this"
@@ -570,6 +594,25 @@ def weighing_answer(user_message: str) -> str:
     return WEIGHING_RUN
 
 
+def is_done_check_call(request: dict[str, Any]) -> bool:
+    """Whether the request is the check of an answer: its system prompt starts with
+    ``DONE_CHECK_FIRST_LINE``."""
+    return system_prompt(request).startswith(DONE_CHECK_FIRST_LINE)
+
+
+def done_check_answer(user_message: str) -> str:
+    """What the check of an answer says (see the module's docstring): yes for the marker in the
+    answer it is shown, else no."""
+    try:
+        case = json.loads(user_message)
+    except ValueError:
+        return DONE_CHECK_NO
+    answer = case.get("answer") if isinstance(case, dict) else None
+    if isinstance(answer, str) and DONE_CHECK_MARKER in answer:
+        return DONE_CHECK_YES
+    return DONE_CHECK_NO
+
+
 def is_judge_call(request: dict[str, Any]) -> bool:
     """Whether the request is the yes-judge's: its system prompt's first line is exactly
     ``JUDGE_FIRST_LINE``."""
@@ -736,12 +779,14 @@ def _step_of(given: Any) -> Answer | None:
 
 
 def steps_script(user_message: str) -> list[Answer] | None:
-    """The script ``STEPS_PREFIX`` starts in ``user_message``: the answer of each step, in
-    order; ``None`` when the message is no script or one of its steps cannot be read."""
-    if not user_message.startswith(STEPS_PREFIX):
+    """The script ``STEPS_PREFIX`` starts on the last line of ``user_message`` (``command_line``:
+    the person's words may come before it): the answer of each step, in order; ``None`` when the
+    message is no script or one of its steps cannot be read."""
+    line = command_line(user_message)
+    if not line.startswith(STEPS_PREFIX):
         return None
     try:
-        given = json.loads(user_message.removeprefix(STEPS_PREFIX))
+        given = json.loads(line.removeprefix(STEPS_PREFIX))
     except (ValueError, RecursionError):
         return None
     if not isinstance(given, list) or not given:
@@ -750,13 +795,34 @@ def steps_script(user_message: str) -> list[Answer] | None:
     return None if any(step is None for step in steps) else [s for s in steps if s is not None]
 
 
+def is_the_persons(message: Any) -> bool:
+    """Whether ``message`` is a ``user`` message of the person: not the one the core adds when
+    the check of an answer said yes (``GAP_MARKER``)."""
+    return (
+        isinstance(message, dict)
+        and message.get("role") == "user"
+        and not message_text(message.get("content")).startswith(GAP_MARKER)
+    )
+
+
+def person_message(request: Any) -> str | None:
+    """The text of the person's last message (``is_the_persons``), or ``None``."""
+    if not isinstance(request, dict):
+        return None
+    for message in reversed(_messages(request)):
+        if is_the_persons(message):
+            return message_text(message.get("content"))
+    return None
+
+
 def answers_since_the_person(request: dict[str, Any]) -> int:
-    """How many answers the model made since the last ``user`` message."""
+    """How many answers the model made since the person's last message (a message of the check
+    of an answer, ``GAP_MARKER``, is not theirs)."""
     count = 0
     for message in reversed(_messages(request)):
         if not isinstance(message, dict):
             continue
-        if message.get("role") == "user":
+        if is_the_persons(message):
             break
         if message.get("role") == "assistant":
             count += 1
@@ -794,6 +860,7 @@ def is_conversation_call(request: dict[str, Any]) -> bool:
         or is_text_checker_call(request)
         or is_toolmaking_call(request)
         or is_tool_review_call(request)
+        or is_done_check_call(request)
     )
 
 
@@ -823,8 +890,34 @@ def sizes_of(request: dict[str, Any], chars: int) -> dict[str, Any]:
         "biggest_message": biggest,
         "kept_aside": kept,
         "kept_told": told,
-        "script": steps_script(last_user_message(request) or "") is not None,
+        "script": steps_script(person_message(request) or "") is not None,
+        "action_on": bool(action_lines(request)),
     }
+
+
+def action_lines(request: dict[str, Any]) -> list[str]:
+    """The lines of the messages of ``request`` that tell an action with what it was on
+    (``[action `` and ``; on ``): kept by the server to answer ``?holds=``, never given."""
+    return [
+        line
+        for message in _messages(request)
+        if isinstance(message, dict)
+        for line in message_text(message.get("content")).splitlines()
+        if "[action " in line and "; on " in line
+    ]
+
+
+def seen_told(
+    seen: list[dict[str, Any]], lines: list[list[str]], holds: list[str]
+) -> list[dict[str, Any]]:
+    """What ``SEEN_PATH`` answers: ``seen``, and with ``holds`` whether one action line of each
+    request (``lines``, in the same order) holds every text of it."""
+    if not holds:
+        return list(seen)
+    return [
+        told | {"action_holds": any(all(text in line for text in holds) for line in held)}
+        for told, held in zip(seen, lines, strict=True)
+    ]
 
 
 def by_hand_script(user_message: str) -> dict[str, Any] | None:
@@ -1222,6 +1315,8 @@ def answer_for(
         return Answer(opening_answer(user_message))
     if is_weighing_call(request):
         return Answer(weighing_answer(user_message))
+    if is_done_check_call(request):
+        return Answer(done_check_answer(user_message))
     if said.endswith(ARRIVAL_MARKER):
         # The person just came back: Domo says nothing, or who left them notes.
         return arrival_answer(request, marked=marked)
@@ -1236,6 +1331,9 @@ def answer_for(
     if is_upkeep_call(request):
         return Answer(UPKEEP_REPLY)
     steps = steps_script(said)
+    if steps is None and said.startswith(GAP_MARKER):
+        # The check of an answer said yes: the person's script goes on.
+        steps = steps_script(person_message(request) or "")
     if steps is not None:
         # Before the rule of a tool's result: the script says what follows each result.
         return steps_answer(request, steps)
@@ -1291,6 +1389,8 @@ class Handler(BaseHTTPRequestHandler):
     # What ``SEEN_PATH`` tells: the sizes of the requests of the conversation, shared by the
     # handlers of one server (``make_server`` gives each server its own).
     seen: ClassVar[list[dict[str, Any]]] = []
+    # The action lines of each of those requests, in the same order (``action_lines``).
+    seen_lines: ClassVar[list[list[str]]] = []
     seen_lock: ClassVar[threading.Lock] = threading.Lock()
     # Keep-alive needs the length of every answer: the stream is chunked.
     protocol_version = "HTTP/1.1"
@@ -1354,8 +1454,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == HEALTH_PATH:
             self._send_json(200, {"status": "ok"})
         elif path == SEEN_PATH:
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            holds = parse_qs(query).get("holds", [])
             with self.seen_lock:
-                self._send_json(200, list(self.seen))
+                self._send_json(200, seen_told(self.seen, self.seen_lines, holds))
         elif path == MODELS_PATH and not self.no_models:
             if not self._key_is_right():
                 self._send_error(
@@ -1378,6 +1480,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         with self.seen_lock:
             self.seen.clear()
+            self.seen_lines.clear()
         self._send_json(200, {"seen": 0})
 
     def do_POST(self) -> None:
@@ -1415,6 +1518,7 @@ class Handler(BaseHTTPRequestHandler):
         if is_conversation_call(request):
             with self.seen_lock:
                 self.seen.append(sizes_of(request, len(body.decode("utf-8", "replace"))))
+                self.seen_lines.append(action_lines(request))
         model = requested_model(request)
         answer = answer_for(request, user_message, received_key, marked=marked)
         prompt_tokens = sum(
@@ -1566,6 +1670,7 @@ def make_server(
             "expected_key": expected_key,
             "no_models": no_models,
             "seen": [],
+            "seen_lines": [],
             "seen_lock": threading.Lock(),
         },
     )

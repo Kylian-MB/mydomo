@@ -173,6 +173,14 @@ def test_a_reply_that_comes_in_pieces_loses_its_marks_however_it_is_cut(size):
     )
 
 
+def test_a_stream_started_again_reads_what_comes_as_a_new_reply():
+    stream = PlainStream()
+    assert stream.feed("Done**") == "Done"
+    stream.reset()
+    # What was kept back never comes out, and the beginning of a line is one again.
+    assert stream.feed("# Title\nText") + stream.flush() == "Title\nText"
+
+
 async def test_finish_message_refreshes_the_update_time(store, person, session):
     conversation = await store.active_conversation(person.id)
     _, assistant = await add_pair(store, conversation)
@@ -243,3 +251,27 @@ async def test_the_actions_of_replies_come_back_by_reply_in_the_order_they_were_
 
 async def test_no_message_has_no_actions(store):
     assert await store.actions_of([]) == {}
+
+
+async def test_seen_is_written_on_its_action_alone(store, person, session):
+    conversation = await store.active_conversation(person.id)
+    _, reply = await add_pair(store, conversation)
+    card = {"key": "action.card.done", "params": {}}
+    first, second = [
+        await store.add_action(
+            reply.id, tool_name="t_house", action_type="made.house", status="done", summary=card
+        )
+        for _ in range(2)
+    ]
+    # Nothing is kept of an action until it is written: a row from before reads the same.
+    assert (first.seen, second.seen) == (None, None)
+    seen = {"on": '{"ids":["r07"]}', "gave": '{"after":[]}', "from_tool": True}
+    await store.set_seen(first.id, seen)
+    await session.refresh(first)
+    await session.refresh(second)
+    assert (first.seen, second.seen) == (seen, None)
+    assert first.summary == card and first.status == "done"
+    # An action that is not there: nothing is written, nothing raises.
+    await store.set_seen(uuid.uuid4(), seen)
+    [told] = (await store.actions_of([reply.id])).values()
+    assert [action.seen for action in told] == [seen, None]

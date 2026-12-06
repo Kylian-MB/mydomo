@@ -14,10 +14,12 @@ import pytest
 from domo_core.llm.choices import (
     MAX_MEMORY_CHARS,
     MAX_REVIEW_AFTER_MINUTES,
+    MAX_REVIEW_EVERY_MESSAGES,
     NO_CHOICES,
     START_MEMORY_CORE_CHARS,
     START_MEMORY_RECALL_CHARS,
     START_REVIEW_AFTER_MINUTES,
+    START_REVIEW_EVERY_MESSAGES,
     START_THINKING,
     START_TRUST_PERCENT,
     Choices,
@@ -84,6 +86,24 @@ def test_when_to_review_is_the_households_alone():
     # A key's row that says otherwise has no say in it.
     assert merged(household, Choices(review_after_minutes=0)).review_minutes == 90
     assert merged(Choices(), Choices(review_after_minutes=0)).review_minutes == 30
+
+
+def test_review_every_messages_is_read_written_and_the_household_s_alone():
+    """Piece B (Task 15): during a long talk he also goes back over it every so many messages of
+    the person: 12 until he chooses, 0 never, the household's alone."""
+    assert (START_REVIEW_EVERY_MESSAGES, MAX_REVIEW_EVERY_MESSAGES) == (12, 200)
+    assert (NO_CHOICES.review_every_messages, NO_CHOICES.review_every) == (None, 12)
+    for value in (0, 5, MAX_REVIEW_EVERY_MESSAGES):
+        chosen = choices_from_json({"review_every_messages": value})
+        assert (chosen.review_every_messages, chosen.review_every) == (value, value)
+        assert choices_as_json(chosen) == {"tasks": {}, "review_every_messages": value}
+        assert choices_from_json(choices_as_json(chosen)) == chosen
+    for value in (-1, MAX_REVIEW_EVERY_MESSAGES + 1, True, "12", 1.5, None):
+        assert choices_from_json({"review_every_messages": value}).review_every_messages is None
+    household = Choices(review_every_messages=20)
+    # A key's row that says otherwise has no say in it.
+    assert merged(household, Choices(review_every_messages=0)).review_every == 20
+    assert merged(Choices(), Choices(review_every_messages=0)).review_every == 12
 
 
 def test_trust_starts_at_70_until_domo_chooses():

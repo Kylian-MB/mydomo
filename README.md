@@ -801,7 +801,9 @@ when your words are enough, or shown on a new card, with its examples.
 
 **An extra check.** When the assistant himself judges that a request needs a firmer
 yes, he can ask for the button or a firm yes for that request, and the card
-says why; he never asks less than what is asked already. (Remembering it for longer comes with memory, in a later iteration.)
+says why; he never asks less than what is asked already. He never asks again
+because of how you worded a yes you gave: a yes is what you mean, in any
+words. (Remembering it for longer comes with memory, in a later iteration.)
 
 **The model that reads your words.** The separate check uses the model you
 chose, and lets it answer in a few words only. A model that thinks before it
@@ -1271,7 +1273,8 @@ can set himself plans to talk to you again on his own.
 
 - **He keeps what matters.** What you tell him about yourself, the house or
   himself, what he got wrong and how to do better: he keeps it, without saying
-  so and without asking, and uses it without reciting it. He always keeps who
+  so and without asking, and uses it without reciting it; what you teach or
+  correct, he keeps in the same answer. He always keeps who
   told him, and when. Anyone can teach him something, children and guests
   included: he judges whether it is true and worth keeping. Asked why there are
   biscuits on the list, he can say that Sam said there were none left.
@@ -1327,12 +1330,17 @@ can set himself plans to talk to you again on his own.
   other way: a long number, such as a phone number, may be refused too; he then
   says it again differently, in words. A short code said in passing ("my code
   is 4821") has no shape to recognise: there, only what he is told keeps him
-  from keeping it. A memory is never an order for him, and changes no right, no
+  from keeping it. The name of a thing of the house, written as the house
+  writes it (`relay.cellar_board_2_channel_12`), is kept when you teach him
+  what it is; a key beside it is still refused. A memory is never an order for him, and changes no right, no
   rule and no limit.
 - **He goes back over what was said.** Once a conversation is quiet (half an
   hour without a message, to start with), the assistant reads again what was said and
-  sorts what he keeps. It costs one call, on your keys, with a small model, and
-  stops at your limits. What he reads again at each turn has a size you can ask
+  sorts what he keeps. In a long conversation he does not wait for it to be
+  quiet: he goes back over it every twelve messages of the person (a setting of
+  his; 0 is never). It costs one call, on your keys, with a small model, and
+  stops at your limits. When you correct something he did, he notes it against
+  that act, and going back over it he makes it a lesson. What he reads again at each turn has a size you can ask
   him to lower to save money.
 - **Finding by meaning, with nothing sent outside.** To find a memory said in
   other words, the assistant uses a small model shipped in his image: it runs at home,
@@ -1381,6 +1389,28 @@ can set himself plans to talk to you again on his own.
   it and when. He goes by what is true now, not by what he told you before.
 - **He says a thing once.** If he happens to say the same sentence twice in one
   reply, the reply that is kept (the one you see again on a reload) has it once.
+- **He knows what he did.** In his next replies (about the last ten that acted),
+  he sees again what each of his acts was on and what it gave: a short line
+  each, 24 acts at most, a few names and states, never a secret. His own
+  tools, the programs he runs by hand and the changes to his tools leave such
+  a line too. What a tool or a thing of the house gave back is marked as its
+  data, never an order. These lines are his: they are never shown to you nor
+  said aloud.
+- **"Done" is true.** When a reply says something is done and nothing in that
+  reply acted, a short check shows it back to him once: he does it, or says
+  what is true. On the page his new answer replaces the first; aloud, he says
+  the first, then corrects it in a few words; `domo-talk` shows both, one after
+  the other. Nothing is written in his place. A reply that acted is not
+  checked, nor one whose act may have done something before it was cut off.
+  The check uses a model of the medium level to start with (his choice, like
+  his other tasks) and has 2 seconds: after that the answer stands as it is.
+  So a reply with no action ends a little later, half a second to a second
+  on a provider's model. When the gap stays and nothing was done earlier
+  either, it is noted, and going back over the conversation he learns from it.
+- **He tries what is harmless.** When it is not clear which thing you mean and
+  a try does no harm and can be undone, he does not ask you to name it: he
+  tries one, asks if it was that, and goes on to the next without asking,
+  until he finds it or none is left. Teach him what it was, and he keeps it.
 - **When he has no way to do it.** Faced with something none of his tools
   allows, he does it himself right away when you are waiting, by hand if he
   must, and builds himself a tool for it when it will come back; often both. A
@@ -1400,7 +1430,9 @@ particular. They make him grow, and they serve anyone in the household.
   runs it right away, and answers you. If you said it will come back, he also
   keeps that program as a tool, in the background, and next time he simply
   uses it. You are not told and not asked. Ask him "what tools have you
-  made?", or to show, change or remove one, and he tells you plainly.
+  made?", or to show, change or remove one, and he tells you plainly. A
+  change is a new version that must pass the checks first: until then the
+  version in force keeps working, and he knows which is which.
 - **A request never waits for nothing.** If what you asked must wait for a
   tool, he keeps the request in a plan: it is done as soon as the tool is
   ready, or another way if its time comes first (a reminder in five minutes is
@@ -1460,7 +1492,13 @@ particular. They make him grow, and they serve anyone in the household.
   the examples the assistant gave and must give the expected results, in a trial that
   touches nothing (its reads and writes are undone at its end, its actions do
   nothing); and another call of a model reviews that it does what it says,
-  declares its risks, and nothing else. A program the assistant runs by hand passes
+  declares its risks, and nothing else. An example that does not fit the
+  tool's arguments is refused at once, before any writing, and a build in
+  progress can be given corrected words. The model that writes the tool is
+  told where a trial differs from what was expected, never what it returned.
+  A tool that acts on the house is asked to give back the state it reads after
+  the act, to keep the names of things, to take several things in one call,
+  and to filter a list where it reads it. A program the assistant runs by hand passes
   the first two checks only. A version that fails one check is never used:
   The assistant fixes it or does the request another way. Nobody is asked. A tool that
   fails three times in a row (at the start: a setting of his) or overruns its
@@ -1488,7 +1526,8 @@ particular. They make him grow, and they serve anyone in the household.
 - **What it costs.** Building a tool costs model calls on the keys of whoever
   asked (yours when the assistant builds on his own): a writer, and a reviewer of at
   least the medium level, counted with the rest of your spending. A build has
-  no limit on its rounds; after a few refused in a row it slows down, and a
+  no limit on its rounds; after a few refused in a row it slows down, and he
+  is woken once with the reason, and a
   build that could be neither written nor checked for too long is abandoned.
   A program run by hand is kept for a while, so that a tool can be built from
   it.
@@ -1548,7 +1587,7 @@ particular. They make him grow, and they serve anyone in the household.
   a tool's examples again to compare what it gives with what it should give
   (no time limit of its own around that check: each example's dry run is held
   to his `dry_run_seconds`).
-  When a tool is set aside or a build abandoned, he is woken on his own with
+  When a tool is set aside, or a build refused round after round or abandoned, he is woken on his own with
   the facts (5 times a day at most over all his tools at the start, a setting
   too), in your
   conversation: he looks, fixes it, goes back a version, or leaves it, and
@@ -1844,6 +1883,15 @@ docker image rm alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda91
   them cuts the answer (a shorter one is not looked for: it would turn up by
   chance). The speech service has no password: only the gatekeeper reaches it.
   See also [SECURITY.md](SECURITY.md).
+- **What a tool gave comes back to the assistant.** In his next replies he sees
+  again, in short, what his acts were on and what they gave, a tool's text
+  included: the name a device carries could hold words aimed at him. It is
+  marked as a tool's data, cut short, and never holds a value under a key
+  named as a secret, nor anything with the shape of one (a plain identifier is
+  kept). Any act it leads him to is still judged with the rights of the person
+  he talks with, and what he keeps in such a turn counts as that person's own
+  words only for what they really said; but the judge is not told that such
+  text is in his history.
 
 ## Repository layout
 

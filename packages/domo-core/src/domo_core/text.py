@@ -162,6 +162,12 @@ class PlainStream:
         text, self._held = self._held, ""
         return self._plain(text)
 
+    def reset(self) -> None:
+        """Start again as for a new reply: what was kept back is forgotten, and what comes next
+        is read as the beginning of a text."""
+        self._held = ""
+        self._before = "\n"
+
     def _plain(self, text: str) -> str:
         if not text:
             return ""

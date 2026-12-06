@@ -15,9 +15,11 @@ given, since a stay ends by itself), then the latest conversation of each person
 whose last message is older than ``Choices.review_minutes`` (30 to begin with, a choice of Domo:
 0 never reviews anything) and newer than where the last review stopped, or whose messages not yet
 reviewed no longer fit the window of history (the household's, as ``select_history`` keeps to it),
-however much they still talk. ``review_pass`` is the pass of the core's upkeep that starts them, in
-tasks of ``TurnDeps.wakes``: one at a time for a person, ``REVIEWS_AT_ONCE`` at most for the
-household; the others wait for a later pass.
+however much they still talk, or hold ``Choices.review_every`` messages of the person or more
+(12 to begin with, his choice ``review_every_messages``: 0 never by their count), so that a long
+talk is gone over while it goes on. ``review_pass`` is the pass of the core's upkeep that starts
+them, in tasks of ``TurnDeps.wakes``: one at a time for a person, ``REVIEWS_AT_ONCE`` at most for
+the household; the others wait for a later pass.
 
 How
 ---
@@ -313,11 +315,14 @@ def _unsure_in(messages: Sequence[Message]) -> bool:
     return any(_doubted(m) and _text_of(m) for m in messages)
 
 
-def _message_of(messages: Sequence[Message], actions: _Actions) -> str:
+def _message_of(
+    messages: Sequence[Message], actions: _Actions, said_done: frozenset[uuid.UUID] = frozenset()
+) -> str:
     """The one message the model is sent: the messages of the slice, as data, each with who said
     it (``they``: the person; ``probably_they``: a voice the house was not sure was theirs,
     ``_doubted``; ``you``: Domo) and when, and for a reply of Domo's what became of its actions
-    (``_actions_of``)."""
+    (``_actions_of``) and, when its turn left the fact of an answer that said done with nothing
+    done, ``said_done`` (``_said_done_of``)."""
     listed: list[JsonObject] = []
     for m in messages:
         if not _shown(m, actions):
@@ -330,6 +335,8 @@ def _message_of(messages: Sequence[Message], actions: _Actions) -> str:
         }
         if actions.get(m.id):
             line["actions"] = list(actions[m.id])
+        if m.id in said_done:
+            line["said_done"] = True
         listed.append(line)
     if not listed:
         return _NO_MESSAGE
@@ -357,12 +364,14 @@ def _waits(kind: ErrorKind) -> ReviewOutcome:
 
 
 async def reviews_due(
-    session: AsyncSession, now: datetime, *, quiet: timedelta, window: int
+    session: AsyncSession, now: datetime, *, quiet: timedelta, window: int, every: int
 ) -> list[uuid.UUID]:
     """The people a review is due for at ``now`` (see the module docstring): those who left and
     are owed a last one, first; then those whose latest conversation's last message is ``quiet``
     old and newer than where the last review stopped, or whose messages not yet reviewed hold more
-    than ``window`` characters, the longest waiting first. Reads only."""
+    than ``window`` characters, or hold ``every`` or more messages of the person (``every`` 0:
+    never by their count), whatever the time since the last one, the longest waiting first. Reads
+    only."""
     departed = await session.scalars(
         select(Person.id)
         .where(Person.last_review_due.is_(True), ~active_at(now), Person.role != "owner")
@@ -382,6 +391,7 @@ async def reviews_due(
             Conversation.person_id,
             func.max(Message.created_at),
             func.sum(func.length(Message.content)),
+            func.count().filter(Message.role == "user"),
         )
         .join(
             latest,
@@ -395,8 +405,9 @@ async def reviews_due(
         .group_by(Conversation.id, Conversation.person_id)
     )
     waiting: list[tuple[datetime, uuid.UUID]] = []
-    for person_id, last, chars in rows.all():
-        if last <= now - quiet or (chars or 0) > window:
+    for person_id, last, chars, theirs in rows.all():
+        talked = every > 0 and theirs >= every
+        if last <= now - quiet or (chars or 0) > window or talked:
             waiting.append((last, person_id))
     due.extend(person_id for _, person_id in sorted(waiting) if person_id not in due)
     return due
@@ -445,6 +456,7 @@ def _action_line(
     *,
     judged: bool,
     undone: bool,
+    corrected: bool = False,
 ) -> JsonObject:
     """What became of an action, as the review reads it (see ``_actions_of``)."""
     summary = action.summary
@@ -472,7 +484,7 @@ def _action_line(
             why = _cut(said) if code == "judge" and said else code
         elif status == "failed":
             why = code
-    return {
+    line: JsonObject = {
         "type": action.action_type,
         "status": status,
         "decided_by": decided_by,
@@ -481,6 +493,17 @@ def _action_line(
         "of_yours": action.by_domo or action.idea_reason is not None,
         "subject": _cut(action.subject_key),
     }
+    on = (action.seen or {}).get("on")
+    if isinstance(on, str) and on:
+        # What the call was on, as the turn kept it (``conversation.seen``: ids, states, short
+        # values, already reduced: no text above 40 characters, no value under a key that names
+        # a secret, nothing of a note nor of a chain's steps). What it gave is never read here:
+        # a tool's data stays out of the review.
+        line["on"] = on
+    if corrected:
+        # The person said it was not right (``went_wrong_note``, a correction tied to it).
+        line["corrected"] = True
+    return line
 
 
 async def _actions_of(
@@ -494,7 +517,10 @@ async def _actions_of(
     was said on the card (the reason his judge said, the words the person gave when they refused,
     never what was noted for the journal nor what another person said); whether it was undone;
     whether it was his idea; ``subject``, what it was about (its subject key, for
-    ``lesson_subject``). All of it is data, and none of it holds anything but a short line."""
+    ``lesson_subject``); ``on``, what the call was on, when the turn kept it (short values
+    reduced where they were kept, ``conversation.seen``; never what it gave); and ``corrected``
+    when the person said it was not right (a fact ``corrected_by_them`` names it). All of it is
+    data, and none of it holds anything but a short line."""
     ids = [m.id for m in messages if m.role == "assistant"]
     if not ids:
         return {}
@@ -510,7 +536,7 @@ async def _actions_of(
     request_ids = [request.id for _, request in found if request is not None]
     facts = await session.execute(
         select(WentWrong.kind, WentWrong.action_id, WentWrong.confirmation_id).where(
-            WentWrong.kind.in_(("undone", "judge_refused")),
+            WentWrong.kind.in_(("undone", "judge_refused", "corrected_by_them")),
             or_(
                 WentWrong.action_id.in_(action_ids),
                 WentWrong.confirmation_id.in_(request_ids),
@@ -519,7 +545,12 @@ async def _actions_of(
     )
     undone: set[uuid.UUID] = set()
     judged: set[uuid.UUID] = set()
+    corrected: set[uuid.UUID] = set()
     for kind, action_id, request_id in facts.all():
+        if kind == "corrected_by_them":
+            if action_id is not None:
+                corrected.add(action_id)
+            continue
         (undone if kind == "undone" else judged).update(
             i for i in (action_id, request_id) if i is not None
         )
@@ -534,9 +565,46 @@ async def _actions_of(
                     person_id,
                     judged=action.id in judged or (request is not None and request.id in judged),
                     undone=action.id in undone,
+                    corrected=action.id in corrected,
                 )
             )
     return lines
+
+
+async def _said_done_of(
+    session: AsyncSession, messages: Sequence[Message], person_id: uuid.UUID
+) -> frozenset[uuid.UUID]:
+    """The replies of ``messages`` whose turn left the fact of an answer that said done with
+    nothing done (``said_done_nothing_done``, about ``person_id``): such a fact names no reply, so
+    it is matched by time to the reply of the same turn, the last reply of the conversation
+    written before the fact was noted (one written later is another turn's); it is told only
+    when that reply is among ``messages``."""
+    replies = {m.id for m in messages if m.role == "assistant"}
+    if not replies:
+        return frozenset()
+    conversation_id = messages[0].conversation_id
+    noted = await session.scalars(
+        select(WentWrong.at).where(
+            WentWrong.kind == "said_done_nothing_done",
+            WentWrong.about_person_id == person_id,
+            WentWrong.at >= messages[0].created_at,
+        )
+    )
+    found: set[uuid.UUID] = set()
+    for at in noted.all():
+        reply = await session.scalar(
+            select(Message.id)
+            .where(
+                Message.conversation_id == conversation_id,
+                Message.role == "assistant",
+                Message.created_at <= at,
+            )
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+        )
+        if reply is not None and reply in replies:
+            found.add(reply)
+    return frozenset(found)
 
 
 async def _known_of(
@@ -737,6 +805,7 @@ class _Reading:
     conversation_id: uuid.UUID | None
     messages: list[Message]
     actions: _Actions
+    said_done: frozenset[uuid.UUID]
     picker: ModelPicker
     choices: Choices
     rights: RightsTable
@@ -791,6 +860,7 @@ async def _read(deps: TurnDeps, person_id: uuid.UUID, now: datetime) -> _Reading
             conversation_id=conversation_id,
             messages=messages,
             actions=actions,
+            said_done=await _said_done_of(session, messages, person_id),
             picker=picker,
             choices=chosen,
             rights=await load_rights(session),
@@ -884,7 +954,7 @@ async def _go_over(
         left=left,
         stays=stays,
     )
-    message = _message_of(part, reading.actions)
+    message = _message_of(part, reading.actions, reading.said_done)
     reading.picker.min_context = estimate_tokens(len(system) + len(message))
     ended = await memory_turn(
         deps,
@@ -1107,6 +1177,7 @@ def review_pass(deps: TurnDeps) -> UpkeepPass:
                     least=MIN_HISTORY_CHARS,
                     most=deps.settings.max_history_chars,
                 ),
+                every=choices.review_every,
             )
         for person_id in [p for p in due if p not in waits or waits[p] <= now]:
             if len(running) >= REVIEWS_AT_ONCE:

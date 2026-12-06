@@ -248,7 +248,10 @@ async def test_actions_are_summarised_in_the_next_turns_history(owner_chat):
     await owner_chat.say("qui ?")
     await owner_chat.say("et alors")
     assistant = [m for m in model.calls[-1].messages if getattr(m, "role", "") == "assistant"][-1]
-    assert "[action household.list: done]" in assistant.content
+    # The line of the action, with what it gave (the last replies are told in detail).
+    line, said = assistant.content.splitlines()
+    assert line.startswith('[action household.list: done; gave {"people":[') and line.endswith("]")
+    assert said == "Voilà."
 
 
 # --- helpers of this file ------------------------------------------------------------------------
@@ -929,13 +932,13 @@ async def test_actions_come_before_the_words_of_their_reply_in_the_history(owner
     )
     await owner_chat.say("qui ?")
     await owner_chat.say("et alors")
-    assert model.calls[-1].messages == [
-        ChatMessage("user", "qui ?"),
-        ChatMessage(
-            "assistant", "[action household.list: done]\n[action unknown: invalid]\nVoilà."
-        ),
-        ChatMessage("user", "et alors"),
-    ]
+    asked, reply, again = model.calls[-1].messages
+    assert (asked, again) == (ChatMessage("user", "qui ?"), ChatMessage("user", "et alors"))
+    assert reply.role == "assistant"
+    first, second, said = reply.content.splitlines()
+    # One line per action, in order, then the words; a call that is no tool's keeps nothing.
+    assert first.startswith("[action household.list: done; gave {") and first.endswith("]")
+    assert (second, said) == ("[action unknown: invalid]", "Voilà.")
 
 
 class FailsAfterOneRound:
@@ -957,11 +960,12 @@ async def test_what_was_done_stays_in_the_history_when_the_reply_failed(owner_ch
     assert (first.status, first.actions[0]["status"]) == ("error", "done")
     model = owner_chat.use_model(FakeChatModel(["ok"]))
     await owner_chat.say("alors ?")
-    assert model.calls[0].messages == [
-        ChatMessage("user", "qui ?"),
-        ChatMessage("assistant", "[action household.list: done]"),
-        ChatMessage("user", "alors ?"),
-    ]
+    asked, reply, again = model.calls[0].messages
+    assert (asked, again) == (ChatMessage("user", "qui ?"), ChatMessage("user", "alors ?"))
+    # The line of what was done, alone: what the reply said before it failed is no answer.
+    assert reply.role == "assistant" and "\n" not in reply.content
+    assert reply.content.startswith("[action household.list: done; gave {")
+    assert reply.content.endswith("]")
 
 
 # --- a reader who leaves while a tool runs -------------------------------------------------------
@@ -1149,9 +1153,12 @@ async def test_the_history_keeps_the_doubt_about_an_action_that_took_too_long(
     await owner_chat.say("fais-le")
     model = owner_chat.use_model(FakeChatModel(["ok"]))
     await owner_chat.say("alors ?")
-    assert model.calls[0].messages[1] == ChatMessage(
-        "assistant", "[action household.list: failed (outcome unknown)]\nJe ne sais pas."
-    )
+    reply = model.calls[0].messages[1]
+    line, said = reply.content.splitlines()
+    assert reply.role == "assistant" and said == "Je ne sais pas."
+    assert line.startswith("[action household.list: failed (outcome unknown)")
+    # What it gave says the same and nothing more: whether it happened is not known.
+    assert json.loads(line[line.index("; gave ") + len("; gave ") : -1])["outcome"] == "unknown"
 
 
 async def test_an_action_that_failed_is_only_failed_in_the_history(owner_chat, use_tool):

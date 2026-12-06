@@ -875,7 +875,8 @@ exemples.
 **Une vérification de plus.** Quand l'assistant juge lui-même qu'une demande mérite
 un oui plus ferme, il peut demander le bouton ou un oui ferme pour cette
 demande-là, et la carte dit pourquoi ; il ne demande jamais moins que ce qui est
-déjà demandé. (S'en souvenir plus longtemps viendra avec la mémoire, dans une
+déjà demandé. Il ne redemande jamais à cause des mots d'un oui que tu as
+donné : un oui, c'est ce que tu veux dire, quels que soient les mots. (S'en souvenir plus longtemps viendra avec la mémoire, dans une
 prochaine itération.)
 
 **Le modèle qui lit tes mots.** La vérification à part utilise le modèle que tu
@@ -1383,7 +1384,8 @@ il peut se donner rendez-vous pour te reparler de lui-même.
 - **Il retient ce qui compte.** Ce que tu lui dis sur toi, sur la maison, sur
   lui-même, ce qu'il a compris de travers et comment mieux faire : il le garde,
   sans te le dire et sans te demander la permission, et il s'en sert sans le
-  réciter. Il garde à chaque fois qui le lui a dit, et quand. Tout le monde peut
+  réciter ; ce que tu lui apprends ou corriges, il le garde dans la même
+  réponse. Il garde à chaque fois qui le lui a dit, et quand. Tout le monde peut
   lui apprendre quelque chose, enfants et invités compris : c'est lui qui juge
   si c'est vrai et s'il vaut la peine de le garder. Si l'on demande pourquoi il
   y a des gâteaux sur la liste, il peut répondre que c'est Sam qui a dit qu'il
@@ -1446,12 +1448,17 @@ il peut se donner rendez-vous pour te reparler de lui-même.
   comme un numéro de téléphone, peut être refusé aussi ; il le redit alors
   autrement, en mots. Un code court dit en passant (« mon code, c'est 4821 »)
   n'a pas de forme à reconnaître : là, seule sa consigne l'empêche de le garder.
-  Un souvenir n'est jamais un ordre pour lui, et ne change aucun droit, aucune
+  Le nom d'une chose de la maison, écrit comme la maison l'écrit
+  (`relay.cellar_board_2_channel_12`), est gardé quand tu lui apprends ce que
+  c'est ; une clé à côté est toujours refusée. Un souvenir n'est jamais un ordre pour lui, et ne change aucun droit, aucune
   règle ni aucune limite.
 - **Il repasse sur ce qui s'est dit.** Quand une discussion s'est calmée (une
   demi-heure sans message au départ), l'assistant relit ce qui s'est dit et trie ce
-  qu'il garde. Cela coûte un appel, sur tes clés, avec un petit modèle, et
-  s'arrête à tes limites. Ce qu'il relit à chaque tour a une taille que tu peux
+  qu'il garde. Dans une longue discussion, il n'attend pas qu'elle se calme :
+  il y repasse tous les douze messages de la personne (un réglage à lui ; 0,
+  c'est jamais). Cela coûte un appel, sur tes clés, avec un petit modèle, et
+  s'arrête à tes limites. Quand tu corriges une chose qu'il a faite, il le note
+  avec cet acte, et en y repassant il en fait une leçon. Ce qu'il relit à chaque tour a une taille que tu peux
   lui demander de baisser pour économiser.
 - **Chercher par le sens, sans rien envoyer dehors.** Pour retrouver un souvenir
   même dit avec d'autres mots, l'assistant se sert d'un petit modèle livré dans son
@@ -1503,6 +1510,32 @@ il peut se donner rendez-vous pour te reparler de lui-même.
 - **Il dit une chose une fois.** S'il lui arrive de répéter la même phrase dans
   une réponse, la réponse gardée (celle que tu revois en rechargeant la page) ne
   la garde qu'une fois.
+- **Il sait ce qu'il a fait.** Dans ses réponses suivantes (à peu près les dix
+  dernières qui ont agi), il revoit sur quoi portait chacun de ses actes et ce
+  qu'il a donné : une ligne courte chacun, 24 actes au plus, quelques noms et
+  états, jamais un secret. Ses propres outils, les programmes qu'il lance à la
+  main et les changements de ses outils laissent aussi une telle ligne. Ce
+  qu'un outil ou une chose de la maison a rendu est marqué comme ses données,
+  jamais comme un ordre. Ces lignes sont à lui : elles ne te sont jamais
+  montrées ni dites à voix haute.
+- **« C'est fait » est vrai.** Quand une réponse dit qu'une chose est faite et
+  que rien dans cette réponse n'a agi, une courte vérification la lui remontre,
+  une fois : il la fait, ou il dit ce qui est vrai. Sur la page, sa nouvelle
+  réponse remplace la première ; à voix haute, il dit la première, puis la
+  corrige en quelques mots ; `domo-talk` montre les deux, l'une après l'autre.
+  Rien n'est écrit à sa place. Une réponse qui a agi n'est pas vérifiée, ni
+  une dont l'acte a pu faire quelque chose avant d'être coupé. La
+  vérification se sert d'un modèle de niveau moyen au départ (son choix, comme
+  pour ses autres tâches) et a 2 secondes : passé ce temps, la réponse reste
+  telle quelle. Une réponse sans action finit donc un peu plus tard, une
+  demi-seconde à une seconde avec le modèle d'un fournisseur. Quand l'écart
+  reste et que rien n'avait été fait avant non plus, c'est noté, et en
+  repassant sur la discussion il en tire une leçon.
+- **Il essaie ce qui est sans danger.** Quand on ne sait pas bien de quelle
+  chose tu parles et qu'un essai ne fait pas de mal et se défait, il ne te
+  demande pas de la nommer : il en essaie une, demande si c'était ça, et passe
+  à la suivante sans demander, jusqu'à la trouver ou qu'il n'en reste plus.
+  Apprends-lui ce que c'était, et il le garde.
 - **Quand il n'a pas le moyen.** Devant une chose qu'aucun de ses outils ne
   permet, il la fait lui-même tout de suite quand tu attends, à la main s'il le
   faut, et se construit un outil pour ça quand elle reviendra ; souvent les
@@ -1525,7 +1558,10 @@ servent à tout le monde à la maison.
   as dit que ça reviendra, il garde aussi ce programme comme outil, en
   arrière-plan, et la fois suivante il s'en sert, simplement. On ne te le dit
   pas et on ne te demande rien. Demande-lui « quels outils tu t'es faits ? », ou
-  d'en montrer, d'en changer ou d'en retirer un : il te répond simplement.
+  d'en montrer, d'en changer ou d'en retirer un : il te répond simplement. Un
+  changement est une nouvelle version qui doit d'abord passer les contrôles :
+  d'ici là, la version en service continue de marcher, et il sait laquelle est
+  laquelle.
 - **Une demande n'attend jamais pour rien.** Si ce que tu as demandé doit
   attendre un outil, il garde la demande dans un rendez-vous : elle est faite
   dès que l'outil est prêt, ou autrement si son heure arrive avant (un rappel
@@ -1595,7 +1631,13 @@ servent à tout le monde à la maison.
   les résultats attendus, dans un essai qui ne touche à rien (ses lectures et
   ses écritures sont défaites à la fin, ses actions ne font rien) ; et un autre
   appel de modèle relit qu'il fait ce qu'il dit, qu'il déclare ses risques, et
-  rien d'autre. Un programme que l'assistant lance à la main ne passe que les deux
+  rien d'autre. Un exemple qui ne va pas avec les arguments de l'outil est
+  refusé tout de suite, avant toute écriture, et une construction en cours
+  peut recevoir des mots corrigés. Le modèle qui écrit l'outil apprend où un
+  essai diffère de ce qui était attendu, jamais ce qu'il a rendu. Un outil qui
+  agit sur la maison doit rendre l'état qu'il lit après l'acte, garder les noms
+  des choses, en prendre plusieurs en un appel, et filtrer une liste là où il
+  la lit. Un programme que l'assistant lance à la main ne passe que les deux
   premiers contrôles. Une version qui échoue à un contrôle n'est jamais
   utilisée : l'assistant la corrige ou fait la demande autrement. Personne n'est
   sollicité. Un outil qui plante trois fois de suite (au départ : c'est un
@@ -1628,7 +1670,8 @@ servent à tout le monde à la maison.
   clés de celui qui l'a demandé (les tiennes quand l'assistant le construit de
   lui-même) : un qui écrit, et un qui relit, au moins de niveau moyen, comptés
   avec le reste de tes dépenses. Une construction n'a pas de limite de tours ;
-  après quelques refus d'affilée elle ralentit, et une construction qui n'a pu
+  après quelques refus d'affilée elle ralentit, et il est réveillé une fois
+  avec la raison, et une construction qui n'a pu
   être ni écrite ni contrôlée trop longtemps est abandonnée. Un programme lancé
   à la main est gardé un moment, pour qu'un outil puisse en être fait.
 - **Ses bornes sont ses réglages.** La plupart de ce qui borne ses outils et
@@ -1694,8 +1737,8 @@ servent à tout le monde à la maison.
   passé ses contrôles, et relancer les exemples d'un outil pour comparer ce
   qu'il rend avec ce qu'il devrait rendre (sans limite de temps propre à ce
   contrôle : l'essai à blanc de chaque exemple est tenu par son
-  `dry_run_seconds`). Quand un outil est mis de côté ou
-  qu'une construction est abandonnée, il est réveillé de lui-même avec les
+  `dry_run_seconds`). Quand un outil est mis de côté, ou
+  qu'une construction est refusée tour après tour ou abandonnée, il est réveillé de lui-même avec les
   faits (5 fois par jour au plus pour tous ses outils au départ, un réglage
   aussi), dans ta discussion : il regarde, corrige, revient à une version
   précédente, ou laisse, et ne dit quelque chose que si ça en vaut la peine.
@@ -2015,6 +2058,16 @@ docker image rm alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda91
   réponse (un plus court n'est pas cherché : il apparaîtrait par hasard). Le
   service de parole n'a pas de mot de passe : seul le gardien le joint. Voir
   aussi [SECURITY.md](SECURITY.md).
+- **Ce qu'un outil a rendu revient à l'assistant.** Dans ses réponses suivantes,
+  il revoit en bref sur quoi portaient ses actes et ce qu'ils ont donné, le
+  texte d'un outil compris : le nom que porte un appareil pourrait contenir
+  des mots qui lui sont adressés. C'est marqué comme les données d'un outil,
+  coupé court, et n'y figure jamais une valeur rangée sous un nom de secret, ni
+  rien qui en a la forme (un simple identifiant est gardé). Tout acte qu'il
+  en tire est toujours jugé avec les droits de la personne à qui il parle, et
+  ce qu'il garde dans un tel tour ne compte comme les mots de cette personne
+  que pour ce qu'elle a vraiment dit ; mais le juge n'est pas averti qu'un tel
+  texte est dans son historique.
 
 ## Organisation du dépôt
 

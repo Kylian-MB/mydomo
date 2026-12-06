@@ -10,6 +10,7 @@ from pathlib import Path
 
 import domo_core.prompts as prompts
 import pytest
+from chat_support import CORE_WEIGHT_BUDGET
 from domo_core.conversation import prepare
 from domo_core.conversation.shelf import Shelves
 from domo_core.llm.adapters.anthropic import _request_tools  # pyright: ignore[reportPrivateUsage]
@@ -106,8 +107,8 @@ def test_a_plain_turn_declares_the_core_and_his_tools_only():
     assert names(plain) == [*(name for name in TOOLS if name in CORE), "t_house"]
     assert len(plain) == len(CORE) + 1 == 20
     assert all(tool.stable for tool in plain)
-    # Against about 133 000 characters for the whole registry.
-    assert weight(plain) < 40_000
+    # Against about 133 000 characters for the whole registry: a budget, raised knowingly.
+    assert weight(plain) < CORE_WEIGHT_BUDGET
     assert weight(ALLOWED) > 130_000
 
 

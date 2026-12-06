@@ -594,6 +594,47 @@ async def test_models_choose_sets_and_clears_his_thinking(
     assert reply.actions == [{"tool": "models_choose", "status": "invalid", "reason": "invalid"}]
 
 
+async def test_models_choose_sets_and_clears_it(owner_chat, session_factory):
+    """Piece B (Task 15): every how many messages of the person he goes back over a conversation
+    while they talk; 0 is a choice (never during a talk), "default" takes it away; the
+    household's alone."""
+    reply = await owner_chat.say_with_tool(
+        "models_choose", {"why": WHY, "review_every_messages": 20}
+    )
+    assert reply.actions == [{"tool": "models_choose", "status": "done"}]
+    row = await choices_row(session_factory, "household")
+    assert row is not None and row.choices == {"tasks": {}, "review_every_messages": 20}
+    await owner_chat.say_with_tool("models_choose", {"why": WHY, "review_every_messages": 0})
+    row = await choices_row(session_factory, "household")
+    assert row is not None and row.choices == {"tasks": {}, "review_every_messages": 0}
+    await owner_chat.say_with_tool(
+        "models_choose", {"why": WHY, "review_every_messages": "default"}
+    )
+    row = await choices_row(session_factory, "household")
+    assert row is not None and row.choices == {"tasks": {}}
+    for wrong in (201, -1, True, "12", 1.5):
+        reply = await owner_chat.say_with_tool(
+            "models_choose", {"why": WHY, "review_every_messages": wrong}
+        )
+        assert reply.actions == [
+            {"tool": "models_choose", "status": "invalid", "reason": "invalid"}
+        ], wrong
+    reply = await owner_chat.say_with_tool(
+        "models_choose", {"why": WHY, "scope": "my_key", "review_every_messages": 5}
+    )
+    assert reply.actions == [{"tool": "models_choose", "status": "invalid", "reason": "invalid"}]
+    definition = TOOLS["models_choose"].definition
+    assert (
+        "review_every_messages: during a conversation, go back over it every so many messages of "
+        "the person (12 to begin with, 0 never)."
+    ) in definition.description
+    lever = definition.parameters["properties"]["review_every_messages"]
+    assert (lever["type"], lever["minimum"], lever["maximum"]) == (["integer", "string"], 0, 200)
+    # Reviews switched off are off for this one too: said where the minutes are chosen.
+    minutes = definition.parameters["properties"]["review_after_minutes"]["description"]
+    assert "0 never, not even every so many messages" in minutes
+
+
 def test_models_choose_says_what_thinking_costs():
     definition = TOOLS["models_choose"].definition
     assert definition.parameters["properties"]["thinking"]["enum"] == [

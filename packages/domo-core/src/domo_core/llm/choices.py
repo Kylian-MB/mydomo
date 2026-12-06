@@ -7,7 +7,9 @@ it). For each kind of task he may choose a level (``TaskChoice.level``) or one m
 (``history_chars``), how long an answer may be (``output_tokens``), when he warns about a limit
 (``warn_at_percent``), how much of his memory a turn gives him (``memory_core_chars``,
 ``memory_recall_chars``: 0 gives nothing) and how long a conversation is quiet before he goes back
-over it (``review_after_minutes``: 0 never, the household's alone), and where the trust of
+over it (``review_after_minutes``: 0 never, the household's alone), every how many messages of
+the person he also goes back over it while they still talk (``review_every_messages``: 0 never
+during a talk, the household's alone), and where the trust of
 someone he has no fact about starts (``trust_start_percent``: 0 to 100, the household's alone),
 and how much he thinks before each step of a request (``thinking``, a level of
 ``llm.types.EFFORTS``: his own setting, which starts at ``START_THINKING`` and which nothing in
@@ -56,6 +58,11 @@ MAX_MEMORY_CHARS: Final = 20_000
 # it (spec 6.6), until he chooses otherwise: 0 never, ``MAX_REVIEW_AFTER_MINUTES`` (a week) at most.
 START_REVIEW_AFTER_MINUTES: Final = 30
 MAX_REVIEW_AFTER_MINUTES: Final = 7 * 24 * 60
+# How many messages of the person, not yet gone over, make Domo go back over a conversation while
+# they still talk (piece B), until he chooses otherwise: 0 never during a talk (the quiet and the
+# window still count), ``MAX_REVIEW_EVERY_MESSAGES`` at most.
+START_REVIEW_EVERY_MESSAGES: Final = 12
+MAX_REVIEW_EVERY_MESSAGES: Final = 200
 # Where the trust of someone Domo has no fact about starts, in percent (trust per person, spec
 # 6.2), until he chooses otherwise: the benefit of the doubt. 0 to 100.
 START_TRUST_PERCENT: Final = 70
@@ -108,6 +115,10 @@ class Choices:
     # How many minutes without a message before he goes back over a conversation (``None``: not
     # chosen, the start applies; 0: never). The household's: a key has no say in it.
     review_after_minutes: int | None = None
+    # Every how many messages of the person not yet gone over he goes back over a conversation
+    # while they talk (``None``: not chosen, the start applies; 0: never during a talk). The
+    # household's: a key has no say in it.
+    review_every_messages: int | None = None
     # Where the trust of someone with no fact starts, in percent (``None``: not chosen, the start
     # applies). The household's: a key has no say in it.
     trust_start_percent: int | None = None
@@ -138,6 +149,14 @@ class Choices:
         if self.review_after_minutes is None:
             return START_REVIEW_AFTER_MINUTES
         return self.review_after_minutes
+
+    @property
+    def review_every(self) -> int:
+        """How many messages of the person not yet gone over make a conversation due while they
+        talk: the choice, else the start (0: never during a talk)."""
+        if self.review_every_messages is None:
+            return START_REVIEW_EVERY_MESSAGES
+        return self.review_every_messages
 
     @property
     def trust_start(self) -> int:
@@ -189,6 +208,14 @@ def _review_minutes(value: object) -> int | None:
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         return None
     return value if value <= MAX_REVIEW_AFTER_MINUTES else None
+
+
+def _review_messages(value: object) -> int | None:
+    """A number of messages before a review during a talk: a whole number from 0 (never) to
+    ``MAX_REVIEW_EVERY_MESSAGES``, or ``None``. Not ``_count``: 0 is a choice here."""
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        return None
+    return value if value <= MAX_REVIEW_EVERY_MESSAGES else None
 
 
 def _trust_percent(value: object) -> int | None:
@@ -252,6 +279,7 @@ def choices_from_json(data: JsonObject) -> Choices:
         memory_core_chars=_memory_size(data.get("memory_core_chars")),
         memory_recall_chars=_memory_size(data.get("memory_recall_chars")),
         review_after_minutes=_review_minutes(data.get("review_after_minutes")),
+        review_every_messages=_review_messages(data.get("review_every_messages")),
         trust_start_percent=_trust_percent(data.get("trust_start_percent")),
         thinking=_thinking(data.get("thinking")),
     )
@@ -276,6 +304,7 @@ def choices_as_json(choices: Choices) -> JsonObject:
         ("memory_core_chars", choices.memory_core_chars),
         ("memory_recall_chars", choices.memory_recall_chars),
         ("review_after_minutes", choices.review_after_minutes),
+        ("review_every_messages", choices.review_every_messages),
         ("trust_start_percent", choices.trust_start_percent),
     ):
         if value is not None:
@@ -326,6 +355,7 @@ def merged(household: Choices, key: Choices | None) -> Choices:
         write_now=household.write_now,
         arrival=household.arrival,
         review_after_minutes=household.review_after_minutes,
+        review_every_messages=household.review_every_messages,
         trust_start_percent=household.trust_start_percent,
     )
 
