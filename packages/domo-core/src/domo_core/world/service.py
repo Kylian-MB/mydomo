@@ -1,0 +1,663 @@
+"""The world's service: what a source tells is put in, what Domo or a person corrected is kept,
+and a thing is found by its words (spec 3.5).
+
+The code bounds what a tool does: ``apply`` only ever writes rows of the tool it is given, and no
+field named in a row's ``locked`` is written by a source. Everything else is Domo's to judge:
+nothing here refuses a correction."""
+
+import uuid
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from domo_core.accounts.models import Person
+from domo_core.madetools.models import MadeTool
+from domo_core.world.match import folded, matches
+from domo_core.world.models import STATE_MAX_BYTES, Place, Presence, Thing, WorldKind
+
+# What a thing with no place is called in what the model reads (there is no row for it).
+UNKNOWN_PLACE = "unknown place"
+# How an unknown person present somewhere is told (a presentation string: nobody has a row).
+SOMEONE = "someone"
+PRESENCE_SOURCES = ("home", "microphone", "told")
+# The things told of a place a person is in: the rest is searched.
+AROUND_MOST = 15
+LOOK_MOST = 40
+
+
+class NoSuchThing(LookupError):
+    """No thing has this reference."""
+
+
+class NoSuchPlace(LookupError):
+    """No place has this name or identifier."""
+
+
+@dataclass(frozen=True)
+class Seen:
+    """A thing a source lists: its identifier, the name it may give, its kind, the identifier of
+    its place (``SeenPlace.source_id``), its state, what can be done to it
+    and the source's label."""
+
+    source_id: str
+    name: str | None
+    kind: str
+    place_source_id: str | None
+    state: dict[str, Any] | None
+    can: list[str]
+    source_name: str | None
+
+
+@dataclass(frozen=True)
+class SeenPlace:
+    """A place a source lists (a room, a floor) and the one that holds it."""
+
+    source_id: str
+    name: str
+    parent_source_id: str | None
+
+
+@dataclass(frozen=True)
+class PresenceSeen:
+    """Someone a source saw: a person (their id, as text) or nobody known (``None``), in a place
+    or near a thing of the tool, how sure the source is (0 to 1) and after what (``home``,
+    ``microphone``, ``told``)."""
+
+    person: str | None
+    place_source_id: str | None
+    thing_source_id: str | None
+    sure: float
+    source: str
+
+
+@dataclass(frozen=True)
+class Applied:
+    """What ``apply`` changed, counted: rows written (a thing seen again with nothing new
+    counts as written: it was seen)."""
+
+    places: int = 0
+    things: int = 0
+    states: int = 0
+    presence: int = 0
+
+
+@dataclass(frozen=True)
+class ThingSeen:
+    """A thing as the model reads it. ``ref`` is ``<tool>:<source_id>``, what is given back to
+    ``set_thing``."""
+
+    ref: str
+    name: str | None
+    place: str
+    kind: str
+    state: str | None
+    age_s: int | None
+    owner: str | None
+
+
+@dataclass(frozen=True)
+class Looked:
+    """What a search found. ``widened`` is set when nothing matched and the things given are
+    the ones that have no place (then the rest of the kind asked for); ``more`` how many matches
+    were left out of ``things``."""
+
+    things: list[ThingSeen]
+    places: list[str]
+    widened: bool
+    more: int
+
+
+@dataclass(frozen=True)
+class Around:
+    """What surrounds a person: the place they are in, its things and who else is there."""
+
+    place: str
+    things: list[ThingSeen]
+    people: list[str]
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+# --- what a source tells ------------------------------------------------------------------
+
+
+async def sync_begin(session: AsyncSession, tool_id: uuid.UUID, now: datetime) -> None:
+    """Opens a sync of ``tool_id``: its things and places are all to be seen again before
+    ``sync_end`` (what is not is gone)."""
+    for table in (Thing, Place):
+        await session.execute(update(table).where(table.tool_id == tool_id).values(seen_at=None))
+
+
+async def sync_end(session: AsyncSession, tool_id: uuid.UUID, now: datetime) -> int:
+    """Closes a sync: the things and places of ``tool_id`` not seen since ``sync_begin`` get
+    ``gone_at`` (they stay, a source may list them again). Returns how many."""
+    gone = 0
+    for table in (Thing, Place):
+        result = await session.execute(
+            update(table)
+            .where(table.tool_id == tool_id, table.seen_at.is_(None), table.gone_at.is_(None))
+            .values(gone_at=now, changed_at=now)
+            .returning(table.id)
+        )
+        gone += len(result.all())
+    return gone
+
+
+def _small(state: dict[str, Any] | None) -> dict[str, Any] | None:
+    """``state`` when it is short enough to keep (a state is a short fact), else only its word."""
+    if state is None:
+        return None
+    if len(str(state)) <= STATE_MAX_BYTES - 64:
+        return state
+    return {"state": str(state.get("state", ""))[:200]}
+
+
+async def apply(
+    session: AsyncSession,
+    tool_id: uuid.UUID,
+    *,
+    places: Sequence[SeenPlace] = (),
+    things: Sequence[Seen] = (),
+    states: Sequence[tuple[str, dict[str, Any], datetime]] = (),
+    presence: Sequence[PresenceSeen] = (),
+    now: datetime,
+) -> Applied:
+    """Puts what a tool saw in the world. It only writes rows of ``tool_id``, by ``(tool_id,
+    source_id)``; a field named in a row's ``locked`` is never written; a state only moves
+    forward in time."""
+    place_rows = await _upsert_places(session, tool_id, places, now)
+    thing_rows = await _upsert_things(session, tool_id, things, place_rows, now)
+    moved = await _write_states(session, tool_id, states, thing_rows, now)
+    saw = await _write_presence(session, tool_id, presence, place_rows, thing_rows, now)
+    return Applied(places=len(places), things=len(things), states=moved, presence=saw)
+
+
+async def _rows_of_tool(
+    session: AsyncSession, table: type[Place] | type[Thing], tool_id: uuid.UUID, ids: Iterable[str]
+) -> dict[str, Any]:
+    wanted = {source_id for source_id in ids if source_id is not None}
+    if not wanted:
+        return {}
+    rows = await session.execute(
+        select(table).where(table.tool_id == tool_id, table.source_id.in_(wanted))
+    )
+    return {row.source_id: row for row in rows.scalars()}
+
+
+async def _upsert_places(
+    session: AsyncSession, tool_id: uuid.UUID, seen: Sequence[SeenPlace], now: datetime
+) -> dict[str, Place]:
+    wanted = {place.source_id for place in seen}
+    wanted |= {place.parent_source_id for place in seen if place.parent_source_id}
+    rows: dict[str, Place] = await _rows_of_tool(session, Place, tool_id, wanted)
+    for place in seen:
+        row = rows.get(place.source_id)
+        if row is None:
+            row = Place(
+                tool_id=tool_id, source_id=place.source_id, name=place.name, names=[], locked=[]
+            )
+            session.add(row)
+            rows[place.source_id] = row
+        if "name" not in row.locked:
+            row.name = place.name
+        row.seen_at = now
+        if row.gone_at is not None:
+            row.gone_at = None
+        row.changed_at = now
+    await session.flush()
+    for place in seen:
+        row = rows[place.source_id]
+        parent = rows.get(place.parent_source_id) if place.parent_source_id else None
+        if "parent" not in row.locked:
+            row.parent_id = parent.id if parent is not None and parent is not row else None
+    await session.flush()
+    return rows
+
+
+async def _upsert_things(
+    session: AsyncSession,
+    tool_id: uuid.UUID,
+    seen: Sequence[Seen],
+    place_rows: dict[str, Place],
+    now: datetime,
+) -> dict[str, Thing]:
+    rows: dict[str, Thing] = await _rows_of_tool(
+        session, Thing, tool_id, (thing.source_id for thing in seen)
+    )
+    wanted_places = {t.place_source_id for t in seen if t.place_source_id} - place_rows.keys()
+    place_rows = {**place_rows, **await _rows_of_tool(session, Place, tool_id, wanted_places)}
+    for thing in seen:
+        row = rows.get(thing.source_id)
+        if row is None:
+            row = Thing(
+                tool_id=tool_id, source_id=thing.source_id, kind=thing.kind, names=[], locked=[]
+            )
+            session.add(row)
+            rows[thing.source_id] = row
+        locked = row.locked
+        if "name" not in locked and thing.name is not None:
+            row.name = thing.name
+        if "place" not in locked:
+            place = place_rows.get(thing.place_source_id) if thing.place_source_id else None
+            row.place_id = place.id if place is not None else None
+        row.source_name = thing.source_name
+        row.kind = thing.kind
+        row.can = list(thing.can)
+        if thing.state is not None and (row.state_at is None or row.state_at <= now):
+            row.state = _small(thing.state)
+            row.state_at = now
+        row.seen_at = now
+        row.gone_at = None
+        row.changed_at = now
+    await session.flush()
+    return rows
+
+
+async def _write_states(
+    session: AsyncSession,
+    tool_id: uuid.UUID,
+    states: Sequence[tuple[str, dict[str, Any], datetime]],
+    known: dict[str, Thing],
+    now: datetime,
+) -> int:
+    rows = {**known, **await _rows_of_tool(session, Thing, tool_id, [s[0] for s in states])}
+    moved = 0
+    for source_id, state, at in states:
+        row = rows.get(source_id)
+        if row is None:
+            continue
+        # A state told is a thing seen, even when the state is an old one.
+        row.seen_at, row.gone_at = now, None
+        if row.state_at is not None and at < row.state_at:
+            continue
+        row.state = _small(state)
+        row.state_at = at
+        row.changed_at = now
+        moved += 1
+    await session.flush()
+    return moved
+
+
+async def _write_presence(
+    session: AsyncSession,
+    tool_id: uuid.UUID,
+    seen: Sequence[PresenceSeen],
+    place_rows: dict[str, Place],
+    thing_rows: dict[str, Thing],
+    now: datetime,
+) -> int:
+    saw = 0
+    for one in seen:
+        if one.source not in PRESENCE_SOURCES:
+            continue
+        thing = None
+        if one.thing_source_id is not None:
+            thing = thing_rows.get(one.thing_source_id) or (
+                await _rows_of_tool(session, Thing, tool_id, [one.thing_source_id])
+            ).get(one.thing_source_id)
+        place_id = None
+        if one.place_source_id is not None:
+            place = place_rows.get(one.place_source_id) or (
+                await _rows_of_tool(session, Place, tool_id, [one.place_source_id])
+            ).get(one.place_source_id)
+            place_id = place.id if place is not None else None
+        if place_id is None and thing is not None:
+            place_id = thing.place_id
+        if place_id is None:
+            continue
+        person_id = uuid.UUID(one.person) if one.person is not None else None
+        detail = str(thing.id) if thing is not None else None
+        await _be_in(session, person_id, place_id, one.source, one.sure, detail, now)
+        saw += 1
+    return saw
+
+
+# --- presence -----------------------------------------------------------------------------
+
+
+async def _be_in(
+    session: AsyncSession,
+    person_id: uuid.UUID | None,
+    place_id: uuid.UUID,
+    source: str,
+    sure: float,
+    detail: str | None,
+    now: datetime,
+) -> Presence:
+    """Somebody is in a place: their open presences elsewhere end, the one here is kept (and
+    told again)."""
+    sure = min(1.0, max(0.0, sure))
+    open_ones = (
+        select(Presence)
+        .where(Presence.until.is_(None))
+        .where(Presence.person_id == person_id if person_id else Presence.person_id.is_(None))
+    )
+    rows = (await session.execute(open_ones)).scalars().all()
+    here: Presence | None = None
+    for row in rows:
+        if row.place_id == place_id and (person_id is not None or row.detail == detail):
+            here = row
+        elif person_id is not None:
+            row.until = now
+    if here is None:
+        here = Presence(
+            person_id=person_id, place_id=place_id, source=source, detail=detail, sure=sure,
+            since=now,
+        )  # fmt: skip
+        session.add(here)
+    else:
+        here.source, here.sure = source, sure
+        here.detail = detail or here.detail
+    await session.flush()
+    return here
+
+
+async def here(
+    session: AsyncSession,
+    person_id: uuid.UUID | None,
+    place: str,
+    source: str,
+    sure: float,
+    now: datetime,
+) -> Presence:
+    """``person_id`` (``None``: someone) is in ``place``, named as people say it (made when
+    it is new): their open presence elsewhere ends."""
+    row = await _place_named(session, place, make=True, now=now)
+    assert row is not None
+    return await _be_in(session, person_id, row.id, source, sure, None, now)
+
+
+async def around(session: AsyncSession, person_id: uuid.UUID, now: datetime) -> Around | None:
+    """The place the person is most surely in (their open presence of highest ``sure``, the latest
+    first), its things (``AROUND_MOST`` at most) and who else is there. ``None``: nowhere known."""
+    mine = (
+        await session.execute(
+            select(Presence)
+            .where(Presence.person_id == person_id, Presence.until.is_(None))
+            .order_by(Presence.sure.desc(), Presence.since.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if mine is None:
+        return None
+    place = await session.get(Place, mine.place_id)
+    if place is None:
+        return None
+    found = await _things(session, [Thing.place_id == place.id])
+    others = (
+        await session.execute(
+            select(Person.display_name, Presence.person_id)
+            .select_from(Presence)
+            .outerjoin(Person, Person.id == Presence.person_id)
+            .where(Presence.place_id == place.id, Presence.until.is_(None))
+            .where(Presence.person_id.is_distinct_from(person_id))
+            .order_by(Presence.since)
+        )
+    ).all()
+    people: list[str] = []
+    for name, other in others:
+        told = name if other is not None else SOMEONE
+        if told not in people:
+            people.append(told)
+    return Around(place=place.name, things=found[:AROUND_MOST], people=people)
+
+
+# --- what a search finds --------------------------------------------------------------------
+
+
+async def _things(session: AsyncSession, where: Sequence[Any]) -> list[ThingSeen]:
+    return [shown for _row, shown in await _rows_shown(session, where)]
+
+
+async def _rows_shown(
+    session: AsyncSession, where: Sequence[Any], now: datetime | None = None
+) -> list[tuple[Thing, ThingSeen]]:
+    rows = (
+        await session.execute(
+            select(Thing, MadeTool.name, Place, Person.display_name)
+            .join(MadeTool, MadeTool.id == Thing.tool_id)
+            .outerjoin(Place, Place.id == Thing.place_id)
+            .outerjoin(Person, Person.id == Thing.owner_person_id)
+            .where(Thing.gone_at.is_(None), *where)
+            .order_by(Place.name.nulls_last(), Thing.name.nulls_last(), Thing.source_id)
+        )
+    ).all()
+    now = now or _utc_now()
+    shown = []
+    for thing, tool_name, place, owner in rows:
+        age = (
+            None if thing.state_at is None else max(0, int((now - thing.state_at).total_seconds()))
+        )
+        word = thing.state.get("state") if thing.state else None
+        shown.append(
+            (
+                thing,
+                ThingSeen(
+                    ref=f"{tool_name}:{thing.source_id}",
+                    name=thing.name or thing.source_name,
+                    place=place.name if place is not None else UNKNOWN_PLACE,
+                    kind=thing.kind,
+                    state=None if word is None else str(word),
+                    age_s=age,
+                    owner=owner,
+                ),
+            )
+        )
+    return shown
+
+
+async def look(
+    session: AsyncSession,
+    *,
+    words: str | None = None,
+    place: str | None = None,
+    kind: str | None = None,
+    state: str | None = None,
+    can: str | None = None,
+    most: int = LOOK_MOST,
+    now: datetime | None = None,
+) -> Looked:
+    """The things that answer ``words`` (looked for in their names, given names, place, kind,
+    identifier and the source's label, without telling accents or capitals apart) and the other
+    filters. Nothing found is never an empty answer: the things with no place come (filtered by
+    ``can`` and ``kind``), then the rest of the kind asked for, ``widened`` set."""
+    shown = await _rows_shown(session, [], now)
+    kinds = {row.kind: row.names for row in (await session.execute(select(WorldKind))).scalars()}
+    place_rows = {row.id: row for row in (await session.execute(select(Place))).scalars()}
+
+    def fields(thing: Thing, seen: ThingSeen) -> list[str]:
+        where = place_rows.get(thing.place_id) if thing.place_id else None
+        return [
+            thing.name or "", *thing.names, thing.source_name or "", thing.source_id, thing.kind,
+            *kinds.get(thing.kind, []),
+            *([where.name, *where.names] if where is not None else []),
+        ]  # fmt: skip
+
+    def passes(thing: Thing, seen: ThingSeen) -> bool:
+        if can is not None and can not in thing.can:
+            return False
+        if kind is not None and not matches(kind, [thing.kind, *kinds.get(thing.kind, [])]):
+            return False
+        if state is not None and folded(state) != folded(seen.state or ""):
+            return False
+        if place is not None:
+            where = place_rows.get(thing.place_id) if thing.place_id else None
+            names = [where.name, *where.names] if where is not None else [UNKNOWN_PLACE]
+            if not matches(place, names):
+                return False
+        return words is None or matches(words, fields(thing, seen))
+
+    found = [seen for thing, seen in shown if passes(thing, seen)]
+    widened = False
+    asked = any(value is not None for value in (words, place, kind, state, can))
+    if not found and asked:
+        widened = True
+
+        def kept(thing: Thing) -> bool:
+            if can is not None and can not in thing.can:
+                return False
+            return kind is None or matches(kind, [thing.kind, *kinds.get(thing.kind, [])])
+
+        lost = [seen for thing, seen in shown if thing.place_id is None and kept(thing)]
+        same_kind = [
+            seen for thing, seen in shown
+            if thing.place_id is not None and kind is not None and kept(thing)
+        ]  # fmt: skip
+        found = lost + same_kind
+    names = [seen.place for seen in found if seen.place != UNKNOWN_PLACE]
+    if widened:
+        names = [row.name for row in place_rows.values() if row.gone_at is None]
+    places = list(dict.fromkeys(names))[:most]
+    return Looked(
+        things=found[:most], places=places, widened=widened, more=max(0, len(found) - most)
+    )
+
+
+# --- what Domo or a person corrects ---------------------------------------------------------
+
+
+def _lock(row: Place | Thing, field: str) -> None:
+    if field not in row.locked:
+        row.locked = [*row.locked, field]
+
+
+async def _place_named(
+    session: AsyncSession, name: str, *, make: bool, now: datetime
+) -> Place | None:
+    """The live place called ``name`` (or a given name of it, or with this identifier); made, as
+    a place of no tool, when ``make``."""
+    try:
+        by_id = await session.get(Place, uuid.UUID(name))
+    except ValueError:
+        by_id = None
+    if by_id is not None:
+        return by_id
+    wanted = folded(name)
+    rows = (
+        await session.execute(
+            select(Place).where(Place.gone_at.is_(None)).order_by(Place.created_at)
+        )
+    ).scalars()
+    candidates = list(rows)
+    for row in candidates:
+        if folded(row.name) == wanted:
+            return row
+    for row in candidates:
+        if wanted in {folded(given) for given in row.names}:
+            return row
+    if not make:
+        return None
+    row = Place(name=name.strip(), tool_id=None, names=[], locked=[], changed_at=now)
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def set_thing(
+    session: AsyncSession,
+    ref: str,
+    *,
+    name: str | None = None,
+    names: list[str] | None = None,
+    place: str | None = None,
+    owner: uuid.UUID | Literal["house"] | None = None,
+    by: str,
+    now: datetime,
+) -> ThingSeen:
+    """Corrects a thing, given by its ``ref``: what is set is locked, so a later sync keeps it.
+    ``place`` is a place by name (made, as a place of no tool, when it does not exist); ``owner``
+    a person's id, or ``"house"``. ``by`` is who corrects (the caller's record: the world keeps
+    the correction, not the author)."""
+    tool_name, _, source_id = ref.partition(":")
+    thing = (
+        await session.execute(
+            select(Thing)
+            .join(MadeTool, MadeTool.id == Thing.tool_id)
+            .where(MadeTool.name == tool_name, Thing.source_id == source_id)
+        )
+    ).scalar_one_or_none()
+    if thing is None:
+        raise NoSuchThing(ref)
+    if name is not None:
+        thing.name = name.strip() or None
+        _lock(thing, "name")
+    if names is not None:
+        thing.names = [given.strip() for given in names if given.strip()]
+        _lock(thing, "names")
+    if place is not None:
+        row = await _place_named(session, place, make=True, now=now)
+        assert row is not None
+        thing.place_id = row.id
+        _lock(thing, "place")
+    if owner is not None:
+        thing.owner_person_id = None if owner == "house" else owner
+        _lock(thing, "owner")
+    thing.changed_at = now
+    await session.flush()
+    [shown] = [
+        seen
+        for row, seen in await _rows_shown(session, [Thing.id == thing.id])
+        if row.id == thing.id
+    ]
+    return shown
+
+
+async def set_place(
+    session: AsyncSession,
+    name_or_id: str,
+    *,
+    name: str | None = None,
+    names: list[str] | None = None,
+    parent: str | None = None,
+    by: str,
+    now: datetime,
+) -> Place:
+    """Corrects a place, given by its name or identifier: what is set is locked."""
+    row = await _place_named(session, name_or_id, make=False, now=now)
+    if row is None:
+        raise NoSuchPlace(name_or_id)
+    if name is not None:
+        row.name = name.strip()
+        _lock(row, "name")
+    if names is not None:
+        row.names = [given.strip() for given in names if given.strip()]
+        _lock(row, "names")
+    if parent is not None:
+        above = await _place_named(session, parent, make=True, now=now)
+        assert above is not None
+        row.parent_id = above.id if above.id != row.id else None
+        _lock(row, "parent")
+    row.changed_at = now
+    await session.flush()
+    return row
+
+
+async def set_kind(session: AsyncSession, kind: str, names: list[str], now: datetime) -> WorldKind:
+    """The names people give a kind of thing (what a search for them finds)."""
+    row = await session.get(WorldKind, kind)
+    given = [word.strip() for word in names if word.strip()]
+    if row is None:
+        row = WorldKind(kind=kind, names=given, changed_at=now)
+        session.add(row)
+    else:
+        row.names, row.changed_at = given, now
+    await session.flush()
+    return row
+
+
+async def forget_presence_of(session: AsyncSession, person_id: uuid.UUID) -> None:
+    """Drops a person's presence rows (the cascade of their removal does the same)."""
+    await session.execute(delete(Presence).where(Presence.person_id == person_id))
+
+
+__all__ = [
+    "AROUND_MOST", "Applied", "Around", "Looked", "NoSuchPlace", "NoSuchThing", "PresenceSeen",
+    "Seen", "SeenPlace", "ThingSeen", "UNKNOWN_PLACE", "apply", "around", "here", "look",
+    "set_kind", "set_place", "set_thing", "sync_begin", "sync_end",
+]  # fmt: skip

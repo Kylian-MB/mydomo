@@ -1,0 +1,283 @@
+"""The world: what a sync puts in it, what Domo's corrections keep over a source, how a thing is
+found and who is where."""
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from domo_core.accounts.models import Person
+from domo_core.madetools.models import MadeTool
+from domo_core.world import service
+from domo_core.world.models import Place, Thing
+from domo_core.world.service import Seen, SeenPlace
+from sqlalchemy import select
+
+NOW = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
+TURN = ["turn_on", "turn_off"]
+RELAYS = [f"switch.r{number:02d}" for number in range(1, 11)] + [
+    "relay.cellar_board_2_channel_11",
+    "relay.cellar_board_2_channel_12",
+]
+
+
+async def tool_named(session, name: str = "home") -> MadeTool:
+    tool = MadeTool(name=name, description="Home.", parameters={"type": "object"})
+    session.add(tool)
+    await session.flush()
+    return tool
+
+
+async def person_named(session, name: str) -> Person:
+    person = Person(display_name=name, role="adult")
+    session.add(person)
+    await session.flush()
+    return person
+
+
+def relays() -> list[Seen]:
+    seen = [Seen(source_id=id_, name=None, kind="switch", place_source_id=None, state=None,
+                 can=TURN, source_name=None) for id_ in RELAYS]  # fmt: skip
+    seen.append(
+        Seen(
+            source_id="binary_sensor.alarm_zone_12_contact",
+            name="Alarm sensor",
+            kind="binary_sensor",
+            place_source_id=None,
+            state={"state": "off"},
+            can=[],
+            source_name=None,
+        )  # fmt: skip
+    )
+    return seen
+
+
+def light(source_id: str = "light.desk", *, place: str | None = "room_1", name: str | None = "Desk",
+          state: dict | None = None, source_name: str | None = None) -> Seen:  # fmt: skip
+    return Seen(source_id=source_id, name=name, kind="light", place_source_id=place, state=state,
+                can=TURN, source_name=source_name)  # fmt: skip
+
+
+async def things_of(session, tool: MadeTool) -> list[Thing]:
+    rows = await session.execute(select(Thing).where(Thing.tool_id == tool.id))
+    return list(rows.scalars())
+
+
+async def test_sync_puts_every_thing_in_named_or_not(session):
+    tool = await tool_named(session)
+    await service.sync_begin(session, tool.id, NOW)
+    applied = await service.apply(session, tool.id, things=relays(), now=NOW)
+    await service.sync_end(session, tool.id, NOW)
+    assert applied.things == 13
+    assert len(await things_of(session, tool)) == 13
+    looked = await service.look(session, kind="switch")
+    assert len(looked.things) == 12
+    assert {thing.place for thing in looked.things} == {"unknown place"}
+    assert not looked.widened
+
+
+async def test_a_sync_keeps_what_domo_or_a_person_set(session):
+    tool = await tool_named(session)
+    owner = await person_named(session, "Ada")
+    await service.apply(
+        session, tool.id, places=[SeenPlace("room_1", "Office", None)],
+        things=[light(place=None, name="Desk lamp")], now=NOW,
+    )  # fmt: skip
+    ref = "home:light.desk"
+    await service.set_thing(
+        session, ref, name="Reading light", place="Living room", owner=owner.id, by="domo", now=NOW
+    )
+    # The source tells its old values again, with the thing in its own room.
+    await service.apply(
+        session, tool.id, places=[SeenPlace("room_1", "Office", None)],
+        things=[light(place="room_1", name="Desk lamp")], now=NOW + timedelta(minutes=5),
+    )  # fmt: skip
+    looked = await service.look(session, words="reading")
+    [thing] = looked.things
+    assert (thing.name, thing.place, thing.owner) == ("Reading light", "Living room", "Ada")
+    row = (await things_of(session, tool))[0]
+    assert set(row.locked) == {"name", "place", "owner"}
+    # What was not corrected still follows the source.
+    await service.apply(
+        session, tool.id,
+        things=[Seen("light.desk", "Desk lamp", "lamp", None, None, ["toggle"], None)],
+        now=NOW + timedelta(minutes=6),
+    )  # fmt: skip
+    row = (await things_of(session, tool))[0]
+    assert (row.kind, row.can, row.name) == ("lamp", ["toggle"], "Reading light")
+
+
+async def test_a_thing_no_longer_listed_is_gone_not_deleted(session):
+    tool = await tool_named(session)
+    await service.sync_begin(session, tool.id, NOW)
+    await service.apply(
+        session, tool.id, things=[light(), light("light.hall", name="Hall")], now=NOW
+    )
+    assert await service.sync_end(session, tool.id, NOW) == 0
+    later = NOW + timedelta(hours=1)
+    await service.sync_begin(session, tool.id, later)
+    await service.apply(session, tool.id, things=[light("light.hall", name="Hall")], now=later)
+    assert await service.sync_end(session, tool.id, later) == 1
+    rows = {row.source_id: row for row in await things_of(session, tool)}
+    assert rows["light.desk"].gone_at == later
+    assert rows["light.hall"].gone_at is None
+    assert [thing.name for thing in (await service.look(session)).things] == ["Hall"]
+    # It comes back when the source lists it again.
+    await service.apply(session, tool.id, things=[light()], now=later + timedelta(hours=1))
+    assert len((await service.look(session)).things) == 2
+
+
+async def test_apply_never_touches_another_tool_s_things(session):
+    home = await tool_named(session, "home")
+    other = await tool_named(session, "other")
+    await service.apply(session, home.id, things=[light(name="Home desk")], now=NOW)
+    await service.apply(session, other.id, things=[light(name="Other desk")], now=NOW)
+    await service.sync_begin(session, other.id, NOW)
+    await service.apply(
+        session, other.id, states=[("light.desk", {"state": "on"}, NOW)], now=NOW
+    )  # fmt: skip
+    assert await service.sync_end(session, other.id, NOW) == 0
+    [mine] = await things_of(session, home)
+    assert (mine.name, mine.state, mine.gone_at) == ("Home desk", None, None)
+    [theirs] = await things_of(session, other)
+    assert theirs.name == "Other desk"
+    assert theirs.state == {"state": "on"}
+    # A sync of another tool that lists nothing does not make the home's things gone.
+    await service.sync_begin(session, other.id, NOW)
+    await service.sync_end(session, other.id, NOW)
+    assert (await things_of(session, home))[0].gone_at is None
+
+
+async def test_an_older_state_never_overwrites_a_newer_one(session):
+    tool = await tool_named(session)
+    await service.apply(session, tool.id, things=[light()], now=NOW)
+    new = NOW + timedelta(minutes=10)
+    old = NOW + timedelta(minutes=5)
+    await service.apply(session, tool.id, states=[("light.desk", {"state": "on"}, new)], now=new)
+    applied = await service.apply(
+        session, tool.id, states=[("light.desk", {"state": "off"}, old)], now=new
+    )  # fmt: skip
+    assert applied.states == 0
+    [row] = await things_of(session, tool)
+    assert row.state == {"state": "on"}
+    assert row.state_at == new
+    [thing] = (await service.look(session, state="on")).things
+    assert thing.state == "on"
+
+
+async def test_look_finds_by_given_name_place_kind_name_and_source_label(session):
+    tool = await tool_named(session)
+    await service.apply(
+        session, tool.id,
+        places=[SeenPlace("room_1", "Living room", None), SeenPlace("room_2", "Kitchen", None)],
+        things=[
+            light("light.sofa", place="room_1", name="Sofa", source_name="Lampe canapé 7"),
+            light("light.stove", place="room_2", name="Stove"),
+        ],
+        now=NOW,
+    )  # fmt: skip
+    await service.set_place(session, "Living room", names=["salon"], by="domo", now=NOW)
+    await service.set_kind(session, "light", ["lumière"], NOW)
+    [found] = (await service.look(session, words="lumière salon")).things
+    assert found.ref == "home:light.sofa"
+    assert (await service.look(session, words="living sofa")).things[0].ref == "home:light.sofa"
+    assert (await service.look(session, words="canape")).things[0].ref == "home:light.sofa"
+    assert (await service.look(session, place="cuisine")).widened
+    kitchen = await service.look(session, place="kitchen")
+    assert [thing.ref for thing in kitchen.things] == ["home:light.stove"]
+    assert not kitchen.widened
+
+
+async def test_look_matches_a_source_id(session):
+    tool = await tool_named(session)
+    await service.apply(session, tool.id, things=relays(), now=NOW)
+    looked = await service.look(session, words="channel 12")
+    assert [thing.ref for thing in looked.things] == ["home:relay.cellar_board_2_channel_12"]
+    assert not looked.widened
+
+
+async def test_a_miss_gives_the_things_with_no_place_widened(session):
+    tool = await tool_named(session)
+    await service.apply(
+        session, tool.id, places=[SeenPlace("room_1", "Kitchen", None)],
+        things=[*relays(), light("light.stove", place="room_1", name="Stove")], now=NOW,
+    )  # fmt: skip
+    looked = await service.look(session, words="bureau", can="turn_on")
+    assert looked.widened
+    refs = {thing.ref for thing in looked.things}
+    assert len(refs) == 12
+    assert "home:relay.cellar_board_2_channel_11" in refs
+    assert "home:relay.cellar_board_2_channel_12" in refs
+    assert "home:binary_sensor.alarm_zone_12_contact" not in refs
+    assert "home:light.stove" not in refs
+    assert "Kitchen" in looked.places
+    # No more than asked for, and what is left out is counted.
+    few = await service.look(session, words="bureau", most=5)
+    assert (len(few.things), few.more) == (5, 8)
+
+
+async def test_a_miss_adds_the_rest_of_the_kind_asked(session):
+    tool = await tool_named(session)
+    await service.apply(
+        session, tool.id, places=[SeenPlace("room_1", "Kitchen", None)],
+        things=[*relays(), light("light.stove", place="room_1", name="Stove")], now=NOW,
+    )  # fmt: skip
+    looked = await service.look(session, words="bureau", kind="light")
+    assert looked.widened
+    assert [thing.ref for thing in looked.things] == ["home:light.stove"]
+
+
+async def test_presence_moves_a_person_from_one_place_to_another(session):
+    person = await person_named(session, "Ada")
+    await service.here(session, person.id, "Kitchen", "told", 0.6, NOW)
+    later = NOW + timedelta(minutes=30)
+    await service.here(session, person.id, "Office", "microphone", 0.9, later)
+    from domo_core.world.models import Presence
+
+    rows = (await session.execute(select(Presence).order_by(Presence.since))).scalars().all()
+    assert [(row.source, row.until) for row in rows] == [("told", later), ("microphone", None)]
+    around = await service.around(session, person.id, later)
+    assert around is not None
+    assert around.place == "Office"
+    # Saying it again in the same place keeps one open row.
+    await service.here(session, person.id, "office", "told", 0.7, later + timedelta(minutes=1))
+    open_rows = (
+        await session.execute(select(Presence).where(Presence.until.is_(None)))
+    ).scalars().all()  # fmt: skip
+    assert len(open_rows) == 1
+
+
+async def test_around_gives_the_place_its_things_and_who_is_there(session):
+    tool = await tool_named(session)
+    dana = await person_named(session, "Ada")
+    robin = await person_named(session, "Robin")
+    await service.apply(
+        session, tool.id, places=[SeenPlace("room_1", "Office", None)],
+        things=[light(), light("light.hall", place=None, name="Hall")], now=NOW,
+    )  # fmt: skip
+    await service.here(session, dana.id, "Office", "told", 0.4, NOW)
+    await service.here(session, dana.id, "Office", "microphone", 0.9, NOW)
+    await service.here(session, robin.id, "Office", "home", 0.8, NOW)
+    await service.here(session, None, "Office", "home", 0.5, NOW)
+    around = await service.around(session, dana.id, NOW)
+    assert around is not None
+    assert around.place == "Office"
+    assert [thing.ref for thing in around.things] == ["home:light.desk"]
+    assert sorted(around.people) == ["Robin", "someone"]
+    nobody = await person_named(session, "Visitor")
+    assert await service.around(session, nobody.id, NOW) is None
+
+
+async def test_a_thing_with_no_such_ref_is_an_error_the_caller_words(session):
+    with pytest.raises(service.NoSuchThing):
+        await service.set_thing(session, "home:light.nowhere", name="x", by="domo", now=NOW)
+
+
+async def test_set_thing_makes_the_place_it_names_and_reuses_it_after(session):
+    tool = await tool_named(session)
+    await service.apply(session, tool.id, things=relays()[:2], now=NOW)
+    await service.set_thing(session, "home:switch.r01", place="Bureau", by="domo", now=NOW)
+    await service.set_thing(session, "home:switch.r02", place="bureau", by="domo", now=NOW)
+    places = (await session.execute(select(Place))).scalars().all()
+    assert [(place.name, place.tool_id) for place in places] == [("Bureau", None)]
+    looked = await service.look(session, words="bureau")
+    assert len(looked.things) == 2
+    assert not looked.widened
