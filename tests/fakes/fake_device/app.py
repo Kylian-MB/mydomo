@@ -597,6 +597,20 @@ def _told[T](change: Callable[[], T]) -> T:
     done = change()
     with _lock:
         after = _states_shown()
+        # Home Assistant stamps a change when it happens: what a reset changed back is told as
+        # of now, never with the fixed moment of a reset (only while someone listens: the
+        # listings of the tests stay byte for byte the same).
+        moved = [
+            name
+            for name, state in after.items()
+            if before.get(name, {}).get("state") != state["state"]
+        ]
+        if any(name in _house for name in moved):
+            now = _now()
+            for name in moved:
+                if name in _house:
+                    _house[name]["changed"] = now
+            after = _states_shown()
     _tell(
         [
             (entity, before.get(entity), state)

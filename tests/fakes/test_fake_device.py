@@ -717,6 +717,22 @@ def test_the_websocket_speaks_the_auth_and_subscribe_dance(ha: int):
             early.recv(timeout=0.3)
 
 
+def test_a_reset_is_heard_as_changed_now(ha: int):
+    """What a reset changes is told as Home Assistant tells a change: as of now. Told with the
+    fixed moment of a reset (days ago), it was older than the first sync, which stamps the world
+    with its own now: the home tool's world kept the switch "on" while the house had it off (the
+    turn bench of 0.18.0, round 4)."""
+    with subscribed(ha) as connection:
+        before = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 2))
+        app.reset_house(["switch.living_room"])
+        told = ws_received(connection)["event"]["data"]
+        assert told["entity_id"] == "switch.living_room"
+        assert told["new_state"]["state"] == "off"
+        assert told["new_state"]["last_changed"] >= before
+        # What Home Assistant shows says the same.
+        assert app.ha_state("switch.living_room")["last_changed"] >= before  # type: ignore[index]
+
+
 def test_an_act_is_heard_as_a_state_changed(ha: int):
     with subscribed(ha) as connection:
         answer = httpx.post(
