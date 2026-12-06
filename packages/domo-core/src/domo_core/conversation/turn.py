@@ -220,7 +220,7 @@ from domo_core.llm.types import (
     ToolCall,
     ToolDefinition,
 )
-from domo_core.madetools.library_index import note_way, tools_named_in, way_of
+from domo_core.madetools.library_index import library_for, note_way, tools_named_in, way_of
 from domo_core.madetools.models import OFFERED_PREFIX
 from domo_core.madetools.offered import YES_FOR
 from domo_core.memory.embedder import Embedder
@@ -1701,6 +1701,8 @@ class Turn:
                     ctx.clock(),
                     limit=MAX_APPROVALS_SHOWN,
                 )
+                # The library's index as who they are now may use it.
+                library = await library_for(session, ctx.actor, rights, ctx.policy)
         except Exception as error:
             logger.error("The person's role could not be read again (%s)", type(error).__name__)
             return
@@ -1713,7 +1715,14 @@ class Turn:
             can_act=bool(tools),
             offered=frozenset(tool.name for tool in tools),
             kept=kept,
+            library=library,
         )
+        # A tool he opened earlier in the turn that they may no longer launch is declared no
+        # more (the barrier refuses it at the call all the same).
+        for name in list(ctx.opened_tools):
+            made = f"{MADE_PREFIX}{name.removeprefix(OFFERED_PREFIX)}"
+            if not rights.resolve(ctx.actor, made, ctx.policy).allowed:
+                del ctx.opened_tools[name]
         if role != "owner":
             prompt = replace(
                 prompt,
@@ -1759,7 +1768,10 @@ class Turn:
             lessons=(),
             notes_to_tell=(),
             aside=(),
+            library="",
         )
+        # No tool of his is declared to them either, opened earlier in the turn or not.
+        self._ctx.opened_tools.clear()
         self._p = replace(
             self._p,
             prompt=prompt,

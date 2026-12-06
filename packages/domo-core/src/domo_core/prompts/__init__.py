@@ -1490,9 +1490,9 @@ def build_system_prompt(
     In a turn that can act, the library's index (``library``, ``madetools.library_index``: a head
     line, then one line per tool) is the context's first block, right after the fixed text and
     before everything that changes from one turn to the next: it changes only when a tool does,
-    so the provider's cache keeps it with the fixed text. Its lines are given as a tool's
-    description is in its definition (one line each, not marked as data: the tools are Domo's
-    own, as their definitions are).
+    so the provider's cache keeps it with the fixed text. The line of a tool Domo made quotes its
+    description as data (``library_index.quoted``: the model that wrote it may have carried
+    someone's words); a starter's line is the project's own.
 
     Where the person is (``around``: the place, its things and who else is there), when the
     house knows it, is a block of its own after the plans (``around_block``).

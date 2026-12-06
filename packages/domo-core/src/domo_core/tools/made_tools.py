@@ -2145,20 +2145,33 @@ class ToolSet:
         async with ctx.session_factory() as session:
             tool = await _reach_to_act(session, name, ctx)
             result: JsonObject = {"name": tool.name}
-            if direct is not None and direct != tool.direct:
-                await _set_direct(session, ctx, tool, direct)
-                result.update({"status": "done", "changed": ["direct"]})
-            if changes:
-                # The tool's row is held from here: what it carried before is what is changed.
-                await session.refresh(tool, attribute_names=["settings"], with_for_update=True)
-                before = await settings.all_values(session, tool)
-                values = await settings.set_for_tool(session, tool, changes)
-                await _audit_settings(session, ctx, changes, before, values, tool=tool.name)
-                await session.commit()
-                done = cast(list[str], result.get("changed", []))
-                result.update({"status": "done", "changed": sorted([*done, *changes])})
-            else:
+            if not changes and (direct is None or direct == tool.direct):
                 values = await settings.all_values(session, tool)
+            else:
+                # The tool's row is held from here: what it carried before is what is changed. Every
+                # check is made before anything is written, and one commit keeps all or nothing.
+                await session.refresh(
+                    tool, attribute_names=["settings", "direct"], with_for_update=True
+                )
+                turned = direct is not None and direct != tool.direct
+                if turned and direct:
+                    await _room_to_choose(session, tool)
+                before = await settings.all_values(session, tool)
+                values = before
+                if changes:
+                    values = await settings.set_for_tool(session, tool, changes)
+                if turned:
+                    tool.direct = bool(direct)
+                    await session.flush()
+                changed = sorted([*changes, *(["direct"] if turned else [])])
+                if changed:
+                    # Last, just before the commit: the audit log holds a lock until it ends.
+                    if changes:
+                        await _audit_settings(session, ctx, changes, before, values, tool=tool.name)
+                    if turned:
+                        await _audit_direct(session, ctx, tool)
+                    await session.commit()
+                    result.update({"status": "done", "changed": changed})
             own = settings.own_values(tool)
             result["direct"] = tool.direct
         result["settings"] = {
@@ -2169,38 +2182,35 @@ class ToolSet:
         return ToolOutcome(status="done", model_result=result, card=_CARD)
 
 
-async def _set_direct(
-    session: AsyncSession, ctx: ToolContext, tool: MadeTool, direct: bool
-) -> None:
-    """Offer ``tool`` for a direct call in every turn (``direct``), or leave it in the library;
-    committed, with an audit line like a change of settings. ``settings.DIRECT_AT_MOST`` tools
-    at most are chosen: one more is refused (``not_possible``) with what to do, nothing changed."""
-    await session.refresh(tool, attribute_names=["direct"], with_for_update=True)
-    if direct:
-        # Every chosen tool's row is held: two choices at once count each other.
-        chosen = await session.scalars(
-            select(MadeTool.id)
-            .where(MadeTool.direct, MadeTool.state != "removed", MadeTool.id != tool.id)
-            .with_for_update()
+async def _room_to_choose(session: AsyncSession, tool: MadeTool) -> None:
+    """``not_possible`` when ``settings.DIRECT_AT_MOST`` ready tools besides ``tool`` are chosen
+    for a direct call already (a tool set aside or removed takes no place): one is set back
+    first. The chosen rows are held, so two choices at once count each other."""
+    chosen = await session.scalars(
+        select(MadeTool.id)
+        .where(MadeTool.direct, MadeTool.state == "ready", MadeTool.id != tool.id)
+        .with_for_update()
+    )
+    if len(list(chosen)) >= settings.DIRECT_AT_MOST:
+        raise InvalidArguments(
+            "not_possible",
+            f"{settings.DIRECT_AT_MOST} ready tools at most are chosen for a direct call, and "
+            f"{settings.DIRECT_AT_MOST} already are: set one back with tool_set (direct false) "
+            "first. Nothing was changed",
         )
-        if len(list(chosen)) >= settings.DIRECT_AT_MOST:
-            raise InvalidArguments(
-                "not_possible",
-                f"{settings.DIRECT_AT_MOST} tools at most are offered for a direct call, and as "
-                "many are: set one back to direct false first (tool_set). Nothing was changed",
-            )
-    before = tool.direct
-    tool.direct = direct
-    await session.flush()
+
+
+async def _audit_direct(session: AsyncSession, ctx: ToolContext, tool: MadeTool) -> None:
+    """One audit line for a tool chosen for a direct call, or set back: like a change of its
+    settings."""
     await append_audit(
         session,
         actor=actor_label(ctx.turn_subject),
         action="madetool.settings_changed",
         details={
             "keys": ["direct"],
-            "before": {"direct": before},
-            "after": {"direct": direct},
+            "before": {"direct": not tool.direct},
+            "after": {"direct": tool.direct},
             "tool": tool.name,
         },
     )
-    await session.commit()

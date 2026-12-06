@@ -4,11 +4,13 @@ Every tool, the project's starters and Domo's own, is one library. A turn carrie
 (``index_of``): a head line that says how to use it, then one line per ready tool the person may
 use, by name. A starter's line is its sheet's (``madetools.starters``): its ``connect`` line while
 no address is open for it (``connected_tools``), its ``line`` after; a tool of Domo's is the first
-sentence of its description, ``MAX_LINE`` characters at most. The index holds no time and no count:
+sentence of its description, ``MAX_LINE`` characters at most, quoted as data (``quoted``: a
+description comes from the model that wrote the tool, which may have carried a person's or the
+outside's words, so it stays inside its quotes and can never pass for a line of the code). A
+starter's lines are the project's own, given as they are. The index holds no time and no count:
 it is the same bytes while no tool changes, so that the provider's cache keeps it (it comes right
-after the fixed text, ``prompts.build_system_prompt``). A description is Domo's own words, or his
-maker's: it is given as a tool's description is given in a tool's definition, on one line (a line
-break in it cannot pass for a line of the code).
+after the fixed text, ``prompts.build_system_prompt``). ``library_for`` reads it for someone as
+they are now (a turn whose person changed role reads it again).
 
 The code notes the way each request took (``note_way``, at the end of a turn that launched a tool
 or ran a program, ``conversation.turn``): the tools called by their name (``direct``), a program
@@ -19,6 +21,7 @@ tokens: ``library_look`` tells it, so that Domo learns which way is best in this
 kept ``WAYS_KEPT_DAYS`` days: older ones go when a new one is written. Times are the database's
 own (``clock_timestamp``) on both sides."""
 
+import json
 import re
 import statistics
 import uuid
@@ -33,6 +36,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.llm.types import JsonObject
 from domo_core.madetools.models import MadeTool, RequestWay, RequestWayKind
 from domo_core.outward.models import OpenAddress
+from domo_core.policy.catalog import MADE_PREFIX, PolicyTables
+from domo_core.policy.rights import RightsTable
+from domo_core.policy.roles import Actor
+from domo_core.prompts import sendable
 
 # The head line of the index: what the library is and how to use it (the fixed text says nothing
 # of it: the consigne is full, spec 3.7).
@@ -88,7 +95,13 @@ def line_of(tool: MadeTool, connected: Set[str]) -> str:
         return _cut(_one_line(line if tool.name in connected else connect))
     described = _one_line(tool.description)
     first = _FIRST_SENTENCE.match(described)
-    return _cut(described if first is None else first.group(1))
+    return quoted(_cut(described if first is None else first.group(1)))
+
+
+def quoted(words: str) -> str:
+    """``words`` as data in a line of the context: sendable, inside its quotes, its own quotes
+    and backslashes escaped (as ``prompts`` quotes what a person wrote)."""
+    return json.dumps(sendable(words), ensure_ascii=False)
 
 
 def index_of(tools: Sequence[MadeTool], connected: Set[str]) -> str:
@@ -111,6 +124,22 @@ async def connected_tools(session: AsyncSession) -> frozenset[str]:
         .distinct()
     )
     return frozenset(name for name in found if name is not None)
+
+
+async def library_for(
+    session: AsyncSession, launcher: Actor, rights: RightsTable, policy: PolicyTables
+) -> str:
+    """The index of every ready tool ``launcher`` may launch (``made.<name>``, as the rights in
+    force resolve it), with which are connected."""
+    # Here: the service reaches the launches, which reach the turns that read this module.
+    from domo_core.madetools.service import ready_tools
+
+    tools = [
+        tool
+        for tool in await ready_tools(session)
+        if rights.resolve(launcher, f"{MADE_PREFIX}{tool.name}", policy).allowed
+    ]
+    return index_of(tools, await connected_tools(session))
 
 
 def tools_named_in(code: str) -> list[str]:
