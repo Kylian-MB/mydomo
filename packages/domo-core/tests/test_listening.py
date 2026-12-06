@@ -988,10 +988,14 @@ async def test_the_journal_has_one_line_a_minute_per_listen(session_factory, liv
         return sum(int(str(line.details[key])) for line in lines)
 
     assert (summed("events"), summed("dropped"), summed("launches")) == (6, 5, 6)
-    # Nothing else of the event launches is written: not one line a launch.
+    # Nothing else of the event launches is written: not one line a launch. The events dropped
+    # on the way had the tool catch up: those runs of its sync are launches like any other, each
+    # with its line and its decision.
+    syncs = len(ran_with(sandbox, "sync"))
+    assert syncs >= 1
     async with session_factory() as reader:
         after = len((await reader.scalars(select(AuditEntry))).all())
-    assert after - listened_lines == 2
+    assert after - listened_lines == 2 + 2 * syncs
     assert listened_lines > before
 
 
