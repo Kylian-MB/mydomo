@@ -169,7 +169,7 @@ class StubDomo(types.ModuleType):
             alike = exact if len(exact) > 1 else []
             alike = alike or ([name for name in held if matches(room, [name])] if not exact else [])
             if alike:
-                return {"things": [], "places": alike, "widened": True, "more": 0}
+                return {"things": [], "places": alike, "widened": True, "more": 0, "fit": True}
             # No room holds the words: a place nobody holds.
             request = {**request, "place": exact[0] if exact else "(none)"}
         asked = [key for key in ("words", "place", "kind", "state", "can") if request.get(key)]
@@ -899,12 +899,32 @@ def test_act_on_a_room_acts_on_the_room_of_that_very_name_only(home: Home):
     home.stub.asked.clear()
     small = home.call(do="act", place="small", state="off")
     assert not [path for method, path in home.stub.asked if method == "POST"]
+    # The words fit a room, not wholly: told as places that fit, never as a room unknown.
     assert small == {
-        "things": [], "more": 0, "place_unknown": True, "places": ["Small bedroom"],
+        "things": [], "more": 0, "places_fit": True, "places": ["Small bedroom"],
         "needs": {"world_set": {"place_name": "<the place it means, above>", "names": ["small"]}},
     }  # fmt: skip
     # A look by place stays as it was.
     assert home.call(do="look", place="Small bedroom")["things"]
+
+
+def test_act_on_a_room_two_places_share_tells_them_apart(home: Home):
+    """« Allume la chambre » in a house of two rooms named « Bedroom »: nothing is sent, and the
+    places that fit come as the world tells them, each with its id and a thing in it, for Domo to
+    name the one he means by its id."""
+    home.call(do="sync")
+    home.stub.asked.clear()
+    two = [
+        {"name": "Bedroom", "id": "7d3c0f5e-0000-4000-8000-000000000001", "holds": "Desk lamp"},
+        {"name": "Bedroom", "id": "7d3c0f5e-0000-4000-8000-000000000002", "holds": "Bed lamp"},
+    ]
+    home.stub._look = lambda request: {  # type: ignore[method-assign]
+        "things": [], "places": two, "widened": True, "more": 0, "fit": True
+    }  # fmt: skip
+    found = home.call(do="act", place="bedroom", state="on")
+    assert not [path for method, path in home.stub.asked if method == "POST"]
+    assert found["places_fit"] is True and "place_unknown" not in found
+    assert found["places"] == two
 
 
 def test_act_on_neither_ids_nor_place_acts_on_the_whole_house(home: Home):

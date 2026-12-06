@@ -8,7 +8,9 @@ A request is an object whose ``do`` is one of:
 * ``look`` with ``words``, ``place``, ``kind``, ``state``, ``can``, ``room`` (all optional text)
   and ``most`` (a whole number up to ``MOST_ITEMS``): this tool's things that answer, as
   ``service.look`` finds them, each with its ``id`` (its identifier in the tool's source);
-  ``room`` is a place by its whole name only (an act on a room), else the places to pick from;
+  ``room`` is a place by its id or its whole name only (an act on a room), else the places to
+  pick from (``fit`` set when they are those the words fit, not every place); a place that
+  shares its name with another is told with its ``id`` (and a thing it ``holds``);
 * ``sync_begin`` and ``sync_end`` (answers ``{"gone": n}``): a sync of this tool's things;
 * ``put`` with ``places`` (``id``, ``name``, ``parent``), ``things`` (``id``, ``name``, ``kind``,
   ``place``, ``state``, ``can``, ``source_name``, ``at``: when its state took effect by the
@@ -276,9 +278,10 @@ async def do(
                     }
                     for one in looked.things
                 ],
-                "places": list[JsonValue](looked.places),
+                "places": cast(list[JsonValue], list(looked.places)),
                 "widened": looked.widened,
                 "more": looked.more,
+                **({"fit": True} if looked.fit else {}),
             }
         case SyncBegin():
             await service.sync_begin(session, tool_id, now)

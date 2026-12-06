@@ -277,27 +277,32 @@ def _world(request):
 
 def _held_in(place, by="place"):
     """The things the world holds in ``place`` (by id, as the world tells them: name, place,
-    kind), those of this tool alone, and the names of the places it holds instead when it holds
-    none there (the world widens its answer then: that is no thing of this place). ``by`` is
-    ``room`` for an act: the place of that whole name only, else the places told to pick from."""
+    kind), those of this tool alone, the places it tells instead when it holds none there (the
+    world widens its answer then: that is no thing of this place), each as the world tells it
+    (a name, or a name, an id and a thing it holds when two share the name), and whether those
+    are the places the words fit (``fit``) rather than every place. ``by`` is ``room`` for an
+    act: the place of that whole name (or id) only, else the places told to pick from."""
     answer = _world({"do": "look", by: place, "most": CHUNK})
     if not isinstance(answer, dict):
-        return {}, []
+        return {}, [], False
     if answer.get("widened"):
-        return {}, [str(name) for name in answer.get("places") or []]
+        rooms = [one if isinstance(one, dict) else str(one) for one in answer.get("places") or []]
+        return {}, rooms, bool(answer.get("fit"))
     held = {
         str(one["id"]): one
         for one in answer.get("things") or []
         if isinstance(one, dict) and "id" in one
     }
-    return held, []
+    return held, [], False
 
 
-def _unknown_place(place, rooms):
+def _unknown_place(place, rooms, fit=False):
     """What a look in a place the world does not hold gives: the places it holds, and the call
     that gives the one meant the name ``place`` (Domo judges which, and names it once: the next
-    look finds it). Nothing more before the first sync: there is nothing to name."""
-    told = {"things": [], "more": 0, "place_unknown": True}
+    look finds it). When the words fit several places (``fit``), those are told as
+    ``places_fit`` instead of ``place_unknown``: Domo names the one he means (by its id when two
+    share a name). Nothing more before the first sync: there is nothing to name."""
+    told = {"things": [], "more": 0, "places_fit" if fit else "place_unknown": True}
     if rooms:
         told["places"] = rooms
         named = {"place_name": "<the place it means, above>", "names": [place]}
@@ -309,10 +314,10 @@ def look(given, base):
     ids = list(given.get("ids") or [])
     held = None
     if given.get("place"):
-        held, rooms = _held_in(given["place"])
+        held, rooms, fit = _held_in(given["place"])
         if not held:
             # The world does not know this place (or nothing of the house is in it yet).
-            return _unknown_place(str(given["place"]), rooms)
+            return _unknown_place(str(given["place"]), rooms, fit)
         ids = [name for name in ids if name in held] if ids else list(held)
     if ids:
         things = _read_some(base, ids)
@@ -338,9 +343,9 @@ def _in_place(given, service):
     nothing of that kind there with what can be acted on there. The launch is judged on the
     things of that room (an act on a room is about them: ``offered._things``)."""
     place = str(given["place"])
-    held, rooms = _held_in(place, by="room")
+    held, rooms, fit = _held_in(place, by="room")
     if not held:
-        return None, _unknown_place(place, rooms)
+        return None, _unknown_place(place, rooms, fit)
     can = [one for name, one in held.items() if service in CAN.get(name.partition(".")[0], [])]
     kind = given.get("kind")
     ids = [

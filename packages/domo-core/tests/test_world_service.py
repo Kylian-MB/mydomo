@@ -472,6 +472,48 @@ async def test_a_room_is_a_place_of_that_whole_name_or_the_places_to_pick_from(s
     }  # fmt: skip
     # A look by place stays as wide as it was.
     assert len((await service.look(session, place="chambre")).things) == 2
+    # Which it is: the places told fit the words (« la chambre »), or none does and every place
+    # is told (« garage »).
+    assert unclear.fit
+    assert not nowhere.fit and not exact.fit
+
+
+async def test_places_of_the_same_name_are_told_apart_by_their_id(session):
+    """Two places of exactly the same name (two floors' « Chambre ») are told with their id and a
+    thing in each, wherever places are listed: Domo names the one he means by its id, in an act on
+    a room, a look by place or a correction."""
+    tool = await tool_named(session)
+    await service.apply(
+        session, tool.id,
+        places=[SeenPlace("p1", "Chambre", None), SeenPlace("p2", "Chambre", None),
+                SeenPlace("p3", "Salon", None)],
+        things=[light("light.a", place="p1", name="Lampe haut"),
+                light("light.b", place="p2", name="Lampe bas"),
+                light("light.c", place="p3")],
+        now=NOW,
+    )  # fmt: skip
+    rows = {
+        row.source_id: row
+        for row in (await session.execute(select(Place).where(Place.tool_id == tool.id))).scalars()
+    }
+    up, down = str(rows["p1"].id), str(rows["p2"].id)
+    both = await service.look(session, room="chambre")
+    assert (both.things, both.widened, both.fit) == ([], True, True)
+    assert sorted(both.places, key=lambda one: one["holds"]) == [  # type: ignore[index]
+        {"name": "Chambre", "id": down, "holds": "Lampe bas"},
+        {"name": "Chambre", "id": up, "holds": "Lampe haut"},
+    ]
+    # A place of a name of its own is told by its name, as before.
+    nowhere = await service.look(session, room="garage")
+    assert "Salon" in nowhere.places
+    assert {"name": "Chambre", "id": up, "holds": "Lampe haut"} in nowhere.places
+    # The one meant, by its id: an act on that room, a look in that place.
+    assert [one.ref for one in (await service.look(session, room=up)).things] == ["home:light.a"]
+    assert [one.ref for one in (await service.look(session, place=down)).things] == ["home:light.b"]
+    # A correction names it by its id too, and the names then tell them apart.
+    await service.set_place(session, down, name="Chambre du bas", by="domo", now=NOW)
+    alone = await service.look(session, room="chambre")
+    assert ([one.ref for one in alone.things], alone.places) == (["home:light.a"], ["Chambre"])
 
 
 async def test_a_state_s_moment_from_a_tool_is_never_far_in_the_future(session):

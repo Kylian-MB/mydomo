@@ -113,16 +113,24 @@ class ThingSeen:
     owner: str | None
 
 
+# A place as it is told: its name, or, when another live place has the very same name, its name,
+# its id and the name of a thing in it (``holds``, when it has one), so that the one meant can be
+# named by its id.
+type PlaceTold = str | dict[str, str]
+
+
 @dataclass(frozen=True)
 class Looked:
     """What a search found. ``widened`` is set when nothing matched and the things given are
     the ones that have no place (then the rest of the kind asked for); ``more`` how many matches
-    were left out of ``things``."""
+    were left out of ``things``. ``fit`` is set when a room was asked and the places told are
+    those its words fit (several, or none wholly), not every place (no place fits them)."""
 
     things: list[ThingSeen]
-    places: list[str]
+    places: list[PlaceTold]
     widened: bool
     more: int
+    fit: bool = False
 
 
 @dataclass(frozen=True)
@@ -525,14 +533,19 @@ async def look(
     ``can`` and ``kind``), then the rest of the kind asked for, ``widened`` set. With ``tool_id``
     only the things (and places) of that tool are searched and told.
 
-    ``room`` (what an act on a room reads) is a place by its whole name or a name given to it,
-    accents, capitals and small words aside, never a place whose name only contains the words:
-    when no place of the things searched is named so, or several are, nothing is found and the
-    places whose names hold the words (or are named so) are told, ``widened`` set, for Domo to
-    pick; when none holds them, as a place nobody holds."""
+    ``room`` (what an act on a room reads) is a place by its id, or by its whole name or a name
+    given to it, accents, capitals and small words aside, never a place whose name only contains
+    the words: when no place of the things searched is named so, or several are, nothing is found
+    and the places whose names hold the words (or are named so) are told, ``widened`` and ``fit``
+    set, for Domo to pick; when none holds them, as a place nobody holds. ``place`` may be a
+    place's id too. Places told are told apart when they share their name (``PlaceTold``)."""
     shown = await _rows_shown(session, [] if tool_id is None else [Thing.tool_id == tool_id], now)
     kinds = {row.kind: row.names for row in (await session.execute(select(WorldKind))).scalars()}
     place_rows = {row.id: row for row in (await session.execute(select(Place))).scalars()}
+
+    def told(rows: Iterable[Place]) -> list[PlaceTold]:
+        return _places_told(rows, place_rows.values(), shown)[:most]
+
     in_room: set[uuid.UUID] | None = None
     if room is not None:
         holding = {thing.place_id for thing, _seen in shown if thing.place_id is not None}
@@ -541,13 +554,14 @@ async def look(
             key=lambda row: row.name,
         )
         said = _whole(room)
-        exact = [row for row in live if said in {_whole(name) for name in [row.name, *row.names]}]
+        exact = [row for row in live if str(row.id) == room.strip()] or [
+            row for row in live if said in {_whole(name) for name in [row.name, *row.names]}
+        ]
         alike = exact if len(exact) > 1 else []
         if not exact:
             alike = [row for row in live if matches(room, [row.name, *row.names])]
         if alike:
-            names = list(dict.fromkeys(row.name for row in alike))[:most]
-            return Looked(things=[], places=names, widened=True, more=0)
+            return Looked(things=[], places=told(alike), widened=True, more=0, fit=True)
         in_room = {row.id for row in exact}
 
     def fields(thing: Thing, seen: ThingSeen) -> list[str]:
@@ -570,11 +584,13 @@ async def look(
         if place is not None:
             where = place_rows.get(thing.place_id) if thing.place_id else None
             names = [where.name, *where.names] if where is not None else [UNKNOWN_PLACE]
-            if not matches(place, names):
+            by_id = where is not None and str(where.id) == place.strip()
+            if not by_id and not matches(place, names):
                 return False
         return words is None or matches(words, fields(thing, seen))
 
-    found = [seen for thing, seen in shown if passes(thing, seen)]
+    passed = [(thing, seen) for thing, seen in shown if passes(thing, seen)]
+    found = [seen for _thing, seen in passed]
     widened = False
     asked = any(value is not None for value in (words, place, kind, state, can, room))
     if not found and asked:
@@ -595,17 +611,50 @@ async def look(
             # Nothing lost to offer: what can be done, then everything the house has.
             found = [seen for thing, seen in shown if can is None or can in thing.can]
             found = found or [seen for _thing, seen in shown]
-    names = [seen.place for seen in found if seen.place != UNKNOWN_PLACE]
+    rows = [
+        place_rows[thing.place_id]
+        for thing, seen in passed
+        if thing.place_id is not None
+        and thing.place_id in place_rows
+        and seen.place != UNKNOWN_PLACE
+    ]
     if widened:
-        names = [
-            row.name
+        rows = [
+            row
             for row in place_rows.values()
             if row.gone_at is None and (tool_id is None or row.tool_id == tool_id)
         ]
-    places = list(dict.fromkeys(names))[:most]
     return Looked(
-        things=found[:most], places=places, widened=widened, more=max(0, len(found) - most)
+        things=found[:most], places=told(rows), widened=widened, more=max(0, len(found) - most)
     )
+
+
+def _places_told(
+    rows: Iterable[Place], every: Iterable[Place], shown: Sequence[tuple[Thing, ThingSeen]]
+) -> list[PlaceTold]:
+    """``rows`` as they are told, each once, in order: by name, or, when another live place of
+    ``every`` has the very same name (folded), with its id and a thing ``shown`` in it."""
+    named: dict[str, int] = {}
+    for row in every:
+        if row.gone_at is None:
+            named[folded(row.name)] = named.get(folded(row.name), 0) + 1
+    result: list[PlaceTold] = []
+    done: set[uuid.UUID] = set()
+    for row in rows:
+        if row.id in done:
+            continue
+        done.add(row.id)
+        if named.get(folded(row.name), 0) < 2:
+            result.append(row.name)
+            continue
+        one = {"name": row.name, "id": str(row.id)}
+        holds = next(
+            (seen.name for thing, seen in shown if thing.place_id == row.id and seen.name), None
+        )
+        if holds:
+            one["holds"] = holds
+        result.append(one)
+    return result
 
 
 def _whole(name: str) -> str:

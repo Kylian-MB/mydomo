@@ -109,6 +109,28 @@ async def test_world_set_renames_a_place_and_holds_over_a_sync(ctx: ToolContext,
     assert found["things"][0]["place"] == "Bureau"
 
 
+async def test_world_set_names_one_of_two_places_of_the_same_name_by_its_id(
+    ctx: ToolContext, session_factory
+):
+    """Two rooms named alike are told apart by their id in what Domo reads, and a correction
+    names the one he means by it: the other keeps its name."""
+    async with session_factory() as writer:
+        tool = (await writer.execute(select(MadeTool).where(MadeTool.name == "home"))).scalar_one()
+        await service.apply(
+            writer, tool.id, places=[SeenPlace("room_2", "Office", None)],
+            things=[Seen("light.attic", "Attic lamp", "light", "room_2", None, TURN, None)],
+            now=ctx.clock(),
+        )  # fmt: skip
+        await writer.commit()
+    found = await call(ctx, "world_look", kind="light")
+    told = [one for one in found["places"] if isinstance(one, dict)]
+    assert sorted(one["holds"] for one in told) == ["Attic lamp", "Desk"]
+    [attic] = [one for one in told if one["holds"] == "Attic lamp"]
+    await call(ctx, "world_set", place_name=attic["id"], name="Attic")
+    found = await call(ctx, "world_look", kind="light")
+    assert sorted(found["places"]) == ["Attic", "Office"]
+
+
 async def test_a_room_given_a_name_is_found_by_it_whatever_its_accents_and_capitals(
     ctx: ToolContext,
 ):

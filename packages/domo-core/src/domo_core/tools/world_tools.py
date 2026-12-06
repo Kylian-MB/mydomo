@@ -232,7 +232,7 @@ class WorldSet:
             "type": "object",
             "properties": {
                 "thing": _text_property("<tool>:<id>"),
-                "place_name": _text_property("A room to correct"),
+                "place_name": _text_property("A room to correct: its name, or its id"),
                 "microphone": {"type": "string", "enum": [THIS_MICROPHONE]},
                 "name": _text_property(),
                 "names": _names_property("All its other names"),
