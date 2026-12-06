@@ -1,0 +1,40 @@
+{
+  "name": "home",
+  "line": "your house through Home Assistant: look, act, sync",
+  "connect": "can connect to Home Assistant (address, then a token in the vault)",
+  "description": "Looks at and acts on the house through Home Assistant, and reads each thing back.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "do": {"type": "string", "enum": ["look", "act", "sync", "heard"]},
+      "base": {"type": "string", "description": "The address of Home Assistant; kept after the first call."},
+      "ids": {"type": "array", "items": {"type": "string"}, "maxItems": 50},
+      "place": {"type": "string", "description": "A place name: look only there."},
+      "kind": {"type": "string", "description": "A domain (light, switch) or a device class (door)."},
+      "state": {"type": "string", "description": "look: only things in this state. act: the state wanted (on, off)."},
+      "service": {"type": "string", "description": "act: the service to call; by default turn_on for on, turn_off for off."},
+      "data": {"type": "object", "description": "act: more for the service (brightness, ...)."},
+      "events": {"type": "array", "items": {"type": "object"}}
+    },
+    "required": ["do"],
+    "additionalProperties": false
+  },
+  "operations": {
+    "look": {"says": "reads things' states", "risks": [], "accounts": ["home"]},
+    "act": {"says": "acts on things and reads them back", "risks": ["physical"], "accounts": ["home"]},
+    "sync": {"says": "reads the floors, rooms and where things stand", "risks": [], "accounts": ["home"]},
+    "heard": {"says": "takes in what the house said", "risks": []}
+  },
+  "examples": [
+    {
+      "entry": {"do": "look", "base": "http://homeassistant.local:8123", "kind": "light"},
+      "expected": {"things": [], "more": 0}
+    },
+    {
+      "entry": {"do": "act", "base": "http://homeassistant.local:8123", "ids": ["light.desk"], "state": "on"},
+      "expected": {"things": [{"id": "light.desk", "name": "", "wanted": "on", "got": "unknown"}]}
+    },
+    {"entry": {"do": "sync"}, "expected": {"todo": true}}
+  ],
+  "settings": {}
+}
