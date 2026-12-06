@@ -1,6 +1,12 @@
 # Brief projet — l'assistant
 
 > Document de cadrage pour Claude Code, à la racine du dépôt.
+>
+> **C'est le cadrage d'origine, gardé pour l'histoire : il n'est plus à jour et n'est plus corrigé.**
+> Ce qui est vrai dans le code aujourd'hui est dans [`docs/architecture.md`](docs/architecture.md), et
+> les décisions prises depuis dans [`docs/decisions/`](docs/decisions/README.md). En particulier,
+> l'assistant ne se branche pas à des serveurs MCP (décision 0025) : ses outils sont une bibliothèque
+> appelée par de petits programmes.
 
 ## 1. Ton rôle
 

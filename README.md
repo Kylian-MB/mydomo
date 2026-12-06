@@ -8,7 +8,7 @@ assistant's core process can never read.
 
 *Une version française est disponible dans [README.fr.md](README.fr.md).*
 
-**What it does today** (the second iteration, the household): you install it on
+**What it does today**: you install it on
 a server, create the owner account, choose the AI model it talks to (Anthropic,
 OpenAI, Google, or any server that speaks the OpenAI API, such as one running
 on your own network), and chat with it in a web page, from a computer or a
@@ -23,13 +23,13 @@ People can sign in with a passkey instead of their password. Every important act
 log that the owner can read. Everything you read is the assistant's, for you, in your
 language: he starts from default phrases in English and in French, and rewrites
 them when he has a reason to (see
-[The assistant writes everything](#domo-writes-everything)). He remembers from one
+[The assistant writes everything](#the-assistant-writes-everything)). He remembers from one
 conversation to the next, knows the time, and can set himself plans to talk to
 you again on his own (see [Memory and time](#memory-and-time)). When he has no
 way to do something, he can write himself a small program, run it at once and
 keep it as a tool of his own, which runs apart in a sandbox with no network and
 keeps its data in a base of its own (see
-[The assistant makes himself tools](#domo-makes-himself-tools)). On his page,
+[The assistant makes himself tools](#the-assistant-makes-himself-tools)). On his page,
 you can also talk to him aloud and hear him answer (see
 [Talking to the assistant aloud](#talking-to-the-assistant-aloud)). He knows the
 house too: its rooms, its devices and who is where, heard as it changes, with a
@@ -806,7 +806,7 @@ when your words are enough, or shown on a new card, with its examples.
 yes, he can ask for the button or a firm yes for that request, and the card
 says why; he never asks less than what is asked already. He never asks again
 because of how you worded a yes you gave: a yes is what you mean, in any
-words. (Remembering it for longer comes with memory, in a later iteration.)
+words.
 
 **The model that reads your words.** The separate check uses the model you
 chose, and lets it answer in a few words only. A model that thinks before it
@@ -1419,7 +1419,7 @@ can set himself plans to talk to you again on his own.
   must, and builds himself a tool for it when it will come back; often both. A
   request that waits for its tool is kept in a plan and done once the tool is
   ready, or another way if its time comes first; he speaks of his tools only if
-  you ask (see [the assistant makes himself tools](#domo-makes-himself-tools)).
+  you ask (see [the assistant makes himself tools](#the-assistant-makes-himself-tools)).
 
 ## The assistant makes himself tools
 
@@ -1905,8 +1905,8 @@ docker image rm alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda91
   only the actions the person's role allows, and every action it asks for is
   checked again against that role and the owner's rights and limits before
   anything happens. A person who is limited cannot talk the assistant out of the
-  limit: the code applies it. A yes always comes from the person (a button, or their own words,
-  read without the model that talks with them), never from the model. An
+  limit: the code applies it. When a yes is needed, it comes from the person (a button, or their
+  own words, read apart from the model that talks with them), never from that model. An
   invitation's link, a password or a key never reaches the model, the
   conversation's history or the logs.
 - **The page is for your own network, but by default it listens on every
@@ -1921,7 +1921,7 @@ docker image rm alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda91
 - **The code a model writes never runs in the core.** The tools the assistant makes
   run in the `sandbox` container, with no network, no secret and an account of
   their own per run (see
-  [The assistant makes himself tools](#domo-makes-himself-tools)). The checks before
+  [The assistant makes himself tools](#the-assistant-makes-himself-tools)). The checks before
   a tool is used are a filter, not the boundary: the sandbox is. The import
   check has known ways around it, listed in the project's follow-ups, which the
   sandbox contains. The hostile programs of the tests found two holes, now
@@ -1970,10 +1970,13 @@ docker image rm alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda91
 | `packages/domo-core` | Web interface, chat and the assistant's actions (the household, notes, requests and their confirmations, the owner's rules and rights, the tools he makes and their checks), accounts and passkeys, audit trail |
 | `packages/domo-sandbox` | The launcher of the sandbox: runs a tool the assistant made in a process of its own, with its limits, and its analyser |
 | `packages/domo-speech` | The speech service at home: sound into text, text into sound, sound into a voice print; it keeps nothing, and measures its models on its machine |
+| `packages/domo-talk` | A text program to talk to the assistant outside the page |
 | `deploy/` | Configuration of the web server in front of the assistant |
-| `compose.yaml` | The installation (`compose.test.yaml` adds a fake model for the tests) |
-| `scripts/` | Repository hygiene checks (personal data, dependency licenses) |
-| `tests/` | Tests of the whole stack, in a browser (`e2e`) and in Docker (`stack`) |
+| `compose.yaml` | The installation (`compose.test.yaml` adds a fake model for the tests, `compose.gpu.yaml` puts the speech service on a graphics card) |
+| `scripts/` | Repository hygiene checks (personal data, dependency licenses, what a push and a pull request description carry), and the benches of a turn and of the voice |
+| `tests/` | Tests of the whole stack, in a browser (`e2e`) and in Docker (`stack`), and the fakes they use (`fakes`) |
+| `docs/` | In French, for the owner: what is true in the code today ([`architecture.md`](docs/architecture.md)), one page per decision of the owner ([`decisions/`](docs/decisions/README.md)), the designs of the work in progress (`superpowers/specs/`) and the older ones, no longer corrected (`history/`) |
+| `DOMO_BRIEF.md` | The first brief of the project, in French, kept as history: it is outdated |
 
 ## Development
 

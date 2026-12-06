@@ -30,3 +30,6 @@ vigueur.
 - `channels/voice/whose.py`, `channels/voice/prints.py`, `prompts/whose_voice.md` : qui parle.
 - `identity/clues.py` : les indices. `proofs/` : les preuves, vérifiées par le code.
 - `packages/domo-speech/` : le service de parole, qui ne garde rien.
+- Étape 3 : pour un geste de la maison, la pièce d'où vient la voix suffit le plus souvent ; savoir qui
+  parle compte pour ce qui est personnel ou demande une clé. « Déverrouiller la porte se juge » devient :
+  un verrou ou une clé d'abord, le jugement sinon (décision 0023).

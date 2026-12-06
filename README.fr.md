@@ -8,7 +8,7 @@ sont dans un coffre chiffré que le cœur de l'assistant ne peut jamais lire.
 
 *English version: [README.md](README.md).*
 
-**Ce qu'il fait aujourd'hui** (la deuxième itération, la maison) : tu l'installes
+**Ce qu'il fait aujourd'hui** : tu l'installes
 sur un serveur, tu crées le compte du propriétaire, tu choisis le modèle d'IA
 avec lequel il parle (Anthropic, OpenAI, Google, ou tout serveur qui parle l'API
 d'OpenAI, par exemple un serveur de ton réseau), puis tu discutes avec lui dans
@@ -25,13 +25,13 @@ lieu de son mot de passe. Chaque action importante est inscrite dans un journal 
 infalsifiable que le propriétaire peut consulter. Tout ce qu'on lit vient de
 Domo, pour celui qui le lit, dans sa langue : il part de phrases par défaut en
 français et en anglais, et les réécrit quand il a une raison de le faire (voir
-[L'assistant écrit tout](#domo-écrit-tout)). Il se souvient d'une discussion à
+[L'assistant écrit tout](#lassistant-écrit-tout)). Il se souvient d'une discussion à
 l'autre, il connaît l'heure, et il peut se donner rendez-vous pour te reparler de
 lui-même (voir [La mémoire et le temps](#la-mémoire-et-le-temps)). Quand il n'a
 pas le moyen de faire quelque chose, il peut s'écrire un petit programme, le
 lancer tout de suite et le garder comme outil à lui, qui tourne à part dans un
 bac à sable sans réseau et garde ses données dans une base à lui (voir
-[L'assistant se crée des outils](#domo-se-crée-des-outils)). Sur sa page, tu
+[L'assistant se crée des outils](#lassistant-se-crée-des-outils)). Sur sa page, tu
 peux aussi lui parler à voix haute et l'entendre répondre (voir
 [Parler à l'assistant à voix haute](#parler-à-lassistant-à-voix-haute)). Il
 connaît aussi la maison : ses pièces, ses appareils et qui est où, entendus au
@@ -880,8 +880,7 @@ exemples.
 un oui plus ferme, il peut demander le bouton ou un oui ferme pour cette
 demande-là, et la carte dit pourquoi ; il ne demande jamais moins que ce qui est
 déjà demandé. Il ne redemande jamais à cause des mots d'un oui que tu as
-donné : un oui, c'est ce que tu veux dire, quels que soient les mots. (S'en souvenir plus longtemps viendra avec la mémoire, dans une
-prochaine itération.)
+donné : un oui, c'est ce que tu veux dire, quels que soient les mots.
 
 **Le modèle qui lit tes mots.** La vérification à part utilise le modèle que tu
 as choisi, et ne lui laisse que quelques mots pour répondre. À un modèle qui
@@ -1546,7 +1545,7 @@ il peut se donner rendez-vous pour te reparler de lui-même.
   deux. Une demande qui attend son outil est gardée dans un rendez-vous et faite
   quand l'outil est prêt, ou autrement si son heure arrive avant ; il ne te
   parle de ses outils que si tu le demandes (voir
-  [L'assistant se crée des outils](#domo-se-crée-des-outils)).
+  [L'assistant se crée des outils](#lassistant-se-crée-des-outils)).
 
 ## L'assistant se crée des outils
 
@@ -2082,9 +2081,9 @@ docker image rm alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda91
   et chaque action qu'il demande est vérifiée à nouveau, selon ce rôle et les
   droits et limites du propriétaire, avant que quoi que ce soit n'arrive. Une
   personne limitée ne peut pas convaincre l'assistant de dépasser sa limite : c'est le
-  code qui l'applique. Un oui vient
-  toujours de la personne (un bouton, ou ses propres mots, lus sans le modèle qui
-  discute avec elle), jamais du modèle. Un lien d'invitation, un mot de passe ou
+  code qui l'applique. Quand il faut un oui, il vient
+  de la personne (un bouton, ou ses propres mots, lus sans le modèle qui
+  discute avec elle), jamais de ce modèle. Un lien d'invitation, un mot de passe ou
   une clé n'arrivent jamais jusqu'au modèle, ni dans l'historique de la
   discussion, ni dans les journaux.
 - **La page est faite pour votre réseau, mais elle écoute par défaut sur toutes
@@ -2100,7 +2099,7 @@ docker image rm alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda91
 - **Le code écrit par un modèle ne tourne jamais dans le cœur.** Les outils
   que l'assistant se crée tournent dans le conteneur `sandbox`, sans réseau, sans
   secret, avec un compte à eux pour chaque lancement (voir
-  [L'assistant se crée des outils](#domo-se-crée-des-outils)). Les contrôles
+  [L'assistant se crée des outils](#lassistant-se-crée-des-outils)). Les contrôles
   faits avant qu'un outil serve sont un filtre, pas la frontière : c'est le bac
   à sable. Le contrôle des imports a des contournements connus, listés dans les
   suites du projet, que le bac à sable contient. Les programmes hostiles des
@@ -2155,10 +2154,13 @@ docker image rm alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda91
 | `packages/domo-core` | Interface web, discussion et actions de l'assistant (la maison, les mots, les demandes et leurs confirmations, les règles et les droits du propriétaire, les outils qu'il se crée et leurs contrôles), comptes et clés d'accès, journal d'audit |
 | `packages/domo-sandbox` | Le lanceur du bac à sable : fait tourner un outil de l'assistant dans un processus à part, avec ses limites, et son analyseur |
 | `packages/domo-speech` | Le service de parole à la maison : le son en texte, le texte en son, le son en empreinte de voix ; il ne garde rien, et mesure ses modèles sur sa machine |
+| `packages/domo-talk` | Un programme de texte pour parler à l'assistant hors de la page |
 | `deploy/` | Configuration du serveur web placé devant l'assistant |
-| `compose.yaml` | L'installation (`compose.test.yaml` ajoute un faux modèle pour les tests) |
-| `scripts/` | Contrôles d'hygiène du dépôt (données personnelles, licences des dépendances) |
-| `tests/` | Tests de toute la pile, dans un navigateur (`e2e`) et dans Docker (`stack`) |
+| `compose.yaml` | L'installation (`compose.test.yaml` ajoute un faux modèle pour les tests, `compose.gpu.yaml` met le service de parole sur une carte graphique) |
+| `scripts/` | Contrôles d'hygiène du dépôt (données personnelles, licences des dépendances, ce qu'un envoi et la description d'une demande de fusion contiennent), et les bancs de mesure d'un tour et de la voix |
+| `tests/` | Tests de toute la pile, dans un navigateur (`e2e`) et dans Docker (`stack`), et les faux services dont ils se servent (`fakes`) |
+| `docs/` | Ce qui est vrai dans le code aujourd'hui ([`architecture.md`](docs/architecture.md)), une page par décision du propriétaire ([`decisions/`](docs/decisions/README.md)), les conceptions du travail en cours (`superpowers/specs/`) et les plus anciennes, qui ne sont plus corrigées (`history/`) |
+| `DOMO_BRIEF.md` | Le premier cadrage du projet, gardé pour l'histoire : il n'est plus à jour |
 
 ## Développement
 

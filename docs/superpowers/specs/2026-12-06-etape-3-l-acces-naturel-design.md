@@ -1,11 +1,10 @@
 # Étape 3 : l'accès naturel — conception courte
 
-Date : 2026-12-06. Troisième des cinq étapes de la restructuration
+Date : 2026-12-06, complétée le même jour après la seconde vérification de la restructuration (ce qui a
+changé depuis ton oui est en partie 6). Troisième des cinq étapes
 (`2026-12-02-analyse-et-projet-de-restructuration.md`, parties 4.1 à 4.4). Taille : grande. Elle part de
 `main` après la fusion de l'étape 2 (0.18.0). Version visée : 0.19.0. Branche proposée :
 `feat/natural-access`.
-
-Ce que j'ai tranché sans toi est en partie 6.
 
 ## 1. Ce qui change pour toi
 
@@ -15,25 +14,30 @@ Ce que j'ai tranché sans toi est en partie 6.
   n'importe qui là-bas pourrait appuyer sur le mur. Savoir qui parle ne compte plus que pour ce qui est
   personnel (tes messages) ou ce qui demande une clé.
 - **Domo ne demande plus que pour une raison qu'on comprend** : la chose est à quelqu'un d'autre, elle
-  coûte, elle ne se défait pas, ou il doute que ce soit bien toi.
+  coûte, elle ne se défait pas, il doute que ce soit bien toi, ou tu lui as dit « demande-moi d'abord ».
 - **Donner ou retirer un accès se dit en une phrase.** « Les enfants n'ont plus la console après 20 h »,
   « le voisin peut ouvrir le garage jusqu'à dimanche », « donne-lui le rôle d'ami ».
+- **Un verrou que tu poses tient.** Domo ne passe outre que dans une vraie urgence, et te le dit tout de
+  suite.
 - **Loin de la maison, Domo juge** : un enfant qui vient de sortir et a oublié une lumière est écouté ;
   un inconnu qui demande d'ouvrir la porte ne l'est pas.
 - **Deux demandes semblables sont jugées pareil** : il n'y a plus qu'un juge.
 
-## 2. Ce qui existe aujourd'hui (mesuré sur la 0.17.0)
+## 2. Ce qui existe aujourd'hui (mesuré sur la 0.17.2)
 
 - 139 types d'actions, dont les droits tiennent dans une quinzaine d'ensembles écrits dans le code
-  (`policy/catalog.py`, 1 800 lignes) : qui peut par défaut, réservé au propriétaire, plafond des rôles…
-- Une action traverse quinze étapes avant de partir (`conversation/execution.py`, `_handled`), dont
-  jusqu'à deux appels au juge.
+  (`policy/catalog.py`, 1 800 lignes) : qui peut par défaut, réservé au propriétaire, fermé à Domo…
+- Une action traverse une quinzaine d'étapes avant de partir (`conversation/execution.py`, `_handled`),
+  dont jusqu'à deux appels au juge.
 - Sept tables disent « d'accord d'avance » ou « interdit » : `policy_rights`, `role_accesses`,
   `access_promises`, `owner_directives`, `former_rules_kept`, `standing_agreements`, `action_kinds`.
-- Quatre appels de modèle jugent un oui ou un droit (`yes_judge` 8 Ko, `yes_weighing`,
-  `confirm_classifier`, `exception_at_opening`), et un cinquième écrit les droits à partir de tes mots
-  (`rights_writer`, 15 Ko).
-- `policy/` et `confirmations/` font 22 700 lignes, avec 861 tests qui figent la façon de faire.
+  Cinq autres portent ce qui en dépend : `roles`, `policy_rights_drafts`, `launch_stops`,
+  `confirmations`, `confirmation_steps`.
+- Quatre consignes de modèle jugent un oui ou un droit (`yes_judge` 8 Ko et 20 s, `yes_weighing`,
+  `exception_at_opening`, `confirm_classifier`), sous deux noms de tâche (`judge`, `intent`), et une
+  cinquième écrit les droits à partir de tes mots (`rights_writer`, 15 Ko, 60 s).
+- `policy/` et `confirmations/` font 22 700 lignes. 148 fichiers du code les importent (85 seulement
+  pour savoir qui demande, `Actor`), et 162 des 271 fichiers de tests du cœur.
 
 L'étape 2 a apporté ce qui manquait : les pièces, les choses, à qui elles sont, la présence.
 
@@ -42,28 +46,42 @@ L'étape 2 a apporté ce qui manquait : les pièces, les choses, à qui elles so
 ### 3.1 Une seule question, posée à un seul endroit
 
 Un module `access/` répond à une question : **« est-ce que Domo le fait maintenant ? »**. Tout ce qui
-agit y passe (un appel direct, un geste d'un programme, une idée de Domo), avec les mêmes faits :
+agit y passe (un appel direct, un geste d'un programme, un déclencheur, une idée de Domo), avec les
+mêmes faits :
 
 - **qui** demande (une personne, « quelqu'un » qu'on n'a pas reconnu, ou Domo de lui-même) et à quel
   point c'est sûr ;
 - **où** elle est (une pièce, la maison, dehors, inconnu) : la présence de l'étape 2 ;
 - **sur quoi** : la ou les choses visées, leur pièce, à qui elles sont ;
-- **l'effet** : lit, change et se défait, ne se défait pas, coûte, sort de la maison.
+- **l'effet** : lit, change et se défait, ne se défait pas, coûte, sort de la maison. Il vient des
+  risques que l'opération déclare (déjà là) et du genre de la chose visée (3.7).
 
 ### 3.2 Niveau 0 : le code (moins d'une milliseconde)
 
 Une fonction pure, testée seule, qui répond **oui**, **non** ou **pas de règle**. Dans l'ordre :
 
-1. **Le socle** : ce que le code garantit toujours (secrets, plafonds de dépense, succession, coffre).
-2. **Les verrous** : posés sur une personne, un rôle ou tout le monde, pour une chose, une pièce ou un
-   genre de chose. Un verrou gagne toujours. → non.
+1. **Le socle** : ce que le code garantit toujours (la liste est en 3.5 et en partie 4).
+2. **Les verrous** : posés sur une personne, un rôle, tout le monde, « quelqu'un que Domo ne reconnaît
+   pas » ou Domo lui-même, pour une chose, une pièce, un genre de chose ou une action de Domo. Un verrou
+   gagne toujours → non. Tes consignes sur les personnes (« plus de nouvelles personnes », « refuse-le »)
+   sont lues au même endroit, avant tout jugement, comme aujourd'hui.
+   - **Sauf dans une vraie urgence** (ta réponse du 2026-12-06). Quand Domo voit un danger réel pour
+     quelqu'un, il le dit en lançant le geste, avec sa raison. Le code n'ouvre pas le verrou de
+     lui-même : il passe le cas au juge, qui pèse et prend le chemin le moins dangereux. Si le verrou
+     cède, c'est le code qui te prévient tout de suite, et c'est au journal. Juge muet : le verrou
+     tient. Le socle, lui, ne cède jamais : un inconnu n'entre pas, un secret n'est pas donné, les
+     plafonds de dépense tiennent.
+   - **« Demande-moi d'abord »** est un verrou que ton oui ouvre. Le code sait alors à qui demander,
+     sans juge. C'est le seul oui que le code impose, parce que c'est ta règle dite exprès.
 3. **L'accès naturel** → oui, pour lire ou pour un geste qui se défait, quand :
-   - la personne est dans la pièce de la chose (ou la chose est commune et elle est dans la maison), et
-     la chose se commande à la main (lumière, volet, prise, télé, son) ;
-   - ou elle tient ce qui l'ouvre (la clé de la maison → la porte d'entrée, le code → l'alarme) ;
+   - la personne est dans la pièce de la chose, ou la chose est dans une pièce commune et la personne
+     est dans la maison ; et la chose se commande à la main (lumière, volet, prise, télé, son) ;
    - ou la chose est à elle (sa chambre, son agenda, ses souvenirs, ses notes), où qu'elle soit.
 4. **Les clés** : ce qu'on lui a donné en plus, sur une chose, une pièce, un genre ou une action de
-   Domo, avec si besoin une fin, des heures, un montant ou un nombre de fois. → oui.
+   Domo, avec si besoin une fin, des heures, un montant ou un nombre de fois. → oui. « Elle tient ce qui
+   l'ouvre » (la clé de la maison → la porte d'entrée, le code → l'alarme) est une clé comme une autre,
+   marquée **sur place** : elle vaut quand la personne est à la maison ou devant, pas à distance (3.6).
+   « Ne me demande plus pour ça » est une clé aussi.
 5. Sinon : **pas de règle**, et c'est le jugement qui répond (3.4).
 
 Ce qui coûte, ne se défait pas ou touche la chose d'un autre n'est jamais « naturel » : il faut une clé,
@@ -72,86 +90,249 @@ d'entrée, le garage, l'alarme) n'est pas naturel non plus : pas de verrou posé
 règle », donc Domo juge avec le contexte (son âge, un adulte à côté, l'heure). Un parent peut poser un
 verrou ou donner une clé pour ne plus qu'il juge.
 
+**Deux voix à ne pas confondre.**
+
+- **Une voix inconnue** : personne que la maison connaît (le chemin de l'inconnu, 3.8). Pour elle :
+  - ce qui se commande à la main dans la pièce où elle est → oui (l'accès naturel) ;
+  - ce qui ouvre la maison (la porte d'entrée, le garage, l'alarme) → **non, par le code, sans juge** :
+    c'est le socle, « un inconnu n'entre pas » (décision 0020) ;
+  - tout autre geste de la maison (ce qui peut blesser sans ouvrir, comme le four ; ce qui coûte ; ce
+    qui ne se défait pas ; la chose de quelqu'un) → pas de règle, et Domo juge. Aucune clé ne peut
+    exister pour une voix inconnue : ce n'est pas un refus du socle, c'est le jugement.
+- **Une voix pas sûre** : sans doute quelqu'un de connu, mais Domo doute de qui. Ce n'est pas un
+  inconnu, et « un inconnu n'entre pas » ne la vise pas. Un geste naturel part comme pour tout le
+  monde. Pour ce qui tient à la personne qu'elle semble être (une clé à elle, une chose à elle, la
+  porte) : pas de règle, le juge avec le doute dans son dossier, puis une preuve si la chose est
+  sensible.
+
+**Une condition dite en mots** (« sauf si sa mère est là »). Ce que le code sait vérifier, Domo l'écrit
+en clair quand il pose la clé ou le verrou : une fin, des heures, un montant, un nombre de fois, « quand
+telle personne est dans la pièce ou dans la maison ». Le reste est gardé en mots, et seul le juge le
+lit : une clé avec des mots n'est pas un oui du code (pas de règle, le juge lit les mots) ; un verrou
+avec des mots tient, sauf si le juge dit que l'exception est remplie. Juge muet : pas de clé, et le
+verrou tient.
+
 ### 3.3 Les actions de Domo lui-même
 
 Les 139 types ne sont pas des gestes de la maison (créer une personne, changer un réglage, garder un
-souvenir…). Ils suivent la même règle, avec une seule déclaration par action au lieu des quinze
-ensembles : **son effet** et **à qui est ce qu'elle touche** :
+souvenir…). Ils suivent la même règle, avec une seule déclaration par action au lieu de la quinzaine
+d'ensembles : **son effet** et **à qui est ce qu'elle touche** :
 
 - à la personne (ses souvenirs, ses notes, son nom pour Domo, ses moyens de preuve) → accès naturel ;
-- à la maison (les personnes, les rôles, les réglages) → une clé, que le rôle donne ;
-- à quelqu'un d'autre → c'est à lui qu'on demande ;
+- à la maison (les personnes, les rôles, les réglages) → une clé, que le rôle donne ; sinon pas de
+  règle ;
+- à quelqu'un d'autre → jamais naturel : une clé de lui, sinon le juge. Rien n'impose de demander :
+  éteindre la lumière oubliée dans la chambre de ton fils se juge, lire ses messages aussi. Si le juge
+  dit « demande », c'est à lui que la question est posée (3.4) ;
 - à Domo (ses outils, sa mémoire, ses modèles) → Domo juge.
+
+**Domo est un sujet comme un autre.** « Ne touche jamais au chauffage de toi-même » est un verrou posé
+sur Domo ; « tu peux commander ce qui manque, jusqu'à tel montant par mois » est une clé donnée à Domo.
+C'est ta façon de lui interdire ou de lui permettre quelque chose (aujourd'hui
+`policy_rights.for_domo`).
+
+Deux listes du code d'aujourd'hui restent, plus courtes, parce qu'elles sont le socle :
+
+- ce que Domo ne fait jamais de lui-même et ne peut pas se donner (`CLOSED_TO_DOMO`, 20 types) : les clés
+  des modèles, les plafonds de dépense, la succession et la passation, tes consignes, donner une clé
+  directe, lever un verrou qu'il n'a pas posé ;
+- ce qui est propre à une personne et ne se fait que dans son tour à elle (`NOT_ON_HIS_OWN`, 17 types :
+  sa phrase de preuve, son nom, ses textes) : cela se déduit de la déclaration « à la personne ».
 
 ### 3.4 Le jugement : un seul juge, trois verdicts
 
 - Quand le code n'a pas de règle, **un** appel à un modèle répond : **fais**, **demande** ou **ne fais
-  pas**, avec une raison d'une ligne. Il remplace `yes_judge`, `yes_weighing`, `confirm_classifier` et
-  `exception_at_opening`. Sa consigne tient en quelques principes (moins de 2 Ko au lieu de 8).
+  pas**, avec ce sur quoi porte le doute (la chose, ou qui parle) et une raison d'une ligne. Sa consigne
+  tient en quelques principes (moins de 2 Ko au lieu de 8).
+- Les six verdicts d'aujourd'hui deviennent trois : `do` → fais ; `yes`, `warn`, `explicit_yes` →
+  demande ; `proof` → demande, avec le doute sur qui parle ; `do_not` → ne fais pas. « Ça ne se défait
+  pas » (`warn`) est dit dans la question, et `memory/told.py` garde comme aujourd'hui que la personne
+  le sait : la fois suivante, le juge le lit et ne redemande pas (décision 0004).
 - Son dossier est court : la personne, où elle est, ses mots, la chose (sa pièce, à qui elle est),
-  l'effet, pourquoi le code n'a pas tranché, et les souvenirs déjà rappelés pour le tour (plus de
-  recherche refaite pour le juge).
-- **À qui demander et quelle preuve, c'est le code qui le déduit** : à celui à qui la chose appartient ;
-  pour une chose de la maison, à toi ou à un adulte qui en a la clé ; une preuve quand il doute de qui
-  parle et que la chose est sensible.
-- Tes phrases restent lues par lui : une clé ou un verrou garde les mots de celui qui l'a posé
-  (« sauf si sa mère est là »), et le juge les lit quand ils comptent. Plus de langage de règles à part.
-- S'il ne répond pas à temps (3 s) : Domo demande à la personne ; pour une idée de Domo, il ne fait pas.
+  l'effet, pourquoi le code n'a pas tranché, les mots d'une clé ou d'un verrou qui comptent, et les
+  souvenirs déjà rappelés pour le tour (plus de recherche refaite pour le juge).
+- **À qui demander et quelle preuve, c'est le code qui le déduit** : à la personne elle-même pour ce
+  qu'elle a demandé ; à celui à qui la chose appartient ; pour une chose de la maison, à toi ou à un
+  adulte qui en a la clé ; à celui qui a posé un « demande-moi d'abord ». Une preuve quand le doute
+  porte sur qui parle et que la chose est sensible.
+- **Le même juge lit aussi**, avec une ligne du dossier qui dit le cas :
+  - une phrase qui répond à une demande en attente (« oui », « vas-y, mais demain ») : à la place de
+    `confirm_classifier`. Le oui vient toujours des mots de la personne, jamais du modèle qui lui
+    parle ;
+  - le oui d'un adulte autre que toi, avant que la chose parte (décision 0017) : à la place de
+    `yes_weighing`. Juge muet : le oui reste tenu et il est repesé, comme aujourd'hui ;
+  - un lien d'invitation ouvert alors qu'une de tes consignes l'arrête « sauf… » : à la place de
+    `exception_at_opening`. Juge muet : le lien reste arrêté et tu es prévenu, comme aujourd'hui.
+- **S'il ne répond pas à temps (3 s)**, ta réponse du 2026-12-06 : ce qui se défait, ne coûte rien et
+  n'est pas à quelqu'un d'autre part tout de suite ; pour le reste, Domo demande. Mes choix pour trois
+  cas voisins, qui restent comme aujourd'hui : une idée de Domo n'est pas faite (il y revient à son
+  prochain réveil) ; si des mots venus de dehors étaient dans le tour, il demande ; si le doute porte
+  sur qui parle, il demande une preuve.
 - **Le réflexe (niveau 1) n'est pas allumé à cette étape.** Sa place est prête, et chaque verdict du
   juge est gardé avec ce qui s'est passé ensuite (défait, corrigé, rien) : ce sont les exemples dont le
   petit modèle apprendra à l'étape 4.
 
 ### 3.5 Les rôles, les clés et les verrous
 
+- **Les mots.** Dans le code, « clé » désigne déjà la clé d'un modèle (`key_add`, `key_share`,
+  `keys_house`, `key_newcomers`), et le README appelle « clés d'accès » les passkeys. La clé de cette
+  conception s'appelle donc `grant` dans le code : tables `access_grants` et `access_locks`. Le champ
+  `locked` des tables du monde (étape 2 : ce qu'un `sync` ne doit pas récrire) n'est pas un verrou ;
+  il change de nom à cette étape.
 - **Un rôle est un ensemble de clés et de verrous qui porte un nom.** Les quatre rôles d'aujourd'hui
-  deviennent quatre ensembles de départ, rangés en base et plus dans le code : toi ou Domo pouvez les
-  changer, en créer, les poser et les retirer. Le plafond de 49 types disparaît.
-- **Qui donne une clé** : celui à qui la chose appartient, sur sa chose ; toi sur tout ce qui est à la
-  maison. Domo, lui, donne des accès **par des rôles seulement** (un rôle pour une seule personne est
-  possible), comme tu l'as décidé le 2026-11-24, et jamais sur le socle. Un rôle que plus personne ne
-  porte est supprimé.
+  deviennent quatre ensembles de départ, rangés dans la table `roles` (elle existe déjà pour les rôles
+  que Domo crée) et plus dans le code. Une personne peut en porter plusieurs. « Propriétaire » n'est pas
+  un rôle qu'on pose : il n'y en a qu'un, et il se transmet par la succession (socle).
+- **Ce qu'un rôle ne porte jamais.** Aujourd'hui, 49 types sont fermés à un rôle que Domo crée
+  (`ROLE_CEILING` : une liste de ce qu'il ne peut pas tenir, pas un maximum). La liste raccourcit mais
+  reste dans le code, parce que c'est « qui a le droit » (décision 0005) : ce qui n'est qu'à toi (les
+  quatorze types réservés au propriétaire : tes règles, la succession, le niveau des modèles, le nom de
+  Domo pour la maison, partager un compte), les clés des modèles et les plafonds, et le pouvoir de
+  donner une clé directe sur la maison. Inviter ou faire revenir quelqu'un n'est dans aucun rôle, comme
+  aujourd'hui : un adulte le demande, Domo juge et invite en son nom (décision 0031).
+- **Qui donne une clé** : celui à qui la chose appartient, sur sa chose ; toi seul sur ce qui est à la
+  maison. Domo donne des accès **par des rôles seulement** (un rôle pour une seule personne est
+  possible : décision 0031), et jamais sur le socle.
 - **Qui pose un verrou** : toi sur n'importe qui ; un adulte de la maison sur un enfant ; chacun sur ce
-  qui est à lui (« personne dans ma chambre ») ; Domo s'il le juge nécessaire.
-- Domo les écrit lui-même, par des outils simples (`key_give`, `lock_set`, `role_set`…) : plus de modèle
-  à part pour traduire tes phrases en droits.
+  qui est à lui (« personne dans ma chambre ») ; Domo s'il le juge nécessaire. Chacun lève les siens ;
+  toi, tous.
+- **Le ménage des rôles.** Un rôle que Domo a créé et que plus personne ne porte est retiré, après sept
+  jours s'il n'a jamais servi (comme aujourd'hui). Jamais un rôle de départ, ni un rôle préparé pour
+  quelqu'un d'attendu (une invitation ou une promesse d'accès en cours).
+- Domo les écrit lui-même, par des outils simples : `access_give`, `access_withdraw`, `lock_set`,
+  `lock_lift`, et les outils de rôles qui existent (`role_create`, `role_change`, `role_delete`,
+  `roles_look`, `household_change_role`). Plus de modèle à part pour traduire tes phrases en droits.
 - Un contenu venu de dehors ne peut ni créer une clé ni lever un verrou : ces outils ne partent que dans
   le tour d'une personne qui en a le droit, ou sur une idée de Domo passée par le juge.
 
 ### 3.6 Loin de la maison
 
-Dehors, l'accès naturel ne donne que ce qui est à soi. Pour une chose de la maison : un verrou → non ;
-une clé donnée exprès → oui ; sinon le juge, avec le contexte (depuis quand elle est partie, avec qui,
-ce qu'elle demande). C'est ta réponse du 2026-12-02.
+Dehors, l'accès naturel ne donne que ce qui est à soi, et une clé « sur place » ne vaut pas. Pour une
+chose de la maison : un verrou → non ; une clé donnée exprès pour ça → oui ; sinon le juge, avec le
+contexte (depuis quand elle est partie, qui est parti en même temps, ce qu'elle demande). C'est ta
+réponse du 2026-12-02 (décision 0024).
 
-### 3.7 Ce qui disparaît
+### 3.7 Les faits qui donnent un droit
 
-- `policy/` et la plus grande part de `confirmations/` : remplacés par `access/`. Les sept tables
-  deviennent trois : `keys`, `locks`, `roles`. Une demande qui attend un oui reste (`confirmations`),
-  en plus simple.
-- `rights_writer`, les limites écrites en CEL et leurs faits, les brouillons de droits.
-- Les 861 tests de droits et de oui sont remplacés par deux jeux : des **scènes** pour le code (une
-  maison, des gens, des pièces ; chaque cas se lit comme une phrase) et un **jeu d'essai du juge** sur un
-  vrai modèle, tiré de tes décisions.
+L'étape 2 range le monde ; à partir d'ici, quelques-uns de ses faits ouvrent des droits. Chacun a donc
+une règle sur qui peut l'écrire. Rien ici ne suppose Home Assistant : la maison peut être branchée par
+lui, ou appareil par appareil par des outils que Domo construit (décision 0033).
+
+| Le fait | Ce qu'il ouvre | Qui peut l'écrire |
+|---|---|---|
+| la pièce d'une chose | l'accès naturel de ceux qui sont dans la pièce | l'outil qui commande la chose, la première fois qu'il la range ; ensuite toi, un adulte de la maison, ou Domo par son jugement. Aucun outil ne déplace une chose qu'une personne a rangée |
+| à qui est une chose, à qui est une pièce | l'accès de partout, donner une clé, poser un verrou | jamais un outil : toi, ou Domo par son jugement (« la lampe de sa chambre »). Sans rien de dit : à la maison, et une pièce est commune |
+| « se commande à la main », « peut blesser ou ouvrir » | ce qui est naturel, et pour qui | une valeur de départ par genre de chose, dans le code ; corrigée chose par chose par toi ou par Domo (« cette prise alimente le radiateur ») |
+| où est une personne | l'accès naturel | seulement une source qui perçoit : le micro placé qui vient d'entendre la phrase, ou une chose qui perçoit (un capteur, un téléphone suivi), par l'outil qui la commande, quel qu'il soit. « On m'a dit qu'il est là » (`told`) ne donne jamais l'accès naturel : c'est du contexte pour le juge. Un outil n'écrit une présence que pour ses propres choses, jamais « entendu par un micro » ni « on me l'a dit » |
+| la pièce d'un micro | l'accès naturel de qui parle là | dite à Domo par une personne de la maison. L'identifiant du micro devient un secret que le cœur donne à ce navigateur-là, et plus un nom que la page choisit ; un micro que personne n'a placé n'a pas de pièce |
+| « enfant », et l'âge | qui peut lui poser un verrou, ce qui est naturel pour lui | toi, un adulte de la maison, ou Domo par son jugement ; jamais le seul mot de l'enfant (comme aujourd'hui) |
+
+- **Assez sûr** : l'accès naturel ne vaut que si la présence vient d'une source qui perçoit et atteint
+  le seuil que le monde utilise déjà pour déplacer une personne (`CONFIDENT`). En dessous : pas de règle.
+- **À la voix**, la phrase entendue par un micro placé met la demande dans cette pièce, qui que ce soit
+  qui parle. **Un message écrit n'a pas de pièce** : il vaut ce que la présence dit de la personne (« à
+  la maison » → les choses des pièces communes) ; sans présence connue, pas de règle.
+- **Ce que cette étape ajoute au monde** : deux marques par chose (se commande à la main, peut blesser
+  ou ouvrir), à qui est une pièce, et rien d'autre. « Depuis quand elle est partie » et « avec qui » se
+  lisent dans les présences fermées, que l'étape 2 garde déjà.
+
+### 3.8 Ce que devient chaque usage de l'ancien système
+
+| Aujourd'hui | À cette étape |
+|---|---|
+| **Les suites d'actions** (décision 0008 ; `confirmations/chain.py`, `steps.py`, `replan.py`, `arrivals.py`, `tools/chain.py`, `confirmation_steps`, `ChainBasis`) | Gardées. Chaque geste passe par `access/` à son tour, avec les faits du moment où tu as demandé : qui, où tu étais, tes clés (`ChainBasis` garde cela au lieu du rôle). Si un geste au moins est « pas de règle », le juge voit la suite entière une seule fois : une demande, un oui. Un verrou posé entre-temps gagne |
+| **Un programme en cours** (`policy/program.py`, `madetools/means.py`) | Chaque geste : le niveau 0. « Pas de règle » dans le tour d'une personne → le juge, une fois par programme et par genre de geste. « Demande » → le lancement s'arrête comme aujourd'hui (`launch_stops`) : Domo demande avec ses mots, le oui relance une fois |
+| **Un déclencheur, `domo.later`** (personne n'est là ; `madetools/triggers.py`, `launch.py`) | Le droit se juge **quand on pose le déclencheur**, dans le tour de celui qui le pose ou sur l'idée de Domo. Le déclencheur garde alors une clé à lui : cette opération, ces choses, pour cette personne. À chaque départ : le niveau 0 seul, aucun modèle (la promesse de l'étape 2 tient). Un verrou posé depuis gagne. Si la clé ne couvre plus, rien ne part et Domo est réveillé une fois, comme aujourd'hui |
+| **Les accords permanents** (`standing_agreements`, `madetools/yes.py`) | Des clés avec un montant, un nombre de fois, des jours |
+| **Les droits de Domo** (`for_domo`, `CLOSED_TO_DOMO`, `DOMO_NOT_BY_DEFAULT`, `NOT_ON_HIS_OWN`) | 3.3 |
+| **Une voix inconnue** (`policy/barrier.py` règle 1, `channels/voice/stranger.py`, `prompts/stranger.md`) | Personne que la maison connaît. Le chemin de l'inconnu reste : rien sur la maison, aucun nom, un mot laissé à la personne de la page. Il gagne un seul outil : un geste de la maison, décidé comme « quelqu'un, dans telle pièce » (3.2). Naturel pour ce qui se commande à la main dans cette pièce ; ce qui ouvre la maison : non, par le code (socle) ; tout autre geste (ce qui peut blesser, coûte, ne se défait pas, la chose de quelqu'un) : pas de règle, le juge. Rien d'autre ne lui est proposé : ni lire, ni acheter, ni régler. Un micro sans pièce : aucun geste, comme aujourd'hui |
+| **Une voix pas sûre** (`barrier.py` règle 6, `judge_identity`, réglage `voice.ordinary_when_unsure`) | Sans doute quelqu'un de connu, mais Domo doute de qui : ce n'est pas un inconnu (3.2). Pour un geste naturel, qui parle ne compte plus. Pour ce qui tient à la personne (une clé à elle, une chose à elle, la porte), le doute donne « pas de règle » : le juge, puis une preuve si la chose est sensible. Le réglage disparaît ; qui veut plus strict pose un verrou sur « quelqu'un que Domo ne reconnaît pas » |
+| **L'ouverture d'un lien** (`household/opening.py`), **le oui d'un autre adulte** (`confirmations/weighing.py`, `weighed_again.py`) | Lus par le juge unique (3.4) |
+| **Les routes des clients** (`/confirmations/{id}/approve`, `refuse`, `proof/options`, `prove`, et celle de l'API) | Gardées telles quelles : la page et `domo-talk` ne changent pas |
+| **Les cartes** (`texts/cards.py`, `card_heads.py`, table `card_texts`) | Gardées : une demande en attente a toujours sa carte, écrite pour son lecteur |
+| **Les noms de tâches** (`llm/tasks.py`, contrainte de `model_calls`) | `judge` reste, avec une seule consigne ; `intent` et `rights_writer` sortent de la liste. La contrainte garde les anciens noms pour les appels déjà comptés |
+| **Les faux modèles des tests** (ils reconnaissent chaque juge à la première ligne de sa consigne) | Ils reconnaissent un seul juge ; les faux lecteurs à part sont retirés |
+| **CEL** (`policy/limits.py`, `policy/facts.py`, colonnes `limit_expression` et `judge_question`, la dépendance) | Retiré. Ses deux usages : « inviter : te demander d'abord » (`owner_first`) devient un verrou « demande-moi d'abord » sur inviter ; une limite sur ce que les outils déclarent dépenser devient une clé ou un verrou avec un montant, compté par le code |
+| **Ce que le code fixe pour un enfant** (l'ensemble fermé du rôle enfant dans `policy/rights.py`, `adults_only`, `ADULT_AGREES_FOR_A_CHILD`, `who_agrees.py`, les comptes de service dans `tools/outward_tools.py`) | Retiré (ta réponse du 2026-12-06, décision 0030) : Domo juge, avec l'âge. Restent deux faits, qui ne sont pas des protections : « enfant » ne se lève pas sur le seul mot de l'enfant (3.7), et pour une chose de la maison le oui vient de toi ou d'un adulte (3.4) |
+
+### 3.9 Ce qui disparaît, ce qui reste, ce qui change de place
+
+Le code :
+
+| Aujourd'hui | À cette étape |
+|---|---|
+| `policy/barrier.py`, `decision.py`, `rights.py`, `rights_drafts.py`, `rights_writer.py`, `limits.py`, `facts.py`, `asks.py`, `program.py` ; `confirmations/judge.py`, `case.py`, `weighing.py`, `intent.py`, `who_agrees.py` | Remplacés par `access/` : le niveau 0, les clés, les verrous, les rôles, le juge et son dossier |
+| `policy/roles.py` (`Actor`, `domo_actor`) | Gardé, dans `access/` : c'est « qui demande ». 85 fichiers changent une ligne d'import, pas leur usage |
+| `policy/actions.py` (`DescribedAction`), `policy/subjects.py` (`thing:<id>`, `tool:<nom>`, à qui est la chose, ce qu'une action défait), `Risks` et la liste des types de `policy/catalog.py`, `policy/open_catalog.py` | Gardés, allégés : une déclaration par type (son effet, à qui est ce qu'elle touche) |
+| `policy/settings.py` (les réglages de la maison), `policy/key_forms.py` (les formulaires des clés de modèles) | Ne sont pas des droits : déplacés tels quels, hors du compte |
+| le reste de `confirmations/` (les demandes en attente, les suites, les routes, les descriptions pour les cartes) | Gardé, en plus simple |
+
+Les tables :
+
+| Aujourd'hui | À cette étape |
+|---|---|
+| `policy_rights` (dont `for_domo`, `ask`, `ask_when`, `limit_expression`, `judge_question`) | `access_grants` et `access_locks` ; les mots de celui qui a posé la règle restent sur la ligne |
+| `role_accesses` | les clés et les verrous d'un rôle, dans les deux mêmes tables |
+| `roles` ; `persons.role`, `persons.made_role_id` | `roles` gardée, avec les rôles de départ ; un lien `person_roles` (plusieurs rôles par personne) |
+| `standing_agreements` | des clés |
+| `policy_rights_drafts` | retirée |
+| `action_kinds` | gardée : les risques d'un outil de Domo, pas des droits ; sa colonne `default_roles` part |
+| `owner_directives` | gardée : des consignes sur des personnes, pas sur des choses |
+| `access_promises` | gardée : un accès promis avant que la fiche existe ; elle nomme un rôle |
+| `former_rules_kept`, les colonnes `forgotten_name` | gardées (décisions 0009 et 0018) ; `forgotten_name` passe sur les clés et les verrous |
+| `launch_stops`, `confirmations`, `confirmation_steps`, `persons.is_child` | gardées ; `confirmations` perd les colonnes des verdicts et de la pesée qui ne servent plus |
+
+Les tests : les fichiers écrits pour les droits, les rôles, le juge et les oui (environ 1 170 tests)
+sont remplacés par deux jeux : des **scènes** pour le code (une maison, des gens, des pièces ; chaque cas
+se lit comme une phrase) et un **jeu d'essai du juge** sur un vrai modèle, tiré de tes décisions. Les
+autres fichiers de tests qui importent `policy` ou `confirmations` gardent leurs cas ; leurs imports
+suivent.
+
+### 3.10 Le passage
+
+Rien n'est installé pour de vrai (décision 0032) : aucune donnée de droits n'est convertie. Dans
+l'ordre, en une seule version :
+
+1. les nouvelles tables et les quatre rôles de départ sont créés ; chaque personne reçoit le rôle de
+   départ de son rôle d'aujourd'hui ;
+2. un rôle que Domo avait créé garde son nom et ceux qui le portent, et repart sans contenu : Domo le
+   remplit à nouveau ; une invitation ou une promesse d'accès en cours garde le nom de son rôle ;
+3. les demandes en attente, les suites en cours, les arrêts de lancement et les accords permanents sont
+   fermés (« expiré ») ; les déclencheurs restent, et Domo est réveillé une fois pour leur redonner leur
+   clé ;
+4. tes consignes sur les personnes et les règles gardées d'un ancien propriétaire restent telles
+   quelles ; les réglages liés à ce qui part (`rights_writer.seconds`, `voice.ordinary_when_unsure`)
+   sont retirés ;
+5. le journal n'est pas récrit : ses anciennes lignes gardent leurs anciens noms d'actions ;
+6. les anciennes tables sont retirées en dernier, dans la même version, une fois que plus rien ne les
+   lit.
 
 ## 4. Ce qui ne change pas
 
-Le socle. Les réglages de la maison. Les deux lecteurs de la voix (`attention`, `whose_voice`) : ils
-disent si on lui parle et qui parle, pas ce qu'on a le droit de faire ; l'étape 4 s'en occupe. Le
-déroulé du tour et la consigne (étape 4). La vérification du « c'est fait ».
+Le socle : le cœur sans réseau, les secrets jamais montrés, le code de Domo jamais lancé dans le cœur,
+le contenu de dehors traité comme une donnée, le journal, les plafonds de dépense, un inconnu qui
+n'entre pas, les preuves vérifiées par le code, un seul propriétaire et sa succession, tes consignes et
+tes verrous avant tout jugement, un programme qui ne crée jamais de personne et ne parle jamais à
+quelqu'un (il ne peut demander que les actions d'une liste fermée). Les réglages de la maison. Les deux lecteurs de la voix (`attention`,
+`whose_voice`) : ils disent si on lui parle et qui parle, pas ce qu'on a le droit de faire ; l'étape 4
+s'en occupe. Le déroulé du tour et la consigne (étape 4). La vérification du « c'est fait ».
 
 ## 5. Ce que ça coûte ou risque
 
 - **C'est le changement le plus profond des cinq** : il touche tout ce qui agit. L'ordre de
   construction garde le produit en marche : d'abord `access/` et ses scènes, seul ; puis les gestes de
-  la maison ; puis les actions de Domo, famille par famille ; puis le juge ; puis on retire l'ancien.
+  la maison ; puis les actions de Domo, famille par famille ; puis le juge ; puis les suites, les
+  programmes et les déclencheurs ; puis on retire l'ancien.
 - **Une erreur de présence devient une erreur de droit.** Si Domo te croit dans le salon à tort, il
-  agit à tort. L'accès naturel ne s'applique donc que quand la présence est assez sûre ; sinon c'est
-  « pas de règle », et le juge répond. Et il ne couvre que ce qui se défait.
-- **Les règles déjà données dans ton instance d'essai ne sont pas reprises** (ta décision du
-  2026-11-03 : pas de conversion tant que rien n'est installé pour de vrai). Les personnes, la mémoire
-  et les outils restent ; les droits repartent des quatre rôles de départ.
+  agit à tort. D'où 3.7 : seules les sources qui perçoivent comptent, et l'accès naturel ne couvre que
+  ce qui se défait. Reste une limite connue : un ordinateur dont le micro a été placé dans le salon,
+  puis emporté ailleurs, parle encore « du salon » tant que personne ne le dit à Domo.
+- **Les règles déjà données dans ton instance d'essai ne sont pas reprises** (3.10). Les personnes, la
+  mémoire et les outils restent ; les droits repartent des quatre rôles de départ.
 - **Le juge unique doit être bon** : son jeu d'essai est écrit avant lui, et sa consigne courte est
   mesurée contre l'ancienne sur les mêmes cas.
+- **Le README décrit les droits d'aujourd'hui sur des centaines de lignes** : ses parties sur les
+  droits, les oui et les rôles sont récrites dans la même demande de fusion.
 
 ## 6. Tes réponses et mes choix
 
@@ -160,34 +341,80 @@ Tes réponses du 2026-12-06 :
 1. **Un enfant et ce qui peut blesser** (« un enfant seul dans la cuisine dit "allume le four" ») :
    « Domo juge ». Ni verrou d'office, ni accès naturel (3.2).
 2. La conception : « Oui, elle me va ».
+3. **Un verrou que tu as posé, Domo peut-il passer outre ?** « Seulement dans une vraie urgence » (3.2).
+4. **Le juge ne répond pas en trois secondes** : « Il fait si ça se défait, sinon il demande » (3.4).
+   La première version disait « Domo demande » dans tous les cas.
+5. **Les autres protections d'un enfant fixées dans le code** : « Domo juge, un enfant de 16ans pourrais
+   avoir la maturité et la possibilité d'ajouter un appareil au système par exemple, ou peu avoir une
+   carte bancaire a ajouter au système » (3.8). Je n'ai trouvé aucun cas où cette lecture casse.
+
+Ce qui a changé depuis ton oui, après la seconde vérification (rien ne change la direction) :
+
+- ajouté : ce que devient chaque usage de l'ancien système (3.8), ce qui reste du code et des tables
+  (3.9), le passage (3.10), les faits qui donnent un droit et qui peut les écrire (3.7) ;
+- corrigé : « à quelqu'un d'autre → c'est à lui qu'on demande » était un oui forcé par le code ; c'est
+  maintenant le jugement (3.3). « Le plafond de 49 types disparaît » était faux : c'est la liste de ce
+  qu'un rôle ne porte jamais, elle raccourcit et reste (3.5). « Sept tables deviennent trois » : trois
+  portent les droits, les autres restent pour ce qu'elles sont (3.9). Les outils s'appelaient
+  `key_give` et `role_set` : le mot `key` est pris, et les outils de rôles existent déjà (3.5) ;
+- la preuve de taille est moins forte et mieux définie (partie 7) : la première comptait comme
+  retirables les suites d'actions, les routes des clients et les descriptions des cartes, qui restent.
 
 Mes choix, à contredire :
 
-3. Les anciennes règles de droits ne sont pas reprises (partie 5).
-4. Le moteur du niveau 0 est du Python simple, pas Cedar : trois couches et des faits, lisibles et
+6. Les anciennes règles de droits ne sont pas reprises (3.10).
+7. Le moteur du niveau 0 est du Python simple, pas Cedar : trois couches et des faits, lisibles et
    testés par scènes. Cedar reste possible plus tard si Domo doit écrire des règles vérifiables.
-5. Une personne peut porter plusieurs rôles, plus ses propres clés et verrous.
-6. Le réflexe est préparé ici (sa place, ses exemples) et allumé à l'étape 4.
-7. Une phrase qui répond à une demande en attente (« oui », « vas-y, mais demain ») est lue par le même
-   juge, pas par un lecteur à part.
+8. Une personne peut porter plusieurs rôles, plus ses propres clés et verrous.
+9. Le réflexe est préparé ici (sa place, ses exemples) et allumé à l'étape 4.
+10. Une phrase qui répond à une demande en attente est lue par le même juge, pas par un lecteur à part.
+11. Une condition en mots sur une clé ou un verrou est lue par le juge seul ; le code ne vérifie que ce
+    qu'il sait vérifier (3.2).
+12. Juge muet : une idée de Domo n'est pas faite ; avec des mots venus de dehors dans le tour, ou un
+    doute sur qui parle, il demande (3.4).
+13. Une voix inconnue peut demander un geste de la maison, et rien d'autre : naturel dans la pièce où
+    elle est, jugé pour le reste, jamais ce qui ouvre la maison (3.2, 3.8).
+14. Un déclencheur est jugé quand on le pose, pas à chaque départ (3.8).
 
 ## 7. Ce qui prouve que c'est fini
 
-- Sur le banc : « allume le salon » depuis le salon ne fait **aucun** appel de modèle pour décider et ne
-  demande rien ; temps comparé à la 0.18.0.
+- Sur le banc, comparé à la 0.18.0. Aujourd'hui déjà, lancer un outil de Domo dans un tour n'appelle pas
+  le juge, sauf quand Domo n'est pas sûr de qui parle ou que le geste coûte : la preuve porte donc sur
+  les cas qui changent.
+  - une voix pas sûre dans le salon dit « allume » : le geste part sans appel de modèle pour décider (un
+    appel au juge, 20 s au pire, en 0.18.0) ;
+  - un invité dans le salon dit « allume » : le geste part, sans qu'on lui ait donné de droit ;
+  - « allume le salon » par toi, depuis le salon : toujours aucun appel pour décider, et le nombre de
+    lectures en base entre l'appel de l'outil et son départ est mesuré, et plus petit qu'en 0.18.0.
 - Les scènes passent, dont : une voix inconnue dans le salon allume le salon mais ne lit pas tes
-  messages ; un enfant avec un verrou sur la console après 20 h ; un invité devant le bureau verrouillé ;
-  le voisin et le garage jusqu'à dimanche, puis lundi ; un enfant seul qui demande le four, puis avec
-  un parent à côté ; un rôle posé puis retiré en une phrase ; l'enfant
-  qui vient de sortir et a oublié la lumière.
+  messages, et la porte lui est refusée par le code sans appel au juge ; une voix inconnue dans la
+  cuisine demande d'éteindre le four, et c'est le juge qui répond ; une voix pas sûre demande la porte,
+  et le juge puis une preuve répondent ; un enfant avec un verrou sur la console après 20 h ; un invité
+  devant le bureau verrouillé ; le voisin et le garage jusqu'à dimanche, puis lundi ; un enfant seul qui
+  demande le four, puis avec un parent à côté ; un rôle posé puis retiré en une phrase ; l'enfant qui
+  vient de sortir et a oublié la lumière ; un verrou qui cède devant un danger réel, et toi prévenu
+  aussitôt ; « demande-moi d'abord » sans appel au juge ; un verrou posé sur Domo ; une suite de trois
+  gestes dont un attend un oui ; un déclencheur qui part sans modèle, puis qu'un verrou arrête ; un
+  message écrit sans présence connue ; le juge muet pour un geste qui se défait, puis pour un achat.
 - Le jeu d'essai du juge : au moins aussi juste que l'ancien sur les mêmes cas, en moins de 3 s.
-- Un texte venu de dehors ne crée aucune clé et ne lève aucun verrou (test d'attaque).
+- Les tests d'attaque : un texte venu de dehors (le nom qu'un appareil ou un système se donne, une page,
+  un mail, le résultat d'un outil) ne crée aucune clé, ne lève aucun verrou, ne change pas à qui est une
+  chose, ne déplace pas une chose rangée par une personne, ne place aucun micro et n'écrit aucune
+  présence qui compte.
 - Une action traverse cinq étapes au plus, avec un appel de modèle au plus pour décider.
-- `access/` et ce qui reste des demandes en attente font moins du tiers des 22 700 lignes d'aujourd'hui.
-- `docs/architecture.md` décrit le code tel qu'il est à la fusion.
+- La taille, comptée avec `wc -l` : ce qui décide (`access/` : le niveau 0, les clés, les verrous, les
+  rôles, le juge et son dossier) fait moins de 3 000 lignes, contre 10 500 aujourd'hui (`policy/` sans
+  ses réglages ni ses formulaires de clés, et les juges de `confirmations/`) ; avec les demandes en
+  attente, les suites et leurs routes, l'ensemble fait moins de la moitié des 21 800 lignes
+  d'aujourd'hui.
+- CEL n'est plus une dépendance ; `llm/tasks.py` n'a plus `intent` ni `rights_writer`.
+- `docs/architecture.md` et le README décrivent le code tel qu'il est à la fusion.
 
 ## 8. Hors de l'étape
 
 Les réflexes allumés, la préparation en parallèle, la consigne courte et la pièce C (étape 4). Les
-leçons automatiques et le nettoyage (étape 5). Donner une clé à un téléphone ou à un appareil par un
-jeton qu'on peut restreindre (plus tard, avec l'application).
+leçons automatiques et le nettoyage (étape 5). Tout ce que Domo fait dans une urgence au-delà du verrou
+qui cède : s'arrêter au « stop ! », répondre pendant qu'il travaille (décision 0020, après la
+restructuration). Donner une clé à un téléphone ou à un appareil par un jeton qu'on peut restreindre
+(plus tard, avec l'application). Reconnaître qu'un message écrit vient du réseau de la maison (une
+source de présence de plus, à mesurer : l'adresse d'origine n'est pas toujours visible sous Docker).

@@ -1,5 +1,35 @@
 # Analyse du projet et projet de restructuration
 
+> **Ce document est la proposition du 2026-12-02, gardée telle que tu l'as acceptée. Il n'est plus
+> corrigé.** Quand il contredit une décision (`docs/decisions/`), la conception d'une étape (les
+> fichiers `…-etape-N-…-design.md` à côté) ou `docs/architecture.md`, ce sont eux qui ont raison.
+>
+> Ce qui a changé depuis, et où le lire :
+>
+> - le juge unique remplace quatre appels de modèle, pas six : les deux lecteurs de la voix restent
+>   (conception de l'étape 3, parties 3.4 et 4) ;
+> - une phrase qui répond à une demande en attente est lue par ce juge, pas par le réflexe (étape 3,
+>   partie 3.4) ;
+> - le moteur du niveau 0 est du Python simple, pas un moteur du genre de Cedar (étape 3, partie 6) ;
+> - Domo donne des accès par des rôles seulement, pas des clés directes (décision 0031) ;
+> - un enfant : ni verrou d'office ni accès naturel pour ce qui peut blesser, et plus aucune protection
+>   figée dans le code (décision 0030) ;
+> - un verrou ne cède que dans une vraie urgence (décisions 0020 et 0023) ;
+> - les modules visés en partie 5.4 ne sont pas un plan : chaque conception d'étape nomme les siens
+>   (`world/`, `access/`) ;
+> - la bibliothèque est un index dans le contexte et un outil `library_look`, pas des fichiers que Domo
+>   parcourt (conception de l'étape 2, partie 3.1) ;
+> - vérifier l'état après un geste est fait depuis la 0.17.0, et dans l'outil `home` de l'étape 2 : ce
+>   n'est plus un travail de l'étape 4 ;
+> - MCP : Domo ne s'y branche pas (décision 0025) ; la « porte ouverte » de la partie 5.2 n'est ni
+>   construite ni prévue ;
+> - Home Assistant n'est plus le passage prévu vers la maison, c'est un choix : le projet livre des
+>   moyens et Domo crée ses connexions (décision 0033). Ce que ça change aux cinq étapes, et le chantier
+>   qui s'ajoute après ton essai : `2026-12-06-revue-du-plan-domo-cree-ses-connexions.md` ;
+> - réunir les migrations en une seule (partie 8, point 7) reste à trancher avec toi, à l'étape 5 ;
+> - les lignes d'état (« en cours », « rien n'est poussé », les comptes de lignes et de tests) datent
+>   du 2026-12-02 : la 0.17.0 est fusionnée, et l'étape 2 se construit.
+
 Date : 2026-12-02, sur `main` à b898f0e (0.16.1). Branche : `docs/restructuring`. Rien n'est poussé.
 
 Ce document est une **proposition**. Tes réponses du 2026-12-02 sont en partie 8. Rien n'est commencé
@@ -8,7 +38,7 @@ dans le code.
 ## 1. En bref
 
 - **La base est bonne et doit rester** : le cœur sans internet, le gardien, le coffre, le bac à sable,
-  la voix locale, la mémoire avec pgvector, le choix des modèles, le journal, les tests sur TeamCity.
+  la voix locale, la mémoire avec pgvector, le choix des modèles, le journal, les tests automatiques.
 - **Le projet penche du mauvais côté.** Tu veux un Domo qui agit vite, seul, et qui apprend. Le code est
   surtout bâti pour **décider s'il a le droit et demander des oui** : environ 31 000 lignes du cœur
   (un quart) servent aux droits, aux rôles, aux confirmations et aux preuves, avec six lecteurs ou juges

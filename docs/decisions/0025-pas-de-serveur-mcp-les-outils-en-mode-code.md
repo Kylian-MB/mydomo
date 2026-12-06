@@ -2,6 +2,8 @@
 
 Décidé le 2026-12-02. État : en vigueur, à construire (étape 2 de la restructuration).
 
+Précisée par : la décision 0033 (Home Assistant n'est plus le passage prévu, c'est un choix).
+
 Remplace : le client MCP dans le gardien, proposé le même jour.
 
 ## Tes mots
@@ -11,12 +13,16 @@ Remplace : le client MCP dans le gardien, proposé le même jour.
 
 ## Ce que ça veut dire
 
-- Domo ne se branche pas à des serveurs MCP.
+- Domo ne se branche pas à des serveurs MCP. Si un service n'existait un jour que sous cette forme, on
+  pourrait en faire un module de la bibliothèque : ce n'est ni construit ni prévu, et ce serait à
+  décider avec toi.
 - Les outils livrés avec le projet et ceux que Domo se crée ont la même forme et font une seule
   bibliothèque de fonctions.
 - Pour s'en servir, Domo écrit un petit programme qui tourne dans le bac à sable et appelle ces
   fonctions. Les longues listes restent dans le programme, elles ne repassent pas par le modèle.
-- Home Assistant est le premier outil de départ. Il parle à la maison par le gardien.
+- Home Assistant est le premier outil de départ. Il parle à la maison par le gardien. Depuis le
+  2026-12-06, c'est un outil parmi d'autres, que Domo aurait pu construire lui-même avec les mêmes
+  moyens (décision 0033).
 - Chaque fonction qui agit dit ce qu'elle fait, et passe par la barrière avant de partir.
 - Ce qu'un outil lit dehors reste marqué comme venu de dehors.
 
