@@ -359,8 +359,9 @@ async def _be_in(
     detail: str | None,
     now: datetime,
 ) -> Presence:
-    """Somebody is in a place: their open presences elsewhere end, the one here is kept (and
-    told again)."""
+    """Somebody is in a place: their open presences elsewhere end, unless the house is surer of
+    one of them (a less sure presence, an unsure voice, never moves them from it); the one here is
+    kept (and told again)."""
     sure = min(1.0, max(0.0, sure))
     open_ones = (
         select(Presence)
@@ -372,7 +373,7 @@ async def _be_in(
     for row in rows:
         if row.place_id == place_id and (person_id is not None or row.detail == detail):
             here = row
-        elif person_id is not None:
+        elif person_id is not None and round(row.sure, 3) <= round(sure, 3):  # REAL kept
             row.until = now
     if here is None:
         here = Presence(

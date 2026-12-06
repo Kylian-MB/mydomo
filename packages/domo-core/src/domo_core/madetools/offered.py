@@ -108,6 +108,9 @@ from domo_core.tools.context import (
 )
 from domo_core.world.models import Thing
 
+# The argument by which a call of a tool of several operations names the one it calls.
+CALLED_BY: Final = "do"
+
 # How many tools set aside the context of a turn names at most, the latest first (and as many
 # builds abandoned).
 MAX_ASIDE_SHOWN: Final = 10
@@ -195,14 +198,13 @@ class MadeToolOffer:
         self._risky_acts: tuple[str, ...] = tuple(
             operation.says for operation in declared.values() if operation.risks.risky_physical
         )
-        # The arguments that carry the identifiers of the things its operations act on.
-        self._targets: tuple[str, ...] = tuple(
-            dict.fromkeys(
-                operation.targets
-                for operation in declared.values()
-                if operation.targets is not None
-            )
-        )
+        # The argument that carries the identifiers of the things each operation acts on, by
+        # operation (``_called``).
+        self._targets: dict[str, str] = {
+            name: operation.targets
+            for name, operation in declared.items()
+            if operation.targets is not None
+        }
 
     def risky_acts(self) -> tuple[str, ...]:
         """What each operation of the tool that acts in the house and was not declared harmless
@@ -257,18 +259,30 @@ class MadeToolOffer:
             )
         return described(self._name, yes_facts(found), for_house=found.for_person_id is None)
 
+    def _called(self, arguments: JsonObject) -> str | None:
+        """The operation a call names: its only one when the tool has one, else the one its
+        ``do`` names (how the tools of the house name it); ``None`` when it names none."""
+        if len(self._operations) == 1:
+            return next(iter(self._operations))
+        named = arguments.get(CALLED_BY)
+        return named if isinstance(named, str) and named in self._operations else None
+
     async def _things(self, arguments: JsonObject, ctx: ToolContext) -> str | None:
-        """The ids of the things of this tool the call names in its arguments that carry them
-        (``Operation.targets``), separated by single spaces, in the order named, when there are
-        1 to ``MOST_THINGS`` known ones (unknown identifiers are skipped); ``None`` otherwise:
-        the call is then about the tool (``catalog.THINGS_FACT``). One read."""
+        """The ids of the things of this tool the call names in the argument that carries them for
+        the operation it calls (``_called``, ``Operation.targets``), separated by single spaces,
+        in the order named, when there are 1 to ``MOST_THINGS`` known ones (unknown identifiers
+        are skipped); ``None`` otherwise: the call is then about the tool
+        (``catalog.THINGS_FACT``). One read."""
+        called = self._called(arguments)
+        argument = None if called is None else self._targets.get(called)
+        if argument is None:
+            return None
         named: list[str] = []
-        for argument in self._targets:
-            given: object = arguments.get(argument)
-            if isinstance(given, str):
-                named.append(given)
-            elif isinstance(given, list):
-                named.extend(item for item in cast(list[object], given) if isinstance(item, str))
+        given: object = arguments.get(argument)
+        if isinstance(given, str):
+            named.append(given)
+        elif isinstance(given, list):
+            named.extend(item for item in cast(list[object], given) if isinstance(item, str))
         if not named:
             return None
         async with ctx.session_factory() as session:

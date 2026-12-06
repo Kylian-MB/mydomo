@@ -1603,9 +1603,14 @@ async def prepare_turn(
         )
         plans = () if elsewhere and not trusted_here else found_plans
         # Where the person is, its things and who else is there, when the house knows it (spec
-        # 3.5): the rest of the house is searched (``world_look``).
-        whereabouts = await read_or_nothing(
-            session, "where they are", lambda: around_of(session, person.id, now), None
+        # 3.5): the rest of the house is searched (``world_look``). Like the plans, never read
+        # where someone else may hear it unless the code is sure of them (spec 5, presence).
+        whereabouts = (
+            None
+            if elsewhere and not trusted_here
+            else await read_or_nothing(
+                session, "where they are", lambda: around_of(session, person.id, now), None
+            )
         )
         page_id = request.speaker.page_person_id
         if page_id is not None:

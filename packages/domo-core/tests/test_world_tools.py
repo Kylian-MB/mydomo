@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import Any, cast
 
 import pytest
+from domo_common.sandbox_api import JsonObject
 from domo_core.conversation.speaker import Speaker
 from domo_core.madetools.launch import LaunchDeps
 from domo_core.madetools.models import MadeTool
@@ -17,6 +18,7 @@ from domo_core.tools.registry import TOOLS
 from domo_core.world import service
 from domo_core.world.models import MicrophonePlace, Place, Presence, Thing
 from domo_core.world.service import Seen, SeenPlace
+from pydantic import JsonValue
 from sqlalchemy import select
 
 TURN = ["turn_on", "turn_off"]
@@ -195,14 +197,34 @@ async def test_an_act_on_known_things_is_described_with_them(ctx: ToolContext, s
             row.source_id: str(row.id) for row in (await reader.execute(select(Thing))).scalars()
         }
     five = RELAYS[:5]
-    described = await offer.describe({"ids": [*five, "light.unknown"]}, ctx.actor, ctx)
+    described = await offer.describe({"do": "act", "ids": [*five, "light.unknown"]}, ctx.actor, ctx)
     assert described.facts["things"] == " ".join(ids[source] for source in five)
     assert keys_of(described, None, ctx.person.id) == tuple(
         f"thing:{ids[source]}" for source in five
     )
     # Six known things, or none: the act stays about the tool.
-    six = await offer.describe({"ids": [*RELAYS[:6]]}, ctx.actor, ctx)
+    six = await offer.describe({"do": "act", "ids": [*RELAYS[:6]]}, ctx.actor, ctx)
     assert "things" not in six.facts
     assert keys_of(six, None, ctx.person.id) == ("tool:home",)
-    none = await offer.describe({"ids": ["light.unknown"]}, ctx.actor, ctx)
+    none = await offer.describe({"do": "act", "ids": ["light.unknown"]}, ctx.actor, ctx)
     assert "things" not in none.facts
+
+
+async def test_only_the_called_operation_s_targets_count(ctx: ToolContext, session_factory):
+    """The things a call is about are those of the operation it names (``do``): a look that
+    carries ids, or a call naming no operation of a tool that has several, is about the tool."""
+    offer = await offer_of_home(session_factory)
+    two: list[JsonValue] = [*RELAYS[:2]]
+    calls: list[JsonObject] = [{"do": "look", "ids": two}, {"ids": two}]
+    for arguments in calls:
+        described = await offer.describe(arguments, ctx.actor, ctx)
+        assert "things" not in described.facts, arguments
+    # A tool of one operation: every call is that operation.
+    async with session_factory() as writer:
+        tool = (await writer.execute(select(MadeTool).where(MadeTool.name == "home"))).scalar_one()
+        tool.operations = {"act": ACTS_ON_IDS["act"]}
+        await writer.flush()
+        single = MadeToolOffer(tool, cast(LaunchDeps, None))
+        await writer.commit()
+    described = await single.describe({"ids": two}, ctx.actor, ctx)
+    assert len(str(described.facts["things"]).split()) == 2

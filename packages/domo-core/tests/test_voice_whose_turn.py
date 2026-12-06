@@ -1019,6 +1019,30 @@ async def test_at_someone_elses_page_nothing_else_of_theirs_is_told(
     assert h.service.said == ["Of course."]
 
 
+async def test_at_someone_elses_page_an_unsure_voice_is_not_told_where_he_is(
+    house, heard, session_factory, owner, paul
+):
+    # Spec 5: where a person is, and who is with them, is not read where someone else may hear
+    # it, unless the code is sure of them (as their plans).
+    from domo_core.world import service as world
+
+    async with session_factory() as writer:
+        await world.here(writer, paul.id, "Kitchen", "told", 1.0, datetime.now(UTC))
+        await world.here(writer, owner.id, "Kitchen", "told", 1.0, datetime.now(UTC))
+        await writer.commit()
+    h = house(FakeChatModel(tool_script=["Of course.", "Of course."]))
+    page = h.page(MIC)
+    heard.speaker = voice_for(paul, at=owner)
+    await page.hears("Turn on the light.")
+    await h.turns_over()
+    assert "Where you are" not in h.model.calls[-1].system
+    # Heard where nobody else is signed in: told.
+    heard.speaker = voice_for(paul)
+    await page.hears("Turn on the light.")
+    await h.turns_over()
+    assert "Where you are" in h.model.calls[-1].system
+
+
 async def test_at_someone_elses_page_he_knows_that_something_waits_and_a_sure_voice_what(
     house, heard, session_factory, owner, paul
 ):

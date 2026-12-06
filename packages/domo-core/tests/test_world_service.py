@@ -362,3 +362,29 @@ async def test_a_state_full_of_escapes_is_kept_short_enough_for_the_database(ses
     )
     [row] = await things_of(session, tool)
     assert row.state["state"] == "off"
+
+
+async def test_a_less_sure_presence_does_not_end_a_surer_one_elsewhere(session):
+    """An unsure voice heard at a microphone does not move a person the house is surer of: the
+    surer presence stays open and stays where they are; a voice as sure, or surer, moves them."""
+    from domo_core.world.models import Presence
+
+    person = await person_named(session, "Ada")
+    await service.here(session, person.id, "Office", "told", 0.8, NOW)
+    await service.set_microphone(session, "mic-kitchen", "Kitchen", NOW)
+    later = NOW + timedelta(minutes=5)
+    assert await service.heard_at(session, "mic-kitchen", person.id, "unsure", later) == "Kitchen"
+    open_rows = (
+        await session.execute(select(Presence).where(Presence.until.is_(None)))
+    ).scalars().all()  # fmt: skip
+    assert sorted(row.source for row in open_rows) == ["microphone", "told"]
+    around = await service.around(session, person.id, later)
+    assert around is not None and around.place == "Office"
+    # Heard surely: they are in the kitchen now, and no longer in the office.
+    await service.heard_at(session, "mic-kitchen", person.id, "sure", later + timedelta(minutes=1))
+    open_rows = (
+        await session.execute(select(Presence).where(Presence.until.is_(None)))
+    ).scalars().all()  # fmt: skip
+    assert [row.source for row in open_rows] == ["microphone"]
+    around = await service.around(session, person.id, later)
+    assert around is not None and around.place == "Kitchen"
