@@ -774,7 +774,8 @@ def test_sync_on_the_relays_puts_thirteen_things_in_unknown_place(on_relays: Hom
     sensor = stub.things[RELAY_SENSOR]
     # A device class tells the kind better than the domain does.
     assert (sensor["kind"], sensor["can"]) == ("door", [])
-    assert stub.things["relay.cellar_board_2_channel_12"]["kind"] == "relay"
+    # The fake's relays are switches to Home Assistant, as a real one names them (e8db79a).
+    assert stub.things["switch.cellar_board_2_channel_12"]["kind"] == "switch"
     assert stub.things["switch.r01"]["kind"] == "switch"
 
 
