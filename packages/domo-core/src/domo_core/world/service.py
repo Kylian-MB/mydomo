@@ -350,6 +350,10 @@ async def _write_presence(
 # --- presence -----------------------------------------------------------------------------
 
 
+# How sure a presence is to move a person from a surer one elsewhere (a sure voice, the house).
+CONFIDENT: Final = 0.8
+
+
 async def _be_in(
     session: AsyncSession,
     person_id: uuid.UUID | None,
@@ -359,9 +363,9 @@ async def _be_in(
     detail: str | None,
     now: datetime,
 ) -> Presence:
-    """Somebody is in a place: their open presences elsewhere end, unless the house is surer of
-    one of them (a less sure presence, an unsure voice, never moves them from it); the one here is
-    kept (and told again)."""
+    """Somebody is in a place: their open presences elsewhere end when this one is confident
+    (``CONFIDENT`` or more) or at least as sure as each; an unsure one (an unsure voice) never
+    ends a surer one. The one here is kept (and told again)."""
     sure = min(1.0, max(0.0, sure))
     open_ones = (
         select(Presence)
@@ -373,7 +377,10 @@ async def _be_in(
     for row in rows:
         if row.place_id == place_id and (person_id is not None or row.detail == detail):
             here = row
-        elif person_id is not None and round(row.sure, 3) <= round(sure, 3):  # REAL kept
+        elif person_id is not None and (
+            # ``sure`` is kept as a REAL: compared rounded, 0.8 stays 0.8.
+            round(sure, 3) >= CONFIDENT or round(row.sure, 3) <= round(sure, 3)
+        ):
             row.until = now
     if here is None:
         here = Presence(

@@ -388,3 +388,25 @@ async def test_a_less_sure_presence_does_not_end_a_surer_one_elsewhere(session):
     assert [row.source for row in open_rows] == ["microphone"]
     around = await service.around(session, person.id, later)
     assert around is not None and around.place == "Kitchen"
+
+
+@pytest.mark.parametrize(
+    ("first", "then", "moved"),
+    [
+        (("told", 1.0), ("microphone", 0.9), True),
+        (("told", 1.0), ("microphone", 0.5), False),
+        (("home", 0.8), ("microphone", 0.9), True),
+    ],
+)
+async def test_a_confident_presence_moves_a_person_an_unsure_one_does_not(
+    session, first, then, moved
+):
+    """A new presence elsewhere ends an older open one when it is confident (``CONFIDENT``) or at
+    least as sure; an unsure one never ends a surer one."""
+    person = await person_named(session, "Ada")
+    await service.here(session, person.id, "Office", first[0], first[1], NOW)
+    later = NOW + timedelta(minutes=5)
+    await service.here(session, person.id, "Kitchen", then[0], then[1], later)
+    around = await service.around(session, person.id, later)
+    assert around is not None
+    assert around.place == ("Kitchen" if moved else "Office")
