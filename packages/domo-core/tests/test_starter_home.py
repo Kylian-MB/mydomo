@@ -52,6 +52,14 @@ class StubDomo(types.ModuleType):
         self.token = TOKEN
         self.refuse: str | None = None
         self.Refused = Refused
+        self.dry_run = dry
+        self.woken: list[Any] = []
+        # The world of this tool, as the core keeps it: what was asked of it, in order, the
+        # places and things it holds (by identifier) and which were seen in the sync begun.
+        self.world_asked: list[dict[str, Any]] = []
+        self.places: dict[str, dict[str, Any]] = {}
+        self.things: dict[str, dict[str, Any]] = {}
+        self.seen: set[str] = set()
 
     def begin(self, operation: str, amount_cents: int | None = None) -> None:
         self.begun.append(operation)
@@ -80,6 +88,61 @@ class StubDomo(types.ModuleType):
                 return {"status": answer.status, "headers": {}, "body": answer.read().decode()}
         except urllib.error.HTTPError as error:
             return {"status": error.code, "headers": {}, "body": error.read().decode()}
+
+    def wake(self, content: Any) -> None:
+        self.woken.append(content)
+
+    def world(self, request: dict[str, Any]) -> dict[str, Any]:
+        """What the core answers a tool's ``domo.world``: the bounds it holds (a list is 300 at
+        most), and the things and places of this tool, kept in memory."""
+        self.world_asked.append(request)
+        if self.dry:
+            return {"dry_run": True}
+        match request["do"]:
+            case "sync_begin":
+                self.seen = set()
+                return {"begun": True}
+            case "sync_end":
+                gone = [name for name in self.things if name not in self.seen]
+                for name in gone:
+                    del self.things[name]
+                return {"gone": len(gone)}
+            case "put":
+                for key in ("places", "things", "states", "presence"):
+                    if len(request.get(key) or []) > 300:
+                        raise Refused("too_big", f"{key} is 300 items at most")
+                for place in request.get("places") or []:
+                    self.places[place["id"]] = place
+                for one in request.get("things") or []:
+                    self.things[one["id"]] = one
+                    self.seen.add(one["id"])
+                return {}
+            case "look":
+                return self._look(request)
+        raise Refused("not_valid", "do is one of look, sync_begin, put, sync_end")
+
+    def _look(self, request: dict[str, Any]) -> dict[str, Any]:
+        def where(one: dict[str, Any]) -> str | None:
+            place = self.places.get(one["place"]) if one.get("place") else None
+            return None if place is None else str(place["name"])
+
+        asked = [key for key in ("words", "place", "kind", "state", "can") if request.get(key)]
+        found = [
+            one
+            for one in self.things.values()
+            if (not request.get("place") or (where(one) or "").lower() == request["place"].lower())
+            and (not request.get("kind") or one["kind"] == request["kind"])
+        ]
+        widened = not found and bool(asked)
+        if widened:
+            found = [one for one in self.things.values() if where(one) is None]
+        most = request.get("most", 40)
+        told = [
+            {"id": one["id"], "name": one["name"], "place": where(one) or "unknown place",
+             "kind": one["kind"], "state": None, "age_s": None, "owner": None}
+            for one in found[:most]
+        ]  # fmt: skip
+        return {"things": told, "places": [], "widened": widened, "more": max(0, len(found) - most)}
 
     def write(self, sql: str, params: list[Any] | None = None, space: str = "common") -> None:
         if sql.startswith("INSERT"):
@@ -197,10 +260,11 @@ def test_look_never_returns_more_than_sixty_and_counts_the_rest(home: Home):
     assert found["more"] == len(sensors) - 60
 
 
-def test_look_by_place_is_not_known_yet(home: Home):
+def test_look_by_place_is_not_known_before_the_house_was_synced(home: Home):
     found = home.call(do="look", kind="switch", place="kitchen")
-    assert found["place_unknown"] is True
-    assert found["things"]
+    assert found == {"things": [], "more": 0, "place_unknown": True}
+    # Nothing was read at the house: what the world does not hold there is no thing of it.
+    assert home.stub.asked == []
 
 
 def test_act_groups_by_domain_and_reads_back_wanted_and_got(home: Home):
@@ -317,10 +381,9 @@ def test_the_address_is_kept_for_the_next_calls(home: Home):
     assert nothing["things"] == [] and "base" in nothing["error"]
 
 
-def test_sync_and_heard_are_to_come(home: Home):
-    assert home.call(do="sync") == {"todo": True}
+def test_heard_is_to_come(home: Home):
     assert home.call(do="heard", events=[]) == {"todo": True}
-    assert home.stub.begun[-2:] == ["sync", "heard"]
+    assert home.stub.begun == ["heard"]
     assert home.stub.asked == []
 
 
@@ -416,3 +479,121 @@ async def test_home_is_installed_as_a_starter_and_passes_the_checks(
     assert len(held.sandbox.runs) == 3
     assert held.reviewer.asked == []
     assert all(run.entry["dry_run"] is True for run in held.sandbox.runs)
+
+
+# --- sync: the house put in the world ------------------------------------------------------
+
+
+def puts(home: Home, key: str) -> list[list[dict[str, Any]]]:
+    """The lists of ``key`` the tool put in the world, one per put, in order."""
+    return [one[key] for one in home.stub.world_asked if one["do"] == "put" and key in one]
+
+
+def test_sync_puts_floors_areas_and_every_entity(home: Home):
+    told = home.call(do="sync")
+    states = fake_states()
+    plan = app.ha_places()
+    assert told == {
+        "places": len(plan["floors"]) + len(plan["areas"]),
+        "things": len(states),
+        "gone": 0,
+    }
+    stub = home.stub
+    assert stub.begun == ["sync"]
+    # The floors come first, with no parent; each room has its floor as its parent.
+    [placed] = puts(home, "places")
+    assert [one["id"] for one in placed[:2]] == ["floor:ground_floor", "floor:first_floor"]
+    assert all(one["parent"] is None for one in placed[:2])
+    kitchen = stub.places["area:kitchen"]
+    assert (kitchen["name"], kitchen["parent"]) == ("Kitchen", "floor:ground_floor")
+    assert stub.places["area:terrace"]["parent"] is None
+    assert stub.places["area:bedroom"]["parent"] == "floor:first_floor"
+    # Every entity is a thing, named or not; the ones in a room have it as their place.
+    assert set(stub.things) == set(states)
+    kitchen_switch = [name for name, area in plan["entities"].items() if area == "kitchen"][0]
+    thing = stub.things[kitchen_switch]
+    assert thing["place"] == "area:kitchen"
+    assert (thing["kind"], thing["state"], thing["name"]) == (
+        "switch", {"state": "on"}, "Kitchen",
+    )  # fmt: skip
+    assert thing["can"] == ["turn_on", "turn_off", "toggle"]
+    nameless = stub.things["switch.r0000"]
+    assert (nameless["name"], nameless["place"]) == (None, None)
+    assert stub.things["sensor.r0064"]["can"] == []
+    # The begin and the end bracket the puts.
+    order = [one["do"] for one in stub.world_asked]
+    assert order[1] == "sync_begin" and order[-1] == "sync_end"
+
+
+def test_sync_on_the_relays_puts_thirteen_things_in_unknown_place(on_relays: Home):
+    told = on_relays.call(do="sync")
+    assert told == {"places": 0, "things": 13, "gone": 0}
+    stub = on_relays.stub
+    assert len(stub.things) == 13
+    assert {one["place"] for one in stub.things.values()} == {None}
+    assert puts(on_relays, "places") == []
+    sensor = stub.things[RELAY_SENSOR]
+    # A device class tells the kind better than the domain does.
+    assert (sensor["kind"], sensor["can"]) == ("door", [])
+    assert stub.things["relay.cellar_board_2_channel_12"]["kind"] == "relay"
+    assert stub.things["switch.r01"]["kind"] == "switch"
+
+
+def test_the_first_sync_wakes_domo_with_places_and_kinds_and_the_second_does_not(home: Home):
+    home.call(do="sync")
+    [content] = home.stub.woken
+    plan = app.ha_places()
+    assert content["first_sync"] == "home"
+    assert content["asks"] == "name them in the house's language with world_set"
+    assert content["places"] == [one["name"] for one in plan["floors"] + plan["areas"]]
+    assert content["kinds"] == ["sensor", "switch"]
+    again = home.call(do="sync")
+    assert again["gone"] == 0
+    assert len(home.stub.woken) == 1
+
+
+def test_a_sync_of_a_house_that_lost_things_tells_how_many_are_gone(home: Home):
+    home.call(do="sync")
+    home.stub.things["light.removed"] = {"id": "light.removed"}
+    assert home.call(do="sync")["gone"] == 1
+
+
+def test_a_house_that_does_not_answer_is_never_synced_empty(home: Home):
+    home.call(do="sync")
+    home.stub.refuse = "closed"
+    home.stub.world_asked.clear()
+    told = home.call(do="sync")
+    assert told["error"] == "refused" and told["places"] == 0
+    # Nothing was begun nor ended: the world still holds what it held.
+    assert [one["do"] for one in home.stub.world_asked] == ["look"]
+    assert len(home.stub.things) == len(fake_states())
+
+
+def test_sync_sends_in_chunks_of_at_most_three_hundred(home: Home):
+    home.call(do="sync")
+    assert len(fake_states()) == 1800
+    sent = [one for one in home.stub.world_asked if one["do"] == "put"]
+    assert len(sent) >= 6
+    for one in sent:
+        assert all(len(one.get(key) or []) <= 300 for key in ("places", "things"))
+    assert len(puts(home, "things")) == 6
+    # The places are sent before the things.
+    kinds = [("places" if "places" in one else "things") for one in sent]
+    assert kinds == sorted(kinds, key=lambda name: name != "places")
+    assert len(home.stub.things) == 1800
+
+
+def test_look_by_place_reads_only_that_place_s_things(home: Home):
+    home.call(do="sync")
+    found = home.call(do="look", place="Kitchen")
+    plan = app.ha_places()
+    wanted = {name for name, area in plan["entities"].items() if area == "kitchen"}
+    assert {one["id"] for one in found["things"]} == wanted
+    assert {one["place"] for one in found["things"]} == {"Kitchen"}
+    # Another filter still applies where the things are read.
+    sensors = home.call(do="look", place="Kitchen", kind="sensor")["things"]
+    assert {one["id"] for one in sensors} == {name for name in wanted if name.startswith("sensor.")}
+    assert sensors and len(sensors) < len(wanted)
+    # A place the world does not hold is not a thing found.
+    nowhere = home.call(do="look", place="Cellar")
+    assert nowhere == {"things": [], "more": 0, "place_unknown": True}

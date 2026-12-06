@@ -462,12 +462,14 @@ async def look(
     can: str | None = None,
     most: int = LOOK_MOST,
     now: datetime | None = None,
+    tool_id: uuid.UUID | None = None,
 ) -> Looked:
     """The things that answer ``words`` (looked for in their names, given names, place, kind,
     identifier and the source's label, without telling accents or capitals apart) and the other
     filters. Nothing found is never an empty answer: the things with no place come (filtered by
-    ``can`` and ``kind``), then the rest of the kind asked for, ``widened`` set."""
-    shown = await _rows_shown(session, [], now)
+    ``can`` and ``kind``), then the rest of the kind asked for, ``widened`` set. With ``tool_id``
+    only the things (and places) of that tool are searched and told."""
+    shown = await _rows_shown(session, [] if tool_id is None else [Thing.tool_id == tool_id], now)
     kinds = {row.kind: row.names for row in (await session.execute(select(WorldKind))).scalars()}
     place_rows = {row.id: row for row in (await session.execute(select(Place))).scalars()}
 
@@ -512,7 +514,11 @@ async def look(
         found = lost + same_kind
     names = [seen.place for seen in found if seen.place != UNKNOWN_PLACE]
     if widened:
-        names = [row.name for row in place_rows.values() if row.gone_at is None]
+        names = [
+            row.name
+            for row in place_rows.values()
+            if row.gone_at is None and (tool_id is None or row.tool_id == tool_id)
+        ]
     places = list(dict.fromkeys(names))[:most]
     return Looked(
         things=found[:most], places=places, widened=widened, more=max(0, len(found) - most)

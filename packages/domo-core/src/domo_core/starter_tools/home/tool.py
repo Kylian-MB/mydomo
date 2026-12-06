@@ -4,7 +4,9 @@ It reads and acts through Home Assistant's REST API with ``domo.out``, as the ac
 ``home`` (the address is the house's own, the token is in the vault: the gatekeeper puts it in
 the request, the program never sees it). ``look`` reads things' states, filtered where they are
 read; ``act`` does one gesture on several things and reads each one back, so the result says what
-was wanted and what was got; ``sync`` and ``heard`` are the world's (they come later)."""
+was wanted and what was got; ``sync`` puts the floors, the rooms and every thing of the house in
+the world (``domo.world``), and ``look`` by place reads the things the world holds in that place;
+``heard`` comes later."""
 
 import json
 import re
@@ -17,6 +19,25 @@ MOST_THINGS = 60
 # Up to this many ids are read one by one; more are read from the whole listing.
 ONE_BY_ONE = 5
 SERVICES = {"on": "turn_on", "off": "turn_off"}
+# What can be done to a thing, by its domain; any other domain has nothing to do to it.
+CAN = {
+    "light": ["turn_on", "turn_off", "toggle"],
+    "switch": ["turn_on", "turn_off", "toggle"],
+    "fan": ["turn_on", "turn_off", "toggle"],
+    "input_boolean": ["turn_on", "turn_off", "toggle"],
+    "cover": ["open_cover", "close_cover"],
+    "lock": ["lock", "unlock"],
+    "climate": ["set_temperature"],
+}
+# The most items the world takes in one put (its own bound): a big house is sent in pieces.
+CHUNK = 300
+# What the wake that follows the first sync may weigh at most, in bytes (under the launch's
+# own bound at the start): a big house is told by the first names and kinds.
+WAKE_BYTES = 3500
+# A floor and a room may share an identifier in Home Assistant: the world's identifiers of its
+# places say which they are.
+FLOOR = "floor:"
+AREA = "area:"
 JSON = {"content-type": "application/json"}
 # Where the address is kept, in the tools' base, once it was given.
 KEEP = "CREATE TABLE IF NOT EXISTS home_base (name text PRIMARY KEY, value text)"
@@ -136,8 +157,39 @@ def _read_some(base, ids):
     return [_thing(one) for one in listed if one.get("entity_id") in wanted]
 
 
+def _world(request):
+    """The world's answer to ``request``; ``Broken`` when it refuses (what it says is told)."""
+    try:
+        return domo.world(request)
+    except domo.Refused as refused:
+        raise Broken(
+            {"error": "world_refused", "reason": refused.reason, "detail": refused.detail}
+        ) from None
+
+
+def _held_in(place):
+    """The things the world holds in ``place`` (their id and the place's name), those of this
+    tool alone; empty when it holds none there (the world widens its answer then: that is no
+    thing of this place)."""
+    answer = _world({"do": "look", "place": place, "most": CHUNK})
+    if not isinstance(answer, dict) or answer.get("widened"):
+        return {}
+    return {
+        str(one["id"]): one.get("place")
+        for one in answer.get("things") or []
+        if isinstance(one, dict) and "id" in one
+    }
+
+
 def look(given, base):
     ids = list(given.get("ids") or [])
+    held = None
+    if given.get("place"):
+        held = _held_in(given["place"])
+        if not held:
+            # The world does not know this place (or nothing of the house is in it yet).
+            return {"things": [], "more": 0, "place_unknown": True}
+        ids = [name for name in ids if name in held] if ids else list(held)
     if ids:
         things = _read_some(base, ids)
     else:
@@ -149,12 +201,11 @@ def look(given, base):
         things = [t for t in things if kind in (t["kind"], t["device_class"])]
     if state:
         things = [t for t in things if t["state"] == state]
+    if held is not None:
+        for thing in things:
+            thing["place"] = held.get(thing["id"])
     told = [{k: v for k, v in t.items() if k != "device_class"} for t in things[:MOST_THINGS]]
-    found = {"things": told, "more": max(0, len(things) - MOST_THINGS)}
-    if given.get("place"):
-        # The world answers by place once it is there; until then the place is not known.
-        found["place_unknown"] = True
-    return found
+    return {"things": told, "more": max(0, len(things) - MOST_THINGS)}
 
 
 def act(given, base):
@@ -200,16 +251,119 @@ def act(given, base):
     return told
 
 
+def _chunks(items):
+    return [items[start : start + CHUNK] for start in range(0, len(items), CHUNK)]
+
+
+def _kind(one, domain):
+    """What kind of thing it is: its device class when it has one (a door, a window), else its
+    domain (a light, a switch)."""
+    return str((one.get("attributes") or {}).get("device_class") or "") or domain
+
+
+def _places_of(house):
+    """The floors, then the rooms (each on its floor, by the world's identifiers of them)."""
+    places = []
+    for floor in house.get("floors") or []:
+        places.append(
+            {"id": FLOOR + str(floor["id"]), "name": str(floor.get("name") or floor["id"]),
+             "parent": None}
+        )  # fmt: skip
+    for area in house.get("areas") or []:
+        on = area.get("floor")
+        places.append(
+            {"id": AREA + str(area["id"]), "name": str(area.get("name") or area["id"]),
+             "parent": FLOOR + str(on) if on else None}
+        )  # fmt: skip
+    return places
+
+
+def _things_of(listed, house):
+    """Every entity the house lists, named or not: its kind, its room when it has one, its state
+    and what can be done to it."""
+    rooms = {AREA + str(area["id"]) for area in house.get("areas") or []}
+    where = house.get("entities") or {}
+    things = []
+    for one in listed:
+        entity = str(one.get("entity_id") or "")
+        if not entity:
+            continue
+        domain = entity.partition(".")[0]
+        label = str((one.get("attributes") or {}).get("friendly_name") or "") or None
+        room = AREA + str(where[entity]) if entity in where else None
+        things.append(
+            {
+                "id": entity,
+                "name": label,
+                "kind": _kind(one, domain),
+                "place": room if room in rooms else None,
+                "state": {"state": str(one.get("state") or "")},
+                "can": CAN.get(domain, []),
+                "source_name": label,
+            }
+        )
+    return things
+
+
+def _first_words(places, things):
+    """What the first sync tells Domo, so that he names the rooms and kinds in the house's
+    language: their names, cut to what a wake may weigh."""
+    names = [place["name"] for place in places]
+    kinds = sorted({thing["kind"] for thing in things})
+    told = {"first_sync": "home", "places": names, "kinds": kinds}
+    told["asks"] = "name them in the house's language with world_set"
+    while len(json.dumps(told, ensure_ascii=False).encode("utf-8")) > WAKE_BYTES:
+        longer = max(("places", "kinds"), key=lambda key: len(told[key]))
+        if not told[longer]:
+            break
+        told[longer] = told[longer][: len(told[longer]) // 2]
+    return told
+
+
+def sync(base):
+    """Puts the house in the world: floors, rooms, then every thing; what the house no longer
+    lists is gone. The reads come first, so that a house that does not answer never makes the
+    world forget its things."""
+    first = not (_world({"do": "look", "most": 1}) or {}).get("things")
+    body = json.dumps({"template": SYNC_TEMPLATE})
+    house = _checked(_send("POST", base + "/api/template", JSON, body))
+    listed = _get(base, "/api/states")
+    house = house if isinstance(house, dict) else {}
+    places = _places_of(house)
+    things = _things_of(listed if isinstance(listed, list) else [], house)
+    _world({"do": "sync_begin"})
+    for chunk in _chunks(places):
+        _world({"do": "put", "places": chunk})
+    for chunk in _chunks(things):
+        _world({"do": "put", "things": chunk})
+    ended = _world({"do": "sync_end"})
+    told = {
+        "places": len(places),
+        "things": len(things),
+        "gone": int(ended.get("gone", 0)) if isinstance(ended, dict) else 0,
+    }
+    if first and (places or things):
+        try:
+            domo.wake(_first_words(places, things))
+        except domo.Refused as refused:
+            told["wake_refused"] = refused.reason
+    return told
+
+
 def run(entry):
     given = entry["arguments"]
     what = given["do"]
     domo.begin(what)
-    if what in ("sync", "heard"):
+    if what == "heard":
         return {"todo": True}
     base = _base(given)
     if not base:
         return {"things": [], "error": "give the address of Home Assistant (base) the first time"}
     try:
+        if what == "sync":
+            return sync(base)
         return look(given, base) if what == "look" else act(given, base)
     except Broken as broken:
+        if what == "sync":
+            return {"places": 0, "things": 0, "gone": 0, **broken.args[0]}
         return {"things": [], **({"more": 0} if what == "look" else {}), **broken.args[0]}

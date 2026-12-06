@@ -125,3 +125,10 @@ def out(
     elif body is not None:
         fields["body"] = body
     return _ask("out", fields)
+
+
+def world(request: dict[str, object]) -> object:
+    """Puts what this tool saw of the house in the world, or reads what it put there: ``request``
+    says ``do`` (``look``, ``sync_begin``, ``put``, ``sync_end``) and what it needs. Only the
+    things of this tool are written and read."""
+    return _ask("world", {"request": request})

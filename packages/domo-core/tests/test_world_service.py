@@ -281,3 +281,17 @@ async def test_set_thing_makes_the_place_it_names_and_reuses_it_after(session):
     looked = await service.look(session, words="bureau")
     assert len(looked.things) == 2
     assert not looked.widened
+
+
+async def test_a_look_can_be_kept_to_one_tool_s_things(session):
+    mine = await tool_named(session, "home")
+    other = await tool_named(session, "garage")
+    await service.apply(session, mine.id, things=[light("light.desk", place=None)], now=NOW)
+    await service.apply(session, other.id, things=[light("light.bench", place=None)], now=NOW)
+    both = await service.look(session, kind="light")
+    assert {thing.ref for thing in both.things} == {"home:light.desk", "garage:light.bench"}
+    only = await service.look(session, kind="light", tool_id=mine.id)
+    assert [thing.ref for thing in only.things] == ["home:light.desk"]
+    # Nothing found widens to the tool's own things only.
+    widened = await service.look(session, words="nothing like it", tool_id=other.id)
+    assert widened.widened and [thing.ref for thing in widened.things] == ["garage:light.bench"]

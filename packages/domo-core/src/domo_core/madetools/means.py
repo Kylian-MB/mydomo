@@ -175,6 +175,7 @@ from domo_core.madetools.asks import (
     ReadAsk,
     ToolAsk,
     WakeAsk,
+    WorldAsk,
     WriteAsk,
     read_ask,
 )
@@ -232,6 +233,9 @@ from domo_core.policy.settings import load_policy_settings
 from domo_core.tools.context import InvalidArguments
 from domo_core.toolsdb.spaces import SpaceLogin, space_for
 from domo_core.toolsdb.store import BaseBounds, BaseBusy, BaseRefused, ToolsBase, Trial
+from domo_core.world.program import WorldNotRight
+from domo_core.world.program import do as do_world
+from domo_core.world.program import read as read_world
 
 logger = logging.getLogger(__name__)
 # The times of the steps (``domo_common.timing``): ids, names of steps and milliseconds.
@@ -526,6 +530,7 @@ ASK_KINDS: Final[Mapping[type, str]] = {
     LaterAsk: "later",
     WakeAsk: "wake",
     OutAsk: "out",
+    WorldAsk: "world",
 }
 
 
@@ -663,6 +668,8 @@ class Means:
                 return await self._tool(ask)
             case OutAsk():
                 return await self._out(ask)
+            case WorldAsk():
+                return await self._world(ask)
 
     async def _tried(self, ask: ProgramAsk) -> JsonObject:
         """A request of a dry run (see the module docstring): refused for its form as for real,
@@ -708,6 +715,13 @@ class Means:
                 return await self._tool(ask)
             case OutAsk():
                 return await self._out(ask)
+            case WorldAsk():
+                # Refused for its form as for real; nothing is written nor read.
+                try:
+                    read_world(ask.request)
+                except WorldNotRight as wrong:
+                    return _refused(wrong.reason, wrong.detail)
+                return {"ok": {"dry_run": True}}
 
     # --- judging ---------------------------------------------------------------------------------
 
@@ -1296,6 +1310,21 @@ class Means:
         chain.wakes.setdefault(whom, {}).setdefault(name, []).append(ask.content)
         chain.tool_ids.setdefault(name, tool_id)
         return {"ok": None}
+
+    async def _world(self, ask: WorldAsk) -> JsonObject:
+        """What a tool puts in the world or reads of it: only its own things, whatever the
+        request says (``world.program``). Nothing here judges it: it is the tool's own data."""
+        tool_id = self._scope.tool_id
+        if tool_id is None:
+            return _refused("no_tool", "a program that is no tool's has no things in the world")
+        try:
+            asked = read_world(ask.request)
+            async with self._deps.session_factory() as session:
+                answer = await do_world(session, tool_id, asked, self._deps.clock())
+                await session.commit()
+        except WorldNotRight as wrong:
+            return _refused(wrong.reason, wrong.detail)
+        return {"ok": answer}
 
     async def _tool_refused(self, reason: str) -> None:
         """The audit entry of a tool asked and refused before any launch: the asking tool's name

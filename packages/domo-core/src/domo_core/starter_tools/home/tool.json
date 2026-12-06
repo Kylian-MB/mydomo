@@ -34,7 +34,10 @@
       "entry": {"do": "act", "base": "http://homeassistant.local:8123", "ids": ["light.desk"], "state": "on"},
       "expected": {"things": [{"id": "light.desk", "name": "", "wanted": "on", "got": "unknown"}]}
     },
-    {"entry": {"do": "sync"}, "expected": {"todo": true}}
+    {
+      "entry": {"do": "sync", "base": "http://homeassistant.local:8123"},
+      "expected": {"places": 0, "things": 0, "gone": 0}
+    }
   ],
   "settings": {}
 }

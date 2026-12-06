@@ -25,7 +25,10 @@ before the core sees it. ``read_ask`` reads one such line into what it asks (``P
   an object of header names (an RFC 9110 token) to values of printable ASCII and tabs; the body
   is text (``body``, sent in UTF-8) or base64 (``body_b64``), never both; ``account`` the name of
   an account (``ACCOUNT_NAME_PATTERN``), whose secret the program never sees. What a body may
-  weigh is what the line of a request holds (the sandbox's frame).
+  weigh is what the line of a request holds (the sandbox's frame);
+* ``{"do": "world", "request"}`` (``WorldAsk``, 0.18.0): what a tool puts in the world or reads
+  of it (``world.program``): ``request`` is an object whose own ``do`` and items the world's
+  answer reads, never this module.
 
 ``arguments`` may be left out (``{}``), and so may ``params`` (none), ``space`` (``common``) and
 ``amount_cents`` (``null``), and an out's ``headers`` (none), body and ``account`` (or be
@@ -82,6 +85,7 @@ _FIELDS: Final[dict[str, tuple[frozenset[str], frozenset[str]]]] = {
     "tool": (frozenset({"do", "name"}), frozenset({"do", "name", "arguments"})),
     "later": (frozenset({"do", "at"}), frozenset({"do", "at", "arguments"})),
     "wake": (frozenset({"do", "content"}), frozenset({"do", "content"})),
+    "world": (frozenset({"do", "request"}), frozenset({"do", "request"})),
     "out": (
         frozenset({"do", "method", "url"}),
         frozenset({"do", "method", "url", "headers", "body", "body_b64", "account"}),
@@ -153,6 +157,14 @@ class WakeAsk:
 
 
 @dataclass(frozen=True)
+class WorldAsk:
+    """Put in the world, or read of it, what this tool commands: ``request`` says ``do`` and what
+    that needs (``world.program``)."""
+
+    request: JsonObject
+
+
+@dataclass(frozen=True)
 class OutAsk:
     """Send an HTTP request through the gatekeeper: ``method`` (upper case), ``url``, the
     program's ``headers``, its ``body`` (bytes, ``None``: none) and the name of the ``account``
@@ -186,7 +198,9 @@ def out_address(url: str) -> tuple[str, int]:
     return parsed.host, port
 
 
-type ProgramAsk = BeginAsk | ReadAsk | WriteAsk | ActAsk | ToolAsk | LaterAsk | WakeAsk | OutAsk
+type ProgramAsk = (
+    BeginAsk | ReadAsk | WriteAsk | ActAsk | ToolAsk | LaterAsk | WakeAsk | OutAsk | WorldAsk
+)
 
 
 def read_ask(raw: JsonObject) -> ProgramAsk:
@@ -223,6 +237,11 @@ def read_ask(raw: JsonObject) -> ProgramAsk:
             return LaterAsk(_moment(raw["at"]), _arguments(raw))
         case "out":
             return _out(raw)
+        case "world":
+            request = raw["request"]
+            if not isinstance(request, dict):
+                raise AskNotRight("request is an object")
+            return WorldAsk(request)
         case _:
             return WakeAsk(raw["content"])
 

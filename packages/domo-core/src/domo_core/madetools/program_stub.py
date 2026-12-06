@@ -66,3 +66,8 @@ def out(
 ) -> object:
     """Sends an HTTP request to an open address, with the account named ``account``."""
     raise NotImplementedError(_ONLY_IN_THE_SANDBOX)
+
+
+def world(request: dict[str, object]) -> object:
+    """Puts what this tool saw of the house in the world, or reads what it put there."""
+    raise NotImplementedError(_ONLY_IN_THE_SANDBOX)
