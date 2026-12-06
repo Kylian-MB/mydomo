@@ -140,6 +140,33 @@ Règles :
 - **Mon choix** : les conceptions et suites d'avant le 2026-12-02 vont dans `docs/history/`, sans être
   corrigées. Le README perd ses renvois vers elles.
 
+### 3.7 Ce que la 0.17.0 laisse à cette étape
+
+Trois restes de la 0.17.0 (fusionnée le 2026-12-06) touchent cette étape. **Mes choix** :
+
+- **Les choses sans nom ne sont plus cherchées à tâtons.** Sur la maison d'essai, après les dix relais
+  sans nom, Domo n'essayait jamais les deux relais de la cave (aux identifiants longs). `sync` range
+  dans le monde **toutes** les choses que le système connaît, nommées ou non, avec leur genre ; une
+  chose sans pièce connue est rangée « pièce inconnue ». Quand Domo cherche « le bureau » en essayant,
+  ses candidats viennent de `world_look` (les douze relais sans pièce, cave comprise), pas d'identifiants
+  qu'il devine. Quand la personne dit « c'est celui-là », il l'écrit avec `world_set` (nom et pièce) :
+  la chose est trouvée une fois pour toutes, sans passer par la mémoire.
+- **Une recherche sans résultat ne coûte plus un tour de plus.** Depuis la 0.17.0, un listing qui ne
+  trouve rien rend la liste élargie, et Domo choisit dedans : juste, mais 8,5 s pour « allume le
+  salon » dans une maison aux noms anglais. Ici, la recherche se fait dans le code de `world_look`, en
+  une lecture : nom, noms donnés par les personnes, pièce, genre, identifiant, étiquette de la source,
+  sans tenir compte des accents ni des majuscules. Et les noms venus d'une autre langue sont réglés
+  **une fois, au branchement** : à la fin du premier `sync`, Domo est réveillé avec les pièces et les
+  genres découverts, et leur donne leurs noms dans la langue de la maison (`world_set`). Le prix est payé
+  une fois, pas à chaque demande. La liste élargie reste le dernier recours, rendue par le code.
+- **La consigne est pleine** (8 989 octets sur 9 000). Cette étape n'y ajoute rien : une phrase n'y
+  entre que si une autre, au moins aussi longue, en sort. Ce que Domo doit savoir de la bibliothèque
+  tient dans la description de `library_look` et dans la ligne de tête de l'index ; l'index, la pièce de
+  la personne et qui est là sont des blocs de données du contexte, hors du texte fixe. L'index change
+  rarement : il se place juste après le texte fixe, avant tout ce qui change à chaque tour, pour que le
+  cache de l'étape 4 le prenne sans rien déplacer. La limite des 9 000 tient jusqu'à l'étape 4, qui
+  récrit la consigne en court.
+
 ## 4. Ce qui ne change pas
 
 Les droits, les rôles, le juge et les demandes de oui restent ceux de la 0.17.0 : un geste de `home`
@@ -184,6 +211,11 @@ Mes choix, à contredire :
 - Un événement de la fausse maison change l'état d'une chose et une présence sans aucun appel à un modèle.
 - Un test montre qu'un script d'ouverture ou un événement piégé ne fait sortir aucun secret par l'écoute.
 - Domo renomme une chose, relance `sync`, et son nom tient.
+- Sur la maison aux relais du banc : après les dix relais sans nom, Domo essaie les deux de la cave ;
+  après « c'est celui-là », le « allume le bureau » suivant part droit sur la bonne chose.
+- Sur la maison aux noms anglais, sans rien d'appris par une personne : « allume le salon » est juste
+  et ne prend pas plus de temps qu'avec une pièce apprise (4,7 s sur le banc de la 0.17.0).
+- `prompts/system.md` ne dépasse pas sa taille de la 0.17.0.
 - `docs/architecture.md` décrit le code tel qu'il est à la fusion.
 
 ## 8. Hors de l'étape
