@@ -5,14 +5,16 @@ read are those of ``tool_id`` alone.
 
 A request is an object whose ``do`` is one of:
 
-* ``look`` with ``words``, ``place``, ``kind``, ``state``, ``can`` (all optional text) and
-  ``most`` (a whole number up to ``MOST_ITEMS``): this tool's things that answer, as
+* ``look`` with ``words``, ``place``, ``kind``, ``state``, ``can``, ``room`` (all optional text)
+  and ``most`` (a whole number up to ``MOST_ITEMS``): this tool's things that answer, as
   ``service.look`` finds them, each with its ``id`` (its identifier in the tool's source);
+  ``room`` is a place by its whole name only (an act on a room), else the places to pick from;
 * ``sync_begin`` and ``sync_end`` (answers ``{"gone": n}``): a sync of this tool's things;
 * ``put`` with ``places`` (``id``, ``name``, ``parent``), ``things`` (``id``, ``name``, ``kind``,
   ``place``, ``state``, ``can``, ``source_name``, ``at``: when its state took effect by the
   source's clock), ``states`` (``id``, ``state``, ``at``) and
-  ``presence`` (``person``, ``place``, ``thing``, ``sure``, ``source``), each a list of
+  ``presence`` (``person``, ``place``, ``thing``, ``sure``, ``source``: kept as the house's,
+  ``home``, below ``CONFIDENT``), each a list of
   ``MOST_ITEMS`` at most (the tool sends a big house in pieces), and ``left``: the identifiers of
   this tool's things that no longer sense anyone (a motion sensor turned off, 0.18.0): the
   presence of someone they put in their place ends (answered as ``left``, the presences ended).
@@ -35,13 +37,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.accounts.models import Person
 from domo_core.world import service
 from domo_core.world.models import Presence, Thing
-from domo_core.world.service import PRESENCE_SOURCES, PresenceSeen, Seen, SeenPlace
+from domo_core.world.service import CONFIDENT, PRESENCE_SOURCES, PresenceSeen, Seen, SeenPlace
 
 # The most items of one list of a ``put``: past it the tool sends in pieces.
 MOST_ITEMS: Final = 300
 MOST_TEXT: Final = 300
 MOST_CAN: Final = 50
-_LOOK_KEYS: Final = ("words", "place", "kind", "state", "can")
+# What a program says of someone's presence is the house's, never a person's word nor a
+# microphone's (a tool may be fed outside content), and never confident (``service.CONFIDENT``):
+# it neither ends a sure voice's presence elsewhere nor resists one.
+HOUSE_SOURCE: Final = "home"
+SURE_AT_MOST: Final = round(CONFIDENT - 0.05, 2)
+_LOOK_KEYS: Final = ("words", "place", "kind", "state", "can", "room")
 
 
 class WorldNotRight(ValueError):
@@ -197,8 +204,8 @@ def _presence(item: Mapping[str, Any]) -> PresenceSeen:
         person=person,
         place_source_id=_maybe(item.get("place"), "a presence's place"),
         thing_source_id=_maybe(item.get("thing"), "a presence's thing"),
-        sure=float(sure),
-        source=source,
+        sure=min(float(sure), SURE_AT_MOST),
+        source=HOUSE_SOURCE,
     )
 
 

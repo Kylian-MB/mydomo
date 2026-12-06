@@ -718,6 +718,10 @@ async def test_a_call_a_tool_says_it_needs_is_declared_from_the_next_call(
     assert "account_ask" in declared_in(second)
     [result] = tool_results(model.calls)
     assert result["result"]["needs"] == needs
+    # Opened for that turn only: a result's words do not keep a family open in the conversation.
+    later = owner_chat.use_model(FakeChatModel(["ok"]))
+    await owner_chat.say("Thanks.")
+    assert families_in(later.calls[0]) == []
 
 
 async def test_a_spoken_turn_brings_the_voice_family(

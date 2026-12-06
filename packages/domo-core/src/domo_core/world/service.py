@@ -8,8 +8,8 @@ nothing here refuses a correction."""
 import json
 import uuid
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, cast
 
 from sqlalchemy import delete, func, select, update
@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
 from domo_core.madetools.models import MadeTool
-from domo_core.world.match import folded, matches
+from domo_core.world.match import folded, matches, words_of
 from domo_core.world.models import (
     STATE_MAX_BYTES,
     MicrophonePlace,
@@ -35,6 +35,9 @@ PRESENCE_SOURCES = ("home", "microphone", "told")
 # The things told of a place a person is in: the rest is searched.
 AROUND_MOST = 15
 LOOK_MOST = 40
+# How far ahead of the core's now a source's moment may be (its clock a little ahead): further
+# is kept at that much, so that a moment far ahead never freezes a state that only moves forward.
+AHEAD_AT_MOST: Final = timedelta(minutes=5)
 
 
 class NoSuchThing(LookupError):
@@ -193,7 +196,13 @@ async def apply(
 ) -> Applied:
     """Puts what a tool saw in the world. It only writes rows of ``tool_id``, by ``(tool_id,
     source_id)``; a field named in a row's ``locked`` is never written; a state only moves
-    forward in time."""
+    forward in time, from a moment ``AHEAD_AT_MOST`` past ``now`` at most."""
+    latest = now + AHEAD_AT_MOST
+    things = [
+        replace(one, state_at=latest) if one.state_at and one.state_at > latest else one
+        for one in things
+    ]
+    states = [(one, state, min(at, latest)) for one, state, at in states]
     await _one_writer(session, tool_id)
     place_rows = await _upsert_places(session, tool_id, places, now)
     thing_rows = await _upsert_things(session, tool_id, things, place_rows, now)
@@ -508,15 +517,38 @@ async def look(
     most: int = LOOK_MOST,
     now: datetime | None = None,
     tool_id: uuid.UUID | None = None,
+    room: str | None = None,
 ) -> Looked:
     """The things that answer ``words`` (looked for in their names, given names, place, kind,
     identifier and the source's label, without telling accents or capitals apart) and the other
     filters. Nothing found is never an empty answer: the things with no place come (filtered by
     ``can`` and ``kind``), then the rest of the kind asked for, ``widened`` set. With ``tool_id``
-    only the things (and places) of that tool are searched and told."""
+    only the things (and places) of that tool are searched and told.
+
+    ``room`` (what an act on a room reads) is a place by its whole name or a name given to it,
+    accents, capitals and small words aside, never a place whose name only contains the words:
+    when no place of the things searched is named so, or several are, nothing is found and the
+    places whose names hold the words (or are named so) are told, ``widened`` set, for Domo to
+    pick; when none holds them, as a place nobody holds."""
     shown = await _rows_shown(session, [] if tool_id is None else [Thing.tool_id == tool_id], now)
     kinds = {row.kind: row.names for row in (await session.execute(select(WorldKind))).scalars()}
     place_rows = {row.id: row for row in (await session.execute(select(Place))).scalars()}
+    in_room: set[uuid.UUID] | None = None
+    if room is not None:
+        holding = {thing.place_id for thing, _seen in shown if thing.place_id is not None}
+        live = sorted(
+            (row for key, row in place_rows.items() if key in holding and row.gone_at is None),
+            key=lambda row: row.name,
+        )
+        said = _whole(room)
+        exact = [row for row in live if said in {_whole(name) for name in [row.name, *row.names]}]
+        alike = exact if len(exact) > 1 else []
+        if not exact:
+            alike = [row for row in live if matches(room, [row.name, *row.names])]
+        if alike:
+            names = list(dict.fromkeys(row.name for row in alike))[:most]
+            return Looked(things=[], places=names, widened=True, more=0)
+        in_room = {row.id for row in exact}
 
     def fields(thing: Thing, seen: ThingSeen) -> list[str]:
         where = place_rows.get(thing.place_id) if thing.place_id else None
@@ -533,6 +565,8 @@ async def look(
             return False
         if state is not None and folded(state) != folded(seen.state or ""):
             return False
+        if in_room is not None and thing.place_id not in in_room:
+            return False
         if place is not None:
             where = place_rows.get(thing.place_id) if thing.place_id else None
             names = [where.name, *where.names] if where is not None else [UNKNOWN_PLACE]
@@ -542,7 +576,7 @@ async def look(
 
     found = [seen for thing, seen in shown if passes(thing, seen)]
     widened = False
-    asked = any(value is not None for value in (words, place, kind, state, can))
+    asked = any(value is not None for value in (words, place, kind, state, can, room))
     if not found and asked:
         widened = True
 
@@ -572,6 +606,12 @@ async def look(
     return Looked(
         things=found[:most], places=places, widened=widened, more=max(0, len(found) - most)
     )
+
+
+def _whole(name: str) -> str:
+    """A place's name as a whole, compared: its words that count, folded (``match.words_of``),
+    or the name folded when it has none."""
+    return " ".join(words_of(name)) or folded(name)
 
 
 # --- what Domo or a person corrects ---------------------------------------------------------

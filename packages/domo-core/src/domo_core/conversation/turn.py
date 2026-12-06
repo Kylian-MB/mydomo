@@ -2484,7 +2484,9 @@ class Turn:
         ``account_ask``), opened so that the next call of the turn declares them: he is never
         told of a call he is not given. Read in the result itself or in a launch's ``result``;
         a name that is no tool of a family opens nothing. Declared only: the rights decide at
-        the call, as for any family."""
+        the call, as for any family. Opened for this turn only (``ToolContext.opened_here``): a
+        result's words, which any tool may write, never keep a family open in the
+        conversation."""
         told = record.model_result
         inner = told.get("result")
         places: list[object] = [told, inner]
@@ -2495,7 +2497,7 @@ class Turn:
             for name in cast(JsonObject, needs):
                 family = family_of(name)
                 if family is not None:
-                    open_family(self._ctx, family)
+                    self._ctx.opened_here.add(family)
 
     def _shown_if_not_open(self, call: ToolCall, record: ActionRecord) -> ActionRecord:
         """``record``, or, when the model called with wrong arguments a tool of the turn that

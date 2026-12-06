@@ -301,10 +301,11 @@ class MadeToolOffer:
             named.extend(item for item in cast(list[object], given) if isinstance(item, str))
         room = arguments.get(PLACE_ARGUMENT)
         if not named and isinstance(room, str) and room.strip():
-            # A room and no ids: what the world holds there (as the program's look by place finds
-            # it) that something can be done to; the program acts on some of these at most.
+            # A room and no ids: what the world holds there (as the program's look by room finds
+            # it: the place of that very name, ``world.look``) that something can be done to; the
+            # program acts on some of these at most.
             async with ctx.session_factory() as session:
-                looked = await world.look(session, place=room, tool_id=self._id, most=ROOM_MOST)
+                looked = await world.look(session, room=room, tool_id=self._id, most=ROOM_MOST)
                 held = (
                     [] if looked.widened else [one.ref.partition(":")[2] for one in looked.things]
                 )
@@ -313,7 +314,9 @@ class MadeToolOffer:
                     .where(Thing.tool_id == self._id, Thing.source_id.in_(set(held)))
                     .where(func.jsonb_array_length(Thing.can) > 0)
                 )
-                named = [source for source in held if source in set(rows.scalars())]
+                # Read once: a result is consumed by its first reading.
+                can_act = set(rows.scalars())
+                named = [source for source in held if source in can_act]
             if looked.more:
                 return None
         if not named:

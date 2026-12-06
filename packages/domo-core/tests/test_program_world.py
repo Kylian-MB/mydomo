@@ -11,7 +11,9 @@ from domo_core.accounts.models import Person
 from domo_core.madetools.launch import ForWhom
 from domo_core.madetools.means import Chain, LaunchScope, Means
 from domo_core.madetools.risks import read_operations
+from domo_core.world import program
 from domo_core.world.models import Place, Thing
+from domo_core.world.service import CONFIDENT
 from fakes import FakeAsk, FakeRefused
 from sqlalchemy import select
 from test_madetools_handover import BEGIN, OPERATIONS, add_tool, by_program, deps_of
@@ -215,3 +217,23 @@ async def test_a_put_of_more_than_three_hundred_is_refused_with_a_reason(
     assert met[7] == {"places": 0, "things": 300, "states": 0, "presence": 0}
     # Nothing of a refused put was written: only the 300 of the last one.
     assert len(await things_in_base(session_factory)) == 300
+
+
+def test_a_program_s_presence_is_the_house_s_and_never_sure_enough_to_outrank_a_voice():
+    """A tool may be fed outside content: what it says of someone's presence is the house's
+    (``home``), never a person's word (``told``) nor a microphone's, and never as sure as a
+    confident presence (``CONFIDENT``), so that it cannot end a sure voice's nor resist one."""
+    person = "7f0c2a52-56f3-4c7e-9b8f-0d7e2c1b5a11"
+    for source in ("told", "microphone", "home"):
+        asked = program.read(
+            {
+                "do": "put",
+                "presence": [{"person": person, "place": "r", "sure": 1, "source": source}],
+            }
+        )
+        assert isinstance(asked, program.Put)
+        [seen] = asked.presence
+        assert seen.source == "home", source
+        assert seen.sure < CONFIDENT, source
+    low = program.read({"do": "put", "presence": [{"place": "r", "sure": 0.3, "source": "home"}]})
+    assert isinstance(low, program.Put) and low.presence[0].sure == 0.3

@@ -405,9 +405,10 @@ _KEEP_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 
 
 class ListenSend(_Model):
-    """A step of an opening: a message to send. A string value that is exactly ``"$secret"``,
-    at any depth (never a key, never inside a longer string), is replaced by the account's
-    value by the gatekeeper."""
+    """A step of an opening: a message to send. The gatekeeper puts the account's value only
+    where a string value is exactly ``"$secret"``, and only as a login puts it: once, in the
+    first ``send``, as a top-level value of a flat object; never inside a longer string, never a
+    key, never deeper (``domo_gatekeeper.listen``, rule 4)."""
 
     send: JsonObject
 

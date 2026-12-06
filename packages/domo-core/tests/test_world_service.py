@@ -437,3 +437,58 @@ async def test_a_confident_presence_moves_a_person_an_unsure_one_does_not(
     around = await service.around(session, person.id, later)
     assert around is not None
     assert around.place == ("Kitchen" if moved else "Office")
+
+
+async def test_a_room_is_a_place_of_that_whole_name_or_the_places_to_pick_from(session):
+    """What an act on a room reads (``room``): the place of that whole name or of a name given to
+    it, accents, capitals and small words aside; words that name no place wholly, or name several,
+    find nothing and tell the places that hold them; words no place holds, every place."""
+    tool = await tool_named(session)
+    await service.apply(
+        session, tool.id,
+        places=[SeenPlace("p1", "Chambre parents", None), SeenPlace("p2", "Chambre enfant", None),
+                SeenPlace("p3", "Salon d'été", None)],
+        things=[light("light.a", place="p1"), light("light.b", place="p2"),
+                light("light.c", place="p3")],
+        now=NOW,
+    )  # fmt: skip
+    unclear = await service.look(session, room="la chambre")
+    assert (unclear.things, unclear.widened) == ([], True)
+    assert unclear.places == ["Chambre enfant", "Chambre parents"]
+    assert (await service.look(session, room="salon")).places == ["Salon d'été"]
+    exact = await service.look(session, room="la CHAMBRE enfant")
+    assert [thing.ref for thing in exact.things] == ["home:light.b"]
+    assert not exact.widened
+    assert [one.ref for one in (await service.look(session, room="salon d ete")).things] == [
+        "home:light.c"
+    ]
+    await service.set_place(session, "Salon d'été", names=["salon"], by="domo", now=NOW)
+    assert [one.ref for one in (await service.look(session, room="Le salon")).things] == [
+        "home:light.c"
+    ]
+    nowhere = await service.look(session, room="garage")
+    assert nowhere.widened and set(nowhere.places) == {
+        "Chambre parents", "Chambre enfant", "Salon d'été"
+    }  # fmt: skip
+    # A look by place stays as wide as it was.
+    assert len((await service.look(session, place="chambre")).things) == 2
+
+
+async def test_a_state_s_moment_from_a_tool_is_never_far_in_the_future(session):
+    """A tool that tells a moment far ahead (a wrong clock, or worse) does not freeze the thing's
+    state: the moment is kept a few minutes ahead of now at most, so the next change is kept."""
+    tool = await tool_named(session)
+    far = NOW + timedelta(days=365)
+    ahead = replace(light(state={"state": "on"}), state_at=far)
+    await service.apply(session, tool.id, things=[ahead], now=NOW)
+    [row] = await things_of(session, tool)
+    assert row.state_at is not None and row.state_at <= NOW + timedelta(minutes=5)
+    later = NOW + timedelta(minutes=10)
+    heard = [("light.desk", {"state": "off"}, later)]
+    assert (await service.apply(session, tool.id, states=heard, now=later)).states == 1
+    told_far = [("light.desk", {"state": "on"}, far)]
+    await service.apply(session, tool.id, states=told_far, now=later)
+    await session.refresh(row)
+    assert row.state == {"state": "on"} and row.state_at <= later + timedelta(minutes=5)
+    after = [("light.desk", {"state": "off"}, later + timedelta(minutes=6))]
+    assert (await service.apply(session, tool.id, states=after, now=later)).states == 1

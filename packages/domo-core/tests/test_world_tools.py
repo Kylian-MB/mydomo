@@ -292,3 +292,69 @@ async def test_only_the_called_operation_s_targets_count(ctx: ToolContext, sessi
         await writer.commit()
     described = await single.describe({"ids": two}, ctx.actor, ctx)
     assert len(str(described.facts["things"]).split()) == 2
+
+
+async def rooms_of_lamps(ctx: ToolContext, session_factory, rooms: dict[str, int]) -> None:
+    """Rooms of the tool ``home`` (``room_<n>``, named as given), each with a sensor listed first
+    (nothing can be done to it) and its number of lamps."""
+    async with session_factory() as writer:
+        tool = (await writer.execute(select(MadeTool).where(MadeTool.name == "home"))).scalar_one()
+        places = [SeenPlace(f"room_{n}", name, None) for n, name in enumerate(rooms, start=2)]
+        things: list[Seen] = []
+        for n, lamps in enumerate(rooms.values(), start=2):
+            things.append(Seen(f"sensor.t{n}", "A sensor", "sensor", f"room_{n}", None, [], None))
+            things.extend(
+                Seen(f"light.r{n}_{lamp}", f"Lamp {lamp}", "light", f"room_{n}", None, TURN, None)
+                for lamp in range(1, lamps + 1)
+            )
+        await service.apply(writer, tool.id, places=places, things=things, now=ctx.clock())
+        await writer.commit()
+
+
+async def ids_by_source(session_factory) -> dict[str, str]:
+    async with session_factory() as reader:
+        rows = (await reader.execute(select(Thing))).scalars()
+        return {row.source_id: str(row.id) for row in rows}
+
+
+@pytest.mark.parametrize("lamps", [2, 5])
+async def test_an_act_on_a_room_is_about_every_thing_there_that_can_be_acted_on(
+    ctx: ToolContext, session_factory, lamps: int
+):
+    """« Allume le salon » with several lamps and a sensor listed first: the act is about every
+    lamp of the room (the program acts on each), never the first alone nor the tool."""
+    await rooms_of_lamps(ctx, session_factory, {"Living room": lamps})
+    offer = await offer_of_home(session_factory)
+    ids = await ids_by_source(session_factory)
+    described = await offer.describe(
+        {"do": "act", "place": "Living room", "state": "on"}, ctx.actor, ctx
+    )
+    wanted = [ids[f"light.r2_{lamp}"] for lamp in range(1, lamps + 1)]
+    assert described.facts["things"] == " ".join(wanted)
+
+
+async def test_an_act_on_a_room_takes_the_room_of_that_very_name(ctx: ToolContext, session_factory):
+    """« Allume la chambre » in a house of two bedrooms: no room is named exactly so, so the act
+    is about none of their things (the program sends nothing and tells the rooms, for Domo to
+    pick). A room named exactly so, accents and capitals aside, or given that name, is the one
+    meant, never the rooms whose names only contain the words."""
+    await rooms_of_lamps(
+        ctx, session_factory, {"Chambre parents": 1, "Chambre enfant": 1, "Salon d'été": 1}
+    )
+    offer = await offer_of_home(session_factory)
+    ids = await ids_by_source(session_factory)
+    for said in ("chambre", "salon", "Chambre"):
+        described = await offer.describe(
+            {"do": "act", "place": said, "state": "on"}, ctx.actor, ctx
+        )
+        assert "things" not in described.facts, said
+    exact = await offer.describe(
+        {"do": "act", "place": "chambre ENFANT", "state": "on"}, ctx.actor, ctx
+    )
+    assert exact.facts["things"] == ids["light.r3_1"]
+    await call(ctx, "world_set", place_name="Salon d'été", names=["salon"])
+    named = await offer.describe({"do": "act", "place": "Salon", "state": "on"}, ctx.actor, ctx)
+    assert named.facts["things"] == ids["light.r4_1"]
+    # A look by place stays as wide as it was: every bedroom.
+    found = await call(ctx, "world_look", place="chambre")
+    assert {thing["place"] for thing in found["things"]} == {"Chambre parents", "Chambre enfant"}

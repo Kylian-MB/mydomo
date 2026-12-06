@@ -21,6 +21,7 @@ import pytest
 from domo_common.sandbox_api import MAX_ASK_BYTES, RunRequest, RunResult
 from domo_core.madetools.models import MadeTool
 from domo_core.madetools.starters import STARTERS, shipped
+from domo_core.world.match import matches, words_of
 from sqlalchemy import select
 from test_starters import Setup
 
@@ -158,6 +159,18 @@ class StubDomo(types.ModuleType):
             place = self.places.get(one["place"]) if one.get("place") else None
             return None if place is None else str(place["name"])
 
+        if request.get("room"):
+            # As ``world.service.look`` reads a room: the place of that whole name, else the
+            # places whose names hold the words, told for Domo to pick.
+            room = request["room"]
+            held = sorted({name for one in self.things.values() if (name := where(one))})
+            exact = [name for name in held if words_of(name) == words_of(room)]
+            alike = exact if len(exact) > 1 else []
+            alike = alike or ([name for name in held if matches(room, [name])] if not exact else [])
+            if alike:
+                return {"things": [], "places": alike, "widened": True, "more": 0}
+            # No room holds the words: a place nobody holds.
+            request = {**request, "place": exact[0] if exact else "(none)"}
         asked = [key for key in ("words", "place", "kind", "state", "can") if request.get(key)]
         found = [
             one
@@ -867,6 +880,27 @@ def test_act_on_a_place_acts_on_what_can_take_the_gesture_there(home: Home):
     # Ids given: the room changes nothing.
     both = home.call(do="act", ids=["switch.office"], place="Living room", state="off")
     assert [one["id"] for one in both["things"]] == ["switch.office"]
+
+
+def test_act_on_a_room_acts_on_the_room_of_that_very_name_only(home: Home):
+    """« Allume la chambre »: the room of that whole name is acted on, never another whose name
+    only holds the word (« Small bedroom »). Words that name no room wholly: nothing is sent,
+    the rooms that hold them are told with the call that names the one meant, for Domo to
+    pick."""
+    home.call(do="sync")
+    app.reset_house([])
+    found = home.call(do="act", place="bedroom", state="off")
+    assert [one["id"] for one in found["things"]] == ["switch.bedroom"]
+    assert fake_states()["switch.small_bedroom"]["state"] == "on"
+    home.stub.asked.clear()
+    small = home.call(do="act", place="small", state="off")
+    assert not [path for method, path in home.stub.asked if method == "POST"]
+    assert small == {
+        "things": [], "more": 0, "place_unknown": True, "places": ["Small bedroom"],
+        "needs": {"world_set": {"place_name": "<the place it means, above>", "names": ["small"]}},
+    }  # fmt: skip
+    # A look by place stays as it was.
+    assert home.call(do="look", place="Small bedroom")["things"]
 
 
 def test_act_on_neither_ids_nor_place_acts_on_the_whole_house(home: Home):
