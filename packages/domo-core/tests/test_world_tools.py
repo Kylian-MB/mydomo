@@ -120,6 +120,14 @@ async def test_a_room_given_a_name_is_found_by_it_whatever_its_accents_and_capit
         assert [thing["ref"] for thing in found["things"]] == ["home:light.desk"], said
         assert found["widened"] is False
         assert found["things"][0]["place"] == "Office"
+    # The source's name stays: nothing the room was found by before is lost.
+    found = await call(ctx, "world_look", place="Office")
+    assert [thing["ref"] for thing in found["things"]] == ["home:light.desk"]
+    # A kind named in the household's language keeps its own word too.
+    await call(ctx, "world_set", kind="light", kind_names=["lampe"])
+    for said in ("lampe", "light"):
+        found = await call(ctx, "world_look", words=said)
+        assert [thing["ref"] for thing in found["things"]] == ["home:light.desk"], said
 
 
 async def test_world_set_a_microphone_s_place(ctx: ToolContext, session_factory):

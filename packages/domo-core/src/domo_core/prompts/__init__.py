@@ -382,6 +382,9 @@ class ToolWake:
     ``given_by`` is what gave it, as the code knows it, never by the name: a tool Domo made, a
     program he ran by hand (even when its ``run`` is not known), or a fact a channel of the house's
     own code reports (``channel``: the voice channel's, not a tool's text and nobody's words).
+    ``starter`` is set by the code alone: the tool is a starter running the project's own code
+    (never one Domo wrote or changed); its first sync is then followed by the core's sentence on
+    names (``FIRST_SYNC_NAMING``).
     The context gives it as data, on one line, under ``result`` (``_tool_wake_lines``); nothing
     else reads it, the yes-judge neither."""
 
@@ -390,6 +393,7 @@ class ToolWake:
     run: str | None = None
     reaches: tuple[str, ...] | None = None
     given_by: WakeGiver = "tool"
+    starter: bool = False
 
 
 # What the context says before what a tool woke Domo with (the name is a tool's, ``a-z0-9_``).
@@ -1399,16 +1403,42 @@ def _due_lines(due: Sequence[DuePlan], woke_today: int) -> list[str]:
     ]
 
 
+# The core's own sentence after a starter's first sync (``ToolWake.starter``): what the tool says
+# is data, so the ask to name its places and kinds is the code's, never the tool's.
+FIRST_SYNC_NAMING: Final = (
+    "Those places and kinds came with the house system's own names (data above): give those "
+    "you judge unclear for the household their names in its language with world_set (names, "
+    "kind_names); the system's names stay."
+)
+
+
+def _first_sync(wake: ToolWake) -> bool:
+    """Whether ``wake`` is a starter's first sync: the code's flag, and a ``first_sync`` among
+    what it says (one thing, or several at once)."""
+    content = wake.content
+    said: list[object] = (
+        list(cast("list[object]", content)) if isinstance(content, list) else [content]
+    )
+    return wake.starter and any(
+        isinstance(one, dict) and "first_sync" in cast("dict[str, object]", one) for one in said
+    )
+
+
 def _tool_wake_lines(wakes: Sequence[ToolWake]) -> list[str]:
     """The lines of the context of a turn a tool of Domo woke him for: one per tool, its name in
     the heading (``tool_wake_heading``), then what it says as JSON on the same line, under
     ``result`` as in a tool's result (its words stay inside their quotes, and no key of theirs is
-    a key of the line: they cannot imitate a label of the code's). Nothing without one."""
-    return [
-        f"{tool_wake_heading(wake.tool, wake.run, wake.reaches)}"
-        f"{json.dumps({'result': sendable(wake.content)}, ensure_ascii=False)}"
-        for wake in wakes
-    ]
+    a key of the line: they cannot imitate a label of the code's). A starter's first sync is
+    followed by the core's sentence on names (``FIRST_SYNC_NAMING``). Nothing without one."""
+    lines: list[str] = []
+    for wake in wakes:
+        lines.append(
+            f"{tool_wake_heading(wake.tool, wake.run, wake.reaches)}"
+            f"{json.dumps({'result': sendable(wake.content)}, ensure_ascii=False)}"
+        )
+        if _first_sync(wake):
+            lines.append(FIRST_SYNC_NAMING)
+    return lines
 
 
 # How many of the owner's directives in force a turn is told at most: the global ones first, then
