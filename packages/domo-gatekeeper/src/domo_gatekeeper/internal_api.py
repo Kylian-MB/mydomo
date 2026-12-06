@@ -11,7 +11,8 @@ middleware, so it covers unknown paths too and runs before any body is read.
 
 Errors are small JSON bodies, ``{"error": "<code>"}``: they carry no secret, no header value and
 no echo of the request, so the core can map them and nothing leaks through them. The requests of
-programs (``/internal/out``, see ``out``) are refused the same way, as ``{"code": "<code>"}``.
+programs (``/internal/out``, see ``out``) are refused the same way, as ``{"code": "<code>"}``, and
+so are the listens of the core (``/internal/listens/{id}``, see ``listen``).
 """
 
 import hmac
@@ -25,6 +26,8 @@ from urllib.parse import unquote, urlsplit
 import httpx
 from domo_common.gatekeeper_api import (
     REF_PATTERN,
+    ListenNext,
+    ListenOpen,
     OutRefusalCode,
     OutRequest,
     PhraseCompared,
@@ -54,6 +57,7 @@ from domo_gatekeeper.errors import (
     UpstreamTimeoutError,
     VaultDecryptError,
 )
+from domo_gatekeeper.listen import Listens
 from domo_gatekeeper.out import ProgramRelay
 from domo_gatekeeper.phrases import PhraseStore
 from domo_gatekeeper.providers import ProviderRegistry, default_port
@@ -101,6 +105,10 @@ _OUT_STATUSES: dict[OutRefusalCode, int] = {
     "bad_request": 400,
     "zone_changed": 403,
 }
+
+LISTEN_PATH = "/internal/listens/{listen_id}"
+# The largest body a listen's routes read: an opening of a few messages, a dozen kept fields.
+MAX_LISTEN_BODY_BYTES = 64 * 1024
 
 PROVIDER_ZONE_PATH = "/internal/providers/{provider_id}/zone"
 
@@ -185,15 +193,15 @@ def _caller_headers(request: Request) -> dict[str, str]:
     return headers
 
 
-async def _read_body(request: Request) -> bytes:
+async def _read_body(request: Request, most: int = MAX_RELAY_BODY_BYTES) -> bytes:
     declared = request.headers.get("content-length", "")
-    if declared.isdecimal() and int(declared) > MAX_RELAY_BODY_BYTES:
+    if declared.isdecimal() and int(declared) > most:
         raise _ApiError(413, "body_too_large")
     chunks: list[bytes] = []
     size = 0
     async for chunk in request.stream():
         size += len(chunk)
-        if size > MAX_RELAY_BODY_BYTES:
+        if size > most:
             raise _ApiError(413, "body_too_large")
         chunks.append(chunk)
     return b"".join(chunks)
@@ -251,11 +259,13 @@ def create_internal_app(
     out_relay: ProgramRelay | None = None,
     reach: Reach | None = None,
     lookup: Lookup = lookup_addresses,
+    listens: Listens | None = None,
 ) -> FastAPI:
     """The internal app; ``phrases`` keeps and compares the spoken phrases (``PHRASES_PATH``),
-    ``out_relay`` serves the requests of programs (``OUT_PATH``) and ``reach`` (with the resolver
-    ``lookup``) tells where a declared provider's address leads (``PROVIDER_ZONE_PATH``): the app
-    has none of these routes without them."""
+    ``out_relay`` serves the requests of programs (``OUT_PATH``), ``reach`` (with the resolver
+    ``lookup``) tells where a declared provider's address leads (``PROVIDER_ZONE_PATH``) and
+    ``listens`` holds the listens of the core (``LISTEN_PATH``): the app has none of these routes
+    without them."""
     if not core_token:
         raise ValueError("The core token must not be empty.")
     # No API docs or schema: nothing here is for browsing.
@@ -429,5 +439,47 @@ def create_internal_app(
             except OutRefused as refused:
                 return _out_refusal(refused.code)
             return JSONResponse(answer.model_dump(mode="json"))
+
+    if listens is not None:
+        held = listens
+
+        # A listen is refused as a program's request is, ``{"code": ...}``; read and checked
+        # here, not by FastAPI, so that whatever is wrong with a body is "bad_request".
+
+        @app.put(LISTEN_PATH)
+        async def open_listen(listen_id: str, request: Request) -> Response:
+            try:
+                ask = ListenOpen.model_validate_json(
+                    await _read_body(request, MAX_LISTEN_BODY_BYTES)
+                )
+            except (_ApiError, ValidationError):
+                return _out_refusal("bad_request")
+            if ask.id != listen_id:
+                return _out_refusal("bad_request")
+            try:
+                await held.open(ask)
+            except OutRefused as refused:
+                return _out_refusal(refused.code)
+            return Response(status_code=204)
+
+        @app.post(LISTEN_PATH + "/next")
+        async def next_of_listen(listen_id: str, request: Request) -> Response:
+            try:
+                ask = ListenNext.model_validate_json(
+                    await _read_body(request, MAX_LISTEN_BODY_BYTES)
+                )
+            except (_ApiError, ValidationError):
+                return _out_refusal("bad_request")
+            batch = await held.next(listen_id, ask.after)
+            if batch is None:
+                # Not held (closed, or the gatekeeper restarted): the core opens it again.
+                return _error_response(404, "not_found")
+            return JSONResponse(batch.model_dump(mode="json"))
+
+        @app.delete(LISTEN_PATH, status_code=204)
+        async def close_listen(listen_id: str) -> Response:
+            if not await held.close(listen_id):
+                return _error_response(404, "not_found")
+            return Response(status_code=204)
 
     return app

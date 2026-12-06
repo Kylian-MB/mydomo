@@ -349,6 +349,15 @@ class ProgramRelay:
 
     # --- Rules 1 and 2 ----------------------------------------------------------------------------
 
+    async def where(
+        self, url: httpx.URL, open: list[OpenAddress]
+    ) -> tuple[str, int, IPAddress, Zone]:
+        """Rules 1 and 2 alone, for a connection that is not a program's request (a listen, see
+        ``listen``): the host and port of ``url``, the one address it leads to (the connection
+        goes there and nowhere else) and its zone; ``OutRefused`` as for a request."""
+        target = await self._judge(url, open)
+        return target.host, target.port, target.address, target.zone
+
     async def _judge(self, url: httpx.URL, open: list[OpenAddress]) -> _Target:
         host, port, matching = _opened(url, open)
         try:

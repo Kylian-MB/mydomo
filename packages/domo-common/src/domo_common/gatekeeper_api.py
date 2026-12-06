@@ -17,7 +17,7 @@ only escaped where it is shown.
 """
 
 import re
-from typing import Annotated, Final, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -31,7 +31,7 @@ from pydantic import (
     model_validator,
 )
 
-from domo_common.sandbox_api import ANSWER_CEILING_BYTES
+from domo_common.sandbox_api import ANSWER_CEILING_BYTES, JsonObject
 from domo_common.text_rules import LANGUAGE_TAG, is_plain_line, plain_problem
 
 # Allowed secret references. Pydantic (Rust regex) only matches ``$`` at the very end of the
@@ -384,6 +384,105 @@ class OutResponse(_Model):
     body_b64: str
     zone: Zone
     hops: int
+
+
+# --- A listen (``/internal/listens/{id}``) ------------------------------------------------------
+
+# The most steps an opening has, and the most fields a listen keeps of a message.
+LISTEN_MOST_STEPS: Final = 8
+LISTEN_MOST_KEPT: Final = 12
+# The most parts of a kept path: deep enough for any event worth keeping, never a walk.
+LISTEN_MOST_PATH_PARTS: Final = 6
+# The id the core gives a listen: what the routes name it by, and the logs.
+LISTEN_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+# One part of a kept path: a plain key. Never one that starts with ``_``: a path only ever reads
+# the keys of a JSON object, and says so.
+_KEEP_PART_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_]{0,63}")
+_KEEP_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
+
+
+class ListenSend(_Model):
+    """A step of an opening: a message to send. A string value that is exactly ``"$secret"``,
+    at any depth (never a key, never inside a longer string), is replaced by the account's
+    value by the gatekeeper."""
+
+    send: JsonObject
+
+
+class ListenExpect(_Model):
+    """A step of an opening: the next message must have every key and value given (``10 s``
+    at most)."""
+
+    expect: JsonObject
+
+
+ListenStep = ListenSend | ListenExpect
+
+
+def _check_keep_path(path: str) -> str:
+    parts = path.split(".")
+    if len(parts) > LISTEN_MOST_PATH_PARTS or not all(
+        _KEEP_PART_RE.fullmatch(part) for part in parts
+    ):
+        raise ValueError("a kept path is dot-separated plain keys, six at most")
+    return path
+
+
+def _check_keep_name(name: str) -> str:
+    if _KEEP_NAME_RE.fullmatch(name) is None:
+        raise ValueError("a kept field is named by a plain key")
+    return name
+
+
+KeepPath = Annotated[str, AfterValidator(_check_keep_path)]
+KeepName = Annotated[str, AfterValidator(_check_keep_name)]
+
+
+class ListenOpen(_Model):
+    """A listen the core asks the gatekeeper to hold (``PUT /internal/listens/{id}``): a
+    WebSocket to ``url``, whose host and port are exactly those of ``open`` (``ws`` goes with
+    ``http``, ``wss`` with ``https``), guarded as a program's request is (``OutRefusalCode``).
+
+    ``opening`` is played on every connection, first or reopened; then a message that has every
+    key and value of ``when`` is kept as the fields of ``keep``: each name the core gives, read
+    at its dotted path in the message (a scalar, or nothing). ``expect_zone`` is the zone the
+    core judged: the address must still lead there, on every connection.
+    """
+
+    id: str = Field(pattern=LISTEN_ID_PATTERN)
+    url: str = Field(min_length=1, max_length=2048)
+    open: OpenAddress
+    account: Ref | None = None
+    opening: list[ListenStep] = Field(
+        default_factory=list[ListenStep], max_length=LISTEN_MOST_STEPS
+    )
+    keep: dict[KeepName, KeepPath] = Field(max_length=LISTEN_MOST_KEPT)
+    when: JsonObject = Field(default_factory=dict[str, Any])
+    expect_zone: Zone
+
+
+class ListenNext(_Model):
+    """The core asks for what came after the event numbered ``after`` (0 for the first)."""
+
+    after: int = Field(ge=0)
+
+
+# Where a listen stands: connected, connecting (the first time or again after a drop), connected
+# again since the last batch (said once: the core then syncs what it missed), or given up.
+ListenState = Literal["open", "opening", "reopened", "closed"]
+
+
+class ListenBatch(_Model):
+    """What a listen kept since ``after``: the events, the number of the last one (``after``
+    when none), how many were dropped since the last batch (too many a second, too many
+    waiting, or too large), its state, and why it was dropped or closed (a code, never a text
+    of the far side)."""
+
+    events: list[JsonObject]
+    last: int
+    dropped: int
+    state: ListenState
+    reason: str | None = None
 
 
 # --- The spoken phrase (``/internal/phrases/{ref}``) ----------------------------------------------
