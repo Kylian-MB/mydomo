@@ -33,7 +33,11 @@ lancer tout de suite et le garder comme outil à lui, qui tourne à part dans un
 bac à sable sans réseau et garde ses données dans une base à lui (voir
 [L'assistant se crée des outils](#domo-se-crée-des-outils)). Sur sa page, tu
 peux aussi lui parler à voix haute et l'entendre répondre (voir
-[Parler à l'assistant à voix haute](#parler-à-lassistant-à-voix-haute)). D'autres
+[Parler à l'assistant à voix haute](#parler-à-lassistant-à-voix-haute)). Il
+connaît aussi la maison : ses pièces, ses appareils et qui est où, entendus au
+moment où ils changent, avec un premier outil livré par le projet pour brancher
+Home Assistant, ou un outil qu'il se construit lui-même (voir
+[Les appareils et la bibliothèque](#les-appareils-et-la-bibliothèque)). D'autres
 outils et d'autres façons de parler à l'assistant viendront dans les itérations
 suivantes.
 
@@ -1575,8 +1579,11 @@ servent à tout le monde à la maison.
   il demande au cœur de l'assistant ce dont il a besoin, une demande à la fois :
   garder ou lire des données dans la base des outils (plus bas), lancer un
   autre de ses outils, être relancé à une heure, réveiller l'assistant pour
-  quelqu'un, ou envoyer une requête au-dehors par le gardien (voir « Sortir »,
-  plus bas). Chaque demande est jugée au moment où elle arrive, avec les droits
+  quelqu'un, envoyer une requête au-dehors par le gardien (voir « Sortir »,
+  plus bas), ranger ce qu'il voit de la maison dans le monde de l'assistant, ou
+  écouter un appareil (voir
+  [Les appareils et la bibliothèque](#les-appareils-et-la-bibliothèque)).
+  Chaque demande est jugée au moment où elle arrive, avec les droits
   de la personne pour qui l'outil tourne, et notée au journal. Ce que rend un
   outil est une donnée pour l'assistant, jamais une consigne : c'est lui qui écrit
   ensuite à la personne, ou qui agit.
@@ -1694,11 +1701,13 @@ servent à tout le monde à la maison.
   ralentit après 5 tours refusés d'affilée (une pause qui double, de 10
   secondes jusqu'à 10 minutes) et est abandonnée après 24 heures sans pouvoir
   être écrite ni contrôlée ; 2 constructions à la fois ; le code d'un outil a
-  20 000 caractères au plus ; un tour propose 30 de ses outils ; un programme
-  lancé à la main est gardé 7 jours et la trace d'un lancement 90 jours. Quand
-  l'un de ces réglages arrête quelque chose, l'assistant apprend lequel et sa
-  valeur, et il juge s'il le change. Aucun réglage n'a de plafond, sauf ce que
-  la machine peut donner. Monter le nombre de places, ou la mémoire de chaque
+  20 000 caractères au plus ; un tour propose 8 de ses outils à appeler
+  directement (les autres sont dans sa bibliothèque) ; un programme lancé à la
+  main est gardé 7 jours et la trace d'un lancement 90 jours. Quand l'un de ces
+  réglages arrête quelque chose, l'assistant apprend lequel et sa valeur, et il
+  juge s'il le change. Aucun réglage n'a de plafond, sauf ce que la machine
+  peut donner, et les outils proposés à appeler directement : huit au plus.
+  Monter le nombre de places, ou la mémoire de chaque
   lancement, peut demander ensemble plus que la machine n'a : la machine
   arrête alors un lancement, et l'assistant apprend qu'il a été arrêté par la
   machine (la mémoire en est la cause probable, avec les deux valeurs), compté
@@ -1844,11 +1853,11 @@ réseau.
   service par une adresse de la machine, mets cette adresse dans
   `DOMO_EXTRA_HOST_ADDRESSES` et vérifie qu'il est joint ; un démon Docker sans
   pont par défaut a besoin de `host-gateway-ip` dans son `daemon.json`.
-- **Rien n'écoute.** Un outil demande et reçoit une réponse ; rien du dehors ne
-  l'appelle, et il ne suit pas un flux d'événements. Pour savoir ce qui a
-  changé dans la maison, l'assistant regarde à intervalles (un outil lancé à des
-  heures dites) : il apprend un changement au passage suivant, pas à la
-  seconde.
+- **L'écoute.** Rien du dehors n'appelle jamais un outil. Depuis la 0.18.0, un
+  outil peut demander au gardien d'écouter un appareil à une adresse ouverte
+  pour lui (une WebSocket) : ce que l'appareil dit arrive à l'outil au moment
+  où ça se passe, sans modèle (voir
+  [Les appareils et la bibliothèque](#les-appareils-et-la-bibliothèque)).
 - **La session d'un site** vit dans la mémoire du gardien, par compte :
   oubliée après une heure sans usage (un réglage de l'assistant,
   `session_idle_minutes`) et quand le gardien redémarre ; l'outil se reconnecte
@@ -1856,8 +1865,13 @@ réseau.
 - **Ses bornes** sont aussi ses réglages : au départ, un lancement envoie 100
   requêtes au-dehors au plus, chacune en 30 secondes au plus, redirections
   comprises, avec une réponse de 1 Mo au plus. Quoi que déclare un outil, une
-  requête vers internet est « sort de la maison » pour son opération, et un
-  compte utilisé pour autre chose que lire « ne peut pas être annulé ».
+  requête vers internet est « sort de la maison » pour son opération. Une
+  requête avec un compte se déclare d'après ce qu'elle fait, jamais d'après sa
+  méthode, et la relecture le vérifie : celle qui ne fait que demander (une
+  recherche, un modèle de texte rendu, même envoyés en POST) est une lecture ;
+  celle qui commande une chose de la maison « agit sur quelque chose dans la
+  maison » ; celle qui change chez un service ce qu'on ne peut pas défaire « ne
+  peut pas être annulé ».
 - **Les limites connues.** Un appareil de la maison dont le certificat `https`
   est auto-signé ne peut pas être joint. Depuis un conteneur, une adresse de la
   machine qui héberge l'assistant que la configuration ne nomme pas est jugée comme
@@ -1869,6 +1883,69 @@ réseau.
   cookie) n'est pas gardé. Un service de la machine qui héberge l'assistant sur les
   deux numéros de port du gardien ne peut jamais être ouvert. Pas encore de
   navigateur : il vient ensuite.
+
+## Les appareils et la bibliothèque
+
+Depuis la 0.18.0, l'assistant connaît la maison : où sont les choses, dans quel
+état elles sont, et, peu à peu, qui est où. Il l'entend changer au moment où ça
+se passe, et il agit dessus en un seul appel ou un petit programme.
+
+- **Les outils livrés avec le projet.** Un outil de départ est un outil comme
+  les siens, livré avec le projet et contrôlé comme les siens (sauf la relecture
+  par un modèle : le projet l'a déjà relu). Le premier, `home`, branche Home
+  Assistant. Rien n'est branché à l'installation : dis-lui « branche Home
+  Assistant, il est à http://192.168.1.10:8123 », il ouvre l'adresse pour lui
+  et te demande un jeton dans un formulaire à usage unique (il part au coffre
+  du gardien, jamais par lui) ; puis il lit la maison : ses étages, ses pièces,
+  ses appareils et leur état, et il se met à l'écoute. L'outil est à lui : il
+  peut le lire, le changer ou le remplacer, et quand le projet livre une
+  version plus récente d'un outil qu'il a changé, il garde la sienne et il est
+  prévenu, pour juger s'il la reprend. Tu n'as pas besoin de Home Assistant :
+  avec ce que le projet lui donne (une requête au-dehors, le monde, l'écoute),
+  il peut se construire son propre branchement vers un autre système de la
+  maison, contrôlé et relu comme tous ses outils.
+- **Le monde.** Les pièces (et les étages, le jardin), les choses (leur nom,
+  leur pièce, leur genre, ce qu'on peut leur faire, leur dernier état connu et
+  son âge, à qui elles sont) et la présence (quelqu'un dans une pièce, d'après
+  un capteur de la maison, un micro dont il a appris la pièce, ou ce qu'on lui
+  a dit). Un système comme Home Assistant est une source, pas la vérité : les
+  noms et les pièces que la maison lui donne s'ajoutent à ceux de la source et
+  restent après sa lecture suivante, et les noms écrits par la source ne sont
+  que ses données à elle. Ce que les gens disent est comparé à ces noms : une
+  pièce nommée seulement en anglais n'est pas trouvée avec des mots français
+  tant qu'elle n'a pas aussi un nom français ; il le sait quand un outil remplit
+  le monde pour la première fois, et il juge quels noms donner. Un outil n'écrit
+  et ne lit jamais que ses propres choses. Un tour porte la pièce de la
+  personne à qui il parle, ce qui s'y trouve et qui est là : le reste se
+  cherche.
+- **Agir.** « Allume le salon » se fait en un appel : l'outil agit sur chaque
+  chose de la pièce qui le permet, puis rend ce que la maison dit de chaque
+  chose maintenant ; « c'est fait » veut donc dire ce que la maison tient,
+  jamais ce qui a été demandé. Une demande sur beaucoup de choses (« éteins tout
+  sauf la chambre ») peut être un petit programme qui lit, choisit, agit et
+  vérifie, en un seul appel au modèle. Ce que la maison a demandé à propos d'une
+  chose est lu, quelle que soit la taille du geste.
+- **L'écoute.** Le gardien tient la connexion à l'appareil (la WebSocket de
+  Home Assistant), ouverte avec le compte que l'outil nomme (son secret est mis
+  par le gardien, l'outil ne le voit jamais). Ce qu'il entend est nettoyé des
+  secrets et borné (200 événements par seconde, 2 000 en attente), puis donné à
+  l'outil une seconde à la fois, sans modèle : le monde change tout seul.
+  L'outil ne réveille l'assistant que s'il le décide (pour les choses qu'il a
+  demandé à entendre, dans ses réveils du jour), et ses autres outils peuvent
+  réagir à ce qu'il entend. Quand la connexion tombe, le gardien la rouvre, et
+  l'outil se remet à jour en relisant la maison (l'opération qu'il a nommée
+  pour ça) ; il le fait aussi quand des événements ont été perdus, quand le
+  cœur a redémarré, ou quand l'outil revient après avoir été mis de côté.
+- **La bibliothèque.** Tous les outils, ceux du projet et les siens, forment une
+  seule bibliothèque. Un tour en porte l'index (une ligne par outil) et en
+  propose 8 au plus à appeler directement : celui dont un rendez-vous a besoin
+  maintenant, ceux qu'il a choisis, puis les derniers lancés ou faits. Il lit la
+  fiche d'un outil quand il en a besoin (`library_look` : ce qu'il fait, ses
+  opérations et leurs risques, un exemple, s'il est branché, et comment chaque
+  façon de faire s'est passée dernièrement), et il peut appeler n'importe quel
+  outil par son nom ou depuis un programme. Le code note combien de temps et de
+  tokens chaque demande a pris, selon la façon de faire (un appel direct ou un
+  programme), pour qu'il apprenne laquelle marche le mieux chez toi.
 
 ## Sauvegarde
 

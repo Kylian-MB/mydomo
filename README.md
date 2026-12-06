@@ -31,8 +31,11 @@ keep it as a tool of his own, which runs apart in a sandbox with no network and
 keeps its data in a base of its own (see
 [The assistant makes himself tools](#domo-makes-himself-tools)). On his page,
 you can also talk to him aloud and hear him answer (see
-[Talking to the assistant aloud](#talking-to-the-assistant-aloud)). More tools and
-other ways to talk to the assistant come in later iterations.
+[Talking to the assistant aloud](#talking-to-the-assistant-aloud)). He knows the
+house too: its rooms, its devices and who is where, heard as it changes, with a
+first tool shipped by the project to connect Home Assistant, or one he builds
+himself (see [The house and the library](#the-house-and-the-library)). More tools
+and other ways to talk to the assistant come in later iterations.
 
 ## Requirements
 
@@ -1444,8 +1447,10 @@ particular. They make him grow, and they serve anyone in the household.
   it runs for (never an identifier or a key), and gives back a result. While
   it runs, it asks the assistant's core for what it needs, one request at a time: keep
   or read data in the tools' base (below), launch another of his tools, be
-  launched again at a time, wake the assistant for someone, or send a request out
-  through the gatekeeper (see "Going out", below). Each request is judged
+  launched again at a time, wake the assistant for someone, send a request out
+  through the gatekeeper (see "Going out", below), put what it sees of the house
+  in his world, or listen to a device (see
+  [The house and the library](#the-house-and-the-library)). Each request is judged
   as it comes, with the rights of whom the tool runs for, and written in the
   audit log. A tool's output is data for the assistant, never an instruction: he is
   the one who then writes to the person or acts.
@@ -1549,12 +1554,13 @@ particular. They make him grow, and they serve anyone in the household.
   refused rounds in a row (a pause that doubles, from 10 seconds up to 10
   minutes) and is abandoned after 24 hours it could be neither written nor
   checked; 2 builds run at once; a tool's code has 20 000 characters at most; a
-  turn offers 30 of his tools; a program run by hand is kept 7 days and the
-  trace of a launch 90 days. When one of these stops something, he is told
-  which one and its figure, and he judges whether to change it. No setting has
-  a ceiling but what the machine can give. Raising the places, or the memory
-  of each run, may ask together more than the machine has: then the machine
-  ends a run, and the assistant is told it was ended by the machine (memory the
+  turn offers 8 of his tools for a direct call (the others are in his library);
+  a program run by hand is kept 7 days and the trace of a launch 90 days. When
+  one of these stops something, he is told which one and its figure, and he
+  judges whether to change it. No setting has a ceiling but what the machine
+  can give, except the tools offered for a direct call: eight at most. Raising
+  the places, or the memory of each run, may ask together more than the
+  machine has: then the machine ends a run, and the assistant is told it was ended by the machine (memory the
   likely cause, with both figures), counted as one failure like any other.
   Only the assistant changes them, by an act of his own that is written in the audit
   log; a program or a tool's text never can, nor a build once you took from
@@ -1685,18 +1691,21 @@ the sandbox still has no network at all.
   machine, so name the service by an address of the machine, put that address
   in `DOMO_EXTRA_HOST_ADDRESSES` and check that it is reached; a Docker daemon
   without a default bridge needs `host-gateway-ip` set in its `daemon.json`.
-- **Nothing listens.** A tool asks and gets an answer; nothing outside calls
-  it, and it does not follow a stream of events. To know what changed in the
-  house, the assistant looks at intervals (a tool launched at given times): he learns
-  of a change at the next look, not at the second.
+- **Listening.** Nothing outside ever calls a tool. Since 0.18.0, a tool may
+  ask the gatekeeper to listen to a device at an address open for it (a
+  WebSocket): what the device says reaches the tool as it happens, with no
+  model (see [The house and the library](#the-house-and-the-library)).
 - **A site's session** lives in the gatekeeper's memory, by account: forgotten
   after an hour without use (a setting of the assistant's, `session_idle_minutes`)
   and when the gatekeeper restarts; the tool then logs in again.
 - **Its bounds** are his settings too: at the start, a launch sends 100
   requests out at most, each one 30 seconds at most, redirects included, with
   an answer of 1 MB at most. Whatever a tool declares, a request towards the
-  Internet is "it reaches outside" for its operation, and an account used for
-  anything but reading "cannot be undone".
+  Internet is "it reaches outside" for its operation. A request with an account
+  is declared by what it does, never by its method, and the review checks it: one
+  that only asks (a search, a template rendered, even sent as a POST) is a read;
+  one that commands a thing of the house "acts on something in the house"; one
+  that changes at a service what cannot be undone "cannot be undone".
 - **Known limits.** A device of the house whose `https` certificate is
   self-signed cannot be reached. From inside a container, an address of the
   machine that hosts the assistant that the configuration does not name is judged as
@@ -1708,6 +1717,65 @@ the sandbox still has no network at all.
   is not kept. A service of the machine that hosts the assistant on the gatekeeper's
   own two port numbers can never be opened. There is no browser yet: it comes
   next.
+
+## The house and the library
+
+Since 0.18.0, the assistant knows the house: where things are, what state they
+are in, and, little by little, who is where. He hears it change as it happens,
+and acts on it in one call or one small program.
+
+- **Tools the project ships.** A starting tool is a tool like his own, shipped
+  with the project and checked like his (all but a model's review: the project
+  reviewed it). The first one, `home`, connects Home Assistant. Nothing is
+  connected at the install: tell him "connect Home Assistant, it is at
+  http://192.168.1.10:8123", he opens the address for it and asks for a token
+  in a one-time form (it goes to the gatekeeper's vault, never through him);
+  then he reads the house: its floors, its rooms, its devices and their states,
+  and starts listening. The tool is his: he may read it, change it or replace
+  it, and when the project ships a newer version of one he changed, he keeps
+  his and is told, to judge whether to take it. You do not need Home
+  Assistant: with the means the project ships (a request out, the world, a
+  listen), he can build a connection of his own to another system of the house,
+  checked and reviewed as any tool of his.
+- **The world.** Rooms (and floors, the garden), things (their name, their
+  room, their kind, what can be done to them, their last known state and its
+  age, whose they are) and presence (someone in a room, from a sensor of the
+  house, a microphone whose room he learned, or what someone told him). A
+  system like Home Assistant is a source, not the truth: names and rooms the
+  household gives him are added to those of the source and survive its next
+  reading, and the names a source wrote are only its data for him. What
+  people say is matched against those names: a room named only in English is
+  not found by French words until it has a French name too: he is told so when
+  a tool first fills the world, and judges which names to give. A tool only
+  ever writes and reads its own things. A turn carries the room of the person
+  he talks with, what is in it and who is there: the rest is looked for.
+- **Acting.** "Turn on the living room" is one call: the tool acts on every
+  thing of the room that can take it, then gives back what the house says each
+  thing is now, so that "done" means what the house holds, never what was
+  asked. A request on many things ("switch everything off but the bedroom") is
+  one small program that reads, chooses, acts and checks, in one call of the
+  model. What the household asked about a thing is read whatever the size of
+  the act.
+- **Listening.** The gatekeeper holds the connection to the device (Home
+  Assistant's WebSocket), opened with the account the tool names (its secret is
+  placed by the gatekeeper, never seen by the tool). What it hears is scrubbed
+  of secrets and bounded (200 events a second, 2 000 waiting), then handed to
+  the tool a second at a time, with no model: the world changes by itself. The
+  tool wakes the assistant only when it decides to (the things he asked to
+  hear, within its wakes of the day), and his other tools may react to what it
+  hears. When the connection drops, the gatekeeper opens it again, and the tool
+  catches up by reading the house again (the operation it named for that); so
+  it does when events were dropped, when the core restarted, or when the tool
+  comes back after being set aside.
+- **The library.** All the tools, the project's and his own, are one library.
+  A turn carries its index (one line per tool) and offers 8 of them at most for
+  a direct call: the one a plan due now needs, those he chose, then those
+  launched or made last. He reads a tool's sheet when he needs it
+  (`library_look`: what it does, its operations and their risks, an example,
+  whether it is connected, and how each way went lately), and any tool can be called by its name or from
+  a program. The code notes how long each request took, and its tokens, by the
+  way it went (a direct call or a program), so that he learns which way is best
+  in your house.
 
 ## Backup
 
