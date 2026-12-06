@@ -22,7 +22,7 @@ Aucune nouveauté n'est construite hors de ces cinq étapes, dans cet ordre :
 
 Chaque étape est une branche, une conception courte et une fusion. Ton essai vient une seule fois, à la
 fin, sur la version entière. Android, « le premier mot plus vite » et « Domo répond pendant qu'il
-travaille » viennent après.
+travaille » viennent après (ces deux derniers : décision 0020).
 
 ## Où ça se voit
 
