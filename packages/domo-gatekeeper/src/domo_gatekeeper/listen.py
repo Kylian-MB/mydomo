@@ -41,7 +41,10 @@ one and each one reopened):
 A connection that drops is reopened by itself, after 1, 2, 4 … ``LONGEST_BACKOFF_SECONDS``
 seconds (back to 1 only after a connection that stayed open ``STEADY_SECONDS``: a far side
 that takes the opening and closes at once never gets the token every second), and the next
-batch says ``reopened``: the core then has the tool catch up on what it missed. A listen
+batch says ``reopened``: the core then has the tool catch up on what it missed. A listen asked
+again under its id replaces the one held: its events are numbered on from that one's (a number
+of the replaced listen, asked late, acknowledges nothing new), and what that one heard that the
+core never took is counted dropped (the core then has the tool catch up). A listen
 whose address or account no longer passes, or whose opening gets an answer it did not expect,
 is ``closed`` with its code, and the core decides. Listens are held in memory only: a
 gatekeeper that restarts holds none, and the core opens them again.
@@ -335,6 +338,19 @@ class _Listen:
     def start(self) -> None:
         self._task = asyncio.get_running_loop().create_task(self._run())
 
+    def numbered_after(self, previous: "_Listen") -> None:
+        """Number this listen's events on from ``previous``, the one it replaces (set as it is
+        put in its place, before anything is heard): a number the core had of ``previous``,
+        asked late, never acknowledges an event of this one."""
+        self._numbered = previous._numbered
+
+    def lost_with(self, previous: "_Listen") -> None:
+        """Count as dropped what ``previous``, now stopped, heard and the core never took: the
+        core then has the tool catch up."""
+        if previous._waiting or previous._dropped:
+            self._drop(len(previous._waiting) + previous._dropped)
+            self._changed.set()
+
     async def stop(self) -> None:
         task = self._task
         if task is None or task.done():
@@ -526,13 +542,17 @@ class Listens:
         not be, and nothing is connected."""
         judged = await self._judge(ask)
         listen = _Listen(ask, judged, self._judge, self._ssl_context, self._vault)
-        # Replaced without a wait in between: two openings of one id never both run.
+        # Replaced without a wait in between: two openings of one id never both run. Its numbers
+        # go on from the one it replaces, and what that one still held is said lost.
         previous = self._held.get(ask.id)
+        if previous is not None:
+            listen.numbered_after(previous)
         self._held[ask.id] = listen
         listen.start()
         logger.info("Listen %s to %s opening", ask.id, ask.open.host)
         if previous is not None:
             await previous.stop()
+            listen.lost_with(previous)
 
     async def next(self, id: str, after: int) -> ListenBatch | None:
         """What the listen ``id`` kept after the event ``after`` (waiting up to a second for a

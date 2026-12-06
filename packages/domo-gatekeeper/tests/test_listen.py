@@ -461,6 +461,71 @@ async def test_a_closed_listen_is_no_longer_held(vault):
         assert await listens.close("home.events") is False
 
 
+def per_connection(*sent: Sequence[Any]) -> Script:
+    """A house that sends ``sent[0]`` on its first connection, ``sent[1]`` on its second, ...,
+    then holds each one open."""
+    count = {"n": 0}
+
+    async def script(connection: ServerConnection) -> None:
+        count["n"] += 1
+        await a_house_script(sent[min(count["n"], len(sent)) - 1])(connection)
+
+    return script
+
+
+async def waiting_until(listens: Listens, id: str, count: int) -> list[ListenBatch]:
+    """Batches asked from the start (``after`` 0: nothing is acknowledged) until ``count``
+    events wait."""
+    batches: list[ListenBatch] = []
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        batch = await listens.next(id, 0)
+        assert batch is not None
+        batches.append(batch)
+        if len(batch.events) >= count:
+            return batches
+    raise AssertionError(f"not {count} events in time: {batches!r}")
+
+
+async def test_a_number_of_the_listen_it_replaced_never_acknowledges_a_new_event(vault):
+    """The core's last number comes from the listen this one replaced: asked with it (a request
+    still on its way), the new listen takes nothing away; numbers go on from where the replaced
+    one stopped, so they are never told twice."""
+    put_token(vault)
+    first = [an_event(f"light.l{n}", "on") for n in range(3)]
+    then = [an_event(f"light.n{n}", "off") for n in range(5)]
+    async with FarSide(per_connection(first, then)) as far, listening(vault) as listens:
+        await listens.open(listen_to(far.port))
+        _, batches = await batches_until(listens, "home.events", at_least(3))
+        last = batches[-1].last
+        # Acknowledged: nothing of the first connection waits any more.
+        await listens.next("home.events", last)
+        await listens.open(listen_to(far.port, keep={**HOUSE_KEEP, "kind": "type"}))
+        before = await waiting_until(listens, "home.events", 5)
+        # A number of the replaced listen, late.
+        await listens.next("home.events", last)
+        after = await listens.next("home.events", 0)
+    assert after is not None
+    assert [one["entity"] for one in after.events] == [f"light.n{n}" for n in range(5)]
+    assert after.last > last
+    # Nothing was waiting in the listen replaced: nothing is said lost.
+    assert sum(batch.dropped for batch in before) == 0
+
+
+async def test_events_a_replaced_listen_still_held_are_counted_dropped(vault):
+    """What the replaced listen heard and the core never took is lost with it: the listen that
+    replaces it says so (``dropped``), and the core has the tool catch up."""
+    put_token(vault)
+    first = [an_event(f"light.l{n}", "on") for n in range(2)]
+    async with FarSide(per_connection(first, [])) as far, listening(vault) as listens:
+        await listens.open(listen_to(far.port))
+        await waiting_until(listens, "home.events", 2)
+        await listens.open(listen_to(far.port, keep={**HOUSE_KEEP, "kind": "type"}))
+        batch = await listens.next("home.events", 0)
+    assert batch is not None
+    assert (batch.events, batch.dropped) == ([], 2)
+
+
 # --- The routes -----------------------------------------------------------------------------------
 
 

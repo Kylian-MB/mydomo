@@ -26,7 +26,8 @@ listen (``_Follower``):
   the trigger is (``launch.launch`` with ``heard``: not counted in the tool's launches of the
   day, nothing audited of it but what goes wrong). One run per trigger at a time: what comes while
   one runs waits and goes together to the next (``MOST_MERGED`` events at most, the oldest dropped
-  and counted); events dropped, here or by the gatekeeper, make the tool catch up (below);
+  and counted); events dropped, here or by the gatekeeper, and events handed to a run that did
+  not end done, make the tool catch up (below);
 * a listen the gatekeeper reopened by itself (``reopened``), or no longer holds (``ListenLost``:
   it restarted, and is held again at once), may have missed changes: its tool is launched with
   ``{"do": catch_up}``, the operation it named when it asked to listen (``Listen.catch_up``),
@@ -610,7 +611,7 @@ class _Follower:
                     if person is None:
                         continue
                     for_whom = ForWhom(person)
-                await launch(
+                launched = await launch(
                     self.deps,
                     trigger.tool_id,
                     arguments={**trigger.arguments, "events": events},
@@ -622,6 +623,14 @@ class _Follower:
                 raise
             except Exception as error:
                 logger.error("A trigger of a listen could not launch (%s)", type(error).__name__)
+                # What it was handed is lost to the world: the tool catches up instead.
+                self._catch_up()
+                continue
+            if launched.status not in ("done", "set_aside"):
+                # A run that failed (its program, events its tool does not take, the core): what
+                # it was handed is lost to the world, as dropped events are. A tool set aside is
+                # no longer heard, and catches up once restored.
+                self._catch_up()
 
     def _catch_up(self) -> None:
         """The listening tool launched with ``{"do": catch_up}``, the operation it named to catch

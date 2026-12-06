@@ -523,6 +523,31 @@ async def test_events_the_core_dropped_while_a_run_waited_are_caught_up(
     ]
 
 
+async def test_what_a_heard_run_that_failed_was_handed_is_caught_up(
+    session_factory, live_clock, alex
+):
+    """A run handed events that fails (its program's error, events its tool does not take, the
+    core) leaves the world as stale as dropped events would: the tool catches up, once."""
+
+    async def failing(request: RunRequest, ask: FakeAsk) -> Any:
+        await ask({"do": "begin", "operation": "heard"})
+        await ask({"do": "nothing_of_the_kind"})
+        return None
+
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(house=by_do(heard=failing, sync=answered(SYNC_BEGIN, LISTEN)))
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        gatekeeper.hear(listen_id, [event("light.a", "on")])
+        await until(lambda: asyncio.sleep(0, ran_with(sandbox, "sync")))
+    assert len(ran_with(sandbox, "heard")) == 1
+    assert ran_with(sandbox, "sync") == [{"do": "sync"}]
+
+
 async def test_two_heard_runs_of_one_listen_never_overlap(session_factory, live_clock, alex):
     running = 0
     most = 0
