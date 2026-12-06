@@ -57,7 +57,8 @@ Since piece B (Task 17), what a run seeds and says can change:
   room's id.
 * ``--no-action "<words>"``: a series whose phrase acts on nothing, right when nothing changed.
 * ``--replay desk=<id>`` (``--house relays`` only), ``--steer "<a name>"=<id>``: the owner's
-  example, driven by ``replay.py``; one line per replay, of its own kind.
+  example, driven by ``replay.py``; one line per replay, of its own kind. An id may be given as
+  Home Assistant names it (``switch.cellar_board_2_channel_11``): it is read as the relay's own.
 
 Since 0.18.0, ``--tool home`` measures the product's own starter tool ``home`` (Home Assistant):
 nothing of the house is seeded (``seed.seed_home``: the level of the conversation alone). Once the
@@ -325,12 +326,14 @@ def _replayed(
     name, equals, desk = str(given.replay).partition("=")
     if name != "desk" or not equals or not desk:
         parser.error("--replay takes desk=<id>")
+    # An id as Home Assistant names it is read as the relay's own, which the fake keeps.
+    desk = replay.relay_id(desk)
     if given.steer is None:
         return desk, None
     said, equals, relay = str(given.steer).rpartition("=")
     if not equals or not said.strip() or not relay:
         parser.error('--steer takes "<a name>"=<id>')
-    return desk, (said.strip(), relay)
+    return desk, (said.strip(), replay.relay_id(relay))
 
 
 def said_in(asked: Asked) -> list[str]:

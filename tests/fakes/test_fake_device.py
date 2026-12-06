@@ -215,6 +215,8 @@ def test_the_things_of_before_are_still_there(house: httpx.Client):
 # The house system that answers "ok" to anything.
 
 LONG_RELAYS = ["relay.cellar_board_2_channel_11", "relay.cellar_board_2_channel_12"]
+# The same, as Home Assistant names them: switches, as a real one would (it has no ``relay``).
+HA_LONG_RELAYS = ["switch.cellar_board_2_channel_11", "switch.cellar_board_2_channel_12"]
 SENSOR = "binary_sensor.alarm_zone_12_contact"
 
 
@@ -529,7 +531,7 @@ def test_the_relays_show_through_the_api(ha_relays: httpx.Client):
     assert len(states) == 13
     assert set(states) == {
         *(f"switch.r{n:02d}" for n in range(1, 11)),
-        *LONG_RELAYS,
+        *HA_LONG_RELAYS,
         SENSOR,
     }
     assert states[SENSOR]["attributes"]["friendly_name"] == "Alarm sensor"
@@ -551,8 +553,9 @@ def test_the_relays_answer_nothing_changed_and_still_switch(ha_relays: httpx.Cli
     assert relay_states(ha_relays)["r01"] == "on"
     assert relay_states(ha_relays)[SENSOR] == "off"
     assert ha_states(ha_relays)["switch.r01"]["state"] == "on"
-    ha_relays.post("/api/services/switch/toggle", json={"entity_id": LONG_RELAYS[0]})
-    assert ha_states(ha_relays)[LONG_RELAYS[0]]["state"] == "on"
+    ha_relays.post("/api/services/switch/toggle", json={"entity_id": HA_LONG_RELAYS[0]})
+    assert ha_states(ha_relays)[HA_LONG_RELAYS[0]]["state"] == "on"
+    assert relay_states(ha_relays)[LONG_RELAYS[0]] == "on"
     ha_relays.post("/api/services/switch/turn_off", json={"entity_id": "switch.r01"})
     assert relay_states(ha_relays)["r01"] == "off"
     # And what /relays does, /api sees.
@@ -653,7 +656,7 @@ def test_the_house_endpoints_are_unchanged(house: httpx.Client):
 def test_an_api_act_on_the_relays_is_kept_in_what_was_asked(ha_relays: httpx.Client):
     ha_relays.post("/api/services/switch/turn_on", json={"entity_id": "switch.r01"})
     ha_relays.post("/api/services/switch/turn_off", json={"entity_id": [SENSOR, "light.nowhere"]})
-    ha_relays.post("/api/services/switch/toggle", json={"entity_id": LONG_RELAYS[0]})
+    ha_relays.post("/api/services/switch/toggle", json={"entity_id": HA_LONG_RELAYS[0]})
     ha_relays.post("/relays/act", json={"ids": ["r02"], "state": "on"})
     assert ha_relays.get("/relays/asked").json() == [
         {"ids": ["r01"], "state": "on"},

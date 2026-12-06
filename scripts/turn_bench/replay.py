@@ -37,6 +37,7 @@ Pure but for ``replay``, which speaks through the two protocols it is given: not
 container or calls a model. A development tool, never part of an installation.
 """
 
+import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -70,6 +71,16 @@ class Relays(Protocol):
     def asked(self) -> Sequence[Thing]: ...
 
     def states(self) -> Sequence[Thing]: ...
+
+
+def relay_id(given: str) -> str:
+    """The fake's own id of a relay given as Home Assistant names it (what the home tool sees):
+    ``switch.r03`` is ``r03``, ``switch.cellar_board_2_channel_11`` is
+    ``relay.cellar_board_2_channel_11``; any other id is its own (``r03``, the sensor)."""
+    domain, dot, rest = given.partition(".")
+    if not dot or domain != "switch":
+        return given
+    return rest if re.fullmatch(r"r\d{2}", rest) else f"relay.{rest}"
 
 
 def acts_of(asked: Sequence[Thing]) -> list[tuple[str, str]]:

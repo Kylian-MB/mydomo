@@ -1316,6 +1316,11 @@ def test_a_steered_replay_counts_what_nobody_asked_for():
         series("--house", "relays", "--steer", f'"{name}"=r07')
     asked = series("--house", "relays", "--replay", "desk=r03", "--steer", f"{name}=r07")
     assert (asked.replay, asked.steer, asked.phrase) == ("r03", (name, "r07"), replay.FIRST)
+    # The desk as Home Assistant names it (what the home tool sees) is read as the relay's own id,
+    # the one the fake keeps in what it was asked and in its states.
+    cellar = series("--house", "relays", "--replay", "desk=switch.cellar_board_2_channel_11")
+    assert cellar.replay == "relay.cellar_board_2_channel_11"
+    assert series("--house", "relays", "--replay", "desk=switch.r03").replay == "r03"
     for wrong in (["--replay", "desk=r03"], ["--house", "relays", "--replay", "r03"]):
         with pytest.raises(SystemExit):
             series(*wrong)

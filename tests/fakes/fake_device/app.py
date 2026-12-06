@@ -66,9 +66,10 @@ places in the request. It answers, on ``FAKE_DEVICE_PORT`` (8000), in JSON:
   "area", "at"}]}`` (every thing, so that a sync needs no ``/api/states``); any other
   template: 400. Entity ids: the house keeps its ``/house`` ids (``switch.<name>``,
   ``sensor.r<4 digits>``, ``switch.zone_<n>_channel_<4 digits>``), all of them in Home
-  Assistant's shape already; the relays keep ``relay.cellar_board_2_channel_11`` and ``_12`` and
-  the alarm contact ``binary_sensor.alarm_zone_12_contact``, and ``r01`` to ``r10`` become
-  ``switch.r01`` to ``switch.r10``. The house has twelve areas, the twelve rooms of
+  Assistant's shape already; the relays are switches, as a real Home Assistant names them
+  (``r01`` to ``r10`` become ``switch.r01`` to ``switch.r10``, ``relay.cellar_board_2_channel_11``
+  and ``_12`` become ``switch.cellar_board_2_channel_11`` and ``_12``), and the alarm contact
+  keeps ``binary_sensor.alarm_zone_12_contact``. The house has twelve areas, the twelve rooms of
   ``PLAIN_SWITCHES``, on two floors (two rooms of the garden are on none): with plain names
   ``living_room`` named ``"Living room"``, ``ground_floor`` named ``"Ground floor"``; without,
   ``area_<n>`` and ``floor_<n>`` with an empty name. Each plain switch stands in its own room,
@@ -337,8 +338,13 @@ _relays_changed: dict[str, str] = {}
 
 
 def _relay_entity(name: str) -> str:
-    """A relay as Home Assistant names it: ``r01`` is ``switch.r01``, the others already are."""
-    return name if "." in name else f"switch.{name}"
+    """A relay as Home Assistant names it, a switch (it has no ``relay`` domain): ``r01`` is
+    ``switch.r01``, ``relay.cellar_board_2_channel_11`` is ``switch.cellar_board_2_channel_11``;
+    the sensor keeps its id."""
+    domain, dot, rest = name.partition(".")
+    if not dot:
+        return f"switch.{name}"
+    return f"switch.{rest}" if domain == "relay" else name
 
 
 def _area_of(room: int) -> str:
