@@ -189,6 +189,32 @@ async def test_every_function_of_the_module_is_one_request(client: httpx.AsyncCl
     assert event["result"]["output"] == 10  # type: ignore[index]
 
 
+async def test_a_listen_names_the_operation_that_catches_up(client: httpx.AsyncClient):
+    code = (
+        "import domo\n\n"
+        "def run(entry):\n"
+        '    domo.listen("ws://192.168.1.20:8123/ws", [], {"id": "id"}, catch_up="refresh")\n'
+        '    return domo.listen("ws://192.168.1.20:8123/ws", [], {"id": "id"})\n'
+    )
+    run = await open_run(client, code, entry={})
+    asks: list[object] = []
+    event = await post(client, f"/runs/{run}/next", {})
+    while event["kind"] == "ask":
+        asks.append(event["ask"])
+        event = await post(client, f"/runs/{run}/next", {"answer": {"ok": len(asks)}})
+    listen = {
+        "do": "listen",
+        "url": "ws://192.168.1.20:8123/ws",
+        "opening": [],
+        "keep": {"id": "id"},
+        "when": {},
+        "then": "heard",
+        "account": None,
+    }
+    # Named, it goes with the listen; not named, none: the core relaunches nothing then.
+    assert asks == [{**listen, "catch_up": "refresh"}, {**listen, "catch_up": None}]
+
+
 async def test_a_body_out_bigger_than_a_request_ends_the_run_as_any_request_too_big(
     client: httpx.AsyncClient,
 ):
