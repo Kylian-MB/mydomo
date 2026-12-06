@@ -46,6 +46,7 @@ un outil ne parle ni du monde, ni de l'écoute. C'est le point à corriger d'abo
 | **Une clé radio sur le serveur** (Zigbee, Z-Wave, Thread) | rien : aucun périphérique n'est donné à un conteneur | le port de la clé donné au gardien par celui qui installe, puis le même tuyau | c'est un geste fait sur le serveur, jamais par un programme |
 | **Montrer quelque chose** | rien : texte simple, cartes fixées par le code | une page que Domo écrit, servie à part et sans réseau à elle, pour une personne ; on peut la poser sur l'écran d'accueil d'un téléphone | chaque bouton passe par les droits de qui regarde ; tout ce qui s'affiche peut aussi se dire (décision 0013) |
 | **Sortir un outil, en prendre un** | rien | écrire un outil dans un dossier, et en lire un comme un contenu de dehors : mêmes contrôles qu'un outil que Domo construit (décision 0010) | aucun secret ni adresse de l'installation dans le dossier |
+| **Mettre un plugin en ligne**, un dépôt git par plugin | Domo peut déjà parler à un service d'internet par ses requêtes web, avec un jeton que tu tapes dans le coffre : de quoi créer un dépôt et y poser des fichiers. Il ne peut pas créer un compte : il faudrait piloter un navigateur, et le mot de passe est à toi | sortir l'outil en dossier (ligne du dessus) ; un contrôle de ce qui part ; plus tard, le navigateur piloté (décision 0003) pour t'aider à créer le compte | ton accord à chaque publication ; rien de secret, de personnel ou de ta maison dans ce qui part |
 
 **Une limite à dire tout de suite.** Pour une clé radio, « Domo écrit tout lui-même » n'est pas réaliste
 aujourd'hui : le langage d'un réseau Zigbee tient en dizaines de milliers de lignes. Deux chemins
@@ -91,9 +92,9 @@ rien qui le lie à cette installation (ni identifiant, ni adresse, ni secret dan
 
 **Après ton essai : un nouveau chantier, « Domo crée ses connexions ».** Dans l'ordre : trouver les
 appareils ; le tuyau et le programme qui reste en vie (MQTT d'abord) ; la clé radio ; ce qui s'affiche
-sur un écran ou un téléphone ; sortir et prendre un outil. Les deux derniers rejoignent les chantiers
-déjà prévus des ordinateurs (décision 0013) et du téléphone (décision 0016). Il aura sa conception
-courte, avec tes retours d'essai.
+sur un écran ou un téléphone ; sortir et prendre un outil, puis le mettre en ligne dans son dépôt git,
+avec ton accord. L'affichage rejoint les chantiers déjà prévus des ordinateurs (décision 0013) et du
+téléphone (décision 0016). Il aura sa conception courte, avec tes retours d'essai.
 
 ## 5. Ton essai
 
