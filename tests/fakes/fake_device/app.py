@@ -45,6 +45,32 @@ places in the request. It answers, on ``FAKE_DEVICE_PORT`` (8000), in JSON:
   with ``?on=<id>`` (several times for several things) those relays start on (404 for a thing
   that is no relay, and nothing is reset). ``POST /relays/name`` with ``{"id", "name"}`` gives
   a thing a name until the next reset (404 when it does not exist).
+* The same things spoken as Home Assistant speaks (``/api/*``, token needed, each answer waits
+  the same delay), over the very same state: an act through ``/api`` changes what ``/house`` and
+  ``/relays`` show and the other way round. ``FAKE_DEVICE_HA_HOUSE`` (``house``, the default, or
+  ``relays``) picks which things it shows. ``GET /api/`` answers ``{"message": "API running."}``;
+  ``GET /api/states`` the list of ``{"entity_id", "state", "attributes", "last_changed"}`` (the
+  attributes hold ``friendly_name`` when the thing has a name (the twelve plain
+  switches always do, when the names are plain), ``device_class`` for the alarm
+  contact); ``GET /api/states/<entity_id>`` one of them (404 when unknown). ``POST
+  /api/services/<domain>/<service>`` with ``{"entity_id": "<id>" | ["<id>", ...]}`` and the
+  service ``turn_on``, ``turn_off`` or ``toggle`` switches the switches named, whatever the
+  domain of the URL, and answers the list of the states that changed (400 for what cannot be
+  read, then nothing is switched); an entity that is no switch or does not exist is left alone.
+  On the relays it answers 200 and ``[]`` whatever happens (the house that lies) and still
+  switches the relays named. ``POST /api/template`` answers (as text, like Home Assistant) only
+  the one template of ``SYNC_TEMPLATE``, with the JSON it would render, ``{"floors": [{"id",
+  "name"}], "areas": [{"id", "name", "floor"}], "entities": {"<entity_id>": "<area_id>"}}``; any
+  other template: 400. Entity ids: the house keeps its ``/house`` ids (``switch.<name>``,
+  ``sensor.r<4 digits>``, ``switch.zone_<n>_channel_<4 digits>``), all of them in Home
+  Assistant's shape already; the relays keep ``relay.cellar_board_2_channel_11`` and ``_12`` and
+  the alarm contact ``binary_sensor.alarm_zone_12_contact``, and ``r01`` to ``r10`` become
+  ``switch.r01`` to ``switch.r10``. The house has twelve areas, the twelve rooms of
+  ``PLAIN_SWITCHES``, on two floors (two rooms of the garden are on none): with plain names
+  ``living_room`` named ``"Living room"``, ``ground_floor`` named ``"Ground floor"``; without,
+  ``area_<n>`` and ``floor_<n>`` with an empty name. Each plain switch stands in its own room,
+  one sensor in four stands in a room, the other things in none. The relays have no area and no
+  floor. ``POST /api/__events`` is reserved (it is not Home Assistant's).
 * ``GET /echo``: what it received in ``Authorization`` and ``Via`` (the header as it came and in
   base64), in the body and in an ``X-Echo-Authorization`` header: what a device that echoes its
   token would give back. No token needed.
@@ -217,6 +243,7 @@ def reset_relays(on: Sequence[str] = ()) -> bool:
             "state": "off",
         }
         _asked.clear()
+        _relays_changed.clear()
     return True
 
 
@@ -226,6 +253,158 @@ def _listed(query: Mapping[str, list[str]]) -> list[str] | None:
     if given is None:
         return None
     return [name for part in given for name in part.split(",") if name]
+
+
+# What Home Assistant is told about, by ``FAKE_DEVICE_HA_HOUSE``: the house or the relays.
+HA_HOUSE = os.environ.get("FAKE_DEVICE_HA_HOUSE", "house")
+# The one template the fake renders: the ``home`` tool's own, which reads the floors, the areas
+# and where each thing stands. It renders ``{"floors": [{"id", "name"}], "areas": [{"id", "name",
+# "floor"}], "entities": {"<entity_id>": "<area_id>"}}``.
+SYNC_TEMPLATE = """\
+{%- set ns = namespace(floors=[], areas=[], placed=[], entities=[]) -%}
+{%- for floor in floors() -%}
+{%- set ns.floors = ns.floors + [{"id": floor, "name": floor_name(floor)}] -%}
+{%- for area in floor_areas(floor) -%}
+{%- set ns.placed = ns.placed + [(area, floor)] -%}
+{%- endfor -%}
+{%- endfor -%}
+{%- set floor_of = dict(ns.placed) -%}
+{%- for area in areas() -%}
+{%- set ns.areas = ns.areas + [{
+  "id": area, "name": area_name(area), "floor": floor_of.get(area)}] -%}
+{%- for entity in area_entities(area) -%}
+{%- set ns.entities = ns.entities + [(entity, area)] -%}
+{%- endfor -%}
+{%- endfor -%}
+{{- {"floors": ns.floors, "areas": ns.areas, "entities": dict(ns.entities)} | tojson -}}
+"""
+# The garden is on no floor; the other rooms are on the ground floor, then on the first.
+_FIRST_FLOOR = ("bedroom", "small_bedroom", "bathroom")
+_NO_FLOOR = ("terrace", "garden_path")
+ALARM_CLASS = "door"
+_relays_changed: dict[str, str] = {}
+
+
+def _relay_entity(name: str) -> str:
+    """A relay as Home Assistant names it: ``r01`` is ``switch.r01``, the others already are."""
+    return name if "." in name else f"switch.{name}"
+
+
+def _area_of(room: int) -> str:
+    return PLAIN_SWITCHES[room] if PLAIN_NAMES else f"area_{room}"
+
+
+def _floor_of(room: int) -> int | None:
+    """The floor of a room (0 ground, 1 first), ``None`` for the garden."""
+    if PLAIN_SWITCHES[room] in _NO_FLOOR:
+        return None
+    return 1 if PLAIN_SWITCHES[room] in _FIRST_FLOOR else 0
+
+
+def _floor_id(floor: int) -> str:
+    return ("ground_floor", "first_floor")[floor] if PLAIN_NAMES else f"floor_{floor}"
+
+
+def _said(identifier: str) -> str:
+    return identifier.replace("_", " ").capitalize() if PLAIN_NAMES else ""
+
+
+def ha_places() -> dict[str, Any]:
+    """What the sync template renders: the floors, the areas and where each thing stands. The
+    relays have none."""
+    if HA_HOUSE == "relays":
+        return {"floors": [], "areas": [], "entities": {}}
+    floors = [{"id": _floor_id(n), "name": _said(_floor_id(n))} for n in (0, 1)]
+    areas = []
+    for room in range(len(PLAIN_SWITCHES)):
+        floor = _floor_of(room)
+        areas.append(
+            {
+                "id": _area_of(room),
+                "name": _said(PLAIN_SWITCHES[room]),
+                "floor": None if floor is None else _floor_id(floor),
+            }
+        )
+    entities = {name: _area_of(room) for room, name in enumerate(plain_ids())}
+    with _lock:
+        sensors = [name for name in _house if name.startswith("sensor.")]
+    for place, name in enumerate(sensors):
+        if place % 4 == 0:
+            entities[name] = _area_of(place // 4 % len(PLAIN_SWITCHES))
+    return {"floors": floors, "areas": areas, "entities": entities}
+
+
+def _plain_names() -> dict[str, str]:
+    """The name of each of the twelve plain switches, when the names are plain."""
+    if not PLAIN_NAMES or HA_HOUSE == "relays":
+        return {}
+    return {name: _said(room) for name, room in zip(plain_ids(), PLAIN_SWITCHES, strict=True)}
+
+
+def _ha_state(entity: str, thing: Mapping[str, str]) -> dict[str, Any]:
+    """A thing as Home Assistant states it. Call with the lock held."""
+    attributes: dict[str, str] = {}
+    # Home Assistant names its rooms' switches even where /house leaves the id to say it.
+    name = thing.get("name") or _plain_names().get(entity, "")
+    if name:
+        attributes["friendly_name"] = name
+    if entity == ALARM_SENSOR:
+        attributes["device_class"] = ALARM_CLASS
+    changed = thing.get("changed") or _relays_changed.get(thing["id"], _AT_RESET)
+    return {
+        "entity_id": entity,
+        "state": thing["state"],
+        "attributes": attributes,
+        "last_changed": changed,
+    }
+
+
+def _ha_things() -> dict[str, tuple[dict[str, str], bool]]:
+    """The things Home Assistant is told about: entity id to the thing and whether a service
+    switches it. Call with the lock held."""
+    if HA_HOUSE == "relays":
+        return {
+            _relay_entity(name): (thing, thing["kind"] == "relay")
+            for name, thing in _relays.items()
+        }
+    return {name: (thing, name.startswith("switch.")) for name, thing in _house.items()}
+
+
+def ha_states() -> list[dict[str, Any]]:
+    with _lock:
+        return [_ha_state(entity, thing) for entity, (thing, _) in _ha_things().items()]
+
+
+def ha_state(entity: str) -> dict[str, Any] | None:
+    with _lock:
+        found = _ha_things().get(entity)
+        return None if found is None else _ha_state(entity, found[0])
+
+
+def ha_serve(service: str, entities: Sequence[str]) -> list[dict[str, Any]]:
+    """Switch what a service names and give the states that changed. Whatever is no switch or
+    does not exist is left alone."""
+    changed: list[dict[str, Any]] = []
+    with _lock:
+        things = _ha_things()
+        for entity in entities:
+            found = things.get(entity)
+            if found is None or not found[1]:
+                continue
+            thing = found[0]
+            state = {"turn_on": "on", "turn_off": "off"}.get(service)
+            state = state or ("off" if thing["state"] == "on" else "on")
+            if thing["state"] == state:
+                continue
+            thing["state"] = state
+            if HA_HOUSE == "relays":
+                _relays_changed[thing["id"]] = _now()
+            else:
+                thing["changed"] = _now()
+                if thing["id"] not in _changed:
+                    _changed.append(thing["id"])
+            changed.append(_ha_state(entity, thing))
+    return changed
 
 
 def _now() -> str:
@@ -285,6 +464,8 @@ class Handler(BaseHTTPRequestHandler):
             self._endless()
         elif not self._authorized():
             self._send(401, {"error": "unauthorized"})
+        elif url.path == "/api/" or url.path.startswith("/api/states"):
+            self._api_get(url.path)
         elif url.path == "/house/states":
             time.sleep(DELAY_SECONDS)
             kinds, states, ids = query.get("kind"), query.get("state"), _listed(query)
@@ -341,6 +522,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._send(401, {"error": "unauthorized"})
             return
+        if url.path.startswith("/api/services/") or url.path == "/api/template":
+            time.sleep(DELAY_SECONDS)
+            if url.path == "/api/template":
+                self._api_template(raw)
+            else:
+                self._api_service(url.path.removeprefix("/api/services/"), raw)
+            return
         if url.path == "/house/reset":
             time.sleep(DELAY_SECONDS)
             if reset_house(parse_qs(url.query).get("off", [])):
@@ -378,6 +566,54 @@ class Handler(BaseHTTPRequestHandler):
         with _lock:
             _states[thing] = state
         self._send(200, {"thing": thing, "state": state})
+
+    def _api_get(self, path: str) -> None:
+        """Home Assistant's reads: that it runs, every state, one state."""
+        time.sleep(DELAY_SECONDS)
+        if path == "/api/":
+            self._send(200, {"message": "API running."})
+        elif path == "/api/states":
+            self._send(200, ha_states())
+        elif path.startswith("/api/states/") and (state := ha_state(path[12:])) is not None:
+            self._send(200, state)
+        else:
+            self._send(404, {"message": "Entity not found."})
+
+    def _api_service(self, called: str, raw: bytes) -> None:
+        """Switch what a service names. On the relays the answer is always 200 and nothing
+        changed, whatever was asked or happened."""
+        lies = HA_HOUSE == "relays"
+        _, _, service = called.partition("/")
+        try:
+            asked: Any = json.loads(raw or b"{}")
+        except ValueError:
+            asked = None
+        entities: Any = asked.get("entity_id") if isinstance(asked, dict) else None
+        if isinstance(entities, str):
+            entities = [entities]
+        readable = isinstance(entities, list) and all(isinstance(name, str) for name in entities)
+        if service not in ("turn_on", "turn_off", "toggle") or not readable:
+            self._send(200 if lies else 400, [] if lies else {"message": "Bad service call."})
+            return
+        changed = ha_serve(service, entities)
+        self._send(200, [] if lies else changed)
+
+    def _api_template(self, raw: bytes) -> None:
+        """Render the one template the fake knows, as text, like Home Assistant."""
+        try:
+            asked: Any = json.loads(raw or b"{}")
+        except ValueError:
+            asked = None
+        template = asked.get("template") if isinstance(asked, dict) else None
+        if template != SYNC_TEMPLATE:
+            self._send(400, {"message": "Only the template of the home tool is rendered."})
+            return
+        data = json.dumps(ha_places()).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def _act(self, raw: bytes) -> None:
         """Set the things named to the state asked, and answer them as they are after. Nothing
