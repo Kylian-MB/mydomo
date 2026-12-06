@@ -466,6 +466,63 @@ async def test_events_arriving_during_a_run_are_merged_into_the_next(
     ]
 
 
+async def test_events_the_gatekeeper_dropped_are_caught_up_once(session_factory, live_clock, alex):
+    """A batch that says the gatekeeper dropped events (too many a second, too many waiting):
+    the world would stay stale, so the tool catches up, once (item 18)."""
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(house=by_do(sync=answered(SYNC_BEGIN, LISTEN)))
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        gatekeeper.hear(listen_id, [event("light.a", "on")])
+        await until(lambda: asyncio.sleep(0, ran_with(sandbox, "heard")))
+        assert ran_with(sandbox, "sync") == []
+        gatekeeper.hear(listen_id, [event("light.b", "on")], dropped=40)
+        await until(lambda: asyncio.sleep(0, ran_with(sandbox, "sync")))
+        await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "heard")) == 2))
+    assert ran_with(sandbox, "sync") == [{"do": "sync"}]
+
+
+async def test_events_the_core_dropped_while_a_run_waited_are_caught_up(
+    session_factory, live_clock, alex, monkeypatch: pytest.MonkeyPatch
+):
+    """More events wait for a trigger's next run than it holds (``MOST_MERGED``): the oldest are
+    dropped, and the tool catches up on what they said."""
+    monkeypatch.setattr(listening_module, "MOST_MERGED", 2)
+    gate = asyncio.Event()
+    started = asyncio.Event()
+
+    async def held_heard(request: RunRequest, ask: FakeAsk) -> Any:
+        await ask({"do": "begin", "operation": "heard"})
+        started.set()
+        await gate.wait()
+        return None
+
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(house=by_do(heard=held_heard, sync=answered(SYNC_BEGIN, LISTEN)))
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        gatekeeper.hear(listen_id, [event("light.a", "on")])
+        await asyncio.wait_for(started.wait(), 5)
+        assert ran_with(sandbox, "sync") == []
+        gatekeeper.hear(listen_id, [event(f"light.n{n}", "on") for n in range(5)])
+        await until(lambda: asyncio.sleep(0, ran_with(sandbox, "sync")))
+        gate.set()
+        await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "heard")) == 2))
+    assert ran_with(sandbox, "sync") == [{"do": "sync"}]
+    assert [one["id"] for one in ran_with(sandbox, "heard")[1]["events"]] == [  # type: ignore[index, union-attr]
+        "light.n3",
+        "light.n4",
+    ]
+
+
 async def test_two_heard_runs_of_one_listen_never_overlap(session_factory, live_clock, alex):
     running = 0
     most = 0

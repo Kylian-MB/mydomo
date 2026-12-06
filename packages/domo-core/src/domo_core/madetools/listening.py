@@ -26,7 +26,7 @@ listen (``_Follower``):
   the trigger is (``launch.launch`` with ``heard``: not counted in the tool's launches of the
   day, nothing audited of it but what goes wrong). One run per trigger at a time: what comes while
   one runs waits and goes together to the next (``MOST_MERGED`` events at most, the oldest dropped
-  and counted);
+  and counted); events dropped, here or by the gatekeeper, make the tool catch up (below);
 * a listen the gatekeeper reopened by itself (``reopened``), or no longer holds (``ListenLost``:
   it restarted, and is held again at once), may have missed changes: its tool is launched with
   ``{"do": catch_up}``, the operation it named when it asked to listen (``Listen.catch_up``),
@@ -529,9 +529,12 @@ class _Follower:
             await asyncio.shield(self._telling)
 
     async def _take(self, batch: ListenBatch) -> None:
-        """A batch: each trigger handed the events it fits, and what it says counted."""
+        """A batch: each trigger handed the events it fits, and what it says counted. Events the
+        gatekeeper dropped leave the world stale: the tool catches up (once at a time)."""
         self._counts.events += len(batch.events)
         self._counts.dropped += batch.dropped
+        if batch.dropped:
+            self._catch_up()
         if batch.events:
             for trigger in await self._triggers():
                 fitting = [one for one in batch.events if fits(one, trigger.match)]
@@ -582,9 +585,14 @@ class _Follower:
         if not running or not run.waiting:
             self._counts.launches += 1
         run.waiting.extend(events)
+        dropped = 0
         while len(run.waiting) > MOST_MERGED:
             run.waiting.popleft()
-            self._counts.dropped += 1
+            dropped += 1
+        if dropped:
+            # What they said is lost to the world: the tool catches up on it.
+            self._counts.dropped += dropped
+            self._catch_up()
         if not running:
             run.task = asyncio.create_task(self._work(run))
 
