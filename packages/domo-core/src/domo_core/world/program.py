@@ -10,7 +10,8 @@ A request is an object whose ``do`` is one of:
   ``service.look`` finds them, each with its ``id`` (its identifier in the tool's source);
 * ``sync_begin`` and ``sync_end`` (answers ``{"gone": n}``): a sync of this tool's things;
 * ``put`` with ``places`` (``id``, ``name``, ``parent``), ``things`` (``id``, ``name``, ``kind``,
-  ``place``, ``state``, ``can``, ``source_name``), ``states`` (``id``, ``state``, ``at``) and
+  ``place``, ``state``, ``can``, ``source_name``, ``at``: when its state took effect by the
+  source's clock), ``states`` (``id``, ``state``, ``at``) and
   ``presence`` (``person``, ``place``, ``thing``, ``sure``, ``source``), each a list of
   ``MOST_ITEMS`` at most (the tool sends a big house in pieces), and ``left``: the identifiers of
   this tool's things that no longer sense anyone (a motion sensor turned off, 0.18.0): the
@@ -133,7 +134,7 @@ def _place(item: Mapping[str, Any]) -> SeenPlace:
 def _thing(item: Mapping[str, Any]) -> Seen:
     _only(
         item, "thing", {"id", "kind"},
-        {"id", "name", "kind", "place", "state", "can", "source_name"},
+        {"id", "name", "kind", "place", "state", "can", "source_name", "at"},
     )  # fmt: skip
     given: object = item.get("can", [])
     can = cast(list[object], given) if isinstance(given, list) else None
@@ -154,6 +155,7 @@ def _thing(item: Mapping[str, Any]) -> Seen:
         state=cast(dict[str, Any] | None, state),
         can=[str(one) for one in can],
         source_name=_maybe(item.get("source_name"), "a thing's source_name"),
+        state_at=_moment(item.get("at")),
     )
 
 

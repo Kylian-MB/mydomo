@@ -131,7 +131,8 @@ SYNC_TEMPLATE = """\
 {%- for one in states -%}
 {%- set ns.things = ns.things + [{
   "id": one.entity_id, "name": one.attributes.get("friendly_name") or "", "state": one.state,
-  "class": one.attributes.get("device_class") or "", "area": area_id(one.entity_id)}] -%}
+  "class": one.attributes.get("device_class") or "", "area": area_id(one.entity_id),
+  "at": one.last_changed.isoformat()}] -%}
 {%- endfor -%}
 {{- {"floors": ns.floors, "areas": ns.areas, "things": ns.things} | tojson -}}
 """
@@ -449,6 +450,8 @@ def _things_of(house):
                 "state": {"state": str(one.get("state") or "")},
                 "can": CAN.get(domain, []),
                 "source_name": label,
+                # Its state's moment by the house's own clock (``last_changed``).
+                "at": _at(one.get("at")),
             }
         )
     return things

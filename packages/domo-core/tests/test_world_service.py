@@ -3,6 +3,7 @@ found and who is where."""
 
 import asyncio
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -351,6 +352,32 @@ async def test_a_person_the_source_got_wrong_is_skipped_and_the_rest_applies(ses
     assert applied.presence == 1
     around = await service.around(session, person.id, NOW)
     assert around is not None and around.place == "Office"
+
+
+async def test_a_sync_state_carries_the_source_s_own_moment_so_its_next_change_is_kept(session):
+    """The house system's clock is an hour behind the core's: a sync's states are stamped with the
+    moment the source gives (Home Assistant's ``last_changed``), never the core's now, so that a
+    change it tells a minute later (by its own clock) is kept, not dropped as older. A sync whose
+    state is older than one already heard leaves the newer one."""
+    tool = await tool_named(session)
+    behind = NOW - timedelta(hours=1)
+    synced = replace(light(state={"state": "on"}), state_at=behind - timedelta(days=2))
+    await service.apply(session, tool.id, things=[synced], now=NOW)
+    [row] = await things_of(session, tool)
+    assert row.state_at == behind - timedelta(days=2)
+    heard = [("light.desk", {"state": "off"}, behind + timedelta(minutes=1))]
+    assert (await service.apply(session, tool.id, states=heard, now=NOW)).states == 1
+    await session.refresh(row)
+    assert row.state == {"state": "off"}
+    # The same sync again (the source still tells its old moment): the change heard stays.
+    await service.apply(session, tool.id, things=[synced], now=NOW + timedelta(minutes=2))
+    await session.refresh(row)
+    assert row.state == {"state": "off"}
+    # A source that gives no moment: the core's now, as before.
+    plain = light("light.hall", state={"state": "on"})
+    await service.apply(session, tool.id, things=[plain], now=NOW)
+    hall = next(one for one in await things_of(session, tool) if one.source_id == "light.hall")
+    assert hall.state_at == NOW
 
 
 async def test_a_state_full_of_escapes_is_kept_short_enough_for_the_database(session):

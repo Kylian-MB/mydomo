@@ -586,6 +586,8 @@ def test_the_sync_template_answers_areas_floors_and_where_each_thing_is(house: h
     assert one == {
         "id": "switch.office", "name": "Office", "state": states["switch.office"]["state"],
         "class": "", "area": "office",
+        # Its last change, as Home Assistant's ``last_changed.isoformat()`` writes it.
+        "at": "2026-11-27T21:14:03+00:00",
     }  # fmt: skip
     alarm = [item for item in told["things"] if item["class"]]
     assert alarm == [] and "device_class" not in states["switch.office"]["attributes"]

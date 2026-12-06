@@ -49,7 +49,9 @@ class NoSuchPlace(LookupError):
 class Seen:
     """A thing a source lists: its identifier, the name it may give, its kind, the identifier of
     its place (``SeenPlace.source_id``), its state, what can be done to it
-    and the source's label."""
+    and the source's label; ``state_at``, when the source says it, the moment its state took
+    effect by the source's own clock (Home Assistant's ``last_changed``: what its changes heard
+    later are compared with), else the core's now."""
 
     source_id: str
     name: str | None
@@ -58,6 +60,7 @@ class Seen:
     state: dict[str, Any] | None
     can: list[str]
     source_name: str | None
+    state_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -271,9 +274,11 @@ async def _upsert_things(
         row.source_name = thing.source_name
         row.kind = thing.kind
         row.can = list(thing.can)
-        if thing.state is not None and (row.state_at is None or row.state_at <= now):
+        # A state only moves forward, on the source's clock when it gives its moment.
+        at = now if thing.state_at is None else thing.state_at
+        if thing.state is not None and (row.state_at is None or row.state_at <= at):
             row.state = _small(thing.state)
-            row.state_at = now
+            row.state_at = at
         row.seen_at = now
         row.gone_at = None
         row.changed_at = now

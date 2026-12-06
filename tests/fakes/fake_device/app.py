@@ -63,7 +63,7 @@ places in the request. It answers, on ``FAKE_DEVICE_PORT`` (8000), in JSON:
   text, like Home Assistant) only
   the one template of ``SYNC_TEMPLATE``, with the JSON it would render, ``{"floors": [{"id",
   "name"}], "areas": [{"id", "name", "floor"}], "things": [{"id", "name", "state", "class",
-  "area"}]}`` (every thing, so that a sync needs no ``/api/states``); any other
+  "area", "at"}]}`` (every thing, so that a sync needs no ``/api/states``); any other
   template: 400. Entity ids: the house keeps its ``/house`` ids (``switch.<name>``,
   ``sensor.r<4 digits>``, ``switch.zone_<n>_channel_<4 digits>``), all of them in Home
   Assistant's shape already; the relays keep ``relay.cellar_board_2_channel_11`` and ``_12`` and
@@ -113,6 +113,7 @@ import struct
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -305,7 +306,7 @@ _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _TEXT, _CLOSE, _PING, _PONG = 0x1, 0x8, 0x9, 0xA
 # The one template the fake renders: the ``home`` tool's own, which reads the floors, the areas
 # and every thing with where it stands. It renders ``{"floors": [{"id", "name"}], "areas": [{"id",
-# "name", "floor"}], "things": [{"id", "name", "state", "class", "area"}]}`` (``name`` and
+# "name", "floor"}], "things": [{"id", "name", "state", "class", "area", "at"}]}`` (``name`` and
 # ``class`` empty when the thing has none, ``area`` null when it is in no room).
 SYNC_TEMPLATE = """\
 {%- set ns = namespace(floors=[], areas=[], placed=[], things=[]) -%}
@@ -323,7 +324,8 @@ SYNC_TEMPLATE = """\
 {%- for one in states -%}
 {%- set ns.things = ns.things + [{
   "id": one.entity_id, "name": one.attributes.get("friendly_name") or "", "state": one.state,
-  "class": one.attributes.get("device_class") or "", "area": area_id(one.entity_id)}] -%}
+  "class": one.attributes.get("device_class") or "", "area": area_id(one.entity_id),
+  "at": one.last_changed.isoformat()}] -%}
 {%- endfor -%}
 {{- {"floors": ns.floors, "areas": ns.areas, "things": ns.things} | tojson -}}
 """
@@ -358,6 +360,11 @@ def _said(identifier: str) -> str:
     return identifier.replace("_", " ").capitalize() if PLAIN_NAMES else ""
 
 
+def _iso(moment: str) -> str:
+    """``moment`` (``...Z``) as Python's ``isoformat`` writes it (``...+00:00``)."""
+    return datetime.fromisoformat(moment).isoformat()
+
+
 def _things_told(entities: Mapping[str, str]) -> list[dict[str, Any]]:
     """Every thing as the template tells it: its id, name, state, device class and area (``None``
     when it stands in none)."""
@@ -371,6 +378,8 @@ def _things_told(entities: Mapping[str, str]) -> list[dict[str, Any]]:
                 "state": one["state"],
                 "class": attributes.get("device_class") or "",
                 "area": entities.get(one["entity_id"]),
+                # As Home Assistant renders ``last_changed.isoformat()``.
+                "at": _iso(one["last_changed"]),
             }
         )
     return told

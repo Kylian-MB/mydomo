@@ -12,6 +12,7 @@ import types
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -600,7 +601,10 @@ def worlds_functions() -> dict[str, Any]:
     # What ``states`` iterates in Home Assistant: each thing with its id, state and attributes.
     states = [
         types.SimpleNamespace(
-            entity_id=one["entity_id"], state=one["state"], attributes=one["attributes"]
+            entity_id=one["entity_id"],
+            state=one["state"],
+            attributes=one["attributes"],
+            last_changed=datetime.fromisoformat(one["last_changed"]),
         )
         for one in app.ha_states()
     ]
@@ -729,6 +733,10 @@ def test_sync_puts_floors_areas_and_every_entity(home: Home):
         "switch", {"state": "on"}, "Kitchen",
     )  # fmt: skip
     assert thing["can"] == ["turn_on", "turn_off", "toggle"]
+    # Its state is stamped with the house's own moment of it (``last_changed``), never the core's
+    # now: what the house tells of it later is compared on the house's clock.
+    when = datetime.fromisoformat(states[kitchen_switch]["last_changed"])
+    assert datetime.fromisoformat(thing["at"]) == when
     nameless = stub.things["switch.r0000"]
     assert (nameless["name"], nameless["place"]) == (None, None)
     assert stub.things["sensor.r0064"]["can"] == []
