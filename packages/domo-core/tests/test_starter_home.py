@@ -31,6 +31,9 @@ from tests.fakes.fake_device.serving import served
 TOKEN = "home-test-token"
 HOME = STARTERS / "home"
 RELAY_SENSOR = "binary_sensor.alarm_zone_12_contact"
+# What an act that sent nothing says, and a thing nothing was sent for (the tool's own words).
+NOTHING_SENT = "nothing was sent to the house"
+NOT_A_THING = "no thing of the house has this id (its domain, a dot, its name): nothing was sent"
 
 
 class Refused(Exception):  # noqa: N818 - the name a program reads
@@ -473,8 +476,20 @@ def test_an_id_without_a_domain_is_unknown_and_never_posted(home: Home):
     ]
     assert "api/states/office" not in [path for _, path in home.stub.asked]
     by_id = {thing["id"]: thing for thing in found["things"]}
-    assert by_id["office"] == {"id": "office", "name": "", "wanted": "on", "got": "unknown"}
-    assert by_id["switch.hall"]["got"] == "on"
+    # Nothing was sent for it, and the result says so: never a quiet "unknown".
+    assert by_id["office"] == {
+        "id": "office", "name": "", "wanted": "on", "got": "unknown", "error": NOT_A_THING,
+    }  # fmt: skip
+    assert by_id["switch.hall"]["got"] == "on" and "error" not in by_id["switch.hall"]
+    assert "error" not in found
+    # Nothing sent at all: the act says it reached nothing.
+    home.stub.asked.clear()
+    nothing = home.call(do="act", ids=["r08"], state="on")
+    assert home.stub.asked == []
+    assert nothing["error"] == NOTHING_SENT
+    assert nothing["things"] == [
+        {"id": "r08", "name": "", "wanted": "on", "got": "unknown", "error": NOT_A_THING}
+    ]
 
 
 def test_the_address_is_kept_for_the_next_calls(home: Home):
@@ -880,6 +895,7 @@ def test_act_on_a_place_acts_on_what_can_take_the_gesture_there(home: Home):
     # A room the world does not hold: what a look says of it, the call that names it included.
     salon = home.call(do="act", place="salon", state="on")
     assert salon["place_unknown"] is True and "Living room" in salon["places"]
+    assert salon["error"] == NOTHING_SENT
     assert salon["needs"]["world_set"]["names"] == ["salon"]
     # Ids given: the room changes nothing.
     both = home.call(do="act", ids=["switch.office"], place="Living room", state="off")
@@ -902,6 +918,7 @@ def test_act_on_a_room_acts_on_the_room_of_that_very_name_only(home: Home):
     # The words fit a room, not wholly: told as places that fit, never as a room unknown.
     assert small == {
         "things": [], "more": 0, "places_fit": True, "places": ["Small bedroom"],
+        "error": NOTHING_SENT,
         "needs": {"world_set": {"place_name": "<the place it means, above>", "names": ["small"]}},
     }  # fmt: skip
     # A look by place stays as it was.

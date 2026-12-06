@@ -106,6 +106,17 @@ _JUDGE_REFUSAL: Final = "judge"
 _NO_ANSWER: Final = ("refused", "expired")
 
 
+# The mark of the card of a launch done that reached nothing (``madetools.offered.outcome_of``):
+# nothing it asked may have acted.
+LEFT_NOTHING: Final = "nothing"
+
+
+def left_nothing(card: Mapping[str, object] | None) -> bool:
+    """Whether a stored card is that of a launch done whose requests reached nothing that may
+    act (it only began, read, or was refused before anything left): it is never an act."""
+    return card is not None and card.get("left") == LEFT_NOTHING
+
+
 def effect_unknown(card: Mapping[str, object] | None) -> bool:
     """Whether a stored card is that of an action that failed with an effect nobody knows: given
     up on because it took too long, or a launch whose requests may already have left. Whether it

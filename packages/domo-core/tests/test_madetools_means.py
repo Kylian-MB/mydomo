@@ -850,3 +850,39 @@ async def test_a_persons_program_never_times_a_tool_for_the_house(
     assert (await launched(deps, own, dana)).result == "invalid"
     async with session_factory() as reader:
         assert (await reader.scalars(select(MadeToolTrigger))).all() == []
+
+
+# --- whether anything left -----------------------------------------------------------------------
+
+
+async def test_a_launch_done_says_whether_anything_it_asked_may_have_acted(
+    session_factory, live_clock, tools_base, dana
+):
+    at = (live_clock() + timedelta(hours=3)).replace(microsecond=0).isoformat()
+    past = (live_clock() - timedelta(minutes=1)).isoformat()
+
+    async def reads(request: RunRequest, ask: FakeAsk) -> Any:
+        await ask(BEGIN)
+        return await ask({"do": "read", "sql": "SELECT 1 AS n", "params": [], "space": "mine"})
+
+    async def refused(request: RunRequest, ask: FakeAsk) -> Any:
+        await ask(BEGIN)
+        try:
+            await ask({"do": "later", "at": past, "arguments": {}})
+        except FakeRefused as said:
+            return said.reason
+        return None
+
+    async def acts(request: RunRequest, ask: FakeAsk) -> Any:
+        await ask(BEGIN)
+        await ask({"do": "later", "at": at, "arguments": {}})
+        return "set"
+
+    sandbox = by_program(reads=reads, refused=refused, acts=acts)
+    deps = deps_of(session_factory, live_clock, sandbox, [], tools_base=tools_base)
+    # A begin and reads leave nothing; a request refused before it left neither.
+    for name in ("reads", "refused"):
+        came = await launched(deps, await add_tool(session_factory, name), dana)
+        assert (came.status, came.reached) == ("done", False), name
+    came = await launched(deps, await add_tool(session_factory, "acts"), dana)
+    assert (came.status, came.result, came.reached) == ("done", "set", True)

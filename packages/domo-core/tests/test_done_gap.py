@@ -214,6 +214,8 @@ async def test_a_done_with_nothing_done_is_handed_back_and_the_new_answer_replac
         AnswerGiven(),
         Withdrawn(),
         Words(SORRY),
+        # The new answer is given whole before it is checked in its turn.
+        AnswerGiven(),
         Ended("complete"),
     ]
     # What was shown last is what is kept.
@@ -234,19 +236,87 @@ async def test_a_done_with_nothing_done_is_handed_back_and_the_new_answer_replac
     assert await turns.tasks() == ["conversation", "done_check", "conversation", "done_check"]
 
 
-async def test_the_gap_is_shown_once_and_never_loops(turns: Turns):
-    model = Told([DONE], ["C'est fait, vraiment."], ["never asked for"], checks=["yes", "yes"])
+async def test_an_answer_that_claims_again_is_withdrawn_once_more_and_never_loops(turns: Turns):
+    model = Told(
+        [DONE],
+        ["C'est fait, vraiment."],
+        [SORRY],
+        ["never asked for"],
+        checks=["yes", "yes"],
+    )
     listener = await turns.run(model)
+    # The answer that replaced the first claimed the act again: it is withdrawn in its turn,
+    # and he answers once more. The code writes none of it.
     assert listener.events == [
         Words(DONE),
         AnswerGiven(),
         Withdrawn(),
         Words("C'est fait, vraiment."),
+        AnswerGiven(),
+        Withdrawn(),
+        Words(SORRY),
         Ended("complete"),
     ]
-    # The second answer goes as he wrote it: no sentence of the code, no third call.
-    assert await turns.kept() == ("C'est fait, vraiment.", "complete")
-    assert len(model.calls) == 2
+    assert await turns.kept() == (SORRY, "complete")
+    assert len(model.calls) == 3
+    # He was shown his second answer, after his first and the first message.
+    third = model.calls[2]
+    assert third[-2] == ChatMessage("assistant", "C'est fait, vraiment.")
+    gap = third[-1]
+    assert isinstance(gap, ChatMessage) and gap.content.startswith(GAP_MARKER)
+    # The third answer was looked at (it claims nothing): no fact.
+    assert [asked["answer"] for asked in model.asked] == [DONE, "C'est fait, vraiment.", SORRY]
+    assert await turns.facts() == []
+
+
+async def test_a_third_answer_that_still_claims_goes_as_he_wrote_it(
+    turns: Turns, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.INFO, logger="domo_core.conversation.turn")
+    model = Told(
+        [DONE], ["C'est fait, vraiment."], ["Si, c'est fait."], checks=["yes", "yes", "yes"]
+    )
+    await turns.run(model)
+    # Twice handed back at most: the third goes, and the fact is noted.
+    assert await turns.kept() == ("Si, c'est fait.", "complete")
+    assert len(model.calls) == 3 and len(model.asked) == 3
+    [fact] = await turns.facts()
+    assert fact.kind == "said_done_nothing_done"
+    assert gap_lines(caplog) == ["stayed"]
+
+
+async def test_after_a_second_claim_he_acts_and_the_action_is_recorded(turns: Turns):
+    model = Told(
+        [DONE],
+        ["C'est fait, vraiment."],
+        [RENAME],
+        ["Voilà, c'est fait maintenant."],
+        checks=["yes", "yes"],
+    )
+    listener = await turns.run(model)
+    kinds = [type(event) for event in listener.events]
+    assert kinds == [
+        Words,
+        AnswerGiven,
+        Withdrawn,
+        Words,
+        AnswerGiven,
+        Withdrawn,
+        Acted,
+        Words,
+        Ended,
+    ]
+    assert await turns.actions() == [("profile.rename", "done")]
+    assert await turns.kept() == ("Voilà, c'est fait maintenant.", "complete")
+    # A turn that acted is not checked again.
+    assert len(model.asked) == 2
+
+
+async def test_a_spoken_turn_withdrawn_twice_keeps_all_that_was_heard(turns: Turns):
+    model = Told([DONE], ["C'est fait, vraiment."], [SORRY], checks=["yes", "yes"])
+    await turns.run(model, abilities=replace(EVERYTHING, spoken=True))
+    heard = "\n\n".join([DONE, "C'est fait, vraiment.", SORRY])
+    assert await turns.kept() == (heard, "complete")
 
 
 async def test_he_acts_after_the_gap_and_the_action_is_recorded(turns: Turns):
@@ -361,6 +431,23 @@ async def test_a_launch_that_failed_before_any_request_is_checked(turns: Turns):
     assert await turns.kept() == (SORRY, "complete")
 
 
+async def only_begins(request: RunRequest, ask: FakeAsk) -> JsonValue:
+    # An act that found nothing to act on: it began, and sent nothing.
+    await ask(BEGIN)
+    return {"things": [], "error": "nothing was sent"}
+
+
+async def test_a_launch_done_that_sent_nothing_is_no_act_and_is_checked(turns: Turns):
+    await add_tool(turns.server.session_factory, "tally")
+    launch = ToolCall("c1", "t_tally", json.dumps(LUNCH))
+    model = Told([launch], [DONE], [SORRY], checks=["yes"])
+    await turns.run(model, sandbox=FakeSandbox(program=only_begins))
+    assert await turns.actions() == [("made.tally", "done")]
+    # Looked at: he is shown his answer, and replaces it.
+    assert model.asked[0]["answer"] == DONE
+    assert await turns.kept() == (SORRY, "complete")
+
+
 @pytest.mark.parametrize(
     "record",
     [
@@ -370,8 +457,10 @@ async def test_a_launch_that_failed_before_any_request_is_checked(turns: Turns):
         # Refused, invalid or failed for a known reason: nothing happened.
         record_of("made.house", "refused"),
         record_of("made.house", "failed"),
+        # Done, though nothing it asked may have acted (``Launched.reached``).
+        record_of("made.house", "done", left="nothing"),
     ],
-    ids=["plan_set", "memory_keep", "a_read", "refused", "failed"],
+    ids=["plan_set", "memory_keep", "a_read", "refused", "failed", "reached_nothing"],
 )
 async def test_what_changes_nothing_is_checked_and_told_as_what_took_effect(
     turns: Turns, record: ActionRecord
@@ -495,6 +584,7 @@ async def test_a_spoken_turn_is_told_it_was_already_said_and_stores_both_answers
         AnswerGiven(),
         Withdrawn(kept=f"{DONE}\n\n"),
         Words("Pardon, ce n'était pas fait."),
+        AnswerGiven(),
         Ended("complete"),
     ]
     # What was heard is kept: the first answer, then the correction.
@@ -553,7 +643,7 @@ async def test_by_voice_words_held_behind_a_failed_attempt_are_said_before_the_c
     model = Told([refused], [DONE], [SORRY], checks=["yes"])
     listener = await turns.run(model, abilities=replace(EVERYTHING, spoken=True))
     kinds = [type(event) for event in listener.events]
-    assert kinds == [Acted, Words, AnswerGiven, Withdrawn, Words, Ended]
+    assert kinds == [Acted, Words, AnswerGiven, Withdrawn, Words, AnswerGiven, Ended]
     assert await turns.kept() == (f"{DONE}\n\n{SORRY}", "complete")
 
 
@@ -626,7 +716,8 @@ async def test_words_held_behind_a_failed_attempt_do_not_come_out_after_the_repl
     assert words == [SORRY]
     kinds = [type(event) for event in listener.events]
     # The card of the attempt stays, in its place before the words that follow it.
-    assert kinds == [AnswerGiven, Withdrawn, Acted, Words, Ended]
+    # On a page, what is still held goes out once the answer is over, after the check.
+    assert kinds == [AnswerGiven, Withdrawn, AnswerGiven, Acted, Words, Ended]
     assert await turns.kept() == (SORRY, "complete")
 
 
@@ -743,6 +834,7 @@ async def test_an_arrival_is_checked(turns: Turns):
         AnswerGiven(),
         Withdrawn(),
         Words(SORRY),
+        AnswerGiven(),
         Ended("complete"),
     ]
     assert await turns.kept() == (SORRY, "complete")

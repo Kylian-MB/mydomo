@@ -4,7 +4,8 @@ It reads and acts through Home Assistant's REST API with ``domo.out``, as the ac
 ``home`` (the address is the house's own, the token is in the vault: the gatekeeper puts it in
 the request, the program never sees it). ``look`` reads things' states, filtered where they are
 read; ``act`` does one gesture on several things and reads each one back, so the result says what
-was wanted and what was got (with no ids, on the things of the ``place`` it names wholly, never
+was wanted and what was got, and says when nothing was sent (``error``: an act that reached
+nothing never reads as done) (with no ids, on the things of the ``place`` it names wholly, never
 one whose name only holds the words, that can take the gesture, or on those of the whole house
 not already in the state asked, 50 at most: an act on a room is judged on that room's things,
 ``madetools.offered``); ``sync`` puts the floors, the rooms and every thing of the house in the
@@ -61,6 +62,10 @@ MOST_THINGS = 60
 # The most things one act acts on (its ``ids`` take as many): a room or the whole house beyond it
 # is told how many more.
 ACT_MOST = 50
+# What an act that sent nothing to the house says, and what a thing nothing was sent for says:
+# an act that reached nothing never reads as done.
+NOTHING_SENT = "nothing was sent to the house"
+NOT_A_THING = "no thing of the house has this id (its domain, a dot, its name): nothing was sent"
 # Up to this many ids are read one by one; more are read from the whole listing.
 ONE_BY_ONE = 5
 SERVICES = {"on": "turn_on", "off": "turn_off"}
@@ -345,7 +350,7 @@ def _in_place(given, service):
     place = str(given["place"])
     held, rooms, fit = _held_in(place, by="room")
     if not held:
-        return None, _unknown_place(place, rooms, fit)
+        return None, {**_unknown_place(place, rooms, fit), "error": NOTHING_SENT}
     can = [one for name, one in held.items() if service in CAN.get(name.partition(".")[0], [])]
     kind = given.get("kind")
     ids = [
@@ -428,7 +433,9 @@ def act(given, base):
     things = []
     for name in ids:
         thing = {"id": name, "name": "", "wanted": state or service, "got": "unknown"}
-        if "." in name and failed is not None:
+        if "." not in name:
+            thing["error"] = NOT_A_THING
+        elif failed is not None:
             thing["error"] = failed
         elif name in read:
             thing["name"], thing["got"] = read[name]["name"], read[name]["state"]
@@ -436,6 +443,8 @@ def act(given, base):
     told = {"things": things, **told}
     if errors:
         told["errors"] = errors
+    if not by_domain:
+        told["error"] = NOTHING_SENT
     return told
 
 

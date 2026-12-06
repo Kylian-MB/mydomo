@@ -541,6 +541,33 @@ ASK_KINDS: Final[Mapping[type, str]] = {
 }
 
 
+# The methods of a request out that only read: such a request acts on nothing.
+_READ_METHODS: Final = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _reaches(ask: ProgramAsk) -> bool:
+    """Whether ``ask``, once carried out, may have acted on anything: every request but a begin,
+    a read of the tools' base, a look at the world and a request out that only reads."""
+    match ask:
+        case BeginAsk() | ReadAsk():
+            return False
+        case OutAsk(method=method):
+            return method.upper() not in _READ_METHODS
+        case WorldAsk(request=request):
+            return request.get("do") != "look"
+        case _:
+            return True
+
+
+def _carried_out(answer: JsonObject) -> bool:
+    """Whether what ``answer`` answers was carried out: anything but a refusal, and a refusal
+    of an answer too big to read for what was done all the same (``Means._framed``)."""
+    if "refused" not in answer:
+        return True
+    detail = answer.get("detail")
+    return isinstance(detail, str) and detail.startswith("done:")
+
+
 def ask_kind(ask: ProgramAsk) -> str:
     """The name of the kind of ``ask`` (``ASK_KINDS``); ``other`` for one the table lacks."""
     return ASK_KINDS.get(type(ask), "other")
@@ -559,6 +586,11 @@ class Means:
         self._bound_bytes = 0
         self.requests = 0
         self.reads = 0
+        # Whether a request of this run that may act was carried out (``_reaches``): anything
+        # but a begin, a read of the tools' base or of the world, a request out that only reads,
+        # and what was refused (a dry run carries out nothing). A launch done that reached
+        # nothing is never counted as an act (``launch.Launched.reached``).
+        self.reached = False
         # How many requests out this launch asked (``out_per_launch``).
         self.outs = 0
         self.too_many = False
@@ -618,7 +650,10 @@ class Means:
             return _refused("not_valid", str(wrong))
         began = time.perf_counter()
         try:
-            return await self._answer_to(ask)
+            answer = await self._answer_to(ask)
+            if answer is not None and _carried_out(answer) and not self._scope.dry_run:
+                self.reached = self.reached or _reaches(ask)
+            return answer
         finally:
             kind = ask_kind(ask)
             self.timed[kind] = self.timed.get(kind, 0.0) + time.perf_counter() - began

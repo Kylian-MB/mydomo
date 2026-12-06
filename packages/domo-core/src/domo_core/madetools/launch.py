@@ -84,7 +84,7 @@ import logging
 import math
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 from zoneinfo import ZoneInfo
@@ -301,6 +301,10 @@ class Launched:
     # stopped answering once the program asked something, its time or the machine ended it, or
     # it failed after a request. What it did is unknown (``madetools.offered.outcome_of``).
     may_have_acted: bool = False
+    # A launch ``done``: whether anything it asked may have acted (``Means.reached``). ``False``:
+    # it only began, read or asked what was refused before it left: nothing it did can have
+    # changed anything, and the turn never counts it as an act (``offered.outcome_of``).
+    reached: bool = field(default=True, compare=False)
 
 
 @dataclass(frozen=True)
@@ -1162,7 +1166,8 @@ def _came_of(
         return Launched("failed", too_many, may_have_acted=True), said
     if ran.status == "done":
         try:
-            return Launched("done", result_of(ran.output, settings["result_bytes"])), None
+            result = result_of(ran.output, settings["result_bytes"])
+            return Launched("done", result, reached=means.reached), None
         except NotAResult as wrong:
             told_back: JsonObject = {"reason": str(wrong)}
             if wrong.setting is not None:

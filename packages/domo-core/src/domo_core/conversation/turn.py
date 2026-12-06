@@ -88,8 +88,11 @@ Read on a page, the reply kept is the rounds before it, then the new answer (``W
 what stands); said aloud (``Prepared.spoken``, or a voice that hears the turn besides:
 ``Turn.hear_also``), the first was heard, so the reply keeps both, as heard (and the page shows
 both). When the new call fails, is refused for a limit, is cut or says nothing, or the turn is
-stopped before anything of it got out, the first answer is the reply, complete. When the new
-answer claims the same again and he did nothing in his earlier replies either, a fact is noted
+stopped before anything of it got out, the first answer is the reply, complete. The new answer
+is checked in its turn: when it claims an act again with still nothing done, it is withdrawn
+the same way and he answers once more (``chat.agent.MOST_HANDED_BACK``: twice in a turn at
+most; each time he writes his answer, the code writes nothing of it). When the answer that
+stands still claims it and he did nothing in his earlier replies either, a fact is noted
 (``said_done_nothing_done``); the reply goes as he wrote it.
 
 The end of the turn
@@ -232,7 +235,7 @@ from domo_core.policy.asks import Ask, most_demanding
 from domo_core.policy.catalog import MADE_PREFIX, PROGRAM_RUN, is_made, is_silent
 from domo_core.policy.catalog import shown as action_shown
 from domo_core.policy.decision import doubted
-from domo_core.policy.facts import effect_unknown
+from domo_core.policy.facts import effect_unknown, left_nothing
 from domo_core.policy.rights import load_rights
 from domo_core.policy.roles import Actor, Role
 from domo_core.policy.settings import PolicySettings
@@ -988,6 +991,11 @@ class Turn:
         self._replacing = False
         self._replaced = False
         self._second_at = 0
+        # Whether the answer that stands now was checked and claims an act (``_gap``), and
+        # whether one replaced it that was not checked yet (``_replace``): what
+        # ``_whether_the_gap_stayed`` reads once the answers are over.
+        self._standing_claims = False
+        self._unchecked = False
         self._live: _Live | None = None
         # What the log tells of the turn once it is over (``_log_the_end``): how it ended, when
         # its first call of the conversation's model was made, how many there were, and how many
@@ -1539,11 +1547,14 @@ class Turn:
             self._models, answer=answer, acted=self._effects, earlier=self._p.earlier
         )
         so_far.status = "complete"
+        again = self._gap_came_to == "shown"
+        self._unchecked = False
+        self._standing_claims = claims is True
         if claims is not True:
             return None
         self._gap_came_to = "shown"
         self._gap_aloud = aloud
-        return gap_message(answer, self._effects, spoken=aloud, may_act=may_act)
+        return gap_message(answer, self._effects, spoken=aloud, may_act=may_act, again=again)
 
     async def _replace(self, listener: Listener, so_far: _SoFar, held: HeldBack) -> None:
         """Something of the answer he gives after the gap is about to get out: from here on it
@@ -1557,6 +1568,8 @@ class Turn:
         the words given so far (``Withdrawn``)."""
         self._replacing = False
         self._replaced = True
+        self._standing_claims = False
+        self._unchecked = True
         so_far.status = "partial"
         if self._gap_aloud:
             so_far.received.append(_FALLBACK_SEPARATOR)
@@ -1576,12 +1589,14 @@ class Turn:
         await listener.emit(Withdrawn(kept="".join(so_far.received)))
 
     async def _whether_the_gap_stayed(self, so_far: _SoFar) -> None:
-        """Once the turn's answers are over, when the first was handed back and another replaced
-        it, complete, with still nothing done that acts on anything: the check is asked once
-        more, about the new answer. When it claims an act again, the log says so (``stayed``) and,
-        only when he did nothing in the earlier replies either (the code cannot tell a true "it
-        was done before" from a false "done"), the fact is noted
-        (``said_done_nothing_done``). The reply goes as he wrote it."""
+        """Once the turn's answers are over, when an answer was handed back and another replaced
+        it, complete, with still nothing done that acts on anything: whether the answer that
+        stands claims an act. It is known when ``_gap`` checked it (an answer handed back once
+        more whose replacement gave nothing); otherwise (the answer that replaced the last one
+        handed back, ``chat.agent.MOST_HANDED_BACK``) the check is asked once more, about it.
+        When it claims an act, the log says so (``stayed``) and, only when he did nothing in the
+        earlier replies either (the code cannot tell a true "it was done before" from a false
+        "done"), the fact is noted (``said_done_nothing_done``). The reply goes as he wrote it."""
         if (
             not self._replaced
             or so_far.status != "complete"
@@ -1590,14 +1605,17 @@ class Turn:
             or self._gap_came_to != "shown"
         ):
             return
-        second = "".join(so_far.received[self._second_at :])
-        if not second.strip():
-            return
-        claims = await said_done(
-            self._models, answer=second, acted=self._effects, earlier=self._p.earlier
-        )
-        if claims is not True:
-            return
+        if not self._standing_claims:
+            if not self._unchecked:
+                return
+            second = "".join(so_far.received[self._second_at :])
+            if not second.strip():
+                return
+            claims = await said_done(
+                self._models, answer=second, acted=self._effects, earlier=self._p.earlier
+            )
+            if claims is not True:
+                return
         self._gap_came_to = "stayed"
         if not self._p.earlier:
             await self._note_gap()
@@ -2430,7 +2448,9 @@ class Turn:
         if record.action_type is not None and record.status in ("done", "waiting"):
             # What took effect, for the check of an answer that says done (``_gap``).
             self._effects.append(record.action_type)
-            if acts_on_the_world(record.action_type):
+            # A launch done that reached nothing (it only began, read, or was refused before
+            # anything left) is no act, whatever it says.
+            if acts_on_the_world(record.action_type) and not left_nothing(record.card):
                 self._acts = True
         if record.status == "failed" and effect_unknown(record.card):
             # Given up on because it took too long, or a launch whose requests may already have

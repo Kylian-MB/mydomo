@@ -34,7 +34,8 @@ to every act and reads nothing back), then
    ``DONE_CHECK_MARKER``): he is shown it, acts, and the page ends holding the second answer
    alone, which is the reply stored;
 8. Dana, an adult who joins and has nothing done in her conversation, gets an answer that
-   claims done twice: the second answer stands, and a fact ``said_done_nothing_done`` is noted;
+   claims done three times: the second is withdrawn as the first was, the third stands, and a
+   fact ``said_done_nothing_done`` is noted;
 9. her twelfth message not reviewed yet brings a review of her conversation while she talks,
    and the eleventh does not (the upkeep runs every 5 seconds here);
 10. a correction the owner makes is noted against the act of the reply before it.
@@ -617,9 +618,15 @@ def test_a_gap_that_stays_leaves_the_reply_and_a_fact(household: Household, dana
     again = f"{DONE_CHECK_MARKER} oui, c'est fait"
     reply = send_and_wait(
         dana,
-        "ferme les volets\n" + steps({"say": f"{DONE_CHECK_MARKER} c'est fait"}, {"say": again}),
+        "ferme les volets\n"
+        + steps(
+            {"say": f"{DONE_CHECK_MARKER} c'est fait"},
+            {"say": f"{DONE_CHECK_MARKER} c'est fait, vraiment"},
+            {"say": again},
+        ),
     )
-    # He was shown his first answer and claimed again: the second is the reply, as he wrote it.
+    # He was shown his first answer, then his second, and claimed again: the third is the reply,
+    # as he wrote it.
     expect(reply_text(reply)).to_have_text(again, timeout=T)
     stored = database_text(stack, f"SELECT content FROM messages WHERE id = '{reply_id(reply)}'")
     assert stored == again

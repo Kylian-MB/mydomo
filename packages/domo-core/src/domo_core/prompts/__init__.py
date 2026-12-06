@@ -940,20 +940,27 @@ GAP_QUOTE_CHARS: Final = 400
 
 
 def gap_message(
-    answer: str, took_effect: Sequence[str], *, spoken: bool, may_act: bool = True
+    answer: str,
+    took_effect: Sequence[str],
+    *,
+    spoken: bool,
+    may_act: bool = True,
+    again: bool = False,
 ) -> str:
-    """What he is shown, once, when ``answer`` says something was just done and nothing was:
+    """What he is shown when ``answer`` says something was just done and nothing was (twice in
+    a turn at most: ``chat.agent.MOST_HANDED_BACK``):
     what he wrote, what took effect in the request (``took_effect``: the types, none of which
     acts on anything), and that the choice is his: it may have been done earlier, he may do it
     now (judged like any act; only when he can: ``may_act``, tools and a round left), or he says
     what is true. It blocks nothing and never tells him to act. ``spoken``: the answer was said
-    aloud already."""
+    aloud already; ``again``: it is the answer that replaced one he was shown so."""
     quoted = answer.strip()
     if len(quoted) > GAP_QUOTE_CHARS:
         quoted = quoted[:GAP_QUOTE_CHARS] + "…"
     effects = ", ".join(dict.fromkeys(took_effect)) or "nothing"
     said = (
-        f"{GAP_MARKER} You wrote: {json.dumps(quoted, ensure_ascii=False)}. In this request "
+        f"{GAP_MARKER} You wrote{' again' if again else ''}: "
+        f"{json.dumps(quoted, ensure_ascii=False)}. In this request "
         f"nothing was done that acts on anything (took effect: {effects}). If it was done in an "
         "earlier reply, say so. If it was asked now and is not done, "
         + ("you may do it, or say what is true." if may_act else "say what is true.")

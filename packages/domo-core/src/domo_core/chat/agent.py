@@ -111,6 +111,9 @@ MAX_CALLS_PER_ANSWER = 8
 # over does not run, and under a stop it never starts), instead of queueing in the sandbox
 # with its handler already running.
 TOGETHER_AT_ONCE: Final = 4
+# How many times in a turn an answer that would end it may be handed back (``before_done``): the
+# answer that replaced the first may be handed back once more, and the next one stands.
+MOST_HANDED_BACK: Final = 2
 
 # An answer that stopped at the token limit before it said anything is asked again with more
 # room: this many times at most, each time with this many times the tokens (the account of the
@@ -337,15 +340,16 @@ async def run_turn(
     given in the order of the calls once the run is over; every other call is handled alone, in
     its place. Without it, every call is handled alone.
 
-    ``before_done`` is asked, once per turn at most, with the text of the answer that is about
-    to end the turn and whether a call of the answer that follows could be handled (tools, and a
-    round left): an answer with words that made no call, or made calls that are not handled
-    (no round left), and was not cut short (with or without calls); also when the turn fell back
-    to no tools. When it
+    ``before_done`` is asked, as long as it handed the turn back fewer than
+    ``MOST_HANDED_BACK`` times, with the text of the answer that is about to end the turn and
+    whether a call of the answer that follows could be handled (tools, and a round left): an
+    answer with words that made no call, or made calls that are not handled (no round left), and
+    was not cut short (with or without calls); also when the turn fell back to no tools. When it
     gives a message, the conversation of the turn gains that answer (its words alone) and the
     message as the person's side, ``AskedAgain`` is yielded and the model is asked again, with
     the same tools and the rounds it has left: it may act, and each call is handled like any
-    other. **That first answer stands until something of the second is given**: when the second
+    other; the answer that would end the turn after it is asked about in its turn. **The answer
+    handed back stands until something of the next is given**: when the next
     call cannot be had or fails before it gave anything (a limit reached between the two calls
     included), stops at the token limit with nothing said, or says nothing (spaces are
     nothing: those a new answer begins with are not given) and makes no call that is handled,
@@ -372,9 +376,9 @@ async def run_turn(
     thinking_factor = 1
     received: list[str] = []
     usage: ChatUsage | None = None
-    # Whether ``before_done`` was asked (once per turn), and whether the model was asked again
+    # How many times ``before_done`` handed the turn back, and whether the model was asked again
     # after it and nothing of that new answer was given yet: the answer before it stands.
-    asked_before_done = False
+    handed_back = 0
     first_stands = False
     while True:
         if tools_now is not None and not retried_without_tools:
@@ -524,13 +528,13 @@ async def run_turn(
             answer = "".join(text)
             if (
                 before_done is not None
-                and not asked_before_done
+                and handed_back < MOST_HANDED_BACK
                 and not cut_short
                 and answer.strip()
             ):
-                asked_before_done = True
                 message = await before_done(answer, may_call and handle_tool_call is not None)
                 if message is not None:
+                    handed_back += 1
                     # His words alone (calls that were not handled are not sent back), then
                     # the message; what the next answer gives replaces this one.
                     messages.append(ChatMessage("assistant", answer))

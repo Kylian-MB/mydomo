@@ -96,7 +96,7 @@ from domo_core.plans.schedule import as_local
 from domo_core.policy.actions import DescribedAction, FactValue
 from domo_core.policy.asks import Asked, AskedBy
 from domo_core.policy.catalog import MOST_THINGS, Risks
-from domo_core.policy.facts import OUTCOME_UNKNOWN, STOPPED_FOR_A_YES
+from domo_core.policy.facts import LEFT_NOTHING, OUTCOME_UNKNOWN, STOPPED_FOR_A_YES
 from domo_core.policy.rights import Approver, load_rights
 from domo_core.policy.roles import Actor
 from domo_core.policy.settings import load_policy_settings
@@ -168,6 +168,9 @@ _SILENT_CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 # (``policy.facts``): one request counts once, when a launch of it ends, however many stops it
 # went through.
 _STOPPED_CARD: Final[JsonObject] = {**_SILENT_CARD, "launch": STOPPED_FOR_A_YES}
+# The card of a launch done that reached nothing (``Launched.reached``): never an act of the turn
+# (``policy.facts.left_nothing``).
+_NOTHING_LEFT_CARD: Final[JsonObject] = {**_SILENT_CARD, "left": LEFT_NOTHING}
 _FAILED_CARD: Final[JsonObject] = {"key": "action.card.failed", "params": {}}
 # A launch that failed once its requests may already have left: what it did is unknown.
 _UNKNOWN_CARD: Final[JsonObject] = {**_FAILED_CARD, "reason": OUTCOME_UNKNOWN}
@@ -589,10 +592,13 @@ def outcome_of(launched: Launched) -> ToolOutcome:
     "stopped"``, and what it waits for in its result) and no use of the tool either: its card says
     so (``_STOPPED_CARD``). One that stopped with nothing to ask is a failure. A failure whose
     requests may already have left (``Launched.may_have_acted``) says so on its card
-    (``OUTCOME_UNKNOWN``): it may have acted."""
+    (``OUTCOME_UNKNOWN``): it may have acted. A launch done that reached nothing
+    (``Launched.reached``) says so on its card (``LEFT_NOTHING``): it is no act."""
     told: JsonObject = {"launch": launched.status, "result": launched.result}
     if launched.status == "running":
         told["detail"] = RUNNING_DETAIL
+    if launched.status == "done" and not launched.reached:
+        return ToolOutcome(status="done", model_result=told, card=_NOTHING_LEFT_CARD)
     if launched.status in ("done", "running"):
         return ToolOutcome(status="done", model_result=told, card=_SILENT_CARD)
     if launched.status == "stopped" and stop_of(launched.result) is not None:
