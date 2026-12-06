@@ -26,8 +26,14 @@ then the script waits for the next ``listen.heard`` line, and the window ends th
 the window cover it whole). It prints, and adds as one JSON line to ``--out`` when given: the
 events heard, the launches of ``heard`` (the audit's count) and their median and worst seconds
 (their traces: the launches of ``home`` by a trigger in the window), what was dropped (by the
-gatekeeper or the core), the processor of the core and the sandbox (mean and worst percent, and
-the processor seconds they stand for), and the calls of a model added in the window: none is
+gatekeeper or the core), the gap between the traces and the audit's count, the processor of the
+core, the sandbox and the gatekeeper, which holds the listen (mean and worst percent, a first
+sample at 0 % skipped: ``docker stats`` has nothing to compare it with; and the processor seconds
+the mean stands for over the seconds the audit's lines cover), the calls of a model added in the
+window, and the wakes asked in it: the tool's count of the day (``made_tools.wakes_today``), the
+wakes kept for later because their turn could not run (``made_tool_runs`` of kind ``wake``: the
+stack has no key, so a wake may leave no call of a model), the wakes given up
+(``madetool.wake_dropped``) and the turns that ended (``chat.turn``). None of either is
 expected.
 
 Only rows are read (``audit_log``, ``made_tool_launches``, ``model_calls``, ``things``,
@@ -62,8 +68,8 @@ TOKEN_PURPOSE: Final = "The token of the Home Assistant of the measure."
 HEARD_WAIT_S: Final = 120.0
 # How often the processor is sampled during the window.
 SAMPLE_EVERY_S: Final = 5.0
-# The services whose processor is sampled.
-SAMPLED: Final = ("core", "sandbox")
+# The services whose processor is sampled: the gatekeeper holds the listen.
+SAMPLED: Final = ("core", "sandbox", "gatekeeper")
 
 # Run in the core's container, with one JSON argument (``{"phase": ...}``); prints one JSON line.
 IN_THE_CORE: Final = """
@@ -307,8 +313,10 @@ def cpu_of(
 ) -> dict[str, dict[str, Any]]:
     """The processor of each service of ``names`` (its container's name), from the lines of
     ``docker stats`` (``<name>\\t<percent>%``): how many samples, the mean and the worst percent,
-    and the processor seconds the mean stands for over ``seconds``."""
+    and the processor seconds the mean stands for over ``seconds``. A first sample of a service
+    that reads 0 % is skipped: ``docker stats --no-stream`` may have nothing to compare it with."""
     read: dict[str, list[float]] = {service: [] for service in names}
+    skipped: dict[str, int] = dict.fromkeys(names, 0)
     by_name = {name: service for service, name in names.items()}
     for line in samples:
         name, _, percent = line.strip().partition("\t")
@@ -316,19 +324,41 @@ def cpu_of(
         if service is None or not percent.strip().endswith("%"):
             continue
         try:
-            read[service].append(float(percent.strip().removesuffix("%")))
+            value = float(percent.strip().removesuffix("%"))
         except ValueError:
             continue
+        if value == 0 and not read[service] and not skipped[service]:
+            skipped[service] = 1
+            continue
+        read[service].append(value)
     told: dict[str, dict[str, Any]] = {}
     for service, values in read.items():
         mean = round(statistics.fmean(values), 3) if values else None
         told[service] = {
             "samples": len(values),
+            "skipped": skipped[service],
             "mean_percent": mean,
             "worst_percent": max(values) if values else None,
             "processor_seconds": None if mean is None else round(mean / 100 * seconds, 3),
         }
     return told
+
+
+def wakes_of(
+    before: Mapping[str, object],
+    after: Mapping[str, object],
+    *,
+    kept: int,
+    dropped: int,
+    turns: int,
+) -> dict[str, int]:
+    """The wakes asked in the window: what the tool's count of the day (``wakes_today`` on its
+    ``day``) went up by (from nothing on a new day), the wakes kept for later, those given up,
+    and the turns that ended."""
+    count_after = int(_number(after.get("wakes_today")))
+    same_day = before.get("day") == after.get("day")
+    counted = count_after - int(_number(before.get("wakes_today"))) if same_day else count_after
+    return {"counted": counted, "kept": kept, "dropped": dropped, "turns": turns}
 
 
 def measured_volume(
@@ -338,10 +368,12 @@ def measured_volume(
     launches: Mapping[str, Any],
     cpu: Mapping[str, Mapping[str, Any]],
     model_calls: Sequence[Mapping[str, object]],
+    wakes: Mapping[str, int],
 ) -> dict[str, Any]:
     """The line of a run of the volume."""
     covered = float(heard.get("covered_seconds") or 0)
     events = int(heard.get("events") or 0)
+    counted = int(heard.get("launches") or 0)
     return {
         "kind": "volume",
         "label": asked.label,
@@ -350,12 +382,17 @@ def measured_volume(
         "covered_seconds": covered,
         "events_heard": events,
         "events_per_second": round(events / covered, 3) if covered else None,
-        "heard_launches": int(heard.get("launches") or 0),
+        "heard_launches": counted,
         "dropped": int(heard.get("dropped") or 0),
         "launches": dict(launches),
+        # The traces of the window less the audit's count: a sync after a listen reopened is
+        # traced too, and a launch may end on the other side of a line.
+        "launches_gap": int(launches.get("traced") or 0) - counted,
         "cpu": {service: dict(values) for service, values in cpu.items()},
         "model_calls_added": len(model_calls),
         "model_calls_by_task": dict(Counter(str(call.get("task")) for call in model_calls)),
+        "wakes": dict(wakes),
+        "woke": sum(wakes.values()),
     }
 
 
@@ -368,19 +405,24 @@ def told(found: Mapping[str, Any]) -> str:
         f"  events heard: {found['events_heard']} ({found['events_per_second']} a second)",
         f"  launches of heard: {found['heard_launches']} (traced {launches['traced']}, "
         f"{launches['failed']} not done), median {launches['median_seconds']} s, worst "
-        f"{launches['worst_seconds']} s",
+        f"{launches['worst_seconds']} s; traced minus counted: {found['launches_gap']}",
         f"  dropped: {found['dropped']}",
     ]
     for service, values in cast(Mapping[str, Mapping[str, Any]], found["cpu"]).items():
         lines.append(
             f"  {service} processor: mean {values['mean_percent']} %, worst "
-            f"{values['worst_percent']} % ({values['samples']} samples), about "
+            f"{values['worst_percent']} % ({values['samples']} samples, "
+            f"{values['skipped']} first at 0 % skipped), about "
             f"{values['processor_seconds']} s of processor"
         )
     added = int(found["model_calls_added"])
     lines.append(
         f"  model calls added: {added}"
         + ("" if added == 0 else f" (must be 0): {found['model_calls_by_task']}")
+    )
+    woke = int(found["woke"])
+    lines.append(
+        f"  wakes asked: {woke}" + ("" if woke == 0 else f" (must be 0): {found['wakes']}")
     )
     return "\n".join(lines)
 
@@ -405,6 +447,53 @@ def _a_line_after(stack: run.Stack, at: float) -> float:
             return min(later)
         time.sleep(1)
     raise RuntimeError("the listen of home wrote no line of what it heard")
+
+
+def _wake_count(stack: run.Stack) -> dict[str, object]:
+    """The tool's count of wakes of the day, and its day."""
+    found = stack.rows(
+        f"SELECT wakes_today, launches_day::text AS day FROM made_tools WHERE name = '{seed.HOME}'"
+    )
+    return found[0] if found else {}
+
+
+def _between(stack: run.Stack, query: str, column: str, since: float, last: float) -> int:
+    """How many rows of ``query`` have ``column`` in the window."""
+    return run.count_of(
+        stack,
+        f"{query} AND extract(epoch FROM {column}) > {since} "
+        f"AND extract(epoch FROM {column}) <= {last}",
+    )
+
+
+def _wakes(
+    stack: run.Stack, before: Mapping[str, object], since: float, last: float
+) -> dict[str, int]:
+    return wakes_of(
+        before,
+        _wake_count(stack),
+        kept=_between(
+            stack,
+            "SELECT count(*) AS n FROM made_tool_runs WHERE kind = 'wake'",
+            "handed_over_at",
+            since,
+            last,
+        ),
+        dropped=_between(
+            stack,
+            "SELECT count(*) AS n FROM audit_log WHERE action = 'madetool.wake_dropped'",
+            "ts",
+            since,
+            last,
+        ),
+        turns=_between(
+            stack,
+            "SELECT count(*) AS n FROM audit_log WHERE action = 'chat.turn'",
+            "ts",
+            since,
+            last,
+        ),
+    )
 
 
 def _container(stack: run.Stack, service: str) -> str:
@@ -454,6 +543,7 @@ def _measure(asked: Asked) -> dict[str, Any]:
         _connect(stack, device_token)
         # The window begins at a line of the listen: the lines after it cover it whole.
         since = _a_line_after(stack, 0.0)
+        counted_before = _wake_count(stack)
         names = {service: _container(stack, service) for service in SAMPLED}
         samples: list[str] = []
         ends = time.monotonic() + asked.seconds
@@ -478,8 +568,10 @@ def _measure(asked: Asked) -> dict[str, Any]:
             asked,
             heard=heard,
             launches=launches_of(traces),
-            cpu=cpu_of(samples, names, seconds=asked.seconds),
+            # Over the seconds the events cover, so that both are of the same span.
+            cpu=cpu_of(samples, names, seconds=float(heard["covered_seconds"])),
             model_calls=calls,
+            wakes=_wakes(stack, counted_before, since, last),
         )
     finally:
         if asked.keep:

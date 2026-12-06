@@ -1670,30 +1670,70 @@ def test_volume_reads_heard_launches_and_model_calls():
     )  # fmt: skip
     assert launches == {"traced": 3, "failed": 1, "median_seconds": 0.3, "worst_seconds": 0.4}
     samples = [
+        # A first sample of docker stats reads 0 % (it has nothing to compare with): skipped.
+        "domo-bench-after-core-1\t0.00%",
+        "domo-bench-after-sandbox-1\t0.00%",
+        "domo-bench-after-gatekeeper-1\t0.00%",
         "domo-bench-after-core-1\t12.50%",
         "domo-bench-after-sandbox-1\t3.10%",
+        "domo-bench-after-gatekeeper-1\t2.00%",
         "domo-bench-after-core-1\t7.50%",
         "domo-bench-after-sandbox-1\t4.90%",
+        "domo-bench-after-gatekeeper-1\t0.00%",
         "something else\t--",
     ]
-    names = {"core": "domo-bench-after-core-1", "sandbox": "domo-bench-after-sandbox-1"}
-    cpu = volume.cpu_of(samples, names, seconds=300)
+    # The gatekeeper holds the listen: it is sampled too.
+    assert set(volume.SAMPLED) == {"core", "sandbox", "gatekeeper"}
+    names = {service: f"domo-bench-after-{service}-1" for service in volume.SAMPLED}
+    # Over the seconds the events cover, not the seconds asked.
+    cpu = volume.cpu_of(samples, names, seconds=heard["covered_seconds"])
     assert cpu["core"] == {
         "samples": 2,
+        "skipped": 1,
         "mean_percent": 10.0,
         "worst_percent": 12.5,
-        "processor_seconds": 30.0,
+        "processor_seconds": 12.0,
     }
     assert cpu["sandbox"]["mean_percent"] == 4.0
+    # Only a first sample at 0 % is skipped: a later one is a reading.
+    assert cpu["gatekeeper"]["samples"] == 2 and cpu["gatekeeper"]["mean_percent"] == 1.0
 
-    found = volume.measured_volume(asked, heard=heard, launches=launches, cpu=cpu, model_calls=[])
+    # The wakes asked in the window: the tool's count of the day, the wakes kept for later
+    # (no key to run their turn) and the wakes given up, and the turns that began.
+    day = "2026-12-06"
+    none = volume.wakes_of(
+        {"wakes_today": 1, "day": day}, {"wakes_today": 1, "day": day}, kept=0, dropped=0, turns=0
+    )
+    assert none == {"counted": 0, "kept": 0, "dropped": 0, "turns": 0}
+    asked_some = volume.wakes_of(
+        {"wakes_today": 1, "day": day}, {"wakes_today": 3, "day": day}, kept=2, dropped=0, turns=0
+    )
+    assert asked_some["counted"] == 2
+    # A new day is counted from nothing again.
+    new_day = volume.wakes_of(
+        {"wakes_today": 4, "day": day}, {"wakes_today": 1, "day": "2026-12-07"},
+        kept=0, dropped=0, turns=0,
+    )  # fmt: skip
+    assert new_day["counted"] == 1
+
+    found = volume.measured_volume(
+        asked, heard=heard, launches=launches, cpu=cpu, model_calls=[], wakes=none
+    )
     assert found["model_calls_added"] == 0 and found["events_per_second"] == 19.917
+    assert found["wakes"] == none and found["woke"] == 0
+    # The traces of the window against the audit's count of the launches of heard.
+    assert found["launches_gap"] == 3 - 118
     told = volume.told(found)
     assert "model calls added: 0" in told and "dropped: 3" in told
+    assert "wakes asked: 0" in told
+    assert "traced minus counted: -115" in told
+    assert "gatekeeper processor" in told
     calls = [{"task": "conversation"}, {"task": "conversation"}, {"task": "review"}]
     found = volume.measured_volume(
-        asked, heard=heard, launches=launches, cpu=cpu, model_calls=calls
+        asked, heard=heard, launches=launches, cpu=cpu, model_calls=calls, wakes=asked_some
     )
     assert found["model_calls_added"] == 3
     assert found["model_calls_by_task"] == {"conversation": 2, "review": 1}
-    assert "model calls added: 3 (must be 0)" in volume.told(found)
+    told = volume.told(found)
+    assert "model calls added: 3 (must be 0)" in told
+    assert "wakes asked: 4 (must be 0)" in told
