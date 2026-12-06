@@ -1090,6 +1090,39 @@ def test_the_toolmaking_prompt_says_what_a_tool_now_has():
         assert said in prompt, said
 
 
+def test_the_writer_is_told_the_means_to_build_a_connection_of_his_own():
+    """Every function the import check lets a program use is described to the one who writes it,
+    with the form a tool that acts on things keeps (``do``, ``place``, ``targets``), so that the
+    assistant can build his own connection to a system of the house; no tool and no system is
+    named: they are his to make."""
+    from domo_core.madetools import program_stub
+    from domo_core.madetools.build import toolmaking_prompt
+    from domo_core.madetools.checks import review_prompt
+
+    prompt = toolmaking_prompt()
+    public = [
+        name
+        for name, value in vars(program_stub).items()
+        if callable(value) and not name.startswith("_") and name != "Refused"
+    ]
+    assert {"world", "listen", "when"} <= set(public)
+    for name in public:
+        assert f"`domo.{name}(" in prompt, name
+    for said in (
+        '{"do": "put"', '{"do": "sync_begin"}', '{"do": "sync_end"}', '{"do": "look"',
+        '"fit": true', '{"name", "id", "holds"}', "catch_up", '"$secret"',
+        '{"do": then, "events": [...]}', "no_listen", "targets", "the argument `do`",
+        "the argument `place`", '"needs"',
+    ):  # fmt: skip
+        assert said in prompt, said
+    review = review_prompt()
+    for said in ("`world`", "`listen`", "`when`"):
+        assert said in review, said
+    for prompt_text in (prompt, review):
+        assert "home assistant" not in prompt_text.casefold()
+        assert "`home`" not in prompt_text
+
+
 async def test_a_dry_run_refuses_what_a_real_launch_refuses_whoever_it_is_for(
     session_factory: SessionFactory,
 ):
