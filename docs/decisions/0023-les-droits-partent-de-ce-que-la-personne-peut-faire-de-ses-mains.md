@@ -31,3 +31,4 @@ pouvez en créer.
 - Aujourd'hui : `policy/` et `confirmations/` ; demain `access/` (`docs/architecture.md`, partie 7).
 - À construire : `docs/superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, parties 4.1
   à 4.3.
+- La conception de l'étape : `docs/superpowers/specs/2026-12-06-etape-3-l-acces-naturel-design.md`, parties 3.2, 3.3 et 3.5.

@@ -23,3 +23,4 @@ Aujourd'hui, six juges ou lecteurs différents se partagent ce travail, et le ju
 
 - Aujourd'hui : `confirmations/judge.py`, `prompts/yes_judge.md`, `policy/decision.py`.
 - À construire : `docs/superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, partie 4.4.
+- La conception de l'étape : `docs/superpowers/specs/2026-12-06-etape-3-l-acces-naturel-design.md`, parties 3.2 et 3.4.

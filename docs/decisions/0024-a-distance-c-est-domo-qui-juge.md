@@ -25,3 +25,4 @@ tient, Domo la fait.
 - À construire : `docs/superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, partie 4.1.
 - Il faut d'abord savoir qui est où : la présence de l'étape 2,
   `docs/superpowers/specs/2026-12-05-etape-2-la-maison-et-la-bibliotheque-design.md`, partie 3.5.
+- La conception de l'étape : `docs/superpowers/specs/2026-12-06-etape-3-l-acces-naturel-design.md`, partie 3.6.

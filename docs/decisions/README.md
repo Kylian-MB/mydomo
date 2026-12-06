@@ -1,7 +1,7 @@
 # Décisions
 
-Une page courte par décision du propriétaire qui tient toujours : le jour, ses mots, ce que ça veut dire,
-où ça se voit. Ce qui est vrai dans le code aujourd'hui est dans
+Une page courte par décision de toi qui tient toujours : le jour, tes mots, ce que ça veut dire, où ça
+se voit. Ce qui est vrai dans le code aujourd'hui est dans
 [`../architecture.md`](../architecture.md) ; les conceptions d'avant le 2026-12-02 sont dans
 [`../history/`](../history/).
 
