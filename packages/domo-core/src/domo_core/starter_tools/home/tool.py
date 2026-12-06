@@ -4,8 +4,11 @@ It reads and acts through Home Assistant's REST API with ``domo.out``, as the ac
 ``home`` (the address is the house's own, the token is in the vault: the gatekeeper puts it in
 the request, the program never sees it). ``look`` reads things' states, filtered where they are
 read; ``act`` does one gesture on several things and reads each one back, so the result says what
-was wanted and what was got; ``sync`` puts the floors, the rooms and every thing of the house in
-the world (``domo.world``), and ``look`` by place reads the things the world holds in that place.
+was wanted and what was got (with no ids, on the things of the ``place`` it names that can take
+the gesture, or on those of the whole house not already in the state asked, 50 at most: an act on
+a room is judged on that room's things, ``madetools.offered``); ``sync`` puts the floors, the
+rooms and every thing of the house in the world (``domo.world``), and ``look`` by place reads the
+things the world holds in that place.
 
 A sync ends by asking to hear the house (``domo.listen``): Home Assistant's websocket, opened
 with the token the gatekeeper puts where ``$secret`` stands, every change of state kept as its
@@ -50,6 +53,9 @@ FIRST_NAMES = [
 _ADDRESS = re.compile(r"^(https?)://(?:[^@/?#]*@)?(\[[^\]/]*\]|[^/:?#]+)(?::(\d+))?", re.IGNORECASE)
 # Most things one look gives back: the rest is counted, never listed.
 MOST_THINGS = 60
+# The most things one act acts on (its ``ids`` take as many): a room or the whole house beyond it
+# is told how many more.
+ACT_MOST = 50
 # Up to this many ids are read one by one; more are read from the whole listing.
 ONE_BY_ONE = 5
 SERVICES = {"on": "turn_on", "off": "turn_off"}
@@ -319,14 +325,14 @@ def look(given, base):
 
 
 def _in_place(given, service):
-    """What an act on the place ``given`` names gives, with nothing sent: the act on the ids of
-    the things there that can take ``service`` (of the kind it names, when it names one), written
-    out in ``needs`` (called with its ids, each thing is judged as the owner's rules on it say);
-    else the place unknown, or nothing of that kind there with what can be acted on there."""
+    """The ids of the things of the room ``given`` names that can take ``service`` (of the kind
+    it names, when it names one); else what to answer, nothing sent: the room unknown, or
+    nothing of that kind there with what can be acted on there. The launch is judged on the
+    things of that room (an act on a room is about them: ``offered._things``)."""
     place = str(given["place"])
     held, rooms = _held_in(place)
     if not held:
-        return _unknown_place(place, rooms)
+        return None, _unknown_place(place, rooms)
     can = [one for name, one in held.items() if service in CAN.get(name.partition(".")[0], [])]
     kind = given.get("kind")
     ids = [
@@ -334,28 +340,52 @@ def _in_place(given, service):
         for one in can
         if not kind or kind in (one.get("kind"), str(one["id"]).partition(".")[0])
     ]
-    if not ids:
-        here = [
-            {"id": str(one["id"]), "name": one.get("name"), "kind": one.get("kind")} for one in can
-        ]
-        return {"things": [], "error": "nothing there can take this gesture", "here": here}
-    gesture = (
-        {"service": given["service"]} if given.get("service") else {"state": given.get("state")}
-    )
-    if given.get("data"):
-        gesture["data"] = given["data"]
-    # One act takes 50 ids at most (its parameters say so).
-    NEEDED["t_" + TOOL] = {"do": "act", "ids": ids[:50], **gesture}
-    return {"things": [], "error": "act takes ids: the act on this place's is in needs"}
+    if ids:
+        return ids[:ACT_MOST], None
+    here = [{"id": str(one["id"]), "name": one.get("name"), "kind": one.get("kind")} for one in can]
+    return None, {"things": [], "error": "nothing there can take this gesture", "here": here}
+
+
+def _in_the_house(given, base, service, state):
+    """« Éteins tout »: the ids of every thing of the house that can take ``service`` (of the
+    kind given, when one is), not already in ``state``, read from the house at once,
+    ``ACT_MOST`` at most; and what to tell besides (how many were already so, how many more)."""
+    listed = _get(base, "/api/states")
+    kind = given.get("kind")
+    ids, already = [], 0
+    for one in listed if isinstance(listed, list) else []:
+        thing = _thing(one)
+        if service not in CAN.get(thing["kind"], []):
+            continue
+        if kind and kind not in (thing["kind"], thing["device_class"]):
+            continue
+        if state in SERVICES and thing["state"] == state:
+            already += 1
+            continue
+        ids.append(thing["id"])
+    told = {"already": already} if already or not ids else {}
+    if len(ids) > ACT_MOST:
+        told["more"] = len(ids) - ACT_MOST
+    return ids[:ACT_MOST], told
 
 
 def act(given, base):
     ids = list(dict.fromkeys(given.get("ids") or []))
     state = given.get("state")
     service = given.get("service") or SERVICES.get(state)
-    if not ids and service and given.get("place"):
-        # « Allume le salon »: the act on the ids of the room that can take the gesture.
-        return _in_place(given, service)
+    told = {}
+    if not ids and service:
+        if given.get("place"):
+            # « Allume le salon »: the things of the room that can take the gesture.
+            ids, answer = _in_place(given, service)
+        else:
+            # « Éteins tout »: those of the whole house.
+            ids, answer = _in_the_house(given, base, service, state)
+            told, answer = answer, None
+        if answer is not None:
+            return answer
+        if not ids:
+            return {"things": [], **told}
     if not ids or not service:
         return {
             "things": [],
@@ -375,21 +405,22 @@ def act(given, base):
             _checked(_send("POST", base + path, JSON, body))
         except Broken as broken:
             errors.append({"domain": domain, **broken.args[0]})
-    # What the house answers to a service is not trusted: each thing is read back, once.
+    # What the house answers to a service is not trusted: each thing is read back, once (one by
+    # one for a few, from the whole listing for more: one request).
+    try:
+        read = {got["id"]: got for got in _read_some(base, [n for n in ids if "." in n])}
+        failed = None
+    except Broken as broken:
+        read, failed = {}, broken.args[0]
     things = []
     for name in ids:
         thing = {"id": name, "name": "", "wanted": state or service, "got": "unknown"}
-        if "." in name:
-            try:
-                read = _get(base, "/api/states/" + quote(name), True)
-            except Broken as broken:
-                thing["error"] = broken.args[0]
-            else:
-                if isinstance(read, dict):
-                    got = _thing(read)
-                    thing["name"], thing["got"] = got["name"], got["state"]
+        if "." in name and failed is not None:
+            thing["error"] = failed
+        elif name in read:
+            thing["name"], thing["got"] = read[name]["name"], read[name]["state"]
         things.append(thing)
-    told = {"things": things}
+    told = {"things": things, **told}
     if errors:
         told["errors"] = errors
     return told

@@ -8,8 +8,8 @@
     "properties": {
       "do": {"type": "string", "enum": ["look", "act", "sync", "heard"]},
       "base": {"type": "string", "description": "The address of Home Assistant; kept after the first call."},
-      "ids": {"type": "array", "items": {"type": "string"}, "maxItems": 50},
-      "place": {"type": "string", "description": "A place name: look only there; act: tells the act on its things."},
+      "ids": {"type": "array", "items": {"type": "string"}, "maxItems": 50, "description": "act without ids: on the place's things, or the whole house's."},
+      "place": {"type": "string", "description": "A place name: look or act only there."},
       "kind": {"type": "string", "description": "A domain (light, switch) or a device class (door)."},
       "state": {"type": "string", "description": "look: only things in this state. act: the state wanted (on, off)."},
       "service": {"type": "string", "description": "act: the service to call; by default turn_on for on, turn_off for off."},

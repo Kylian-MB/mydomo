@@ -223,6 +223,49 @@ async def test_an_act_on_known_things_is_described_with_them(ctx: ToolContext, s
     assert "things" not in none.facts
 
 
+async def test_an_act_on_a_place_is_described_with_the_things_there(
+    ctx: ToolContext, session_factory
+):
+    """« Allume le bureau »: an act that names a room and no ids is about the things of that room
+    that something can be done to (as the program finds them: the world's look by place, its
+    given names included), each judged as the owner's rules on it say; a room of more than five,
+    a room the world does not hold, or no room nor ids: about the tool, as six ids are."""
+    offer = await offer_of_home(session_factory)
+    async with session_factory() as reader:
+        desk = str(
+            (
+                await reader.execute(select(Thing.id).where(Thing.source_id == "light.desk"))
+            ).scalar_one()
+        )
+    # Ten sensors in the same room: nothing can be done to them, so they never count.
+    async with session_factory() as writer:
+        tool = (await writer.execute(select(MadeTool).where(MadeTool.name == "home"))).scalar_one()
+        sensors = [
+            Seen(f"sensor.s{n}", None, "sensor", "room_1", None, [], None) for n in range(10)
+        ]
+        await service.apply(writer, tool.id, things=sensors, now=ctx.clock())
+        await writer.commit()
+    for room in ("Office", "office"):
+        described = await offer.describe(
+            {"do": "act", "place": room, "state": "on"}, ctx.actor, ctx
+        )
+        assert described.facts["things"] == desk, room
+    await call(ctx, "world_set", place_name="Office", names=["Bureau"])
+    named = await offer.describe({"do": "act", "place": "bureau", "state": "on"}, ctx.actor, ctx)
+    assert named.facts["things"] == desk
+    # Ids given: they are what it is about, whatever the room.
+    ids = await offer.describe({"do": "act", "ids": [RELAYS[0]], "place": "Office"}, ctx.actor, ctx)
+    assert ids.facts["things"] != desk and len(str(ids.facts["things"]).split()) == 1
+    about: list[JsonObject] = [
+        {"do": "act", "place": "Cellar", "state": "on"},
+        {"do": "act", "state": "off"},
+        {"do": "look", "place": "Office"},
+    ]
+    for about_the_tool in about:
+        described = await offer.describe(about_the_tool, ctx.actor, ctx)
+        assert "things" not in described.facts, about_the_tool
+
+
 async def test_only_the_called_operation_s_targets_count(ctx: ToolContext, session_factory):
     """The things a call is about are those of the operation it names (``do``): a look that
     carries ids, or a call naming no operation of a tool that has several, is about the tool."""

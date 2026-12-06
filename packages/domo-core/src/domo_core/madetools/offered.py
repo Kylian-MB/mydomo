@@ -109,10 +109,17 @@ from domo_core.tools.context import (
     ToolOutcome,
     WaitsForAYes,
 )
+from domo_core.world import service as world
 from domo_core.world.models import Thing
 
 # The argument by which a call of a tool of several operations names the one it calls.
 CALLED_BY: Final = "do"
+# The argument by which a call of a tool of the house names a room instead of the things it acts
+# on (the home tool's ``place``): the things there are what it is about (``_things``).
+PLACE_ARGUMENT: Final = "place"
+# How many things of a room are read to find those an act there is about (the program's own look
+# by place reads as many); a room of more is about the tool.
+ROOM_MOST: Final = 300
 
 # How many tools set aside the context of a turn names at most, the latest first (and as many
 # builds abandoned).
@@ -279,7 +286,9 @@ class MadeToolOffer:
         the operation it calls (``_called``, ``Operation.targets``), separated by single spaces,
         in the order named, when there are 1 to ``MOST_THINGS`` known ones (unknown identifiers
         are skipped); ``None`` otherwise: the call is then about the tool
-        (``catalog.THINGS_FACT``). One read."""
+        (``catalog.THINGS_FACT``). A call that names no ids but a room (``PLACE_ARGUMENT``) is
+        about the things of that room something can be done to (the program acts on some of them
+        at most, so that each is judged as the owner's rules on it say), under the same bound."""
         called = self._called(arguments)
         argument = None if called is None else self._targets.get(called)
         if argument is None:
@@ -290,6 +299,23 @@ class MadeToolOffer:
             named.append(given)
         elif isinstance(given, list):
             named.extend(item for item in cast(list[object], given) if isinstance(item, str))
+        room = arguments.get(PLACE_ARGUMENT)
+        if not named and isinstance(room, str) and room.strip():
+            # A room and no ids: what the world holds there (as the program's look by place finds
+            # it) that something can be done to; the program acts on some of these at most.
+            async with ctx.session_factory() as session:
+                looked = await world.look(session, place=room, tool_id=self._id, most=ROOM_MOST)
+                held = (
+                    [] if looked.widened else [one.ref.partition(":")[2] for one in looked.things]
+                )
+                rows = await session.execute(
+                    select(Thing.source_id)
+                    .where(Thing.tool_id == self._id, Thing.source_id.in_(set(held)))
+                    .where(func.jsonb_array_length(Thing.can) > 0)
+                )
+                named = [source for source in held if source in set(rows.scalars())]
+            if looked.more:
+                return None
         if not named:
             return None
         async with ctx.session_factory() as session:

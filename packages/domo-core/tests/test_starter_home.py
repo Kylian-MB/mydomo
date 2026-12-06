@@ -834,40 +834,69 @@ def test_look_by_place_reads_only_that_place_s_things(home: Home):
     assert "Living room" in rooms
 
 
-def test_act_on_a_place_says_the_act_on_the_ids_that_can_take_it(home: Home):
-    """« Allume le salon »: an act names the room, not ids (in the turn bench of 0.18.0 Domo began
-    every pass so, and nothing was sent). Nothing is sent: the act on the ids of that place that
-    can take the gesture is written out (``needs``), to be called as such, each thing judged as
-    the owner's rules on it say (an act by place would be judged as about the tool alone)."""
+def test_act_on_a_place_acts_on_what_can_take_the_gesture_there(home: Home):
+    """« Allume le salon »: one act names the room. The things the world holds there that can
+    take the gesture are acted on and read back (the call is judged on those things: an act on a
+    room is about them, ``offered._things``); the rest is left alone."""
     home.call(do="sync")
     app.reset_house(["switch.living_room"])
     found = home.call(do="act", place="Living room", state="on")
-    assert found["things"] == [] and "error" in found
-    act = {"do": "act", "ids": ["switch.living_room"], "state": "on"}
-    assert found["needs"] == {"t_home": act}
-    assert not [path for method, path in home.stub.asked if method == "POST"]
-    assert fake_states()["switch.living_room"]["state"] == "off"
-    # Called as written: done, and read back.
-    done = home.call(**act)
-    assert done["things"][0]["got"] == "on" and "needs" not in done
-    # A service, and a kind the place has nothing of: what can be acted on there is told.
-    toggled = home.call(do="act", place="Living room", service="toggle")
-    assert toggled["needs"]["t_home"] == {
-        "do": "act", "ids": ["switch.living_room"], "service": "toggle"
-    }  # fmt: skip
+    assert [one["id"] for one in found["things"]] == ["switch.living_room"]
+    assert found["things"][0]["got"] == "on" and "needs" not in found
+    assert fake_states()["switch.living_room"]["state"] == "on"
+    assert [path for method, path in home.stub.asked if method == "POST"] == [
+        "api/services/switch/turn_on"
+    ]
+    # A kind the room has nothing of: nothing is sent, and what can be acted on there is told.
+    app.reset_house(["switch.living_room"])
+    home.stub.asked.clear()
     lights = home.call(do="act", place="Living room", kind="light", state="on")
-    assert lights["things"] == [] and "needs" not in lights
+    assert lights["things"] == [] and "error" in lights
     assert lights["here"] == [{"id": "switch.living_room", "name": "Living room", "kind": "switch"}]
-    # A place the world does not hold: what a look says of it, the call that names it included.
+    assert not [path for method, path in home.stub.asked if method == "POST"]
+    # A room the world does not hold: what a look says of it, the call that names it included.
     salon = home.call(do="act", place="salon", state="on")
     assert salon["place_unknown"] is True and "Living room" in salon["places"]
     assert salon["needs"]["world_set"]["names"] == ["salon"]
-    # Ids given: the place changes nothing.
+    # Ids given: the room changes nothing.
     both = home.call(do="act", ids=["switch.office"], place="Living room", state="off")
     assert [one["id"] for one in both["things"]] == ["switch.office"]
+
+
+def test_act_on_neither_ids_nor_place_acts_on_the_whole_house(home: Home):
+    """« Éteins tout »: one act, no ids. The house is read once and every thing that can take the
+    gesture and is not already in the state asked is acted on, a nameless switch as well as a
+    named one (in the live bench, Domo's own pick left two nameless switches on)."""
+    app.reset_house()
+    switches = [name for name in fake_states() if name.startswith("switch.")]
+    on = ["switch.kitchen", "switch.hall", "switch.r0007", "switch.r0031"]
+    app.reset_house([name for name in switches if name not in on])
+    found = home.call(do="act", state="off")
+    assert sorted(one["id"] for one in found["things"]) == sorted(on)
+    assert {one["got"] for one in found["things"]} == {"off"}
     assert not [
-        path for method, path in home.stub.asked if "living_room" in path and method == "POST"
+        name
+        for name, one in fake_states().items()
+        if name.startswith("switch.") and one["state"] == "on"
     ]
+    # The sensors are never asked: no service of theirs.
+    posted = [path for method, path in home.stub.asked if method == "POST"]
+    assert posted == ["api/services/switch/turn_off"]
+    # Nothing left to do: nothing is sent, and it says how many already were.
+    home.stub.asked.clear()
+    again = home.call(do="act", state="off")
+    assert again["things"] == [] and again["already"] == len(switches)
+    assert not [path for method, path in home.stub.asked if method == "POST"]
+    # A kind: only that kind.
+    app.reset_house()
+    lights = home.call(do="act", kind="light", state="off")
+    assert lights["things"] == [] and lights["already"] == 0
+
+
+def test_act_on_the_whole_house_is_bounded(home: Home):
+    app.reset_house()
+    found = home.call(do="act", service="toggle")
+    assert len(found["things"]) == 50 and found["more"] == 14
 
 
 def test_sync_makes_one_request_to_the_house(home: Home):
