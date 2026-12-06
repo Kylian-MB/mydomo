@@ -690,8 +690,10 @@ class Card:
 # tests that weigh it. It is a budget, not a round number: every call carries this weight, so it
 # is raised knowingly, with what the new words cost, never to make a test pass. Raised by 1 000 for
 # the world (step 2: ``world_look`` and ``world_set``, about 1 650 characters, their schemas kept
-# bare: the code checks lengths).
-CORE_WEIGHT_BUDGET = 43_000
+# bare: the code checks lengths). Raised by 500 for the library (step 2: ``library_look``, 455
+# characters, the one way to a tool's sheet; its words could not lose that many and still say
+# when to call a tool directly and when to write one program).
+CORE_WEIGHT_BUDGET = 43_500
 
 
 def dump(item: HistoryItem) -> dict[str, Any]:

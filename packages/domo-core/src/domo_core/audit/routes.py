@@ -72,6 +72,8 @@ LINE_FACTS: Final[Mapping[str, Mapping[str, tuple[str, FactKind]]]] = {
     # refused before or instead of being sent has its own line (``LINE_WHEN``), with its code.
     "madetool.out_done": {"host": ("host", "text")},
     "madetool.out_refused": {"host": ("host", "text"), "code": ("refused", "text")},
+    # How many events a listen of one of Domo's tools heard: never what they said.
+    "listen.heard": {"count": ("events", "count")},
     # Going out (step 2): an address by its host, an account by its name; never a path, a value
     # nor a form's link.
     "outward.address_opened": {"host": ("host", "text")},

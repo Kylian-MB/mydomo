@@ -193,7 +193,11 @@ def _caller_headers(request: Request) -> dict[str, str]:
     return headers
 
 
-async def _read_body(request: Request, most: int = MAX_RELAY_BODY_BYTES) -> bytes:
+async def _read_body(request: Request, most: int | None = None) -> bytes:
+    """The body of ``request``, ``most`` bytes at most (``MAX_RELAY_BODY_BYTES`` when not given,
+    read at each call and not bound once when the module loads); 413 past it."""
+    if most is None:
+        most = MAX_RELAY_BODY_BYTES
     declared = request.headers.get("content-length", "")
     if declared.isdecimal() and int(declared) > most:
         raise _ApiError(413, "body_too_large")

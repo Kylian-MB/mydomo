@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, cast
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -202,13 +202,14 @@ async def apply(
 async def _rows_of_tool(
     session: AsyncSession, table: type[Place] | type[Thing], tool_id: uuid.UUID, ids: Iterable[str]
 ) -> dict[str, Any]:
-    wanted = {source_id for source_id in ids if source_id is not None}
+    wanted = set(ids)
     if not wanted:
         return {}
     rows = await session.execute(
         select(table).where(table.tool_id == tool_id, table.source_id.in_(wanted))
     )
-    return {row.source_id: row for row in rows.scalars()}
+    # Each row's ``source_id`` is one of ``wanted``: never null here, whatever a place allows.
+    return {cast(str, row.source_id): row for row in rows.scalars()}
 
 
 async def _upsert_places(
@@ -466,8 +467,10 @@ async def _rows_shown(
         )
     ).all()
     now = now or _utc_now()
-    shown = []
-    for thing, tool_name, place, owner in rows:
+    shown: list[tuple[Thing, ThingSeen]] = []
+    for thing, tool_name, joined, owner in rows:
+        # An outer join: a thing of no place has none, whatever the row's type says.
+        place = cast(Place | None, joined)
         age = (
             None if thing.state_at is None else max(0, int((now - thing.state_at).total_seconds()))
         )

@@ -24,9 +24,10 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from domo_common.sandbox_api import JsonObject
+from pydantic import JsonValue
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -108,14 +109,16 @@ def _items(value: Any, what: str) -> list[Mapping[str, Any]]:
         return []
     if not isinstance(value, list):
         raise _wrong(f"{what} is a list")
-    if len(value) > MOST_ITEMS:
+    items = cast(list[object], value)
+    if len(items) > MOST_ITEMS:
         raise WorldNotRight(
             "too_big", f"{what} is {MOST_ITEMS} items at most: send a big list in pieces"
         )
-    for one in value:
+    for one in items:
         if not isinstance(one, dict):
             raise _wrong(f"each of {what} is an object")
-    return value
+    # Each one is an object of the JSON line, its keys texts.
+    return cast(list[Mapping[str, Any]], items)
 
 
 def _place(item: Mapping[str, Any]) -> SeenPlace:
@@ -132,14 +135,15 @@ def _thing(item: Mapping[str, Any]) -> Seen:
         item, "thing", {"id", "kind"},
         {"id", "name", "kind", "place", "state", "can", "source_name"},
     )  # fmt: skip
-    can = item.get("can", [])
+    given: object = item.get("can", [])
+    can = cast(list[object], given) if isinstance(given, list) else None
     if (
-        not isinstance(can, list)
+        can is None
         or len(can) > MOST_CAN
         or not all(isinstance(one, str) and 0 < len(one) <= 100 for one in can)
     ):
         raise _wrong(f"can is a list of {MOST_CAN} names at most")
-    state = item.get("state")
+    state: object = item.get("state")
     if state is not None and not isinstance(state, dict):
         raise _wrong("a thing's state is an object")
     return Seen(
@@ -147,8 +151,8 @@ def _thing(item: Mapping[str, Any]) -> Seen:
         name=_maybe(item.get("name"), "a thing's name"),
         kind=_text(item["kind"], "a thing's kind"),
         place_source_id=_maybe(item.get("place"), "a thing's place"),
-        state=state,
-        can=list(can),
+        state=cast(dict[str, Any] | None, state),
+        can=[str(one) for one in can],
         source_name=_maybe(item.get("source_name"), "a thing's source_name"),
     )
 
@@ -167,10 +171,10 @@ def _moment(value: Any) -> datetime | None:
 
 def _state(item: Mapping[str, Any]) -> tuple[str, dict[str, Any], datetime | None]:
     _only(item, "state", {"id", "state"}, {"id", "state", "at"})
-    state = item["state"]
+    state: object = item["state"]
     if not isinstance(state, dict):
         raise _wrong("a state is an object")
-    return _text(item["id"], "a state's id"), state, _moment(item.get("at"))
+    return _text(item["id"], "a state's id"), cast(dict[str, Any], state), _moment(item.get("at"))
 
 
 def _presence(item: Mapping[str, Any]) -> PresenceSeen:
@@ -201,11 +205,12 @@ def _left(value: Any) -> list[str]:
         return []
     if not isinstance(value, list):
         raise _wrong("left is a list")
-    if len(value) > MOST_ITEMS:
+    left = cast(list[object], value)
+    if len(left) > MOST_ITEMS:
         raise WorldNotRight(
             "too_big", f"left is {MOST_ITEMS} items at most: send a big list in pieces"
         )
-    return [_text(one, "each of left") for one in value]
+    return [_text(one, "each of left") for one in left]
 
 
 def read(request: JsonObject) -> WorldRequest:
@@ -262,7 +267,7 @@ async def do(
                     }
                     for one in looked.things
                 ],
-                "places": looked.places,
+                "places": list[JsonValue](looked.places),
                 "widened": looked.widened,
                 "more": looked.more,
             }

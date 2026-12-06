@@ -10,6 +10,7 @@ Create Date: 2026-12-06
 """
 
 from collections.abc import Sequence
+from typing import Any
 
 import sqlalchemy as sa
 from alembic import op
@@ -22,9 +23,10 @@ depends_on: str | Sequence[str] | None = None
 
 _EMPTY_LIST = sa.text("'[]'::jsonb")
 _NOW = sa.text("clock_timestamp()")
+_REAL: sa.types.TypeEngine[float] = sa.REAL()
 
 
-def _list_column(name: str) -> sa.Column:
+def _list_column(name: str) -> sa.Column[Any]:
     return sa.Column(
         name, postgresql.JSONB(astext_type=sa.Text()), server_default=_EMPTY_LIST, nullable=False
     )
@@ -133,7 +135,7 @@ def upgrade() -> None:
         sa.Column("place_id", sa.Uuid(), nullable=False),
         sa.Column("source", sa.Text(), nullable=False),
         sa.Column("detail", sa.Text(), nullable=True),
-        sa.Column("sure", sa.REAL(), nullable=False),
+        sa.Column("sure", _REAL, nullable=False),
         sa.Column("since", sa.DateTime(timezone=True), nullable=False),
         sa.Column("until", sa.DateTime(timezone=True), nullable=True),
         sa.CheckConstraint(

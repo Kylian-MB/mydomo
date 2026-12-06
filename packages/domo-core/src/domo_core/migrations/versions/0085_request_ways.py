@@ -22,6 +22,8 @@ down_revision: str | None = "0084"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
+_REAL: sa.types.TypeEngine[float] = sa.REAL()
+
 
 def upgrade() -> None:
     op.add_column(
@@ -39,7 +41,7 @@ def upgrade() -> None:
             server_default=sa.text("'[]'::jsonb"),
             nullable=False,
         ),
-        sa.Column("seconds", sa.REAL(), nullable=False),
+        sa.Column("seconds", _REAL, nullable=False),
         sa.Column("tokens_in", sa.Integer(), nullable=False),
         sa.Column("tokens_out", sa.Integer(), nullable=False),
         sa.Column(

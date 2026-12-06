@@ -203,6 +203,8 @@ MADE_TOOLS = [
     # He keeps them up on his own (2026-11-21, spec 12.3): back to a version, its examples again.
     "tool_back",
     "tool_check",
+    # A starter tool of the code taken as one of his own (0.18.0, spec 3.1).
+    "tool_take_starter",
     # A program run by hand (2026-11-18, spec 5.4): Domo's own act, in anyone's turn.
     "program_run",
     # What a tool of his or a program gave back that was kept aside: looked in by whoever's turn
@@ -221,6 +223,11 @@ MADE_TOOLS = [
 ADDRESS_TOOLS = ["address_open", "address_close", "addresses_look"]
 ACCOUNT_TOOLS = ["account_ask", "account_remove", "account_share", "accounts_look"]
 OUTWARD_TOOLS = [*ADDRESS_TOOLS, *ACCOUNT_TOOLS]
+# The world (0.18.0, spec 3.5): Domo looks at the places, the things and who is where, and
+# corrects them; and he reads the sheet of a tool of his library (spec 3.1). Everyone's, a guest's
+# too: they are his own acts, in anyone's turn.
+WORLD_TOOLS = ["world_look", "world_set"]
+LIBRARY_TOOLS = ["library_look"]
 # What every person of the household has of their own: renaming themselves, and leaving the
 # household themselves (spec 5.9; the owner is refused it by the tool, whatever the rights).
 OWN_TOOLS = ["profile_rename", "household_leave"]
@@ -252,6 +259,8 @@ def test_the_registry_knows_its_tools_by_the_name_the_model_uses():
         *OUTWARD_TOOLS,
         *CHAIN_TOOLS,
         *VOICE_TOOLS,
+        *WORLD_TOOLS,
+        *LIBRARY_TOOLS,
     ]
     for name, tool in TOOLS.items():
         assert tool.definition.name == name
@@ -369,6 +378,7 @@ def test_every_tool_is_an_action_of_the_catalog():
         "tool.set",
         "tool.back",
         "tool.check",
+        "tool.take_starter",
         "program.run",
         "shelf.look",
         "tools.open",
@@ -389,6 +399,9 @@ def test_every_tool_is_an_action_of_the_catalog():
         "voice.stop_listening",
         "voice.unlearn",
         "voice.manner_note",
+        "world.look",
+        "world.set",
+        "library.look",
     }
     for tool in TOOLS.values():
         assert tool.action_type in KNOWN_ACTIONS
@@ -586,6 +599,8 @@ def test_the_registry_cannot_be_changed():
                 *OUTWARD_TOOLS,
                 *CHAIN_TOOLS,
                 *VOICE_TOOLS,
+                *WORLD_TOOLS,
+                *LIBRARY_TOOLS,
             ],
         ),
         (
@@ -620,6 +635,8 @@ def test_the_registry_cannot_be_changed():
                 "accounts_look",
                 *CHAIN_TOOLS,
                 *VOICE_TOOLS,
+                *WORLD_TOOLS,
+                *LIBRARY_TOOLS,
             ],
         ),
         (
@@ -653,6 +670,8 @@ def test_the_registry_cannot_be_changed():
                 "accounts_look",
                 *CHAIN_TOOLS,
                 *VOICE_TOOLS,
+                *WORLD_TOOLS,
+                *LIBRARY_TOOLS,
             ],
         ),
         (
@@ -681,6 +700,8 @@ def test_the_registry_cannot_be_changed():
                 *ADDRESS_TOOLS,
                 "accounts_look",
                 *VOICE_TOOLS,
+                *WORLD_TOOLS,
+                *LIBRARY_TOOLS,
             ],
         ),
     ],
@@ -759,6 +780,8 @@ def test_a_person_is_shown_the_tools_of_their_own_rights():  # spec 5.9
         "accounts_look",
         *CHAIN_TOOLS,
         *VOICE_TOOLS,
+        *WORLD_TOOLS,
+        *LIBRARY_TOOLS,
     ]
     assert "household_invite" not in names(
         tools_for(an_actor("child", person_id=jo), TOOLS, DEFAULT_POLICY, rights=rights)
@@ -801,6 +824,8 @@ def test_a_right_of_a_role_shows_or_hides_a_tool_to_the_whole_role():
         *ADDRESS_TOOLS,
         "accounts_look",
         *VOICE_TOOLS,
+        *WORLD_TOOLS,
+        *LIBRARY_TOOLS,
     ]
     assert "household_remove" in names(
         tools_for(an_actor("child", person_id=uuid.uuid4()), TOOLS, DEFAULT_POLICY, rights=rights)
