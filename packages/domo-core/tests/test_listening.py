@@ -545,7 +545,8 @@ async def test_a_closed_listen_is_never_opened_again(session_factory, live_clock
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
     sandbox = by_program(home=by_do())
-    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    woken: list[Any] = []
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, woken)
     async with supervising(deps, gatekeeper):
         listen_id = await listened(deps, tool)
         await until(lambda: asyncio.sleep(0, gatekeeper.opened))
@@ -561,6 +562,51 @@ async def test_a_closed_listen_is_never_opened_again(session_factory, live_clock
     assert row is not None and row.last_error == "account_not_found"
     assert len(gatekeeper.opened) == 1
     assert ran_with(sandbox, "sync") == []
+    # The house no longer hears it: that is in the journal, and Domo is told, as a tool in
+    # trouble (the owner's wake), with the reason code alone.
+    async with session_factory() as reader:
+        lines = (
+            await reader.scalars(select(AuditEntry).where(AuditEntry.action == "listen.closed"))
+        ).all()
+    [line] = lines
+    assert line.actor == "domo"
+    assert line.details == {"tool": "home", "listen": listen_id, "reason": "account_not_found"}
+    [(whom, [told])] = woken
+    assert whom == alex.id and told.tool == "home"
+    assert told.content["trouble"] == "listen_closed"
+    assert told.content["reason"] == "account_not_found"
+
+
+class BrokenListens(FakeListens):
+    """A gatekeeper whose ``next`` fails in a way the follower does not expect, every time (as
+    a database that fails under it would): its follower ends."""
+
+    async def listen_next(self, listen_id: str, after: int) -> ListenBatch:
+        await asyncio.sleep(0.01)
+        raise RuntimeError("broken")
+
+
+async def test_a_listen_that_keeps_failing_is_followed_again_later_each_time_and_synced(
+    session_factory, live_clock, alex
+):
+    tool = await add_tool(session_factory, "home", HOME_SHEET["operations"])
+    await opened(session_factory, "home")
+    await house_account(session_factory, alex)
+    gatekeeper = BrokenListens()
+    sandbox = by_program(home=by_do())
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        await listened(deps, tool)
+        await until(lambda: asyncio.sleep(0, len(gatekeeper.opened) >= 2))
+        # Followed again once, synced (what it heard meanwhile is lost), then it waits: the token
+        # is not sent again at every reading of the listens (every 50 ms here).
+        await until(lambda: asyncio.sleep(0, ran_with(sandbox, "sync")))
+        await asyncio.sleep(0.6)
+        assert len(gatekeeper.opened) == 2
+        # Then once more, a second later at the earliest, and synced again.
+        await until(lambda: asyncio.sleep(0, len(gatekeeper.opened) >= 3), seconds=5)
+        await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "sync")) >= 2))
+    assert len(gatekeeper.opened) <= 4
 
 
 async def test_a_when_trigger_fires_only_on_its_match(session_factory, live_clock, alex, dana):

@@ -40,6 +40,7 @@ its ``wakes_per_day``). What goes wrong is logged by its kind, and never stops t
 
 import asyncio
 import logging
+import time
 import uuid
 from collections import deque
 from collections.abc import Awaitable
@@ -81,6 +82,8 @@ logger = logging.getLogger(__name__)
 
 # The audit line of what a listen heard, and how often it is written at most, per listen.
 HEARD: Final = "listen.heard"
+# The audit line of a listen closed for good.
+CLOSED: Final = "listen.closed"
 AUDIT_EVERY: Final = timedelta(minutes=1)
 # The most events that wait for one trigger's next run: the oldest go first.
 MOST_MERGED: Final = 2_000
@@ -404,6 +407,7 @@ class _Follower:
             if self.sync_first:
                 self._synced()
             after = 0
+            wait = FIRST_RETRY_SECONDS
             while True:
                 try:
                     batch = await self.way.listen_next(str(self.held.id), after)
@@ -415,10 +419,19 @@ class _Follower:
                     self._synced()
                     continue
                 except GatekeeperError:
-                    await asyncio.sleep(FIRST_RETRY_SECONDS)
+                    # Out of reach: asked again, waiting longer each time.
+                    await asyncio.sleep(wait)
+                    wait = min(wait * 2, LONGEST_RETRY_SECONDS)
                     continue
+                wait = FIRST_RETRY_SECONDS
                 after = batch.last
-                await self._take(batch)
+                try:
+                    await self._take(batch)
+                except Exception as error:
+                    # What could not be handed is lost: the tool syncs instead, and the listen
+                    # goes on (asking the gatekeeper to hold it again would reconnect it).
+                    logger.error("A batch of a listen was lost (%s)", type(error).__name__)
+                    self._synced()
                 if batch.state == "reopened":
                     self._synced()
                 elif batch.state == "closed":
@@ -427,7 +440,7 @@ class _Follower:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            # Its kind alone; the supervisor follows it again at its next reading.
+            # Its kind alone; the supervisor follows it again, later each time, and syncs it.
             logger.error("A listen could not be followed (%s)", type(error).__name__)
 
     async def _opened(self) -> bool:
@@ -435,7 +448,12 @@ class _Follower:
         for good. The gatekeeper out of reach is asked again, waiting longer each time."""
         wait = FIRST_RETRY_SECONDS
         while True:
-            asked = await listen_open_of(self.deps, self.way, self.held)
+            try:
+                asked = await listen_open_of(self.deps, self.way, self.held)
+            except Exception as error:
+                # The database or the lookup failed: asked again, as an unreachable gatekeeper.
+                logger.error("A listen could not be judged (%s)", type(error).__name__)
+                asked = "failed"
             if isinstance(asked, str):
                 code = asked
             else:
@@ -452,14 +470,40 @@ class _Follower:
             wait = min(wait * 2, LONGEST_RETRY_SECONDS)
 
     async def _closed(self, code: str) -> None:
-        """The listen closed for good, with ``code``: nobody is woken."""
+        """The listen closed for good, with ``code``: kept on its row, audited (``CLOSED``), and
+        Domo woken with it as a tool in trouble (``troubles``): the house no longer hears that
+        device until a sync asks again."""
         self.closed_for_good = True
+        code = code[:MOST_ERROR]
         logger.warning("A listen of the tool %s is closed: %s", self.held.tool_name, code)
-        async with self.deps.session_factory() as session:
-            row = await session.get(Listen, self.held.id, with_for_update=True)
-            if row is not None and row.opened_at == self.held.opened_at:
-                row.state, row.last_error = "closed", code[:MOST_ERROR]
-            await session.commit()
+        try:
+            async with self.deps.session_factory() as session:
+                row = await session.get(Listen, self.held.id, with_for_update=True)
+                closed_now = row is not None and row.opened_at == self.held.opened_at
+                if row is not None and closed_now:
+                    row.state, row.last_error = "closed", code
+                    await append_audit(
+                        session,
+                        actor=actor_label(domo_actor()),
+                        action=CLOSED,
+                        details={
+                            "tool": self.held.tool_name,
+                            "listen": str(self.held.id),
+                            "reason": code,
+                        },
+                    )
+                await session.commit()
+        except Exception as error:
+            logger.error("A closed listen could not be kept (%s)", type(error).__name__)
+            return
+        if closed_now:
+            # Imported here: what wakes Domo launches tools in turn.
+            from domo_core.madetools.troubles import Trouble, wake_for_trouble
+
+            await wake_for_trouble(
+                self.deps,
+                Trouble("listen_closed", self.held.tool_name, code, tool_id=self.held.tool_id),
+            )
 
     async def _take(self, batch: ListenBatch) -> None:
         """A batch: each trigger handed the events it fits, and what it says counted."""
@@ -635,6 +679,8 @@ async def listen_supervisor(
     anew, one no longer open (or whose tool is no longer ready) is closed in the gatekeeper. Never
     raises but for its cancellation."""
     followers: dict[uuid.UUID, _Follower] = {}
+    # A listen whose follower failed: how many times in a row, and when it may be followed again.
+    failed: dict[uuid.UUID, tuple[int, float]] = {}
     first = True
     try:
         while not stop.is_set():
@@ -648,13 +694,26 @@ async def listen_supervisor(
                     same = found is not None and found.held.opened_at == one.opened_at
                     if same and found is not None and not found.done:
                         continue
+                    sync_first = first
+                    if same:
+                        # Its follower failed: followed again later each time (asking the
+                        # gatekeeper to hold it again sends the token again), and synced.
+                        times, not_before = failed.get(one.id, (0, 0.0))
+                        if time.monotonic() < not_before:
+                            continue
+                        wait = min(FIRST_RETRY_SECONDS * 2**times, LONGEST_RETRY_SECONDS)
+                        failed[one.id] = (times + 1, time.monotonic() + wait)
+                        sync_first = True
+                    else:
+                        failed.pop(one.id, None)
                     if found is not None:
                         await found.stop()
-                    follower = _Follower(deps, gatekeeper, one, sync_first=first)
+                    follower = _Follower(deps, gatekeeper, one, sync_first=sync_first)
                     followers[one.id] = follower
                     follower.start()
                 wanted = {one.id for one in held}
                 for gone in [listen_id for listen_id in followers if listen_id not in wanted]:
+                    failed.pop(gone, None)
                     follower = followers.pop(gone)
                     await follower.stop()
                     if not follower.closed_for_good:
