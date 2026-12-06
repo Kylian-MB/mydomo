@@ -157,6 +157,7 @@ from domo_core.llm.router import KeyChoice, Route, choose_key, key_label, text_k
 from domo_core.llm.spending import LimitNote, at_limit, limit_notes
 from domo_core.llm.types import THINKING_ROOM, ChatMessage, ErrorKind, JsonObject, effort_rank
 from domo_core.madetools.launch import LaunchDeps
+from domo_core.madetools.library_index import connected_tools, index_of
 from domo_core.madetools.models import OFFERED_PREFIX
 from domo_core.madetools.offered import being_built_for, offer_named, offers, set_aside_for
 from domo_core.madetools.risks import operations_of, reaches_told
@@ -175,7 +176,7 @@ from domo_core.people.reach import has_account, known_records
 from domo_core.plans.models import Plan
 from domo_core.plans.schedule import as_local
 from domo_core.plans.service import builds_waited_on, waiting_of
-from domo_core.policy.catalog import PolicyTables, on_his_own_tables, shown
+from domo_core.policy.catalog import MADE_PREFIX, PolicyTables, on_his_own_tables, shown
 from domo_core.policy.facts import effect_unknown
 from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import RightsTable, load_rights
@@ -1648,10 +1649,15 @@ async def prepare_turn(
         ready = await read_or_nothing(session, "tools made", lambda: ready_tools(session), [])
         # What each is built to reach, as declared on its row: said with what one woke him with.
         reaches = {tool.name: tuple(reaches_told(operations_of(tool.operations))) for tool in ready}
+        # The tools that have an open address: a starter's line in the index says it.
+        connected = await read_or_nothing(
+            session, "tools connected", lambda: connected_tools(session), frozenset[str]()
+        )
         made = offers(
             ready,
             made_tool_deps(deps),
-            # How many a turn offers is Domo's setting (the others wait for ``tool_find``).
+            # How many a turn offers for a direct call is Domo's setting, eight at most (the others
+            # are in the library's index); those he chose come first.
             most=await read_or_nothing(
                 session,
                 "tools offered",
@@ -1697,6 +1703,16 @@ async def prepare_turn(
     made_tool_named: Callable[[str], Awaitable[InternalTool | None]] | None = made_tool_finder(deps)
     acting = actor_of(speaker, person)
     tools = tools_for(acting, registry, policy, rights=rights, on_his_own=on_his_own)
+    # The library's index: every ready tool the turn may launch, one line each (decision 0028).
+    launcher = domo_actor() if on_his_own else acting
+    library = index_of(
+        [
+            tool
+            for tool in ready
+            if rights.resolve(launcher, f"{MADE_PREFIX}{tool.name}", policy).allowed
+        ],
+        connected,
+    )
     # What exists in the household and the rights keep from them: Domo says whose it is, never
     # that a tool is missing (the owner's trial of 0.9.1).
     kept = tools_kept_from(acting, registry, policy, rights=rights, on_his_own=on_his_own)
@@ -1869,6 +1885,7 @@ async def prepare_turn(
             # What is kept aside here, with its age: he judges whether to read again.
             shelf=() if shelf is None else shelf_lines(shelf, person.id, deps.clock()),
             around=whereabouts,
+            library=library,
         ),
         history=history,
         tools=tools,

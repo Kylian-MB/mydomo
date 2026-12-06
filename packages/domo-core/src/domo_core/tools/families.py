@@ -63,6 +63,8 @@ CORE: Final[frozenset[str]] = frozenset(
         # The house's things and places: a plain act on the house starts by finding them.
         "world_look",
         "world_set",
+        # The library: the turn carries its index, a sheet is read when needed (decision 0028).
+        "library_look",
         TOOLS_OPEN,
     }
 )

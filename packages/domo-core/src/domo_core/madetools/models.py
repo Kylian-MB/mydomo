@@ -56,7 +56,9 @@ class MadeTool(Base):
     ``launches_day``), the times it woke Domo that day (``wakes_today``, on the same day) and the
     failures since the last success. ``settings`` holds the bounds Domo set for this tool alone,
     the time of a launch and the launches a day its build gave among them (``madetools.settings``:
-    a key of ``PER_TOOL`` to a whole number; a key it does not hold follows the house's)."""
+    a key of ``PER_TOOL`` to a whole number; a key it does not hold follows the house's).
+    ``direct`` says Domo chose it to be offered for a direct call in every turn, before the
+    others (``tool_set``; ``settings.DIRECT_AT_MOST`` of them at most)."""
 
     __tablename__ = "made_tools"
     __table_args__ = (
@@ -106,8 +108,42 @@ class MadeTool(Base):
     failures_in_a_row: Mapped[int] = mapped_column(server_default=text("0"))
     # When it was last launched: the tools offered in a turn are the most recently used.
     last_launched_at: Mapped[datetime | None]
+    direct: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
     changed_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
+
+
+RequestWayKind = Literal["direct", "program", "both", "none"]
+
+
+class RequestWay(Base):
+    """The way one request took (decision 0028), noted by the code at the end of a turn that
+    launched a tool of Domo's or ran a program (``conversation.turn``), so that Domo learns which
+    way is best in this house (``library_look`` reads them): the reply it was (``message_id``,
+    the turn's key: no row of the model's calls keys a turn), the way (``direct``: tools called
+    by their name; ``program``: a program run by hand; ``both``), the tools it used (their names
+    of the household; those a program names in its code), how long the turn took (``seconds``)
+    and the tokens of the conversation's model (``tokens_in``, ``tokens_out``). Nothing anyone
+    said: names, figures and an id. Kept ``WAYS_KEPT_DAYS`` (``madetools.library_index``)."""
+
+    __tablename__ = "request_ways"
+    __table_args__ = (
+        CheckConstraint("way IN ('direct', 'program', 'both', 'none')", name="way_values"),
+        CheckConstraint("jsonb_typeof(tools) = 'array'", name="tools_is_an_array"),
+        CheckConstraint(
+            "seconds >= 0 AND tokens_in >= 0 AND tokens_out >= 0", name="counts_positive"
+        ),
+        Index("ix_request_ways_at", "at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=func.gen_random_uuid())
+    message_id: Mapped[uuid.UUID]
+    way: Mapped[RequestWayKind] = mapped_column(Text())
+    tools: Mapped[list[object]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    seconds: Mapped[float] = mapped_column(REAL())
+    tokens_in: Mapped[int]
+    tokens_out: Mapped[int]
+    at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
 
 
 class ToolSetting(Base):

@@ -66,6 +66,8 @@ TOOL_ACTIONS = {
     "tool.check",
     # He takes a starter tool in as his own (step 2, spec 3.2).
     "tool.take_starter",
+    # He reads a sheet of his library (step 2, spec 3.1).
+    "library.look",
 }
 # What a running program asks the core, in anyone's launch, a guest's too (2026-11-18): never
 # judged nor shown.
@@ -261,8 +263,9 @@ def test_catalog_matches_the_plan_table():
     assert KNOWN_ACTIONS == MEMBER_ACTIONS | ADULT_ACTIONS | OWNER_ACTIONS | NOBODYS_ACTIONS
     # The people of the house (a child's mark lifted by the assistant too); voice, judge, manner,
     # house name; the rules a former owner wrote (look, keep, remove); more thinking, the shelf,
-    # the families of tools; taking a starter tool in, looking in the world and correcting it.
-    assert len(KNOWN_ACTIONS) == 142
+    # the families of tools; taking a starter tool in, looking in the world and correcting it;
+    # reading a sheet of the library.
+    assert len(KNOWN_ACTIONS) == 143
 
 
 def test_handing_the_owners_role_over_is_the_owners_alone_and_judged():
@@ -634,6 +637,8 @@ def test_what_changes_nothing_passes_without_the_judge():
         "tool.find",
         # Checking one runs its examples as dry runs, which keep nothing.
         "tool.check",
+        # Reading a sheet of the library changes nothing either.
+        "library.look",
         # Looking at the open addresses and at the accounts.
         "net.look",
         "account.look",

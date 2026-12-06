@@ -321,6 +321,8 @@ _KNOWN: Final[tuple[str, ...]] = (
     "tool.back",
     "tool.check",
     "tool.take_starter",
+    # The library (step 2, spec 3.1): reading one tool's sheet changes nothing.
+    "library.look",
     # What a running program asks the core (the tools are Domo's own, 2026-11-18): beginning an
     # operation, reading and writing its base, running later, waking Domo, and a program run by
     # hand. Everyone's, never judged nor shown.
@@ -456,11 +458,12 @@ TOOL_ACTIONS: Final = frozenset(
         "tool.back",
         "tool.check",
         "tool.take_starter",
+        "library.look",
     }
 )
 # What Domo does to look at his tools: the judge is not asked about it. Checking one runs its
-# examples as dry runs, which keep nothing.
-TOOL_READ_ACTIONS: Final = frozenset({"tool.look", "tool.find", "tool.check"})
+# examples as dry runs, which keep nothing; reading a sheet of the library changes nothing.
+TOOL_READ_ACTIONS: Final = frozenset({"tool.look", "tool.find", "tool.check", "library.look"})
 # The types of what a running program asks the core (2026-11-18): in anyone's launch, a guest's
 # too, judged by the barrier with the rights of whom it runs for (or Domo's, for the house),
 # never by the judge, and never shown. A program never speaks to a person: waking Domo is its

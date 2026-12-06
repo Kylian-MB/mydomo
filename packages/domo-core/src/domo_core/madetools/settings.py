@@ -5,6 +5,9 @@ Domo reads it and changes it himself, for the whole house (``tool_settings``, ``
 for one tool alone (``made_tools.settings``, ``set_for_tool``, only the keys of ``PER_TOOL``). What
 counts for a launch is the tool's own value, else the house's, else the start (``value``). There is
 no ceiling above a setting; its floor (``least``) is only where a smaller number has no meaning.
+One figure has a ceiling of the code: the tools a turn offers for a direct call
+(``tools_offered``) are ``DIRECT_AT_MOST`` at most whatever the setting says (decision 0028: the
+rest of the library weighs one line per tool, and Domo reads a sheet when he needs it).
 
 Only Domo changes a setting, by a tool call in the core (``tools.made_tools``: ``tools_settings``
 and ``tool_set``): no request a program makes (``madetools.asks.ProgramAsk``) reaches this module.
@@ -164,7 +167,13 @@ _ALL: Final = (
     Setting(
         "code_chars", 20000, 1, "How many characters the code of a tool or a program may have."
     ),
-    Setting("tools_offered", 30, 1, "How many of your tools a turn offers at most."),
+    Setting(
+        "tools_offered",
+        8,
+        1,
+        "How many of your tools a turn offers for a direct call, eight at most; the others are "
+        "in the library (library_look).",
+    ),
     Setting("hand_runs_kept_days", 7, 1, "How many days a program you ran by hand is kept."),
     Setting("launches_kept_days", 90, 1, "How many days the trace of a launch is kept."),
     Setting(
@@ -199,6 +208,10 @@ _ALL: Final = (
         "How many minutes a site's session is kept without being used before it is forgotten.",
     ),
 )
+
+# The most tools a turn offers for a direct call, whatever ``tools_offered`` says (decision 0028):
+# a ceiling of the code, the one a setting has.
+DIRECT_AT_MOST: Final = 8
 
 SETTINGS: Final[Mapping[str, Setting]] = MappingProxyType({s.key: s for s in _ALL})
 # The keys a single tool may carry: the bounds of its own launches.

@@ -749,6 +749,7 @@
   "rights.example.tool.remove": "{who} has the assistant remove one of his tools.",
   "rights.example.tool.look": "{who} asks the assistant what one of his tools does.",
   "rights.example.tool.find": "{who} has the assistant look for a tool he already has.",
+  "rights.example.library.look": "{who} has the assistant read what one of his tools does.",
   "rights.example.tool.launch_when": "{who} has the assistant launch one of his tools at a given time.",
   "rights.example.tools.settings": "{who} has the assistant change how long his tools may run.",
   "rights.example.tool.set": "{who} has the assistant give one of his tools more time to run.",

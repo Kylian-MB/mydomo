@@ -94,6 +94,8 @@ ALL_TABLES = {
     "world_kinds",
     "presence",
     "microphone_places",
+    # The ways of a request (0085).
+    "request_ways",
 }
 # The tables of iteration 1a: what the database holds one revision before the household.
 TABLES_OF_1A = {

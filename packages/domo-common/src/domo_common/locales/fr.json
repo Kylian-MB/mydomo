@@ -749,6 +749,7 @@
   "rights.example.tool.remove": "{who} fait retirer un des outils de l'assistant.",
   "rights.example.tool.look": "{who} demande à l'assistant ce que fait un de ses outils.",
   "rights.example.tool.find": "{who} fait chercher à l'assistant un outil qu'il a déjà.",
+  "rights.example.library.look": "{who} fait lire à l'assistant ce que fait un de ses outils.",
   "rights.example.tool.launch_when": "{who} fait lancer à l'assistant un de ses outils à un moment donné.",
   "rights.example.tools.settings": "{who} fait changer à l'assistant le temps que ses outils peuvent tourner.",
   "rights.example.tool.set": "{who} fait donner à l'assistant plus de temps à un de ses outils.",

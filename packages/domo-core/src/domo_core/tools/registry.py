@@ -46,6 +46,7 @@ from domo_core.tools.invitation_send import InvitationSend
 from domo_core.tools.key_tools import KeyAdd, KeyLimit, KeyRemove, KeyShare
 from domo_core.tools.keys_house import KeysHouse
 from domo_core.tools.learning_tools import WentWrongAsked, WentWrongNote
+from domo_core.tools.library import LibraryLook
 from domo_core.tools.link_tools import LinkDrop, LinkNote
 from domo_core.tools.made_tools import (
     MadeToolBack,
@@ -279,6 +280,8 @@ _TOOLS: tuple[InternalTool, ...] = (
     # The world of the house (step 2, spec 3.5): what he looks for in it and corrects.
     WorldLook(),
     WorldSet(),
+    # The library (step 2, spec 3.1): one tool's sheet, read when he needs it.
+    LibraryLook(),
 )
 
 TOOLS: Mapping[str, InternalTool] = MappingProxyType(

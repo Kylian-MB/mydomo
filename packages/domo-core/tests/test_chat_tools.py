@@ -198,6 +198,8 @@ async def test_the_model_only_sees_tools_allowed_for_the_role(guest_chat):
         # And what he looks for and corrects in the world of the house (step 2, spec 3.5).
         "world_look",
         "world_set",
+        # And a sheet of his library (step 2, spec 3.1).
+        "library_look",
     ]
 
 

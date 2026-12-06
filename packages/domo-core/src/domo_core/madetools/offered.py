@@ -4,12 +4,14 @@ model in anyone's turn as any tool of the core, under the name ``t_<name>``, and
 own, ``ToolContext.on_his_own``).
 
 ``offers`` makes them for a turn (``conversation.prepare.prepare_turn`` lays them over the registry
-of the code): ``tools_offered`` at most (a setting of Domo's), the tool a plan due in the turn is
-told is ready first, then the most recently launched or made. Who may use one is the barrier's to
-say, as for any tool (``tools_for``: the kind's default roles, every role for a tool Domo made,
-and the owner's rights, who may close a tool to someone); ``madetools.service.ready_tools`` gives
-every ready tool. A tool past the ones offered (``tool_find`` names it) is found when the model
-calls it (``offer_named``, ``ToolContext.made_tool_named``) and goes the same way as an offered one.
+of the code): ``tools_offered`` at most (a setting of Domo's, ``DIRECT_AT_MOST`` at most), the
+tool a plan due in the turn is told is ready first, then those Domo chose for a direct call
+(``tool_set``), then the most recently launched or made; the others are in the library's index.
+Who may use one is the barrier's to say, as for any tool (``tools_for``: the kind's default
+roles, every role for a tool Domo made, and the owner's rights, who may close a tool to someone);
+``madetools.service.ready_tools`` gives every ready tool. A tool past the ones offered
+(``tool_find`` or the index names it) is found when the model calls it (``offer_named``,
+``ToolContext.made_tool_named``) and goes the same way as an offered one.
 
 A call goes through the barrier as any call (``conversation.execution.handle_tool_call``), but is
 never shown and never judged (``made.*``: ``policy.catalog.is_silent``, ``needs_the_judge``); it
@@ -81,6 +83,7 @@ from domo_core.madetools.models import (
 from domo_core.madetools.risks import operations_of, reaches_told
 from domo_core.madetools.schema import schema_problem, unsupported
 from domo_core.madetools.service import IN_PROGRESS, ready_tools
+from domo_core.madetools.settings import DIRECT_AT_MOST
 from domo_core.madetools.yes import (
     agreements_of,
     spent_like,
@@ -168,6 +171,14 @@ def offered_name(name: str) -> str:
     return f"{OFFERED_PREFIX}{name}"
 
 
+def definition_of(tool: MadeTool) -> ToolDefinition:
+    """What the model is told of ``tool`` as a tool it calls (``t_<name>``): its description and
+    its parameters, as Domo made it."""
+    return ToolDefinition(
+        name=offered_name(tool.name), description=tool.description, parameters=dict(tool.parameters)
+    )
+
+
 class MadeToolOffer:
     """One tool Domo made, as a tool of the turn (``tools.context.InternalTool``). It keeps what
     it needs of the tool's row, never the row itself (the turn's session is closed)."""
@@ -179,11 +190,7 @@ class MadeToolOffer:
         self._asking = AskingTool.of(tool)
         self._parameters: dict[str, object] = dict(tool.parameters)
         self._deps = deps
-        self._definition = ToolDefinition(
-            name=offered_name(tool.name),
-            description=tool.description,
-            parameters=dict(tool.parameters),
-        )
+        self._definition = definition_of(tool)
         self._action_type = action_type_of(tool.name)
         self._name = tool.name
         # What each operation says (Domo's own words when he built it): why a yes is asked.
@@ -598,23 +605,29 @@ def said_by(
 def offers(
     tools: Sequence[MadeTool], deps: LaunchDeps, *, most: int, first: Iterable[str] = ()
 ) -> dict[str, InternalTool]:
-    """The tools of a turn among ``tools`` (every ready one), by the name the model calls them:
-    ``most`` at most (the ``tools_offered`` setting; the others wait for ``tool_find``); the
-    tools named ``first`` (by their name of the household: the tool a
-    plan due in the turn is told is ready), then the most recently launched or made (a new tool,
-    or one just changed, is at the top), then the newest."""
+    """The tools a turn offers for a direct call among ``tools`` (every ready one), by the name
+    the model calls them: ``most`` at most (the ``tools_offered`` setting), and never more than
+    ``DIRECT_AT_MOST`` (decision 0028: the others are in the library's index, ``library_look``
+    opens one, and any is called by its name). The tools named ``first`` come first (by their
+    name of the household: the tool a plan due in the turn is told is ready), then those Domo
+    chose (``MadeTool.direct``), then the most recently launched or made (a new tool, or one
+    just changed, is at the top), then the newest."""
     wanted = frozenset(first)
     ordered = sorted(
         tools,
         key=lambda tool: (
             tool.name in wanted,
+            bool(tool.direct),
             max(tool.last_launched_at or _LONG_AGO, tool.changed_at or _LONG_AGO),
             tool.created_at or _LONG_AGO,
             tool.name,
         ),
         reverse=True,
     )
-    return {offered_name(tool.name): MadeToolOffer(tool, deps) for tool in ordered[:most]}
+    return {
+        offered_name(tool.name): MadeToolOffer(tool, deps)
+        for tool in ordered[: min(most, DIRECT_AT_MOST)]
+    }
 
 
 async def offer_named(

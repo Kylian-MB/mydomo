@@ -220,6 +220,7 @@ from domo_core.llm.types import (
     ToolCall,
     ToolDefinition,
 )
+from domo_core.madetools.library_index import note_way, tools_named_in, way_of
 from domo_core.madetools.models import OFFERED_PREFIX
 from domo_core.madetools.offered import YES_FOR
 from domo_core.memory.embedder import Embedder
@@ -228,7 +229,7 @@ from domo_core.memory.service import mark_served
 from domo_core.people.directives import for_others
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Ask, most_demanding
-from domo_core.policy.catalog import PROGRAM_RUN, is_silent
+from domo_core.policy.catalog import MADE_PREFIX, PROGRAM_RUN, is_made, is_silent
 from domo_core.policy.catalog import shown as action_shown
 from domo_core.policy.decision import doubted
 from domo_core.policy.facts import effect_unknown
@@ -602,6 +603,8 @@ class Prompt:
     shelf: tuple[ShelfLine, ...] = ()
     # Where the person is, when the house knows it (``world.service.around``).
     around: AroundNote | None = None
+    # The library's index (``madetools.library_index.index_of``): "" when there is no tool.
+    library: str = ""
 
     def build(
         self,
@@ -669,6 +672,7 @@ class Prompt:
             speaking=self.speaking,
             shelf=self.shelf,
             around=self.around,
+            library=self.library,
         )
 
 
@@ -992,6 +996,11 @@ class Turn:
         self._first_call: float | None = None
         self._model_calls = 0
         self._actions = 0
+        # The ways the turn took (decision 0028, ``_note_the_way``): the tools of his it launched
+        # by their name, whether it ran a program, and the tools its programs name.
+        self._launched: set[str] = set()
+        self._ran_a_program = False
+        self._in_programs: set[str] = set()
         # The families of tools the turn declares besides the core (``_declared``), and the
         # names its last call declared.
         self._needs: frozenset[str] = prepared.needs
@@ -1362,6 +1371,7 @@ class Turn:
                 dropped=dropped,
                 failure=so_far.failure if so_far.status == "error" else None,
             )
+            await self._note_the_way(so_far.usage)
         status, failure = so_far.status, so_far.failure
         self._ended = "spoke" if spoke else "silent" if status == "complete" else "failed"
         await self._after_words(spoke=spoke, notes_told_by_the_code=notes_told_by_the_code)
@@ -1640,6 +1650,14 @@ class Turn:
             *self._ctx.opened_here,
         }
         now = declared(self._p.tools, opened=opened, needs=self._needs)
+        # The tools of his whose sheet he read in the turn (``library_look``), after the rest:
+        # each declared once.
+        names = {tool.name for tool in now}
+        now.extend(
+            replace(definition, stable=False)
+            for name, definition in self._ctx.opened_tools.items()
+            if name not in names
+        )
         self._declared_now = frozenset(tool.name for tool in now)
         return now
 
@@ -2353,6 +2371,7 @@ class Turn:
                 # it (remind, let lapse, change) is declared from his next step.
                 self._needs = self._needs | {REQUESTS}
             self._count(record)
+            self._note_its_way(call, record)
             await self._note_seen(call, record)
             return self._set_aside(self._shown_if_not_open(call, record))
         # A shield without a deadline that nobody cancels never stops what it holds.
@@ -2404,6 +2423,47 @@ class Turn:
             # Given up on because it took too long, or a launch whose requests may already have
             # left: it may have happened all the same.
             self._acts = True
+
+    def _note_its_way(self, call: ToolCall, record: ActionRecord) -> None:
+        """Note the way a call that ran took: a launch of a tool of his by its name, or a program
+        run by hand, with the tools its code names (``library_index.tools_named_in``). A call
+        refused, invalid or waiting for a yes launched nothing."""
+        kind = record.action_type
+        if kind is None or record.status not in ("done", "failed"):
+            return
+        if is_made(kind):
+            self._launched.add(kind.removeprefix(MADE_PREFIX))
+        elif kind == PROGRAM_RUN:
+            self._ran_a_program = True
+            code = (_asked(call) or {}).get("code")
+            if isinstance(code, str):
+                self._in_programs.update(tools_named_in(code))
+
+    async def _note_the_way(self, usage: ChatUsage | None) -> None:
+        """Once a turn that launched a tool of his or ran a program is over: the way it took, how
+        long it took since it began to be prepared and the tokens of the conversation's model
+        (``library_index.note_way``), for Domo to learn which way is best here. One short write of
+        its own, shielded and bounded by ``_SEEN_SECONDS``; it never fails the turn (what goes
+        wrong is logged by its kind)."""
+        if not self._launched and not self._ran_a_program:
+            return
+        way = way_of(direct=bool(self._launched), program=self._ran_a_program)
+        seconds = time.perf_counter() - self._p.began
+        try:
+            with anyio.move_on_after(_SEEN_SECONDS, shield=True):
+                async with self._deps.session_factory() as session:
+                    await note_way(
+                        session,
+                        self._p.reply_id,
+                        way=way,
+                        tools=self._launched | self._in_programs,
+                        seconds=seconds,
+                        tokens_in=0 if usage is None else usage.input_tokens,
+                        tokens_out=0 if usage is None else usage.output_tokens,
+                    )
+                    await session.commit()
+        except Exception as error:
+            logger.info("The way of a request could not be noted (%s)", type(error).__name__)
 
     def _shown_if_not_open(self, call: ToolCall, record: ActionRecord) -> ActionRecord:
         """``record``, or, when the model called with wrong arguments a tool of the turn that

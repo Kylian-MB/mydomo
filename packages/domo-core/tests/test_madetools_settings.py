@@ -97,7 +97,8 @@ STARTS = {
     "examples": 5,
     "examples_chars": 20000,
     "code_chars": 20000,
-    "tools_offered": 30,
+    # Eight at most for a direct call (decision 0028): the rest is in the library.
+    "tools_offered": 8,
     "hand_runs_kept_days": 7,
     "launches_kept_days": 90,
     "trouble_wakes_per_day": 5,

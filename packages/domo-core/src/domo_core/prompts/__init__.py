@@ -1483,8 +1483,16 @@ def build_system_prompt(
     speaking: str | None = None,
     shelf: Sequence[ShelfLine] = (),
     around: AroundNote | None = None,
+    library: str = "",
 ) -> str:
     """The system prompt of one turn: the fixed text and a ``Context`` block about the moment.
+
+    In a turn that can act, the library's index (``library``, ``madetools.library_index``: a head
+    line, then one line per tool) is the context's first block, right after the fixed text and
+    before everything that changes from one turn to the next: it changes only when a tool does,
+    so the provider's cache keeps it with the fixed text. Its lines are given as a tool's
+    description is in its definition (one line each, not marked as data: the tools are Domo's
+    own, as their definitions are).
 
     Where the person is (``around``: the place, its things and who else is there), when the
     house knows it, is a block of its own after the plans (``around_block``).
@@ -1680,7 +1688,8 @@ def build_system_prompt(
         who.append(_known_line(known))
     if nicknames:
         who.append(_nicknames_line(nicknames))
-    blocks = ["\n".join(who)]
+    blocks = [library] if can_act and library else []
+    blocks.append("\n".join(who))
     if ownership is not None:
         blocks.append(
             f"You became the owner on {ownership.since}, handed the role by "

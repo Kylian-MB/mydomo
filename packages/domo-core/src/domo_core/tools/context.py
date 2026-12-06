@@ -446,6 +446,11 @@ class ToolContext:
     # of the context: they are declared from the turn's next call, also where nothing of the
     # conversation is kept (``recent`` is ``None``).
     opened_here: set[str] = field(default_factory=lambda: set[str](), repr=False)
+    # The tools of Domo's whose sheet he read in this turn (``library_look``), by the name he
+    # calls them (``t_<name>``): declared from the turn's next call, shared like ``opened_here``.
+    opened_tools: dict[str, ToolDefinition] = field(
+        default_factory=lambda: dict[str, ToolDefinition](), repr=False
+    )
     in_review: bool = False
     record_listeners: RecordListeners = field(default_factory=RecordListeners, repr=False)
     # Never in a representation of the context (a log, an error): someone's own words.

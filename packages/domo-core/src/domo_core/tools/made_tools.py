@@ -2101,7 +2101,9 @@ class ToolSet:
             "launches and wakes a day, its triggers, the failures in a row that set it aside. "
             "Gives each value and whether it is the tool's own (own) or the house's "
             "(tools_settings). To change, give set: a key to a whole number, or null to follow "
-            "the house again. No number is too big. Someone the tool is closed to cannot have its "
+            "the house again. No number is too big. direct: true offers the tool to you for a "
+            "direct call in every turn, before the others (eight at most: those you use most), "
+            "false leaves it in the library. Someone the tool is closed to cannot have its "
             "settings read or changed. " + _SILENT_WORDS
         ),
         parameters={
@@ -2109,6 +2111,10 @@ class ToolSet:
             "properties": {
                 "name": {**_NAME_PROPERTY, "description": "The name of the tool."},
                 "set": _SET_PROPERTY,
+                "direct": {
+                    "type": "boolean",
+                    "description": "Offered to you for a direct call in every turn, or not.",
+                },
             },
             "required": ["name"],
             "additionalProperties": False,
@@ -2118,23 +2124,30 @@ class ToolSet:
 
     _REQUIRED: Final = frozenset({"name"})
 
-    def _given(self, arguments: JsonObject) -> tuple[str, dict[str, int | None]]:
-        changes = _changes(arguments, self._REQUIRED, for_a_tool=True)
-        return _name(arguments["name"]), changes
+    def _given(self, arguments: JsonObject) -> tuple[str, dict[str, int | None], bool | None]:
+        direct = arguments.get("direct")
+        if direct is not None and not isinstance(direct, bool):
+            raise InvalidArguments("invalid", "direct is true or false")
+        rest = {key: given for key, given in arguments.items() if key != "direct"}
+        changes = _changes(rest, self._REQUIRED, for_a_tool=True)
+        return _name(arguments["name"]), changes, direct
 
     async def describe(
         self, arguments: JsonObject, actor: Actor, ctx: ToolContext
     ) -> DescribedAction:
-        name, changes = self._given(arguments)
+        name, changes, direct = self._given(arguments)
         async with ctx.session_factory() as session:
             await _reach_to_act(session, name, ctx)
-        return _described(self.action_type, name, reads=not changes)
+        return _described(self.action_type, name, reads=not changes and direct is None)
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
-        name, changes = self._given(arguments)
+        name, changes, direct = self._given(arguments)
         async with ctx.session_factory() as session:
             tool = await _reach_to_act(session, name, ctx)
             result: JsonObject = {"name": tool.name}
+            if direct is not None and direct != tool.direct:
+                await _set_direct(session, ctx, tool, direct)
+                result.update({"status": "done", "changed": ["direct"]})
             if changes:
                 # The tool's row is held from here: what it carried before is what is changed.
                 await session.refresh(tool, attribute_names=["settings"], with_for_update=True)
@@ -2142,13 +2155,52 @@ class ToolSet:
                 values = await settings.set_for_tool(session, tool, changes)
                 await _audit_settings(session, ctx, changes, before, values, tool=tool.name)
                 await session.commit()
-                result.update({"status": "done", "changed": sorted(changes)})
+                done = cast(list[str], result.get("changed", []))
+                result.update({"status": "done", "changed": sorted([*done, *changes])})
             else:
                 values = await settings.all_values(session, tool)
             own = settings.own_values(tool)
+            result["direct"] = tool.direct
         result["settings"] = {
             key: {"value": values[key], "own": key in own}
             for key in settings.SETTINGS
             if key in settings.PER_TOOL
         }
         return ToolOutcome(status="done", model_result=result, card=_CARD)
+
+
+async def _set_direct(
+    session: AsyncSession, ctx: ToolContext, tool: MadeTool, direct: bool
+) -> None:
+    """Offer ``tool`` for a direct call in every turn (``direct``), or leave it in the library;
+    committed, with an audit line like a change of settings. ``settings.DIRECT_AT_MOST`` tools
+    at most are chosen: one more is refused (``not_possible``) with what to do, nothing changed."""
+    await session.refresh(tool, attribute_names=["direct"], with_for_update=True)
+    if direct:
+        # Every chosen tool's row is held: two choices at once count each other.
+        chosen = await session.scalars(
+            select(MadeTool.id)
+            .where(MadeTool.direct, MadeTool.state != "removed", MadeTool.id != tool.id)
+            .with_for_update()
+        )
+        if len(list(chosen)) >= settings.DIRECT_AT_MOST:
+            raise InvalidArguments(
+                "not_possible",
+                f"{settings.DIRECT_AT_MOST} tools at most are offered for a direct call, and as "
+                "many are: set one back to direct false first (tool_set). Nothing was changed",
+            )
+    before = tool.direct
+    tool.direct = direct
+    await session.flush()
+    await append_audit(
+        session,
+        actor=actor_label(ctx.turn_subject),
+        action="madetool.settings_changed",
+        details={
+            "keys": ["direct"],
+            "before": {"direct": before},
+            "after": {"direct": direct},
+            "tool": tool.name,
+        },
+    )
+    await session.commit()
