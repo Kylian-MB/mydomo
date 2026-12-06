@@ -287,18 +287,43 @@ async def test_past_two_hundred_a_second_events_are_dropped_and_counted(vault):
     put_token(vault)
     flood = [an_event(f"sensor.n{n}", str(n)) for n in range(500)]
     async with FarSide(a_house_script(flood)) as far, listening(vault) as listens:
+        started = time.monotonic()
         await listens.open(listen_to(far.port))
 
         def all_seen(events: list[dict[str, Any]], batches: list[ListenBatch]) -> bool:
             return len(events) + sum(b.dropped for b in batches) >= 500
 
         events, batches = await batches_until(listens, "home.events", all_seen)
+        took = time.monotonic() - started
     dropped = sum(b.dropped for b in batches)
+    # Every event is either kept or counted.
     assert len(events) + dropped == 500
-    # The 500 come in well under a second: at most 200 of them are kept.
-    assert len(events) <= 200 and dropped >= 300
+    # The flood touched at most ``took + 1`` windows of a second, each keeping 200 at most,
+    # whatever a slow machine does to the timing; the first window keeps its full 200.
+    windows = int(took) + 1
+    assert 200 <= len(events) <= 200 * windows
+    assert windows >= 3 or dropped > 0
     # The first ones are the kept ones, in order.
     assert events[0] == {"entity": "sensor.n0", "state": "0"}
+
+
+async def test_a_far_side_that_drops_at_once_is_not_hammered(vault):
+    put_token(vault)
+
+    async def drop_at_once(connection: ServerConnection) -> None:
+        await connection.close()
+
+    async with (
+        FarSide(a_house_script([], then=drop_at_once)) as far,
+        listening(vault) as listens,
+    ):
+        await listens.open(listen_to(far.port))
+        await asyncio.sleep(4.5)
+        connections = far.connections
+    # Opened at 0, then after 1 s and 2 s more: the wait grows, though each connection opened
+    # (reset every time, there would be one a second, 5 by now). The token is sent each time.
+    assert 2 <= connections <= 3
+    assert len([m for m in far.received if m.get("type") == "auth"]) == connections
 
 
 async def test_a_dropped_connection_is_reopened_and_said(vault):

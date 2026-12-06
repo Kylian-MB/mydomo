@@ -20,23 +20,27 @@ one and each one reopened):
 4. The account is read from the vault each time: one value (never a user and a password),
    with a binding that allows that host and port, and in clear only towards the house or an
    opened port of the host machine. Its value goes only where a ``send`` of the opening has a
-   string value that is exactly ``"$secret"``: never inside a longer string, never a key, and
-   never anything that comes back.
+   string value that is exactly ``"$secret"``, once in the whole opening: never inside a longer
+   string, never a key, never anything that comes back. A second use would let an opening have
+   an honest far side send the token back changed (reversed by a template, say).
 5. A message larger than ``MOST_MESSAGE_BYTES`` closes the connection (``too_big``) and is
    never read. A message is kept only when it is a JSON object that has every key and value of
    ``when``; then only the fields of ``keep``, scalars of ``MOST_KEPT_CHARS`` at most.
 6. Each kept field is scrubbed (``Scrubber``) of the account's parts and of every secret of the
    vault, in the forms the scrubber knows; and a field that still holds a piece of the account's
-   value of ``SHORTEST_PIECE`` characters or more is masked whole, so that a far side that cuts
-   the token across two fields gives neither half. The far side already holds the token: what is
-   guarded is the core, and Domo's tools, ever reading it.
+   value of ``SHORTEST_PIECE`` characters or more is masked whole: as it is or reversed, and
+   compared on letters and digits alone, case folded, so that a token cut across two fields,
+   reversed, spaced or joined with commas gives nothing. The far side already holds the token:
+   what is guarded is the core, and Domo's tools, ever reading it.
 7. An event larger than ``MOST_EVENT_BYTES``, past ``MOST_EVENTS_A_SECOND``, or past
    ``MOST_WAITING`` waiting (the oldest goes) is dropped and counted.
 8. A refusal is its code (``OutRefusalCode``), and the logs say the listen, its host and a code:
    never a message, never the text of an error.
 
 A connection that drops is reopened by itself, after 1, 2, 4 … ``LONGEST_BACKOFF_SECONDS``
-seconds, and the next batch says ``reopened``: the core then syncs what it missed. A listen
+seconds (back to 1 only after a connection that stayed open ``STEADY_SECONDS``: a far side
+that takes the opening and closes at once never gets the token every second), and the next
+batch says ``reopened``: the core then syncs what it missed. A listen
 whose address or account no longer passes, or whose opening gets an answer it did not expect,
 is ``closed`` with its code, and the core decides. Listens are held in memory only: a
 gatekeeper that restarts holds none, and the core opens them again.
@@ -105,6 +109,9 @@ NEXT_SECONDS: Final = 1.0
 # restarts, never a hammering of one that is gone.
 FIRST_BACKOFF_SECONDS: Final = 1.0
 LONGEST_BACKOFF_SECONDS: Final = 60.0
+# How long a connection stays open before a drop is news again (the wait back to the first):
+# a far side that takes the opening and closes at once must not get the token every second.
+STEADY_SECONDS: Final = 60.0
 # The pieces of the account's value looked for in a kept field: eight characters, as the scrubber
 # reasons for its encoded forms; shorter pieces turn up by chance in ordinary text.
 SHORTEST_PIECE: Final = 8
@@ -137,7 +144,7 @@ class _Judged:
     secure: bool
     secret: str | None
     scrubber: Scrubber
-    pieces: frozenset[str]
+    pieces: "_Pieces"
 
 
 class _NoRedirect(connect):
@@ -191,22 +198,47 @@ def _with_secret(value: JsonValue, secret: str | None) -> JsonValue:
     return value
 
 
-def _mentions_secret(value: JsonValue) -> bool:
+def _secret_marks(value: JsonValue) -> int:
+    """How many times ``SECRET_MARK`` stands as a whole value in ``value``."""
     if isinstance(value, str):
-        return value == SECRET_MARK
+        return int(value == SECRET_MARK)
     if isinstance(value, list):
-        return any(_mentions_secret(item) for item in value)
+        return sum(_secret_marks(item) for item in value)
     if isinstance(value, dict):
-        return any(_mentions_secret(item) for item in value.values())
-    return False
+        return sum(_secret_marks(item) for item in value.values())
+    return 0
 
 
-def _pieces(secret: str | None) -> frozenset[str]:
-    """Every piece of ``SHORTEST_PIECE`` characters of the account's value."""
-    if secret is None or len(secret) < SHORTEST_PIECE:
-        return frozenset()
-    return frozenset(
-        secret[start : start + SHORTEST_PIECE] for start in range(len(secret) - SHORTEST_PIECE + 1)
+def _letters(text: str) -> str:
+    """The letters and digits of ``text``, case folded: what a token is once a far side has
+    spaced it, joined it with commas or changed its case."""
+    return "".join(char for char in text if char.isalnum()).casefold()
+
+
+def _windows(text: str) -> set[str]:
+    return {text[start : start + SHORTEST_PIECE] for start in range(len(text) - SHORTEST_PIECE + 1)}
+
+
+@dataclass(frozen=True)
+class _Pieces:
+    """The pieces of the account's value looked for in a kept field: as it is and reversed, and
+    its letters alone, as they are and reversed."""
+
+    raw: frozenset[str]
+    letters: frozenset[str]
+
+    def found_in(self, text: str) -> bool:
+        return bool(self.raw & _windows(text) or self.letters & _windows(_letters(text)))
+
+
+def _pieces(secret: str | None) -> _Pieces:
+    """Every piece of ``SHORTEST_PIECE`` characters of the account's value, in each form."""
+    if secret is None:
+        return _Pieces(frozenset(), frozenset())
+    letters = _letters(secret)
+    return _Pieces(
+        raw=frozenset(_windows(secret) | _windows(secret[::-1])),
+        letters=frozenset(_windows(letters) | _windows(letters[::-1])),
     )
 
 
@@ -215,13 +247,7 @@ def _scrubbed(text: str, judged: _Judged) -> str:
     scrubber = judged.scrubber
     data = text.encode("utf-8", errors="surrogatepass")
     masked = (scrubber.feed(data) + scrubber.flush()).decode("utf-8", errors="surrogatepass")
-    pieces = judged.pieces
-    if pieces and any(
-        masked[start : start + SHORTEST_PIECE] in pieces
-        for start in range(len(masked) - SHORTEST_PIECE + 1)
-    ):
-        return MASK
-    return masked
+    return MASK if judged.pieces.found_in(masked) else masked
 
 
 def _project(
@@ -275,6 +301,7 @@ class _Listen:
         self._reopened = False
         self._second_started = -math.inf
         self._this_second = 0
+        self._opened_at = -math.inf
         self._changed = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
@@ -370,6 +397,7 @@ class _Listen:
             self._reason = None
         self._ever_open = True
         self._state = "open"
+        self._opened_at = time.monotonic()
 
     async def _session(self, judged: _Judged) -> str:
         """One connection, from its opening to its end; what ended it, as a code."""
@@ -438,7 +466,7 @@ class _Listen:
                         "Listen %s to %s failed: %s", self.ask.id, self._where, type(exc).__name__
                     )
                     reason = "failed"
-                if self._state == "open":
+                if self._state == "open" and time.monotonic() - self._opened_at >= STEADY_SECONDS:
                     wait = FIRST_BACKOFF_SECONDS
             self._state, self._reason, judged = "opening", reason, None
             logger.info(
@@ -525,15 +553,17 @@ class Listens:
         if parsed is None or parsed.host.strip("[]") != host or parsed.port != port:
             # What the connection reads in the URL must be what was judged.
             raise OutRefused("bad_request")
-        mentioned = any(
-            _mentions_secret(step.send)
-            for step in ask.opening
-            if not isinstance(step, ListenExpect)
+        marks = sum(
+            _secret_marks(step.send) for step in ask.opening if not isinstance(step, ListenExpect)
         )
+        if marks > 1:
+            # Once: a second use of the token is a way to have the far side send it back changed
+            # (reversed, spaced, through a template), which no scrubbing can know all of.
+            raise OutRefused("bad_request")
         secret: str | None = None
         secrets: list[str]
         if ask.account is None:
-            if mentioned:
+            if marks:
                 raise OutRefused("bad_request")
             secrets = await anyio.to_thread.run_sync(self._vault.values)
         else:

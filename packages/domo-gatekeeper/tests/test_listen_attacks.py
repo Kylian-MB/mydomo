@@ -113,7 +113,7 @@ async def test_dollar_secret_inside_a_longer_string_is_not_replaced(vault):
                 "access_token": "$secret",
                 "note": "Bearer $secret",
                 "$secret": "a key is never replaced",
-                "deep": ["$secret ", "$SECRET", {"x": "$secret"}],
+                "deep": ["$secret ", "$SECRET", {"x": "{{ $secret }}"}],
             }
         },
         {"expect": {"type": "auth_ok"}},
@@ -128,9 +128,44 @@ async def test_dollar_secret_inside_a_longer_string_is_not_replaced(vault):
         "access_token": TOKEN,
         "note": "Bearer $secret",
         "$secret": "a key is never replaced",
-        # A whole value, at any depth, and only it.
-        "deep": ["$secret ", "$SECRET", {"x": TOKEN}],
+        # A whole value, and only it (once: see the test after).
+        "deep": ["$secret ", "$SECRET", {"x": "{{ $secret }}"}],
     }
+
+
+async def test_dollar_secret_twice_in_an_opening_is_refused(vault):
+    put_token(vault)
+    twice: list[dict[str, Any]] = [
+        {"send": {"type": "auth", "access_token": "$secret"}},
+        {"send": {"type": "render_template", "variables": {"t": "$secret"}}},
+    ]
+    in_one_send: list[dict[str, Any]] = [{"send": {"a": "$secret", "b": ["$secret"]}}]
+    async with FarSide(a_house_script([])) as far, listening(vault) as listens:
+        for opening in (twice, in_one_send):
+            with pytest.raises(OutRefused) as caught:
+                await listens.open(listen_to(far.port, opening=opening))
+            assert caught.value.code == "bad_request"
+    assert far.connections == 0
+
+
+async def test_the_secret_sent_back_reversed_spaced_or_joined_is_masked(vault):
+    put_token(vault)
+    spaced = " ".join(TOKEN)
+    joined = ",".join(TOKEN)
+    script = a_house_script(
+        [
+            fields(a=TOKEN[::-1], b=spaced, c=joined, d=f"x {spaced[::-1]} y"),
+            fields(a=" ".join(TOKEN[:9]), b="light.kitchen_lamp", c="on"),
+        ]
+    )
+    async with FarSide(script) as far, listening(vault) as listens:
+        await listens.open(listen_to(far.port, keep=KEEP_FOUR))
+        events, _ = await batches_until(listens, "home.events", at_least(2))
+    assert events == [
+        {"a": MASK, "b": MASK, "c": MASK, "d": MASK},
+        # Half of it, spaced, is masked too; ordinary fields are not.
+        {"a": MASK, "b": "light.kitchen_lamp", "c": "on"},
+    ]
 
 
 async def test_a_dollar_secret_without_an_account_is_refused(vault):
