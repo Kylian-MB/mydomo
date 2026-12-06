@@ -1,6 +1,7 @@
 # Domo juge d'après ce qu'il sait, avant de demander quoi que ce soit
 
-Décidé le 2026-11-23, précisé le 2026-11-24, le 2026-11-27 et le 2026-11-28. État : en vigueur.
+Décidé le 2026-11-23, précisé le 2026-11-24, le 2026-11-27, le 2026-11-28 et le 2026-12-06. État : en
+vigueur.
 
 ## Tes mots
 
@@ -14,12 +15,17 @@ Décidé le 2026-11-23, précisé le 2026-11-24, le 2026-11-27 et le 2026-11-28.
 
 > « Domo pèse avant » (2026-11-28, sur le oui donné par un autre adulte)
 
+> « Seulement dans une vraie urgence » (2026-12-06, à la question : un verrou que tu as posé, Domo
+> peut-il passer outre ?)
+
 ## Ce que ça veut dire
 
 - Dès qu'il y a un doute, Domo juge d'abord avec ce qu'il sait et ce qu'il a entendu. Un oui ou une
   validation ne se demandent que quand c'est vraiment nécessaire.
 - Cela vaut même pour lever une règle que tu as posée, ou rouvrir ce que tu as fermé si le contexte a
   changé. Pour une interdiction absolue, tu poses une règle exprès.
+- Précisé le 2026-12-06 : cette règle exprès, c'est le verrou (décision 0023). Un verrou ne se lève pas
+  parce que le contexte a changé. Domo ne passe outre que dans une vraie urgence (décision 0020).
 - De lui-même, Domo peut inviter, donner un rôle, retirer ou faire revenir quelqu'un, confier un
   appareil. Il te prévient s'il juge que tu voudrais le savoir.
 - Une leçon tirée d'une erreur est pesée : ce n'est pas une interdiction.

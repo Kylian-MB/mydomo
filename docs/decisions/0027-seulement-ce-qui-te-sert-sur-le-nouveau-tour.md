@@ -25,4 +25,4 @@ réflexes, préparation en parallèle, consigne courte.
 ## Où ça se voit
 
 - `docs/superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, parties 5.1 et 7.
-- `docs/architecture.md`, partie 7.
+- `docs/architecture.md`, partie 7, ligne de l'étape 4.

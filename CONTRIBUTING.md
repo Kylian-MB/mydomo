@@ -218,8 +218,14 @@ before it is used.
 
 ## Conventions
 
-- The repository language is English: code, comments, documentation and commit
-  messages. `README.fr.md` is the only French document.
+- The repository language is English: code, comments, commit messages, pull
+  requests and the user documentation (`README.md`, `SECURITY.md`, this file).
+  Two things are in French, the owner's language: `README.fr.md`, and `docs/`
+  (the architecture, the owner's decisions and the designs).
+- `docs/architecture.md` says what is true in the code today, and
+  `docs/decisions/` holds one page per decision of the owner. Read them before
+  a change of design; the documents under `docs/history/` are outdated and no
+  longer corrected.
 - Python 3.12+, fully typed.
 - No personal data in the repository, including examples, tests and prompts.
   Use placeholders such as `api.example.com`, `evil.example.net`,

@@ -11,7 +11,9 @@ Remplace : le client MCP dans le gardien, proposé le même jour.
 
 ## Ce que ça veut dire
 
-- Domo ne se branche pas à des serveurs MCP.
+- Domo ne se branche pas à des serveurs MCP. Si un service n'existait un jour que sous cette forme, on
+  pourrait en faire un module de la bibliothèque : ce n'est ni construit ni prévu, et ce serait à
+  décider avec toi.
 - Les outils livrés avec le projet et ceux que Domo se crée ont la même forme et font une seule
   bibliothèque de fonctions.
 - Pour s'en servir, Domo écrit un petit programme qui tourne dans le bac à sable et appelle ces
