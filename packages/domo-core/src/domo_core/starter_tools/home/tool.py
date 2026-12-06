@@ -375,7 +375,8 @@ def _in_place(given, service):
         if not kind or kind in (one.get("kind"), str(one["id"]).partition(".")[0])
     ]
     if ids:
-        return ids[:ACT_MOST], None
+        # More than one act takes: those left are counted, never dropped without a word.
+        return ids, None
     here = [{"id": str(one["id"]), "name": one.get("name"), "kind": one.get("kind")} for one in can]
     return None, {"things": [], "error": "nothing there can take this gesture", "here": here}
 
@@ -412,6 +413,8 @@ def act(given, base):
         if given.get("place"):
             # « Allume le salon »: the things of the room that can take the gesture.
             ids, answer = _in_place(given, service)
+            if ids and len(ids) > ACT_MOST:
+                ids, told = ids[:ACT_MOST], {"more": len(ids) - ACT_MOST}
         else:
             # « Éteins tout »: those of the whole house.
             ids, answer = _in_the_house(given, base, service, state)
@@ -539,6 +542,9 @@ def _first_words(places, things):
         if not told[longer]:
             break
         told[longer] = told[longer][: len(told[longer]) // 2]
+        # What could not be held is counted (``places_more``, ``kinds_more``), never dropped
+        # without a word: the rest is in the world.
+        told[longer + "_more"] = len(names if longer == "places" else kinds) - len(told[longer])
     return told
 
 
@@ -696,7 +702,7 @@ def heard(given):
     if switched:
         sensing = _sensing(set(switched))
         here = [
-            {"person": None, "place": None, "sure": SOMEONE_SURE, "source": ACCOUNT,
+            {"person": None, "place": None, "sure": SOMEONE_SURE, "source": "house_system",
              "thing": name}
             for name in switched
             if name in sensing and last[name]["state"] == "on"

@@ -605,7 +605,7 @@ def test_a_motion_sensor_on_puts_someone_in_its_place():
             said("binary_sensor.office", "off"),
         ],
     )
-    someone = {"person": None, "place": None, "sure": 0.6, "source": "home"}
+    someone = {"person": None, "place": None, "sure": 0.6, "source": "house_system"}
     assert put_of(stub, "presence") == [{**someone, "thing": "binary_sensor.hall_motion"}]
     # The one turning off ends the someone it put there; a door says nobody is anywhere.
     assert put_of(stub, "left") == ["binary_sensor.office"]
@@ -1095,3 +1095,35 @@ def test_a_sync_refused_for_another_reason_is_not_asked_again(home: Home):
     told = home.call(do="sync")
     assert asked == ["floors"]
     assert told["error"] == "home_assistant_answered" and told["status"] == 401
+
+
+# --- nothing is cut without a word (item 20) -----------------------------------------------------
+
+
+def test_an_act_on_a_room_of_more_than_fifty_things_says_how_many_more(home: Home):
+    app.reset_house()
+    switches = [name for name in fake_states() if name.startswith("switch.")]
+    assert len(switches) > 50
+    held = [
+        {"id": name, "name": name, "place": "Everything", "kind": "switch", "state": None}
+        for name in switches
+    ]
+    home.stub._look = lambda request: {  # type: ignore[method-assign]
+        "things": held, "places": [], "widened": False, "more": 0
+    }  # fmt: skip
+    found = home.call(do="act", place="Everything", service="toggle")
+    assert len(found["things"]) == 50
+    assert found["more"] == len(switches) - 50
+
+
+def test_the_first_sync_s_wake_says_how_many_names_it_could_not_hold():
+    first_words = tool_in(StubDomo())["_first_words"]
+    places = [{"name": f"Room {number} " + "r" * 40} for number in range(300)]
+    things = [{"kind": f"kind_{number}"} for number in range(40)]
+    told = first_words(places, things)
+    assert len(json.dumps(told, ensure_ascii=False).encode("utf-8")) <= 3500
+    assert told["places_more"] == 300 - len(told["places"]) > 0
+    assert told.get("kinds_more", 0) == 40 - len(told["kinds"])
+    # A small house is told whole, with no count.
+    small = first_words(places[:3], things[:2])
+    assert "places_more" not in small and "kinds_more" not in small
