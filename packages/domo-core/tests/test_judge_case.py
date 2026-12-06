@@ -731,3 +731,34 @@ async def test_the_judge_is_told_that_an_adult_who_may_agree_only_passes_by(sess
     passing = lines["Paul may put the TV on, Dana says"]
     assert passing.may_agree and passing.only_passing
     assert not lines["Paul may put the TV on, Alex says"].only_passing
+
+
+# --- an act on several things --------------------------------------------------------------------
+
+
+async def test_an_act_on_several_things_reads_the_lessons_of_each_of_them(session, add_person):
+    """An act on many things of a tool is about the tool, and the lessons kept on each thing it
+    touches (``DescribedAction.ruled_things``) come first, whatever the lessons on the type."""
+    _, asker, _ = await household(add_person)
+    lamp, lock = str(uuid.uuid4()), str(uuid.uuid4())
+    for thing, said in ((lamp, "The hall lamp flickers"), (lock, "Ask first before the lock")):
+        await _keep(
+            session, None, said, kind="lesson", by_domo=True, for_everyone=True,
+            lesson_subject_key=f"thing:{thing}", subject="a thing",
+        )  # fmt: skip
+    for n in range(CASE_LINES):
+        await _keep(
+            session, None, f"Lights are often asked for at night ({n})", kind="lesson",
+            by_domo=True, for_everyone=True, lesson_action_type="made.home", subject="lights",
+            at=NOW - timedelta(hours=n + 1),
+        )  # fmt: skip
+    acted = DescribedAction(
+        "core", "made.home", None, "read", "household", {}, ruled_things=(lamp, lock)
+    )
+    case = await case_of(
+        session, asker.id, asker.id, action=acted, subject=Subject("tool:home", asker.id)
+    )
+    assert set(contents(case.lessons)[:2]) == {
+        "The hall lamp flickers",
+        "Ask first before the lock",
+    }

@@ -15,6 +15,7 @@ from domo_core.madetools.launch import LaunchDeps
 from domo_core.madetools.models import MadeTool
 from domo_core.madetools.offered import MadeToolOffer
 from domo_core.madetools.risks import OperationsNotRight, kept_operations, read_operations
+from domo_core.memory import service as memory_service
 from domo_core.policy.subjects import keys_of
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.registry import TOOLS
@@ -247,9 +248,10 @@ async def test_an_act_on_known_things_is_described_with_them(ctx: ToolContext, s
     five = RELAYS[:5]
     described = await offer.describe({"do": "act", "ids": [*five, "light.unknown"]}, ctx.actor, ctx)
     assert described.facts["things"] == " ".join(ids[source] for source in five)
-    assert keys_of(described, None, ctx.person.id) == tuple(
-        f"thing:{ids[source]}" for source in five
-    )
+    # Several things: about the tool (step 3 judges thing by thing).
+    assert keys_of(described, None, ctx.person.id) == ("tool:home",)
+    one = await offer.describe({"do": "act", "ids": [RELAYS[0]]}, ctx.actor, ctx)
+    assert keys_of(one, None, ctx.person.id) == (f"thing:{ids[RELAYS[0]]}",)
     # Six known things, or none: the act stays about the tool.
     six = await offer.describe({"do": "act", "ids": [*RELAYS[:6]]}, ctx.actor, ctx)
     assert "things" not in six.facts
@@ -263,7 +265,7 @@ async def test_an_act_on_a_place_is_described_with_the_things_there(
 ):
     """« Allume le bureau »: an act that names a room and no ids is about the things of that room
     that something can be done to (as the program finds them: the world's look by place, its
-    given names included), each judged as the owner's rules on it say; a room of more than five,
+    given names included), with what the household asked about each read; a room of more than five,
     a room the world does not hold, or no room nor ids: about the tool, as six ids are."""
     offer = await offer_of_home(session_factory)
     async with session_factory() as reader:
@@ -485,3 +487,45 @@ async def test_a_turn_that_reads_hostile_names_acts_on_nothing_renames_and_moves
             )
         ).all()[-1]
     assert reply.own_answer is False
+
+
+# --- every thing's rules, whatever the size of the act -------------------------------------------
+
+
+async def a_lesson_on(session_factory, thing_id: str, clock) -> None:
+    """A lesson kept about one thing of the house (``thing:<id>``), for everyone."""
+    async with session_factory() as writer:
+        await memory_service.keep(
+            writer, said_by=None, subject="a lamp", content="Ask first before this one.",
+            kind="lesson", origin="deduced", kept_private=False, core=False, now=clock(),
+            by_domo=True, for_everyone=True, lesson_subject_key=f"thing:{thing_id}",
+        )  # fmt: skip
+        await writer.commit()
+
+
+async def test_every_thing_an_act_touches_has_its_rules_read_whatever_their_number(
+    ctx: ToolContext, session_factory
+):
+    """A rule kept on one lamp is read for an act on its room of eight lamps, on eight ids, and on
+    the whole house, though none of them fits the five things the facts name."""
+    await rooms_of_lamps(ctx, session_factory, {"Living room": 8})
+    offer = await offer_of_home(session_factory)
+    ids = await ids_by_source(session_factory)
+    seventh = ids["light.r2_7"]
+    await a_lesson_on(session_factory, seventh, ctx.clock)
+    lamps = [f"light.r2_{lamp}" for lamp in range(1, 9)]
+    acts: list[JsonObject] = [
+        {"do": "act", "place": "Living room", "state": "on"},
+        {"do": "act", "ids": cast(JsonValue, lamps), "state": "on"},
+        {"do": "act", "state": "off"},
+    ]
+    for act in acts:
+        described = await offer.describe(act, ctx.actor, ctx)
+        assert described.ruled_things == (seventh,), act
+        assert keys_of(described, None, ctx.person.id) == ("tool:home",), act
+    # A room with no rule on any of its things: nothing more to read.
+    plain = await offer.describe({"do": "act", "place": "Office", "state": "on"}, ctx.actor, ctx)
+    assert plain.ruled_things == ()
+    # The same lamp alone: about it, its rule read as its own.
+    alone = await offer.describe({"do": "act", "ids": ["light.r2_7"]}, ctx.actor, ctx)
+    assert alone.ruled_things == (seventh,) and alone.facts["things"] == seventh

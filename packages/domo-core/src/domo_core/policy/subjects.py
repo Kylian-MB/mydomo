@@ -30,7 +30,6 @@ from domo_core.people import reach
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.catalog import (
     MADE_PREFIX,
-    MOST_THINGS,
     THINGS_FACT,
     an_adult_agrees_for,
     is_made,
@@ -199,14 +198,17 @@ def _note_left(action: DescribedAction, result: JsonObject | None) -> tuple[str,
 
 
 def _tool(action: DescribedAction, result: JsonObject | None) -> tuple[str, ...]:
-    """A launch of a tool Domo made is about the things of the house it acts on, when its
-    description names them (``catalog.THINGS_FACT``: ``thing:<id>`` each, so that a lesson or
-    what went wrong is about the thing), else about the tool (``tool:<name>``)."""
+    """A launch of a tool Domo made is about the one thing of the house it acts on, when its
+    description names one alone (``catalog.THINGS_FACT``: ``thing:<id>``, so that a lesson or what
+    went wrong is about the thing), else about the tool (``tool:<name>``): an act on several
+    things is never about the first of them (a lamp and a lock would be judged with the lamp's
+    history) until each is judged on its own; the rules kept on each of them are read all the
+    same (``DescribedAction.ruled_things``)."""
     things = action.facts.get(THINGS_FACT)
-    if isinstance(things, str) and things.strip():
+    if isinstance(things, str):
         ids = things.split()
-        if len(ids) <= MOST_THINGS:
-            return tuple(f"thing:{thing_id}" for thing_id in ids)
+        if len(ids) == 1:
+            return (f"thing:{ids[0]}",)
     return (f"tool:{action.action_type.removeprefix(MADE_PREFIX)}",)
 
 

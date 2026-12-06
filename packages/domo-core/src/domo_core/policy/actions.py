@@ -74,6 +74,11 @@ _ALSO_DOMO = "also_domo"
 _WHOSE_JUDGED = "whose_judged"
 # The field a stored action has only when only the judge's verdict lets it go (``verdict_needed``).
 _VERDICT_NEEDED = "verdict_needed"
+# The field a stored action has only when the household's rules name things it touches
+# (``ruled_things``).
+_RULED_THINGS = "ruled_things"
+# What one identifier of a thing among them may weigh, in characters.
+MAX_THING_ID_LENGTH = 64
 
 
 def _checked_facts(facts: object) -> dict[str, FactValue]:
@@ -123,6 +128,12 @@ class DescribedAction:
     answer leaves it undone and asks nobody anything, no proof of whoever asks standing in for it
     (someone else's spoken phrase removed, the owner 2026-11-27: "the assistant judges it";
     ``conversation.execution.not_weighed``). Stored the same way.
+
+    ``ruled_things`` are the identifiers of the things of the house the action touches that the
+    household's rules name (a lesson kept on ``thing:<id>``), however many things it touches
+    (``madetools.offered``): the judge's case reads each one's (``confirmations.case``), while an
+    act on several things is about its tool (``policy.subjects``). Never a fact (a fact holds a
+    few identifiers at most). Stored the same way.
     """
 
     connector: str
@@ -135,6 +146,7 @@ class DescribedAction:
     also_domo: bool = False
     whose_judged: bool = False
     verdict_needed: bool = False
+    ruled_things: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.facts is not EMPTY_FACTS:
@@ -152,6 +164,7 @@ class DescribedAction:
             **({_ALSO_DOMO: True} if self.also_domo else {}),
             **({_WHOSE_JUDGED: True} if self.whose_judged else {}),
             **({_VERDICT_NEEDED: True} if self.verdict_needed else {}),
+            **({_RULED_THINGS: list(self.ruled_things)} if self.ruled_things else {}),
         }
 
     @classmethod
@@ -165,7 +178,7 @@ class DescribedAction:
         """
         if not isinstance(data, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise ValueError("a described action is a JSON object")
-        optional = {_ALSO_DOMO, _WHOSE_JUDGED, _VERDICT_NEEDED}
+        optional = {_ALSO_DOMO, _WHOSE_JUDGED, _VERDICT_NEEDED, _RULED_THINGS}
         if set(data) - optional not in (set(_FIELDS), {*_FIELDS, "facts"}):
             raise ValueError(
                 f"a described action has exactly the fields {', '.join(_FIELDS)} and facts"
@@ -179,6 +192,12 @@ class DescribedAction:
         verdict_needed = data.get(_VERDICT_NEEDED, False)
         if verdict_needed is not True and verdict_needed is not False:
             raise ValueError("verdict_needed is true or false")
+        ruled: object = data.get(_RULED_THINGS, [])
+        if not isinstance(ruled, list) or not all(
+            isinstance(one, str) and 0 < len(one) <= MAX_THING_ID_LENGTH
+            for one in cast(list[object], ruled)
+        ):
+            raise ValueError("ruled_things is a list of identifiers of things")
         connector = data["connector"]
         action_type = data["action_type"]
         target = data["target"]
@@ -203,4 +222,5 @@ class DescribedAction:
             also_domo,
             whose_judged,
             verdict_needed,
+            tuple(cast(list[str], ruled)),
         )

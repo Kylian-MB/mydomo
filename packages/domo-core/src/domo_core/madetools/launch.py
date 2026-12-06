@@ -358,12 +358,15 @@ def described(
     *,
     for_house: bool = False,
     things: str | None = None,
+    ruled: tuple[str, ...] = (),
 ) -> DescribedAction:
     """What a launch of the tool ``name`` does, for the barrier: it reads and computes in the
     household, and acts on nothing; its facts (``catalog.MADE_FACTS``) say the yes it carries, when
     it carries one (``facts``), else that it carries none, and whether it is for the house
     (``for_house``: the subject of the launch is then the house's, ``policy.subjects``); and the
-    things of the house it acts on, when they are known (``things``, ``catalog.THINGS_FACT``)."""
+    things of the house it acts on, when they are known (``things``, ``catalog.THINGS_FACT``), and
+    those of them the household's rules name, however many it acts on (``ruled``,
+    ``DescribedAction.ruled_things``)."""
     return DescribedAction(
         connector="core",
         action_type=action_type_of(name),
@@ -375,6 +378,7 @@ def described(
             "for_house": for_house,
             **({} if things is None else {THINGS_FACT: things}),
         },
+        ruled_things=ruled,
     )
 
 
