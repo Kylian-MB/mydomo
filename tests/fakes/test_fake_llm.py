@@ -364,6 +364,10 @@ def test_a_streamed_echo_has_the_key_in_one_piece(fake):
 # Windows' monotonic clock ticks about every 15.6 ms, so a wait of the whole delay can measure up
 # to one tick short: a waited delay is checked against the delay less this.
 CLOCK_TICK_SECONDS = 0.05
+# A pause longer than any pause of a shared build machine (11 s seen): a message that does not
+# wait is never mistaken for one that does, however slow the machine (one that does wait meets
+# the client's own timeout first).
+LONG_PIECE_SECONDS = 30.0
 
 
 def test_a_slow_message_is_streamed_with_a_pause_before_each_word(fake, monkeypatch):
@@ -374,10 +378,12 @@ def test_a_slow_message_is_streamed_with_a_pause_before_each_word(fake, monkeypa
     took = time.monotonic() - started
     assert streamed_text(streamed_chunks(response)) == "Fake reply: one two"
     assert took >= 4 * 0.2 - CLOCK_TICK_SECONDS  # "Fake ", "reply: ", "one ", "two"
+    # A message that is not slow does not wait.
+    monkeypatch.setattr("tests.fakes.fake_llm.app.SLOW_PIECE_SECONDS", LONG_PIECE_SECONDS)
     started = time.monotonic()
     quick = post(fake, body("one two", stream=True))
     assert streamed_text(streamed_chunks(quick)) == "Fake reply: one two"
-    assert time.monotonic() - started < 4 * 0.2
+    assert time.monotonic() - started < LONG_PIECE_SECONDS
 
 
 def test_a_slow_message_without_a_stream_is_answered_at_once_without_the_prefix(fake):

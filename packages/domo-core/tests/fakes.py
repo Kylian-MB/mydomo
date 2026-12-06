@@ -149,6 +149,9 @@ class FakeChatModel:
 
     * ``delay_s`` is the pause between two streamed items (none before the first), so that a test
       can stop the consumer while the stream is still going;
+    * ``go_on``, when given, is waited for before the second item (and so before the rest): a
+      test sees the first item come while the model is known to be still at work, whatever the
+      clock says;
     * with ``fail_after`` set, the stream raises ``ModelCallError(error_kind)`` once that many
       items (chunks or tool calls) were streamed (0: before any); the usage is not streamed then.
       A value beyond the number of items never triggers;
@@ -195,6 +198,7 @@ class FakeChatModel:
         error_kind: ErrorKind = "upstream",
         usage: ChatUsage | None = DEFAULT_USAGE,
         delay_s: float = 0.0,
+        go_on: asyncio.Event | None = None,
         refuse_tools: bool = False,
         judge: str | Sequence[str] | None = JUDGE_DEFAULT,
         weighing: str | Sequence[str] | None = WEIGHING_DEFAULT,
@@ -224,6 +228,7 @@ class FakeChatModel:
         self._error_kind: ErrorKind = error_kind
         self._usage = usage
         self._delay_s = delay_s
+        self._go_on = go_on
         self._refuse_tools = refuse_tools
         self.calls: list[FakeCall] = []
         self.started = 0
@@ -377,6 +382,8 @@ class FakeChatModel:
             for index, item in enumerate(items):
                 if self._fail_after == index:
                     raise ModelCallError(self._error_kind)
+                if index == 1 and self._go_on is not None:
+                    await self._go_on.wait()
                 if index > 0 and self._delay_s > 0:
                     await asyncio.sleep(self._delay_s)
                 yield item

@@ -176,6 +176,10 @@ def test_the_house_needs_the_token(house: httpx.Client):
 # Windows' monotonic clock ticks about every 15.6 ms, so a wait of the whole delay can measure up
 # to one tick short: a waited delay is checked against the delay less this.
 CLOCK_TICK_SECONDS = 0.05
+# A delay longer than any pause of a shared build machine (11 s seen): an answer that does not
+# wait is never mistaken for one that does, however slow the machine (one that does wait meets
+# the client's own timeout first).
+LONG_DELAY_SECONDS = 30.0
 
 
 def test_each_answer_of_the_house_waits_the_delay(
@@ -187,9 +191,10 @@ def test_each_answer_of_the_house_waits_the_delay(
     house.post("/house/act", json={"ids": ["switch.office"], "state": "off"})
     assert time.monotonic() - began >= 0.4 - CLOCK_TICK_SECONDS
     # The health check does not wait.
+    monkeypatch.setattr(app, "DELAY_SECONDS", LONG_DELAY_SECONDS)
     began = time.monotonic()
     assert house.get("/health").status_code == 200
-    assert time.monotonic() - began < 0.2
+    assert time.monotonic() - began < LONG_DELAY_SECONDS
 
 
 def test_the_delay_is_read_in_milliseconds(monkeypatch: pytest.MonkeyPatch):
