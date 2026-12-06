@@ -2385,6 +2385,7 @@ class Turn:
             self._count(record)
             self._note_its_way(call, record)
             await self._note_seen(call, record)
+            self._open_what_it_needs(record)
             return self._set_aside(self._shown_if_not_open(call, record))
         # A shield without a deadline that nobody cancels never stops what it holds.
         raise AssertionError("unreachable")
@@ -2476,6 +2477,25 @@ class Turn:
                     await session.commit()
         except Exception as error:
             logger.info("The way of a request could not be noted (%s)", type(error).__name__)
+
+    def _open_what_it_needs(self, record: ActionRecord) -> None:
+        """The families of the calls a result says it needs (``needs``: a tool of his refused
+        for an address or an account names the call that lifts it, ``address_open`` or
+        ``account_ask``), opened so that the next call of the turn declares them: he is never
+        told of a call he is not given. Read in the result itself or in a launch's ``result``;
+        a name that is no tool of a family opens nothing. Declared only: the rights decide at
+        the call, as for any family."""
+        told = record.model_result
+        inner = told.get("result")
+        places: list[object] = [told, inner]
+        for where in places:
+            needs = cast(JsonObject, where).get("needs") if isinstance(where, dict) else None
+            if not isinstance(needs, dict):
+                continue
+            for name in cast(JsonObject, needs):
+                family = family_of(name)
+                if family is not None:
+                    open_family(self._ctx, family)
 
     def _shown_if_not_open(self, call: ToolCall, record: ActionRecord) -> ActionRecord:
         """``record``, or, when the model called with wrong arguments a tool of the turn that
