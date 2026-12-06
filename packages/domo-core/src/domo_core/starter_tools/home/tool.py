@@ -262,16 +262,16 @@ def _world(request):
 
 
 def _held_in(place):
-    """The things the world holds in ``place`` (their id and the place's name), those of this
-    tool alone, and the names of the places it holds instead when it holds none there (the world
-    widens its answer then: that is no thing of this place)."""
+    """The things the world holds in ``place`` (by id, as the world tells them: name, place,
+    kind), those of this tool alone, and the names of the places it holds instead when it holds
+    none there (the world widens its answer then: that is no thing of this place)."""
     answer = _world({"do": "look", "place": place, "most": CHUNK})
     if not isinstance(answer, dict):
         return {}, []
     if answer.get("widened"):
         return {}, [str(name) for name in answer.get("places") or []]
     held = {
-        str(one["id"]): one.get("place")
+        str(one["id"]): one
         for one in answer.get("things") or []
         if isinstance(one, dict) and "id" in one
     }
@@ -312,15 +312,49 @@ def look(given, base):
         things = [t for t in things if t["state"] == state]
     if held is not None:
         for thing in things:
-            thing["place"] = held.get(thing["id"])
+            thing["place"] = (held.get(thing["id"]) or {}).get("place")
     told = [{k: v for k, v in t.items() if k != "device_class"} for t in things[:MOST_THINGS]]
     return {"things": told, "more": max(0, len(things) - MOST_THINGS)}
+
+
+def _in_place(given, service):
+    """What an act on the place ``given`` names gives, with nothing sent: the act on the ids of
+    the things there that can take ``service`` (of the kind it names, when it names one), written
+    out in ``needs`` (called with its ids, each thing is judged as the owner's rules on it say);
+    else the place unknown, or nothing of that kind there with what can be acted on there."""
+    place = str(given["place"])
+    held, rooms = _held_in(place)
+    if not held:
+        return _unknown_place(place, rooms)
+    can = [one for name, one in held.items() if service in CAN.get(name.partition(".")[0], [])]
+    kind = given.get("kind")
+    ids = [
+        str(one["id"])
+        for one in can
+        if not kind or kind in (one.get("kind"), str(one["id"]).partition(".")[0])
+    ]
+    if not ids:
+        here = [
+            {"id": str(one["id"]), "name": one.get("name"), "kind": one.get("kind")} for one in can
+        ]
+        return {"things": [], "error": "nothing there can take this gesture", "here": here}
+    gesture = (
+        {"service": given["service"]} if given.get("service") else {"state": given.get("state")}
+    )
+    if given.get("data"):
+        gesture["data"] = given["data"]
+    # One act takes 50 ids at most (its parameters say so).
+    NEEDED["t_" + TOOL] = {"do": "act", "ids": ids[:50], **gesture}
+    return {"things": [], "error": "act takes ids: the act on this place's is in needs"}
 
 
 def act(given, base):
     ids = list(dict.fromkeys(given.get("ids") or []))
     state = given.get("state")
     service = given.get("service") or SERVICES.get(state)
+    if not ids and service and given.get("place"):
+        # « Allume le salon »: the act on the ids of the room that can take the gesture.
+        return _in_place(given, service)
     if not ids or not service:
         return {
             "things": [],

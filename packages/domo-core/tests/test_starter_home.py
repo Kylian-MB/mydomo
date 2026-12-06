@@ -826,6 +826,42 @@ def test_look_by_place_reads_only_that_place_s_things(home: Home):
     assert "Living room" in rooms
 
 
+def test_act_on_a_place_says_the_act_on_the_ids_that_can_take_it(home: Home):
+    """« Allume le salon »: an act names the room, not ids (in the turn bench of 0.18.0 Domo began
+    every pass so, and nothing was sent). Nothing is sent: the act on the ids of that place that
+    can take the gesture is written out (``needs``), to be called as such, each thing judged as
+    the owner's rules on it say (an act by place would be judged as about the tool alone)."""
+    home.call(do="sync")
+    app.reset_house(["switch.living_room"])
+    found = home.call(do="act", place="Living room", state="on")
+    assert found["things"] == [] and "error" in found
+    act = {"do": "act", "ids": ["switch.living_room"], "state": "on"}
+    assert found["needs"] == {"t_home": act}
+    assert not [path for method, path in home.stub.asked if method == "POST"]
+    assert fake_states()["switch.living_room"]["state"] == "off"
+    # Called as written: done, and read back.
+    done = home.call(**act)
+    assert done["things"][0]["got"] == "on" and "needs" not in done
+    # A service, and a kind the place has nothing of: what can be acted on there is told.
+    toggled = home.call(do="act", place="Living room", service="toggle")
+    assert toggled["needs"]["t_home"] == {
+        "do": "act", "ids": ["switch.living_room"], "service": "toggle"
+    }  # fmt: skip
+    lights = home.call(do="act", place="Living room", kind="light", state="on")
+    assert lights["things"] == [] and "needs" not in lights
+    assert lights["here"] == [{"id": "switch.living_room", "name": "Living room", "kind": "switch"}]
+    # A place the world does not hold: what a look says of it, the call that names it included.
+    salon = home.call(do="act", place="salon", state="on")
+    assert salon["place_unknown"] is True and "Living room" in salon["places"]
+    assert salon["needs"]["world_set"]["names"] == ["salon"]
+    # Ids given: the place changes nothing.
+    both = home.call(do="act", ids=["switch.office"], place="Living room", state="off")
+    assert [one["id"] for one in both["things"]] == ["switch.office"]
+    assert not [
+        path for method, path in home.stub.asked if "living_room" in path and method == "POST"
+    ]
+
+
 def test_sync_makes_one_request_to_the_house(home: Home):
     home.call(do="sync")
     assert home.stub.asked == [("POST", "api/template")]
