@@ -1,6 +1,8 @@
 """The world: what a sync puts in it, what Domo's corrections keep over a source, how a thing is
 found and who is where."""
 
+import asyncio
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -8,7 +10,7 @@ from domo_core.accounts.models import Person
 from domo_core.madetools.models import MadeTool
 from domo_core.world import service
 from domo_core.world.models import Place, Thing
-from domo_core.world.service import Seen, SeenPlace
+from domo_core.world.service import PresenceSeen, Seen, SeenPlace
 from sqlalchemy import select
 
 NOW = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
@@ -295,3 +297,68 @@ async def test_a_look_can_be_kept_to_one_tool_s_things(session):
     # Nothing found widens to the tool's own things only.
     widened = await service.look(session, words="nothing like it", tool_id=other.id)
     assert widened.widened and [thing.ref for thing in widened.things] == ["garage:light.bench"]
+
+
+async def test_two_applies_of_one_tool_at_once_both_land(session_factory):
+    async with session_factory() as writer:
+        tool = await tool_named(writer)
+        await writer.commit()
+    first = session_factory()
+    second = session_factory()
+    async with first as one, second as two:
+        await service.apply(one, tool.id, things=[light()], now=NOW)
+
+        async def second_apply():
+            await service.apply(
+                two, tool.id, things=[light(name="Second"), light("light.hall")], now=NOW
+            )
+            await two.commit()
+
+        task = asyncio.create_task(second_apply())
+        await asyncio.sleep(0.5)  # the second waits for the first, it does not fail
+        assert not task.done()
+        await one.commit()
+        await task
+    async with session_factory() as reader:
+        rows = await things_of(reader, tool)
+        assert sorted(row.source_id for row in rows) == ["light.desk", "light.hall"]
+
+
+async def test_a_miss_is_never_empty_when_the_house_has_things_with_places(session):
+    tool = await tool_named(session)
+    await service.apply(
+        session, tool.id, places=[SeenPlace("room_1", "Kitchen", None)],
+        things=[light("light.stove", place="room_1", name="Stove")], now=NOW,
+    )  # fmt: skip
+    looked = await service.look(session, words="garage")
+    assert looked.widened
+    assert [thing.ref for thing in looked.things] == ["home:light.stove"]
+    # With a power to give, the things that can come first; none can: every thing comes.
+    assert (await service.look(session, words="garage", can="fly")).things
+
+
+async def test_a_person_the_source_got_wrong_is_skipped_and_the_rest_applies(session):
+    tool = await tool_named(session)
+    person = await person_named(session, "Ada")
+    seen = [
+        PresenceSeen("not-a-person", "room_1", None, 0.5, "home"),
+        PresenceSeen(str(uuid.uuid4()), "room_1", None, 0.5, "home"),
+        PresenceSeen(str(person.id), "room_1", None, 0.9, "home"),
+    ]
+    applied = await service.apply(
+        session, tool.id, places=[SeenPlace("room_1", "Office", None)], presence=seen, now=NOW
+    )
+    assert applied.presence == 1
+    around = await service.around(session, person.id, NOW)
+    assert around is not None and around.place == "Office"
+
+
+async def test_a_state_full_of_escapes_is_kept_short_enough_for_the_database(session):
+    tool = await tool_named(session)
+    heavy = {"state": "on", "text": '"' * 600 + "\\" * 300}
+    await service.apply(session, tool.id, things=[light(state=heavy)], now=NOW)
+    await service.apply(
+        session, tool.id, states=[("light.desk", {"state": "off", "t": '"' * 900}, NOW)], now=NOW
+    )
+    [row] = await things_of(session, tool)
+    assert row.state["state"] == "off"

@@ -5,13 +5,14 @@ The code bounds what a tool does: ``apply`` only ever writes rows of the tool it
 field named in a row's ``locked`` is written by a source. Everything else is Domo's to judge:
 nothing here refuses a correction."""
 
+import json
 import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
@@ -130,6 +131,7 @@ def _utc_now() -> datetime:
 async def sync_begin(session: AsyncSession, tool_id: uuid.UUID, now: datetime) -> None:
     """Opens a sync of ``tool_id``: its things and places are all to be seen again before
     ``sync_end`` (what is not is gone)."""
+    await _one_writer(session, tool_id)
     for table in (Thing, Place):
         await session.execute(update(table).where(table.tool_id == tool_id).values(seen_at=None))
 
@@ -137,6 +139,7 @@ async def sync_begin(session: AsyncSession, tool_id: uuid.UUID, now: datetime) -
 async def sync_end(session: AsyncSession, tool_id: uuid.UUID, now: datetime) -> int:
     """Closes a sync: the things and places of ``tool_id`` not seen since ``sync_begin`` get
     ``gone_at`` (they stay, a source may list them again). Returns how many."""
+    await _one_writer(session, tool_id)
     gone = 0
     for table in (Thing, Place):
         result = await session.execute(
@@ -149,11 +152,21 @@ async def sync_end(session: AsyncSession, tool_id: uuid.UUID, now: datetime) -> 
     return gone
 
 
+async def _one_writer(session: AsyncSession, tool_id: uuid.UUID) -> None:
+    """Waits for any other transaction writing this tool's world to end (and holds the place
+    until this one ends): two writers of one tool would insert the same ``(tool_id,
+    source_id)`` and the second would lose all its work."""
+    await session.execute(
+        select(func.pg_advisory_xact_lock(func.hashtextextended(f"world:{tool_id}", 0)))
+    )
+
+
 def _small(state: dict[str, Any] | None) -> dict[str, Any] | None:
-    """``state`` when it is short enough to keep (a state is a short fact), else only its word."""
+    """``state`` when it is short enough to keep (a state is a short fact), else only its word.
+    It is measured as the database measures it: the characters of the JSON text."""
     if state is None:
         return None
-    if len(str(state)) <= STATE_MAX_BYTES - 64:
+    if len(json.dumps(state, ensure_ascii=False)) <= STATE_MAX_BYTES - 64:
         return state
     return {"state": str(state.get("state", ""))[:200]}
 
@@ -171,6 +184,7 @@ async def apply(
     """Puts what a tool saw in the world. It only writes rows of ``tool_id``, by ``(tool_id,
     source_id)``; a field named in a row's ``locked`` is never written; a state only moves
     forward in time."""
+    await _one_writer(session, tool_id)
     place_rows = await _upsert_places(session, tool_id, places, now)
     thing_rows = await _upsert_things(session, tool_id, things, place_rows, now)
     moved = await _write_states(session, tool_id, states, thing_rows, now)
@@ -311,7 +325,15 @@ async def _write_presence(
             place_id = thing.place_id
         if place_id is None:
             continue
-        person_id = uuid.UUID(one.person) if one.person is not None else None
+        person_id = None
+        if one.person is not None:
+            # A source may get a person wrong: that line is skipped, the others are applied.
+            try:
+                person_id = uuid.UUID(one.person)
+            except ValueError:
+                continue
+            if await session.get(Person, person_id) is None:
+                continue
         detail = str(thing.id) if thing is not None else None
         await _be_in(session, person_id, place_id, one.source, one.sure, detail, now)
         saw += 1
@@ -512,6 +534,10 @@ async def look(
             if thing.place_id is not None and kind is not None and kept(thing)
         ]  # fmt: skip
         found = lost + same_kind
+        if not found:
+            # Nothing lost to offer: what can be done, then everything the house has.
+            found = [seen for thing, seen in shown if can is None or can in thing.can]
+            found = found or [seen for _thing, seen in shown]
     names = [seen.place for seen in found if seen.place != UNKNOWN_PLACE]
     if widened:
         names = [
