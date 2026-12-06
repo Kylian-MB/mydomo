@@ -99,10 +99,30 @@ class Applied:
     presence: int = 0
 
 
+# Whose a name of the world is: the source's, as a system of the house wrote it (outside words), or
+# the household's, as a person or Domo gave it (a correction, ``locked``).
+type NamedBy = Literal["source", "household"]
+
+
+def place_named_by(row: Place) -> NamedBy:
+    """Whose ``row``'s name is: the household's when nobody's tool made the place, or somebody
+    renamed it; the source's otherwise."""
+    return "household" if row.tool_id is None or "name" in row.locked else "source"
+
+
+def thing_named_by(row: Thing) -> NamedBy:
+    """Whose the name ``row`` is shown by is: the household's when somebody named it (a sync never
+    writes it again), the source's otherwise."""
+    return "household" if "name" in row.locked else "source"
+
+
 @dataclass(frozen=True)
 class ThingSeen:
     """A thing as the model reads it. ``ref`` is ``<tool>:<source_id>``, what is given back to
-    ``set_thing``."""
+    ``set_thing``. ``named_by`` says whose its name is: the ``source``'s (what a system of the
+    house wrote: outside words, data) or the ``household``'s (a person, or Domo, corrected it);
+    ``place_named_by`` the same of its place's name (``household`` too for the code's own word for
+    a thing of no place)."""
 
     ref: str
     name: str | None
@@ -111,6 +131,8 @@ class ThingSeen:
     state: str | None
     age_s: int | None
     owner: str | None
+    named_by: NamedBy = "source"
+    place_named_by: NamedBy = "source"
 
 
 # A place as it is told: its name, or, when another live place has the very same name, its name,
@@ -124,13 +146,15 @@ class Looked:
     """What a search found. ``widened`` is set when nothing matched and the things given are
     the ones that have no place (then the rest of the kind asked for); ``more`` how many matches
     were left out of ``things``. ``fit`` is set when a room was asked and the places told are
-    those its words fit (several, or none wholly), not every place (no place fits them)."""
+    those its words fit (several, or none wholly), not every place (no place fits them).
+    ``places_named_by_source``: the names among ``places`` that a source wrote (``NamedBy``)."""
 
     things: list[ThingSeen]
     places: list[PlaceTold]
     widened: bool
     more: int
     fit: bool = False
+    places_named_by_source: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -508,6 +532,8 @@ async def _rows_shown(
                     state=None if word is None else str(word),
                     age_s=age,
                     owner=owner,
+                    named_by=thing_named_by(thing),
+                    place_named_by="household" if place is None else place_named_by(place),
                 ),
             )
         )
@@ -546,6 +572,13 @@ async def look(
     def told(rows: Iterable[Place]) -> list[PlaceTold]:
         return _places_told(rows, place_rows.values(), shown)[:most]
 
+    def labelled(looked: Looked) -> Looked:
+        """``looked`` with the names of its places that a source wrote."""
+        source = {row.name for row in place_rows.values() if place_named_by(row) == "source"}
+        names = [one if isinstance(one, str) else one["name"] for one in looked.places]
+        by_source = tuple(dict.fromkeys(name for name in names if name in source))
+        return replace(looked, places_named_by_source=by_source)
+
     in_room: set[uuid.UUID] | None = None
     if room is not None:
         holding = {thing.place_id for thing, _seen in shown if thing.place_id is not None}
@@ -561,7 +594,7 @@ async def look(
         if not exact:
             alike = [row for row in live if matches(room, [row.name, *row.names])]
         if alike:
-            return Looked(things=[], places=told(alike), widened=True, more=0, fit=True)
+            return labelled(Looked(things=[], places=told(alike), widened=True, more=0, fit=True))
         in_room = {row.id for row in exact}
 
     def fields(thing: Thing, seen: ThingSeen) -> list[str]:
@@ -624,8 +657,13 @@ async def look(
             for row in place_rows.values()
             if row.gone_at is None and (tool_id is None or row.tool_id == tool_id)
         ]
-    return Looked(
-        things=found[:most], places=told(rows), widened=widened, more=max(0, len(found) - most)
+    return labelled(
+        Looked(
+            things=found[:most],
+            places=told(rows),
+            widened=widened,
+            more=max(0, len(found) - most),
+        )
     )
 
 

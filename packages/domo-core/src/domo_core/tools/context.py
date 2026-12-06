@@ -211,7 +211,8 @@ class HeardMeanwhile:
 
 def brings_outside_text(action_type: str) -> bool:
     """Whether what a call of this type gives back is a program's output or error text: a tool
-    Domo made, or a program he runs by hand."""
+    Domo made, or a program he runs by hand. (A look or a correction of the world that gives
+    back names a source wrote marks the turn itself: ``tools.world_tools``.)"""
     return is_made(action_type) or action_type == PROGRAM_RUN
 
 
