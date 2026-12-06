@@ -550,7 +550,8 @@ def test_the_relays_answer_nothing_changed_and_still_switch(ha_relays: httpx.Cli
 
 def test_the_sync_template_answers_areas_floors_and_where_each_thing_is(house: httpx.Client):
     told = synced(house)
-    assert set(told) == {"floors", "areas", "entities"}
+    assert set(told) == {"floors", "areas", "things"}
+    where = {one["id"]: one["area"] for one in told["things"]}
     floors = {floor["id"]: floor["name"] for floor in told["floors"]}
     assert len(floors) == 2 and all(floors.values())
     areas = {area["id"]: area for area in told["areas"]}
@@ -559,15 +560,23 @@ def test_the_sync_template_answers_areas_floors_and_where_each_thing_is(house: h
     assert {area["floor"] for area in areas.values()} <= set(floors) | {None}
     # Each of the twelve plain switches stands in its own room.
     plain = house.get("/house/plain").json()
-    placed = {name: told["entities"].get(name) for name in plain}
+    placed = {name: where.get(name) for name in plain}
     assert list(placed.values()) == [
         "living_room", "office", "kitchen", "dining_room", "hall", "bedroom",
         "small_bedroom", "bathroom", "laundry", "terrace", "garden_path", "toilet",
     ]  # fmt: skip
-    # Only things that exist are placed, in rooms that exist.
+    # Every thing that exists is told, and only those; the ones placed are in rooms that exist.
     states = ha_states(house)
-    assert set(told["entities"]) <= set(states)
-    assert set(told["entities"].values()) <= set(areas)
+    assert set(where) == set(states) and len(told["things"]) == len(states)
+    assert {area for area in where.values() if area} <= set(areas)
+    # Each is told as the house states it: its name, state and device class (empty when none).
+    one = next(item for item in told["things"] if item["id"] == "switch.office")
+    assert one == {
+        "id": "switch.office", "name": "Office", "state": states["switch.office"]["state"],
+        "class": "", "area": "office",
+    }  # fmt: skip
+    alarm = [item for item in told["things"] if item["class"]]
+    assert alarm == [] and "device_class" not in states["switch.office"]["attributes"]
 
 
 def test_the_english_names_house_names_its_areas_in_english(house: httpx.Client):
@@ -587,11 +596,19 @@ def test_a_house_whose_rooms_must_be_learned_gives_ids_and_no_name(
     assert {floor["name"] for floor in told["floors"]} == {""}
     assert all(not item["attributes"] for item in ha_states(house).values())
     plain = house.get("/house/plain").json()
-    assert [told["entities"][name] for name in plain] == [f"area_{n}" for n in range(12)]
+    where = {one["id"]: one["area"] for one in told["things"]}
+    assert [where[name] for name in plain] == [f"area_{n}" for n in range(12)]
+    assert {one["name"] for one in told["things"]} == {""}
 
 
 def test_the_relays_have_no_area_and_no_floor(ha_relays: httpx.Client):
-    assert synced(ha_relays) == {"floors": [], "areas": [], "entities": {}}
+    told = synced(ha_relays)
+    assert (told["floors"], told["areas"]) == ([], [])
+    assert len(told["things"]) == 13 and {one["area"] for one in told["things"]} == {None}
+    sensor = next(
+        one for one in told["things"] if one["id"] == "binary_sensor.alarm_zone_12_contact"
+    )
+    assert sensor["class"] == "door"
 
 
 def test_another_template_is_refused(house: httpx.Client):

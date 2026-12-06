@@ -62,8 +62,9 @@ places in the request. It answers, on ``FAKE_DEVICE_PORT`` (8000), in JSON:
   house that lies) and still switches the relays named. ``POST /api/template`` answers (as
   text, like Home Assistant) only
   the one template of ``SYNC_TEMPLATE``, with the JSON it would render, ``{"floors": [{"id",
-  "name"}], "areas": [{"id", "name", "floor"}], "entities": {"<entity_id>": "<area_id>"}}``; any
-  other template: 400. Entity ids: the house keeps its ``/house`` ids (``switch.<name>``,
+  "name"}], "areas": [{"id", "name", "floor"}], "things": [{"id", "name", "state", "class",
+  "area"}]}`` (every thing, so that a sync needs no ``/api/states``); any other
+  template: 400. Entity ids: the house keeps its ``/house`` ids (``switch.<name>``,
   ``sensor.r<4 digits>``, ``switch.zone_<n>_channel_<4 digits>``), all of them in Home
   Assistant's shape already; the relays keep ``relay.cellar_board_2_channel_11`` and ``_12`` and
   the alarm contact ``binary_sensor.alarm_zone_12_contact``, and ``r01`` to ``r10`` become
@@ -260,10 +261,11 @@ def _listed(query: Mapping[str, list[str]]) -> list[str] | None:
 # What Home Assistant is told about, by ``FAKE_DEVICE_HA_HOUSE``: the house or the relays.
 HA_HOUSE = os.environ.get("FAKE_DEVICE_HA_HOUSE", "house")
 # The one template the fake renders: the ``home`` tool's own, which reads the floors, the areas
-# and where each thing stands. It renders ``{"floors": [{"id", "name"}], "areas": [{"id", "name",
-# "floor"}], "entities": {"<entity_id>": "<area_id>"}}``.
+# and every thing with where it stands. It renders ``{"floors": [{"id", "name"}], "areas": [{"id",
+# "name", "floor"}], "things": [{"id", "name", "state", "class", "area"}]}`` (``name`` and
+# ``class`` empty when the thing has none, ``area`` null when it is in no room).
 SYNC_TEMPLATE = """\
-{%- set ns = namespace(floors=[], areas=[], placed=[], entities=[]) -%}
+{%- set ns = namespace(floors=[], areas=[], placed=[], things=[]) -%}
 {%- for floor in floors() -%}
 {%- set ns.floors = ns.floors + [{"id": floor, "name": floor_name(floor)}] -%}
 {%- for area in floor_areas(floor) -%}
@@ -274,11 +276,13 @@ SYNC_TEMPLATE = """\
 {%- for area in areas() -%}
 {%- set ns.areas = ns.areas + [{
   "id": area, "name": area_name(area), "floor": floor_of.get(area)}] -%}
-{%- for entity in area_entities(area) -%}
-{%- set ns.entities = ns.entities + [(entity, area)] -%}
 {%- endfor -%}
+{%- for one in states -%}
+{%- set ns.things = ns.things + [{
+  "id": one.entity_id, "name": one.attributes.get("friendly_name") or "", "state": one.state,
+  "class": one.attributes.get("device_class") or "", "area": area_id(one.entity_id)}] -%}
 {%- endfor -%}
-{{- {"floors": ns.floors, "areas": ns.areas, "entities": dict(ns.entities)} | tojson -}}
+{{- {"floors": ns.floors, "areas": ns.areas, "things": ns.things} | tojson -}}
 """
 # The garden is on no floor; the other rooms are on the ground floor, then on the first.
 _FIRST_FLOOR = ("bedroom", "small_bedroom", "bathroom")
@@ -311,11 +315,29 @@ def _said(identifier: str) -> str:
     return identifier.replace("_", " ").capitalize() if PLAIN_NAMES else ""
 
 
+def _things_told(entities: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Every thing as the template tells it: its id, name, state, device class and area (``None``
+    when it stands in none)."""
+    told = []
+    for one in ha_states():
+        attributes = one["attributes"]
+        told.append(
+            {
+                "id": one["entity_id"],
+                "name": attributes.get("friendly_name") or "",
+                "state": one["state"],
+                "class": attributes.get("device_class") or "",
+                "area": entities.get(one["entity_id"]),
+            }
+        )
+    return told
+
+
 def ha_places() -> dict[str, Any]:
     """What the sync template renders: the floors, the areas and where each thing stands. The
     relays have none."""
     if HA_HOUSE == "relays":
-        return {"floors": [], "areas": [], "entities": {}}
+        return {"floors": [], "areas": [], "things": _things_told({})}
     floors = [{"id": _floor_id(n), "name": _said(_floor_id(n))} for n in (0, 1)]
     areas = []
     for room in range(len(PLAIN_SWITCHES)):
@@ -333,7 +355,7 @@ def ha_places() -> dict[str, Any]:
     for place, name in enumerate(sensors):
         if place % 4 == 0:
             entities[name] = _area_of(place // 4 % len(PLAIN_SWITCHES))
-    return {"floors": floors, "areas": areas, "entities": entities}
+    return {"floors": floors, "areas": areas, "things": _things_told(entities)}
 
 
 def _plain_names() -> dict[str, str]:

@@ -31,6 +31,9 @@ CAN = {
 }
 # The most items the world takes in one put (its own bound): a big house is sent in pieces.
 CHUNK = 300
+# What the items of one put may weigh at most, as JSON, in bytes: under the 65 536 bytes of
+# a request of the sandbox, with room for the rest of the line.
+CHUNK_BYTES = 60000
 # What the wake that follows the first sync may weigh at most, in bytes (under the launch's
 # own bound at the start): a big house is told by the first names and kinds.
 WAKE_BYTES = 3500
@@ -47,11 +50,14 @@ KEEP_ONE = (
 )
 KEPT = "SELECT value FROM home_base WHERE name = 'base'"
 
-# What the house says of its floors, rooms and where each thing stands, in Home Assistant's
-# template language: the floors, the areas (each on its floor, or on none) and, for each thing
-# that has one, its area. The fake device renders exactly this text.
+# What the house says of its floors, rooms and things, in Home Assistant's template language,
+# so that a sync is one request (the whole of ``/api/states``, with every attribute, may weigh
+# more than a request out may bring back). It renders ``{"floors": [{"id", "name"}], "areas":
+# [{"id", "name", "floor"}], "things": [{"id", "name", "state", "class", "area"}]}``: ``name``
+# is the friendly name and ``class`` the device class (empty when there is none), ``area`` the
+# room of the thing (null when it has none). The fake device renders exactly this text.
 SYNC_TEMPLATE = """\
-{%- set ns = namespace(floors=[], areas=[], placed=[], entities=[]) -%}
+{%- set ns = namespace(floors=[], areas=[], placed=[], things=[]) -%}
 {%- for floor in floors() -%}
 {%- set ns.floors = ns.floors + [{"id": floor, "name": floor_name(floor)}] -%}
 {%- for area in floor_areas(floor) -%}
@@ -62,11 +68,13 @@ SYNC_TEMPLATE = """\
 {%- for area in areas() -%}
 {%- set ns.areas = ns.areas + [{
   "id": area, "name": area_name(area), "floor": floor_of.get(area)}] -%}
-{%- for entity in area_entities(area) -%}
-{%- set ns.entities = ns.entities + [(entity, area)] -%}
 {%- endfor -%}
+{%- for one in states -%}
+{%- set ns.things = ns.things + [{
+  "id": one.entity_id, "name": one.attributes.get("friendly_name") or "", "state": one.state,
+  "class": one.attributes.get("device_class") or "", "area": area_id(one.entity_id)}] -%}
 {%- endfor -%}
-{{- {"floors": ns.floors, "areas": ns.areas, "entities": dict(ns.entities)} | tojson -}}
+{{- {"floors": ns.floors, "areas": ns.areas, "things": ns.things} | tojson -}}
 """
 
 
@@ -252,13 +260,19 @@ def act(given, base):
 
 
 def _chunks(items):
-    return [items[start : start + CHUNK] for start in range(0, len(items), CHUNK)]
-
-
-def _kind(one, domain):
-    """What kind of thing it is: its device class when it has one (a door, a window), else its
-    domain (a light, a switch)."""
-    return str((one.get("attributes") or {}).get("device_class") or "") or domain
+    """``items`` in pieces of ``CHUNK`` at most that also weigh ``CHUNK_BYTES`` at most once
+    sent (the sandbox refuses a request over its bound, whatever the items hold)."""
+    pieces, piece, weight = [], [], 0
+    for item in items:
+        size = len(json.dumps(item).encode("utf-8")) + 2
+        if piece and (len(piece) >= CHUNK or weight + size > CHUNK_BYTES):
+            pieces.append(piece)
+            piece, weight = [], 0
+        piece.append(item)
+        weight += size
+    if piece:
+        pieces.append(piece)
+    return pieces
 
 
 def _places_of(house):
@@ -278,24 +292,24 @@ def _places_of(house):
     return places
 
 
-def _things_of(listed, house):
-    """Every entity the house lists, named or not: its kind, its room when it has one, its state
+def _things_of(house):
+    """Every thing the house lists, named or not: its kind (its device class when it has one, a
+    door or a window, else its domain, a light or a switch), its room when it has one, its state
     and what can be done to it."""
     rooms = {AREA + str(area["id"]) for area in house.get("areas") or []}
-    where = house.get("entities") or {}
     things = []
-    for one in listed:
-        entity = str(one.get("entity_id") or "")
+    for one in house.get("things") or []:
+        entity = str(one.get("id") or "")
         if not entity:
             continue
         domain = entity.partition(".")[0]
-        label = str((one.get("attributes") or {}).get("friendly_name") or "") or None
-        room = AREA + str(where[entity]) if entity in where else None
+        label = str(one.get("name") or "") or None
+        room = AREA + str(one["area"]) if one.get("area") else None
         things.append(
             {
                 "id": entity,
                 "name": label,
-                "kind": _kind(one, domain),
+                "kind": str(one.get("class") or "") or domain,
                 "place": room if room in rooms else None,
                 "state": {"state": str(one.get("state") or "")},
                 "can": CAN.get(domain, []),
@@ -322,31 +336,28 @@ def _first_words(places, things):
 
 def sync(base):
     """Puts the house in the world: floors, rooms, then every thing; what the house no longer
-    lists is gone. The reads come first, so that a house that does not answer never makes the
-    world forget its things."""
+    lists is gone. The house is read first, once (one template), so that a house that does not
+    answer never makes the world forget its things. The first sync wakes Domo as soon as it
+    begins: a sync that fails half way must not lose it (the next one finds things already)."""
     first = not (_world({"do": "look", "most": 1}) or {}).get("things")
     body = json.dumps({"template": SYNC_TEMPLATE})
     house = _checked(_send("POST", base + "/api/template", JSON, body))
-    listed = _get(base, "/api/states")
     house = house if isinstance(house, dict) else {}
     places = _places_of(house)
-    things = _things_of(listed if isinstance(listed, list) else [], house)
+    things = _things_of(house)
     _world({"do": "sync_begin"})
-    for chunk in _chunks(places):
-        _world({"do": "put", "places": chunk})
-    for chunk in _chunks(things):
-        _world({"do": "put", "things": chunk})
-    ended = _world({"do": "sync_end"})
-    told = {
-        "places": len(places),
-        "things": len(things),
-        "gone": int(ended.get("gone", 0)) if isinstance(ended, dict) else 0,
-    }
+    told = {"places": len(places), "things": len(things), "gone": 0}
     if first and (places or things):
         try:
             domo.wake(_first_words(places, things))
         except domo.Refused as refused:
             told["wake_refused"] = refused.reason
+    for chunk in _chunks(places):
+        _world({"do": "put", "places": chunk})
+    for chunk in _chunks(things):
+        _world({"do": "put", "things": chunk})
+    ended = _world({"do": "sync_end"})
+    told["gone"] = int(ended.get("gone", 0)) if isinstance(ended, dict) else 0
     return told
 
 

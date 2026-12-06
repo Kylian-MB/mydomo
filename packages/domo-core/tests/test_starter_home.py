@@ -17,7 +17,7 @@ from typing import Any
 
 import jinja2
 import pytest
-from domo_common.sandbox_api import RunRequest, RunResult
+from domo_common.sandbox_api import MAX_ASK_BYTES, RunRequest, RunResult
 from domo_core.madetools.models import MadeTool
 from domo_core.madetools.starters import STARTERS, shipped
 from sqlalchemy import select
@@ -60,6 +60,9 @@ class StubDomo(types.ModuleType):
         self.places: dict[str, dict[str, Any]] = {}
         self.things: dict[str, dict[str, Any]] = {}
         self.seen: set[str] = set()
+        # A put that fails: the number of the put (from 1) the core refuses.
+        self.fail_put: int | None = None
+        self.puts = 0
 
     def begin(self, operation: str, amount_cents: int | None = None) -> None:
         self.begun.append(operation)
@@ -98,6 +101,10 @@ class StubDomo(types.ModuleType):
         self.world_asked.append(request)
         if self.dry:
             return {"dry_run": True}
+        # The sandbox refuses a request over its bound, as it writes it (``json.dumps``).
+        line = json.dumps({"ask": {"do": "world", "request": request}}).encode("utf-8")
+        if len(line) > MAX_ASK_BYTES:
+            raise Refused("too_big", f"a request is {MAX_ASK_BYTES} bytes at most")
         match request["do"]:
             case "sync_begin":
                 self.seen = set()
@@ -108,6 +115,9 @@ class StubDomo(types.ModuleType):
                     del self.things[name]
                 return {"gone": len(gone)}
             case "put":
+                self.puts += 1
+                if self.fail_put == self.puts:
+                    raise Refused("failed")
                 for key in ("places", "things", "states", "presence"):
                     if len(request.get(key) or []) > 300:
                         raise Refused("too_big", f"{key} is 300 items at most")
@@ -388,19 +398,26 @@ def test_heard_is_to_come(home: Home):
 
 
 def worlds_functions() -> dict[str, Any]:
-    """Home Assistant's template functions, over the fake's own floors and areas."""
+    """Home Assistant's template functions, over the fake's own floors, areas and things."""
     places = app.ha_places()
     floors = {one["id"]: one["name"] for one in places["floors"]}
     areas = {one["id"]: one for one in places["areas"]}
+    where = {one["id"]: one["area"] for one in places["things"]}
+    # What ``states`` iterates in Home Assistant: each thing with its id, state and attributes.
+    states = [
+        types.SimpleNamespace(
+            entity_id=one["entity_id"], state=one["state"], attributes=one["attributes"]
+        )
+        for one in app.ha_states()
+    ]
     return {
         "floors": lambda: list(floors),
         "floor_name": lambda floor: floors[floor],
         "floor_areas": lambda floor: [name for name, one in areas.items() if one["floor"] == floor],
         "areas": lambda: list(areas),
         "area_name": lambda area: areas[area]["name"],
-        "area_entities": lambda area: [
-            name for name, where in places["entities"].items() if where == area
-        ],
+        "states": states,
+        "area_id": where.get,
     }
 
 
@@ -409,6 +426,7 @@ def test_the_sync_template_renders_with_jinja():
     rendered = jinja2.Environment().from_string(template).render(**worlds_functions())
     assert json.loads(rendered) == app.ha_places()
     assert json.loads(rendered)["areas"], "the house has rooms"
+    assert len(json.loads(rendered)["things"]) == len(app.ha_states())
 
 
 def test_the_template_is_the_home_tool_s_own(home: Home):
@@ -510,7 +528,7 @@ def test_sync_puts_floors_areas_and_every_entity(home: Home):
     assert stub.places["area:bedroom"]["parent"] == "floor:first_floor"
     # Every entity is a thing, named or not; the ones in a room have it as their place.
     assert set(stub.things) == set(states)
-    kitchen_switch = [name for name, area in plan["entities"].items() if area == "kitchen"][0]
+    kitchen_switch = [one["id"] for one in plan["things"] if one["area"] == "kitchen"][0]
     thing = stub.things[kitchen_switch]
     assert thing["place"] == "area:kitchen"
     assert (thing["kind"], thing["state"], thing["name"]) == (
@@ -587,7 +605,7 @@ def test_look_by_place_reads_only_that_place_s_things(home: Home):
     home.call(do="sync")
     found = home.call(do="look", place="Kitchen")
     plan = app.ha_places()
-    wanted = {name for name, area in plan["entities"].items() if area == "kitchen"}
+    wanted = {one["id"] for one in plan["things"] if one["area"] == "kitchen"}
     assert {one["id"] for one in found["things"]} == wanted
     assert {one["place"] for one in found["things"]} == {"Kitchen"}
     # Another filter still applies where the things are read.
@@ -597,3 +615,39 @@ def test_look_by_place_reads_only_that_place_s_things(home: Home):
     # A place the world does not hold is not a thing found.
     nowhere = home.call(do="look", place="Cellar")
     assert nowhere == {"things": [], "more": 0, "place_unknown": True}
+
+
+def test_sync_makes_one_request_to_the_house(home: Home):
+    home.call(do="sync")
+    assert home.stub.asked == [("POST", "api/template")]
+
+
+def test_a_sync_of_a_house_with_long_names_stays_under_the_sandbox_s_bound(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+):
+    real = app.ha_states
+
+    def named() -> list[dict[str, Any]]:
+        return [
+            {**one, "attributes": {"friendly_name": f"{one['entity_id']} " + "n" * 235}}
+            for one in real()
+        ]
+
+    monkeypatch.setattr(app, "ha_states", named)
+    told = home.call(do="sync")
+    assert told["things"] == 1800 and "error" not in told
+    sent = puts(home, "things")
+    # 300 things of ~250 bytes of name do not fit one request: the pieces are cut by weight.
+    assert len(sent) > 6 and all(len(one) <= 300 for one in sent)
+    assert len(home.stub.things) == 1800
+
+
+def test_a_first_sync_that_fails_after_one_put_has_woken_domo_and_the_next_does_not(home: Home):
+    home.stub.fail_put = 3
+    failed = home.call(do="sync")
+    assert failed["error"] == "world_refused" and failed["things"] == 0
+    assert len(home.stub.world_asked) > 3 and len(home.stub.woken) == 1
+    # The things put before the failure are in the world: this is no first sync any more.
+    home.stub.fail_put = None
+    told = home.call(do="sync")
+    assert told["things"] == 1800 and len(home.stub.woken) == 1
