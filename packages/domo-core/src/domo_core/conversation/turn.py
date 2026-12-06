@@ -1494,12 +1494,14 @@ class Turn:
         return self._p.spoken or self._heard_besides
 
     async def _gap(self, answer: str, may_act: bool = True) -> str | None:
-        """``run_turn``'s ``before_done``: asked once, with the answer that is about to end the
-        turn. When nothing of the turn acted on anything and a model says that the answer claims
+        """``run_turn``'s ``before_done``: asked with the answer that is about to end the turn,
+        at most ``chat.agent.MOST_HANDED_BACK`` times (the first answer, and the one that replaced
+        it). When nothing of the turn acted on anything and a model says that the answer claims
         an act of now (``done_check.said_done``, bounded: no model for it, a key at its limit, a
         failure, a slow or unreadable answer all leave the reply as it is), what he is shown
-        back, once (``prompts.gap_message``: that he may do it only when ``may_act``, a call of
-        his next answer could be handled); ``None`` otherwise.
+        back (``prompts.gap_message``: that he may do it only when ``may_act``, a call of his
+        next answer could be handled; ``again`` the second time); ``None`` otherwise. A third
+        answer that still claims an act goes as he wrote it (``_whether_the_gap_stayed``).
 
         It blocks nothing and writes nothing in his place: he is shown what is seen and answers
         again, as he judges. A turn that acted (anything outside what changes nothing, or a call

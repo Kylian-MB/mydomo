@@ -989,3 +989,67 @@ async def test_without_a_gatekeeper_nothing_goes_out(session_factory, live_clock
     deps = going_out(session_factory, live_clock, {"lights": sending(GET)}, None)
     assert (await launched(deps, tool, dana)).result == [{"refused": "unreachable"}]
     assert means_module.OUT_DONE == "madetool.out_done"
+
+
+# --- whether a request out may have acted -------------------------------------------------------
+
+
+class _SlowAfterSending(FakeOut):
+    """The gatekeeper took the request, then the core's own time ran out before it answered."""
+
+    async def out(self, request: OutRequest) -> OutResponse:
+        answer = await super().out(request)
+        if not request.resolve_only:
+            raise TimeoutError
+        return answer
+
+
+async def test_a_request_refused_once_it_may_have_left_may_have_acted(
+    session_factory, live_clock, dana
+):
+    """An outcome unknown is never told as nothing done: a request the gatekeeper took and then
+    refused for its time, the size of its answer, a broken connection or a redirect too many may
+    have been carried out by the house; one refused before it left reached nothing."""
+    tool = await add_tool(session_factory, "lights", OPERATIONS)
+    switch: JsonObject = {"do": "out", "method": "POST", "url": STATES, "body": "{}"}
+    programs = {"lights": sending(switch, operation="switch")}
+    # Not open yet: refused before the gatekeeper is called.
+    deps = going_out(session_factory, live_clock, programs, FakeOut())
+    came = await launched(deps, tool, dana)
+    assert (came.status, came.result, came.reached) == (
+        "done",
+        [{"refused": "closed_address"}],
+        False,
+    )
+    await opened(session_factory, "lights")
+    for code in ("too_slow", "too_big", "unreachable", "bad_redirect"):
+        deps = going_out(session_factory, live_clock, programs, FakeOut(refuse=code))
+        came = await launched(deps, tool, dana)
+        assert came.status == "done", code
+        assert came.result[0]["refused"] == code, code  # type: ignore[index]
+        assert came.reached, code
+    # Refused by the gatekeeper before anything was sent: nothing reached.
+    deps = going_out(session_factory, live_clock, programs, FakeOut(refuse="closed_address"))
+    came = await launched(deps, tool, dana)
+    assert (came.result, came.reached) == ([{"refused": "closed_address"}], False)
+    # The core's own time ran out once the request was handed: it may have been carried out.
+    deps = going_out(session_factory, live_clock, programs, _SlowAfterSending())
+    came = await launched(deps, tool, dana)
+    assert came.result[0]["refused"] == "too_slow"  # type: ignore[index]
+    assert came.reached
+
+
+async def test_a_post_under_an_operation_that_declares_no_risk_reaches_nothing(
+    session_factory, live_clock, dana
+):
+    """A request out that writes, under an operation that declares no risk (a sync, a search
+    sent as a POST), only asks: done, it is no act; under one that declares a risk, it is."""
+    tool = await add_tool(session_factory, "lights", OPERATIONS)
+    await opened(session_factory, "lights")
+    ask: JsonObject = {"do": "out", "method": "POST", "url": STATES, "body": "{}"}
+    for operation, reached in (("read_state", False), ("switch", True)):
+        programs = {"lights": sending(ask, operation=operation)}
+        deps = going_out(session_factory, live_clock, programs, FakeOut())
+        came = await launched(deps, tool, dana)
+        assert came.result[0]["status"] == 200, operation  # type: ignore[index]
+        assert came.reached is reached, operation

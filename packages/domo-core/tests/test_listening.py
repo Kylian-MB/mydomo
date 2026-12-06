@@ -1032,3 +1032,87 @@ def test_the_wait_before_following_a_failing_listen_again_is_bounded():
     assert [restart_wait(times) for times in range(8)] == [1, 2, 4, 8, 16, 32, 60, 60]
     # Failing for days never overflows, nor waits longer than a minute.
     assert restart_wait(5_000) == 60
+
+
+# --- catch-ups bounded (the review of the waves, Important 2) ------------------------------------
+
+
+async def tool_row(session_factory, tool: MadeTool) -> MadeTool:
+    async with session_factory() as reader:
+        row = await reader.get(MadeTool, tool.id)
+        assert row is not None
+        return row
+
+
+async def test_a_heard_that_keeps_failing_sets_its_tool_aside_though_each_catch_up_works(
+    session_factory, live_clock, alex
+):
+    """A catch-up done never ends the tool's failures in a row: a ``heard`` that keeps failing,
+    each failure caught up by a sync that works, sets its tool aside for its own failures, as any
+    tool that keeps failing, instead of syncing the house after every event."""
+
+    async def failing(request: RunRequest, ask: FakeAsk) -> Any:
+        await ask({"do": "begin", "operation": "heard"})
+        await ask({"do": "nothing_of_the_kind"})
+        return None
+
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(house=by_do(heard=failing, sync=answered(SYNC_BEGIN, LISTEN)))
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        for number in range(1, 3):
+            gatekeeper.hear(listen_id, [event(f"light.l{number}", "on")])
+            await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "sync")) >= number))  # noqa: B023
+        twice = await until(lambda: _failed_twice(session_factory, tool))
+        assert twice is not None and twice.state == "ready"
+        gatekeeper.hear(listen_id, [event("light.l3", "on")])
+
+        async def aside() -> MadeTool | None:
+            found = await tool_row(session_factory, tool)
+            return found if found.state == "set_aside" else None
+
+        row = await until(aside)
+    assert row is not None and "3 times in a row" in (row.aside_reason or "")
+    assert len(ran_with(sandbox, "heard")) == 3
+
+
+async def _failed_twice(session_factory, tool: MadeTool) -> MadeTool | None:
+    """The tool's row once its last two runs of ``heard`` failed and its syncs have ended."""
+    row = await tool_row(session_factory, tool)
+    return row if row.failures_in_a_row == 2 else None
+
+
+async def test_catch_ups_are_bounded_by_the_hour_and_none_is_lost(
+    session_factory, live_clock, alex, monkeypatch: pytest.MonkeyPatch
+):
+    """A source the gatekeeper keeps dropping (a sustained storm) makes a catch-up asked at every
+    batch: they go ``CATCH_UPS_PER_HOUR`` an hour at most; one asked past it waits for its turn,
+    all asked meanwhile go together, and it runs once the hour has passed."""
+    clock = StillClock()
+    monkeypatch.setattr(listening_module, "time", clock)
+    monkeypatch.setattr(listening_module, "CATCH_UPS_PER_HOUR", 2)
+    monkeypatch.setattr(listening_module, "CATCH_UP_RECHECK_SECONDS", 0.01)
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(house=by_do(sync=answered(SYNC_BEGIN, LISTEN)))
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        for number in range(1, 3):
+            gatekeeper.hear(listen_id, [event(f"light.l{number}", "on")], dropped=5)
+            await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "sync")) >= number))  # noqa: B023
+        for number in range(3, 6):
+            gatekeeper.hear(listen_id, [event(f"light.l{number}", "on")], dropped=5)
+            await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "heard")) >= number))  # noqa: B023
+        assert len(ran_with(sandbox, "sync")) == 2
+        clock.now += 3_600
+        await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "sync")) >= 3))
+        assert len(ran_with(sandbox, "heard")) == 5
+    # The three asked past the bound went as one.
+    assert len(ran_with(sandbox, "sync")) == 3

@@ -1705,7 +1705,11 @@ the sandbox still has no network at all.
   is declared by what it does, never by its method, and the review checks it: one
   that only asks (a search, a template rendered, even sent as a POST) is a read;
   one that commands a thing of the house "acts on something in the house"; one
-  that changes at a service what cannot be undone "cannot be undone".
+  that changes at a service what cannot be undone "cannot be undone". When it
+  runs, the code still counts a request with an account that does more than
+  read (any method but GET or HEAD) as one that cannot be undone, as a floor
+  under what the tool declares: on its own this holds nothing back, only a rule
+  you set on requests out would.
 - **Known limits.** A device of the house whose `https` certificate is
   self-signed cannot be reached. From inside a container, an address of the
   machine that hosts the assistant that the configuration does not name is judged as
@@ -1754,8 +1758,10 @@ and acts on it in one call or one small program.
   thing is now, so that "done" means what the house holds, never what was
   asked. A request on many things ("switch everything off but the bedroom") is
   one small program that reads, chooses, acts and checks, in one call of the
-  model. What the household asked about a thing is read whatever the size of
-  the act.
+  model. What the household asked about a thing is read for every thing the act
+  touches: each thing named, the things of a room (300 at most), every thing of
+  the house for an act on the whole house. A case shows a few of a thing's
+  rules; those past it are counted, so the one who judges knows there are more.
 - **Listening.** The gatekeeper holds the connection to the device (Home
   Assistant's WebSocket), opened with the account the tool names (its secret is
   placed by the gatekeeper, never seen by the tool). What it hears is scrubbed
@@ -1766,7 +1772,10 @@ and acts on it in one call or one small program.
   hears. When the connection drops, the gatekeeper opens it again, and the tool
   catches up by reading the house again (the operation it named for that); so
   it does when events were dropped, when the core restarted, or when the tool
-  comes back after being set aside.
+  comes back after being set aside: 12 times an hour at most, a catch-up asked
+  past that waiting and covering every one asked meanwhile. A catch-up that
+  works does not wipe out the failures of what it heard: a tool that keeps
+  failing on what it hears is set aside, as any tool that keeps failing.
 - **The library.** All the tools, the project's and his own, are one library.
   A turn carries its index (one line per tool) and offers 8 of them at most for
   a direct call: the one a plan due now needs, those he chose, then those

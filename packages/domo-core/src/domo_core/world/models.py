@@ -119,9 +119,9 @@ class WorldKind(Base):
 
 class Presence(Base):
     """Someone seen in a place: ``person_id`` (null: someone, nobody known), where, after what
-    (``source``: ``home`` the house system, ``microphone``, ``told`` what a person said), how sure
-    it is (``sure``, 0 to 1), since when and until when (null: still there). ``detail`` is
-    what it comes from (a thing's id, for instance)."""
+    (``source``: ``house_system`` the house system, ``microphone``, ``told`` what a person
+    said), how sure it is (``sure``, 0 to 1), since when and until when (null: still there).
+    ``detail`` is what it comes from (a thing's id, for instance)."""
 
     __tablename__ = "presence"
     __table_args__ = (

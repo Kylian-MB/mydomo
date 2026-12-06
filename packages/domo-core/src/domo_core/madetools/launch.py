@@ -336,6 +336,8 @@ class _Ready:
     # A launch by what a listen heard (``madetools.listening``): not counted in the launches of
     # the day, and audited only when it goes wrong (the listen's own line says how many ran).
     heard: bool = False
+    # A listen's catch-up: done, it does not end the tool's failures in a row.
+    catching_up: bool = False
 
 
 def _entry(
@@ -402,6 +404,7 @@ async def launch(
     judged_as_domo: bool = False,
     sealed: SealedLinks | None = None,
     heard: bool = False,
+    catching_up: bool = False,
 ) -> Launched:
     """Launch the tool ``tool_id`` with ``arguments``, for ``for_whom`` (a person, or ``HOUSE``),
     and say what came of it (see the module docstring). ``waited`` says whether a turn waits on
@@ -419,7 +422,9 @@ async def launch(
     ``heard``: a launch by what a listen heard (``madetools.listening``): it is not counted in
     the tool's ``launches_per_day`` (a device speaks as often as it likes), and neither its
     barrier's allow nor its run is audited when it goes as it should (the listen's
-    ``listen.heard`` line counts them, once a minute at most).
+    ``listen.heard`` line counts them, once a minute at most). ``catching_up``: a listen's
+    catch-up (``madetools.listening``): done, it does not end the tool's failures in a row, so
+    that a ``heard`` that keeps failing, each time caught up, still sets its tool aside.
 
     It raises only what the database raises: a launch that fails otherwise is a ``Launched``.
 
@@ -429,7 +434,14 @@ async def launch(
     steps = Steps(_timing, "launch", tool_id)
     try:
         ready = await _judged_and_counted(
-            deps, tool_id, arguments, for_whom, cause, judged_as_domo=judged_as_domo, heard=heard
+            deps,
+            tool_id,
+            arguments,
+            for_whom,
+            cause,
+            judged_as_domo=judged_as_domo,
+            heard=heard,
+            catching_up=catching_up,
         )
         steps.done("judged")
         if isinstance(ready, Launched):
@@ -666,9 +678,10 @@ async def _judged_and_counted(
     *,
     judged_as_domo: bool = False,
     heard: bool = False,
+    catching_up: bool = False,
 ) -> "_Ready | Launched":
     """The launch, judged and counted, ready to run, in one transaction; or what came of it when
-    it may not run. ``heard``: not counted (see ``launch``)."""
+    it may not run. ``heard``: not counted; ``catching_up``: see ``launch``."""
     now = deps.clock()
     async with deps.session_factory() as session:
         # Locked first: the tool's row before the audit's lock, as at the end of a run, so that
@@ -769,6 +782,7 @@ async def _judged_and_counted(
             operations=operations_of(tool.operations),
             arguments=arguments,
             heard=heard,
+            catching_up=catching_up,
         )
         await session.commit()
     return ready
@@ -1007,7 +1021,7 @@ async def _run(
                 {"reason": "there is no such tool"},
                 may_have_acted=launched.may_have_acted,
             )
-        if launched.status == "done":
+        if launched.status == "done" and not ready.catching_up:
             tool.failures_in_a_row = 0
         if (
             ready.counted_on is not None

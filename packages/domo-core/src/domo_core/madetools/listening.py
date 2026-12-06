@@ -31,9 +31,12 @@ listen (``_Follower``):
 * a listen the gatekeeper reopened by itself (``reopened``), or no longer holds (``ListenLost``:
   it restarted, and is held again at once), may have missed changes: its tool is launched with
   ``{"do": catch_up}``, the operation it named when it asked to listen (``Listen.catch_up``),
-  one at a time; nothing when it named none. Every listen found when the supervisor starts
-  catches up too: the core was not listening while it was stopped; and so does one held again
-  once its tool, set aside, is restored (it was not held meanwhile);
+  one at a time, ``CATCH_UPS_PER_HOUR`` an hour at most (one asked past it waits, and covers all
+  those asked meanwhile); nothing when it named none. A catch-up done does not end the tool's
+  failures in a row (``launch``'s ``catching_up``): a ``heard`` that keeps failing sets its tool
+  aside for its own failures, as any tool that keeps failing. Every listen found when the
+  supervisor starts catches up too: the core was not listening while it was stopped; and so
+  does one held again once its tool, set aside, is restored (it was not held meanwhile);
 * one audit line ``listen.heard`` (``HEARD``) per listen and per ``AUDIT_EVERY`` at most says what
   it heard since the last one: the events, the launches and what was dropped (by the gatekeeper,
   or here); never an event.
@@ -98,6 +101,12 @@ CHECK_SECONDS: Final = 2.0
 # and at most.
 FIRST_RETRY_SECONDS: Final = 1.0
 LONGEST_RETRY_SECONDS: Final = 60.0
+# How many catch-ups one listen launches an hour at most (each is a launch of the day, a whole
+# sync for some tools): one asked past it waits for its turn, and covers every one asked
+# meanwhile. How often a catch-up that waits looks again.
+CATCH_UPS_PER_HOUR: Final = 12
+CATCH_UP_RECHECK_SECONDS: Final = 30.0
+_HOUR_SECONDS: Final = 3_600.0
 # How long the lookup of a listen's name may take, and the idle time it is given (it opens no
 # session of a site).
 LOOKUP_SECONDS: Final = 10
@@ -401,6 +410,8 @@ class _Follower:
         # supervisor stops a follower as soon as its row reads closed).
         self._telling: asyncio.Task[None] | None = None
         self._catch_up_again = False
+        # When the catch-ups of the last hour began (``time.monotonic``): CATCH_UPS_PER_HOUR.
+        self._caught: deque[float] = deque()
         self._counts = _Counts()
         self._written: datetime | None = None
 
@@ -635,7 +646,8 @@ class _Follower:
     def _catch_up(self) -> None:
         """The listening tool launched with ``{"do": catch_up}``, the operation it named to catch
         up on what it may have missed: once at a time, and once more when asked again while it
-        ran. Nothing when it named none."""
+        ran; ``CATCH_UPS_PER_HOUR`` an hour at most (``_turn_to_catch_up``). Nothing when it named
+        none."""
         if self.held.catch_up is None:
             return
         if self._catching is not None and not self._catching.done():
@@ -647,7 +659,10 @@ class _Follower:
         catch_up = self.held.catch_up
         assert catch_up is not None
         while True:
+            await self._turn_to_catch_up()
+            # Asked before it begins: this one covers it.
             self._catch_up_again = False
+            self._caught.append(time.monotonic())
             try:
                 await launch(
                     self.deps,
@@ -655,6 +670,7 @@ class _Follower:
                     arguments={"do": catch_up},
                     for_whom=HOUSE,
                     cause="trigger",
+                    catching_up=True,
                 )
             except asyncio.CancelledError:
                 raise
@@ -662,6 +678,17 @@ class _Follower:
                 logger.error("A listen's catch-up could not launch (%s)", type(error).__name__)
             if not self._catch_up_again:
                 return
+
+    async def _turn_to_catch_up(self) -> None:
+        """Back once fewer than ``CATCH_UPS_PER_HOUR`` catch-ups began in the last hour."""
+        while True:
+            now = time.monotonic()
+            while self._caught and now - self._caught[0] >= _HOUR_SECONDS:
+                self._caught.popleft()
+            if len(self._caught) < CATCH_UPS_PER_HOUR:
+                return
+            left = self._caught[0] + _HOUR_SECONDS - now
+            await asyncio.sleep(min(left, CATCH_UP_RECHECK_SECONDS))
 
     async def _audited(self) -> None:
         """The audit line of what was heard since the last one, once ``AUDIT_EVERY`` passed; the
