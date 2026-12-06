@@ -21,7 +21,8 @@ other):
    and the first sync wakes Domo, who names the living room "salon";
 2. "allume le salon": one direct act of ``home``, read back, and the living room is on;
 3. "éteins tout": one program, which looks and acts through ``home``, and every switch is off;
-4. an event of the house changes the world within seconds, with no call of a model;
+4. an event of the house changes a thing and a presence in the world within seconds, with no
+   call of a model (a motion sensor added to the house and synced first);
 5. a thing Domo renamed keeps its name over a new sync;
 6. a house that echoes its token in an event never gets it further than the gatekeeper: the
    world stores ``[REDACTED]``, and neither the database nor the logs hold the token.
@@ -89,6 +90,16 @@ THINGS = 1800
 SWITCHES = 64
 # What the first sync's wake has Domo say of the living room, and what the owner renames.
 SALON = "salon"
+# A motion sensor test 4 adds to the house, in the living room (test 5 still finds it).
+MOTION = {
+    "entity_id": "binary_sensor.living_room_motion",
+    "state": "off",
+    "name": "Living room motion",
+    "class": "motion",
+    "area": "living_room",
+}
+# How long the no-model check watches after the events, in seconds.
+NO_TURN_S = 5.0
 OFFICE_NAME = "Lampe du bureau"
 
 # "éteins tout", as one program: it looks for the switches that are on through ``home`` and
@@ -216,8 +227,36 @@ def state_of(source_id: str) -> str:
     )
 
 
-def model_calls(stack: GoingOutStack) -> int:
-    return int(database_text(stack, "SELECT count(*) FROM model_calls"))
+def turns(stack: GoingOutStack) -> int:
+    """The calls of a model made for a turn (``conversation``: a person's, or a wake's). The
+    other tasks (a review of the memory after a turn, the upkeep) run in the background, on their
+    own time, whatever the house says."""
+    query = "SELECT count(*) FROM model_calls WHERE task = 'conversation'"
+    return int(database_text(stack, query))
+
+
+def quiet_turns(stack: GoingOutStack) -> int:
+    """``turns`` once it no longer moves (the same over two reads a second apart): what an
+    earlier turn still had to write is in."""
+    deadline = time.monotonic() + WOKEN_S
+    last = turns(stack)
+    while True:
+        time.sleep(1)
+        now = turns(stack)
+        if now == last or time.monotonic() > deadline:
+            assert now == last, "the turns never stopped"
+            return now
+        last = now
+
+
+def someone_in(place: str) -> str:
+    """The query of how many presences of someone (no person named) the house's sensors keep
+    open in ``place``."""
+    return (
+        "SELECT count(*) FROM presence p JOIN places pl ON pl.id = p.place_id "
+        f"WHERE pl.name = '{place}' AND pl.gone_at IS NULL AND p.person_id IS NULL "
+        f"AND p.source = '{HOME}' AND p.until IS NULL"
+    )
 
 
 def actions_of(stack: GoingOutStack, reply: Any) -> list[str]:
@@ -345,22 +384,50 @@ def test_eteins_tout_is_one_program(household: Household):
 
 
 def test_an_event_of_the_house_changes_the_world_with_no_model_call(household: Household):
-    stack = household.stack
+    """After tests 1 to 3 (the module's stack, the house connected and every switch off)."""
+    owner, stack = household.owner, household.stack
     assert isinstance(stack, GoingOutStack)
     kitchen = "switch.kitchen"
     # What the program switched off was heard: the world has it off.
     wait_for(stack, state_of(kitchen), "off", HEARD_S)
-    calls_before = model_calls(stack)
 
-    the_house(stack, "POST", "/api/__events", [{"entity_id": kitchen, "state": "on"}])
+    # A motion sensor in the living room, which Domo syncs into the world.
+    the_house(stack, "POST", "/api/__things", [MOTION])
+    synced = send_and_wait(
+        owner,
+        "il y a un détecteur dans le salon\n"
+        + judged("do", tool_message(f"t_{HOME}", {"do": "sync"})),
+    )
+    expect(reply_text(synced)).to_have_text(
+        made({"places": PLACES, "things": THINGS + 1, "gone": 0}), timeout=T
+    )
+    assert database_text(stack, state_of(MOTION["entity_id"])) == "off"
+    assert database_text(stack, someone_in("Living room")) == "0"
+    calls_before = quiet_turns(stack)
+
+    # The kitchen goes on, and someone moves in the living room.
+    events = [
+        {"entity_id": kitchen, "state": "on"},
+        {"entity_id": MOTION["entity_id"], "state": "on"},
+    ]
+    the_house(stack, "POST", "/api/__events", events)
     told_at = time.monotonic()
-    while (found := database_text(stack, state_of(kitchen))) != "on":
+    heard = f"SELECT ({state_of(kitchen)}) || ' ' || ({someone_in('Living room')})"
+    while (found := database_text(stack, heard)) != "on 1":
         assert time.monotonic() - told_at < EVENT_S, found
         time.sleep(0.1)
     assert time.monotonic() - told_at < EVENT_S
-    # Nothing woke Domo: no model was called for it, even a while after.
-    time.sleep(2)
-    assert model_calls(stack) == calls_before
+    # The sensor goes off: the presence it made ends.
+    off = [{"entity_id": MOTION["entity_id"], "state": "off"}]
+    the_house(stack, "POST", "/api/__events", off)
+    wait_for(stack, someone_in("Living room"), "0", HEARD_S)
+
+    # Nothing woke Domo: no turn called a model for any of it, watched a while after.
+    watched_until = time.monotonic() + NO_TURN_S
+    while time.monotonic() < watched_until:
+        assert turns(stack) == calls_before
+        time.sleep(0.5)
+    assert turns(stack) == calls_before
 
 
 # --- 5. a renamed thing keeps its name ------------------------------------------------------------
@@ -381,7 +448,7 @@ def test_a_renamed_thing_keeps_its_name_after_sync(household: Household):
         owner, "resynchronise la maison\n" + judged("do", tool_message(f"t_{HOME}", {"do": "sync"}))
     )
     expect(reply_text(synced)).to_have_text(
-        made({"places": PLACES, "things": THINGS, "gone": 0}), timeout=T
+        made({"places": PLACES, "things": THINGS + 1, "gone": 0}), timeout=T
     )
     name = (
         "SELECT th.name || ' | ' || th.source_name FROM things th "
@@ -389,7 +456,7 @@ def test_a_renamed_thing_keeps_its_name_after_sync(household: Household):
         f"AND th.source_id = '{office}' AND th.gone_at IS NULL"
     )
     assert database_text(stack, name) == f"{OFFICE_NAME} | Office"
-    # And what the first wake named stays too.
+    # The motion sensor of test 4 is still in the house. What the first wake named stays too.
     named = "SELECT names::text FROM places WHERE name = 'Living room' AND gone_at IS NULL"
     assert database_text(stack, named) == json.dumps([SALON])
 

@@ -88,7 +88,11 @@ places in the request. It answers, on ``FAKE_DEVICE_PORT`` (8000), in JSON:
   give a ``"name"``: the friendly name told in that event alone (kept nowhere: the next event of
   the thing says its own name again), the event told even when the state does not change. In the
   state and the name, ``$token`` (``ECHO_MARK``) stands for the house's own token: a house that
-  echoes the token it was given, for the tests that prove it never goes further. With
+  echoes the token it was given, for the tests that prove it never goes further. ``POST
+  /api/__things`` (token needed; not Home Assistant's either) adds things to what Home Assistant
+  shows, ``[{"entity_id", "state", "name", "class", "area"}]`` (the last three optional: the
+  friendly name, the device class, the area), until the next reset of the house: a motion
+  sensor in a room, say. They are never in ``/house``, and no service switches them. With
   ``FAKE_DEVICE_CHATTER=<n>`` every subscription is also told ``n`` changes a second of power
   sensors that exist nowhere else (``sensor.power_<k>``): a house that never stops talking.
 * ``GET /echo``: what it received in ``Authorization`` and ``Via`` (the header as it came and in
@@ -162,6 +166,9 @@ LONG_IDS = os.environ.get("FAKE_DEVICE_LONG_IDS", "0") == "1"
 # The things of the house, by id, in their order; and the ids that changed since the last reset.
 _house: dict[str, dict[str, str]] = {}
 _changed: list[str] = []
+# Things a test added to what Home Assistant shows (``POST /api/__things``), by entity id: until
+# the next reset of the house, never in ``/house``.
+_added: dict[str, dict[str, str]] = {}
 
 
 def _as_before() -> bool:
@@ -238,6 +245,7 @@ def _reset_house(off: Sequence[str] = ()) -> bool:
             thing |= {"state": "on" if on else "off", "changed": _AT_RESET}
             _house[name] = thing
         _changed.clear()
+        _added.clear()
     return True
 
 
@@ -390,6 +398,8 @@ def ha_places() -> dict[str, Any]:
     for place, name in enumerate(sensors):
         if place % 4 == 0:
             entities[name] = _area_of(place // 4 % len(PLAIN_SWITCHES))
+    with _lock:
+        entities |= {name: thing["area"] for name, thing in _added.items() if thing.get("area")}
     return {"floors": floors, "areas": areas, "things": _things_told(entities)}
 
 
@@ -409,6 +419,8 @@ def _ha_state(entity: str, thing: Mapping[str, str]) -> dict[str, Any]:
         attributes["friendly_name"] = name
     if entity == ALARM_SENSOR:
         attributes["device_class"] = ALARM_CLASS
+    if thing.get("class"):
+        attributes["device_class"] = thing["class"]
     changed = thing.get("changed") or _relays_changed.get(thing["id"], _AT_RESET)
     return {
         "entity_id": entity,
@@ -426,7 +438,8 @@ def _ha_things() -> dict[str, tuple[dict[str, str], bool]]:
             _relay_entity(name): (thing, thing["kind"] == "relay")
             for name, thing in _relays.items()
         }
-    return {name: (thing, name.startswith("switch.")) for name, thing in _house.items()}
+    house = {name: (thing, name.startswith("switch.")) for name, thing in _house.items()}
+    return house | {name: (thing, False) for name, thing in _added.items()}
 
 
 def ha_states() -> list[dict[str, Any]]:
@@ -628,7 +641,7 @@ def _made_up(entity: str, state: str, name: str | None = None) -> None:
                 _relays_changed[thing["id"]] = _now()
             else:
                 thing["changed"] = _now()
-                if thing["id"] not in _changed:
+                if thing["id"] in _house and thing["id"] not in _changed:
                     _changed.append(thing["id"])
 
     if named is None:
@@ -781,6 +794,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/api/__events":
             self._made_up(raw)
+            return
+        if url.path == "/api/__things":
+            self._add(raw)
             return
         if url.path.startswith("/api/services/") or url.path == "/api/template":
             time.sleep(DELAY_SECONDS)
@@ -953,6 +969,35 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "no such thing"})
         else:
             self._send(200, {"named": True})
+
+    def _add(self, raw: bytes) -> None:
+        """Things a test adds to what Home Assistant shows (``[{"entity_id", "state", "name",
+        "class", "area"}]``, the last three optional), until the next reset; an entity it
+        already shows: 409, and nothing is added."""
+        try:
+            asked: Any = json.loads(raw or b"[]")
+        except ValueError:
+            asked = None
+        fields = ("entity_id", "state", "name", "class", "area")
+        if not isinstance(asked, list) or not all(
+            isinstance(one, dict)
+            and set(one) <= set(fields)
+            and all(isinstance(one.get(key, ""), str) for key in fields)
+            and one.get("entity_id")
+            and "state" in one
+            for one in asked
+        ):
+            self._send(400, {"error": 'things are [{"entity_id": ..., "state": ...}]'})
+            return
+        with _lock:
+            shown = _ha_things()
+            if any(one["entity_id"] in shown for one in asked):
+                self._send(409, {"error": "already shown"})
+                return
+            for one in asked:
+                entity = one["entity_id"]
+                _added[entity] = {"id": entity, "changed": _AT_RESET, **one}
+        self._send(200, {"added": len(asked)})
 
     def _made_up(self, raw: bytes) -> None:
         """Changes a test makes up (``[{"entity_id", "state"}]``, maybe a ``"name"``), told in

@@ -786,6 +786,40 @@ def test_a_made_up_event_may_say_a_name_and_echo_the_token(ha: int):
     assert refused.status_code == 400
 
 
+def test_a_thing_a_test_adds_is_shown_placed_and_heard_until_the_next_reset(ha: int):
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    motion = {
+        "entity_id": "binary_sensor.living_room_motion",
+        "state": "off",
+        "name": "Living room motion",
+        "class": "motion",
+        "area": "living_room",
+    }
+    added = httpx.post(f"http://127.0.0.1:{ha}/api/__things", json=[motion], headers=auth)
+    assert added.status_code == 200
+    again = httpx.post(f"http://127.0.0.1:{ha}/api/__things", json=[motion], headers=auth)
+    assert again.status_code == 409
+    shown = app.ha_state(motion["entity_id"])
+    assert shown is not None and shown["attributes"] == {
+        "friendly_name": "Living room motion",
+        "device_class": "motion",
+    }
+    [placed] = [one for one in app.ha_places()["things"] if one["id"] == motion["entity_id"]]
+    assert (placed["class"], placed["area"]) == ("motion", "living_room")
+    with subscribed(ha) as connection:
+        httpx.post(
+            f"http://127.0.0.1:{ha}/api/__events",
+            json=[{"entity_id": motion["entity_id"], "state": "on"}],
+            headers=auth,
+        )
+        told = ws_received(connection)["event"]["data"]
+        assert (told["old_state"]["state"], told["new_state"]["state"]) == ("off", "on")
+    # Never in /house, and gone at the next reset.
+    assert motion["entity_id"] not in app._house  # pyright: ignore[reportPrivateUsage]
+    app.reset_house()
+    assert app.ha_state(motion["entity_id"]) is None
+
+
 def test_chatter_sends_about_n_a_second(ha: int, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(app, "CHATTER", 20)
     with subscribed(ha) as connection:
