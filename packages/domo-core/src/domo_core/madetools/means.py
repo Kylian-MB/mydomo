@@ -1346,18 +1346,21 @@ class Means:
     # --- hearing ---------------------------------------------------------------------------------
 
     def _then_refused(self, ask: ListenAsk) -> JsonObject | None:
-        """Why a listen is refused for its form: no operation begun, or a ``then`` that is no
-        operation of the tool, or one with a risk (what it hears launches it with nobody's word,
-        as often as the device speaks)."""
+        """Why a listen is refused for its form: no operation begun, or a ``then`` or a
+        ``catch_up`` that is no operation of the tool, or one with a risk (what it hears, or a
+        reconnection, launches it with nobody's word, as often as the device speaks)."""
         if self._begun is None:
             return _refused("no_operation", NO_OPERATION)
-        then = self._scope.operations.get(ask.then)
-        if then is None:
-            return _refused("unknown_operation", UNKNOWN_OPERATION)
-        if then.risks != NO_RISK:
-            return _refused(
-                "not_riskless", "what a listen hears launches an operation with no risk only"
-            )
+        for name in (ask.then, ask.catch_up):
+            if name is None:
+                continue
+            launched = self._scope.operations.get(name)
+            if launched is None:
+                return _refused("unknown_operation", UNKNOWN_OPERATION)
+            if launched.risks != NO_RISK:
+                return _refused(
+                    "not_riskless", "what a listen hears launches an operation with no risk only"
+                )
         return None
 
     async def _listen(self, ask: ListenAsk) -> JsonObject:
@@ -1410,6 +1413,12 @@ class Means:
             problem = schema_problem(row.parameters, {"do": ask.then, "events": []})
             if problem is not None:
                 return _refused("invalid", f"the tool cannot be given what it hears: {problem}")
+            if ask.catch_up is not None:
+                problem = schema_problem(row.parameters, {"do": ask.catch_up})
+                if problem is not None:
+                    return _refused(
+                        "invalid", f"the tool cannot be launched to catch up: {problem}"
+                    )
             listen_id = await keep_listen(session, row, ask, begun.name, self._deps.clock())
             await session.commit()
         return {"ok": {"listen": str(listen_id)}}

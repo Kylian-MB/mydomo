@@ -114,8 +114,9 @@ from domo_core.world.models import Thing
 
 # The argument by which a call of a tool of several operations names the one it calls.
 CALLED_BY: Final = "do"
-# The argument by which a call of a tool of the house names a room instead of the things it acts
-# on (the home tool's ``place``): the things there are what it is about (``_things``).
+# The argument by which a call of a tool that acts on things names a place instead of the things
+# it acts on (a convention of a tool's form, as ``do`` is): the things there are what it is about
+# (``_things``).
 PLACE_ARGUMENT: Final = "place"
 # How many things of a room are read to find those an act there is about (the program's own look
 # by place reads as many); a room of more is about the tool.

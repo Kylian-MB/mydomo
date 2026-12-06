@@ -108,11 +108,12 @@ class StubDomo(types.ModuleType):
         when: dict[str, Any] | None = None,
         then: str = "heard",
         account: str | None = None,
+        catch_up: str | None = None,
     ) -> dict[str, str] | None:
         """What the core answers a tool's ``domo.listen``: the listen's id (a trial's too)."""
         self.listened.append(
             {"url": url, "opening": opening, "keep": keep, "when": when, "then": then,
-             "account": account}
+             "account": account, "catch_up": catch_up}
         )  # fmt: skip
         if self.refuse_listen is not None:
             raise Refused(self.refuse_listen)
@@ -524,6 +525,8 @@ def test_sync_opens_the_listen_with_the_secret_by_reference(home: Home):
         "when": {"type": "event"},
         "then": "heard",
         "account": "home",
+        # A reconnection catches up with a sync: the tool names it, the core knows no operation.
+        "catch_up": "sync",
     }
     # The token never: the gatekeeper puts it where the mark stands.
     assert TOKEN not in json.dumps(listened)

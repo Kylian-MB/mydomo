@@ -29,15 +29,17 @@ before the core sees it. ``read_ask`` reads one such line into what it asks (``P
 * ``{"do": "world", "request"}`` (``WorldAsk``, 0.18.0): what a tool puts in the world or reads
   of it (``world.program``): ``request`` is an object whose own ``do`` and items the world's
   answer reads, never this module;
-* ``{"do": "listen", "url", "opening", "keep", "when", "then", "account"}`` (``ListenAsk``,
-  0.18.0): a device of the house to hear (``madetools.listening``): ``url`` a ``ws`` or ``wss``
-  address that names a host (no user, no password, no fragment), ``LISTEN_MOST_URL`` characters
-  at most; ``opening`` ``LISTEN_MOST_STEPS`` steps at most, each ``{"send": object}`` or
-  ``{"expect": object}``, the account's secret only as the value ``"$secret"`` of a key at the
-  top of the first ``send``, a flat object, once (as a login puts it; the gatekeeper holds to the
-  same rule); ``keep`` 1 to ``LISTEN_MOST_KEPT`` names of fields to dotted paths of plain keys;
-  ``when`` an object (``{}`` by default); ``then`` the operation that hears it (``heard`` by
-  default); ``account`` the name of an account, required when the opening holds the mark;
+* ``{"do": "listen", "url", "opening", "keep", "when", "then", "catch_up", "account"}``
+  (``ListenAsk``, 0.18.0): a device of the house to hear (``madetools.listening``): ``url`` a
+  ``ws`` or ``wss`` address that names a host (no user, no password, no fragment),
+  ``LISTEN_MOST_URL`` characters at most; ``opening`` ``LISTEN_MOST_STEPS`` steps at most, each
+  ``{"send": object}`` or ``{"expect": object}``, the account's secret only as the value
+  ``"$secret"`` of a key at the top of the first ``send``, a flat object, once (as a login puts
+  it; the gatekeeper holds to the same rule); ``keep`` 1 to ``LISTEN_MOST_KEPT`` names of
+  fields to dotted paths of plain keys; ``when`` an object (``{}`` by default); ``then`` the
+  operation that hears it (``heard`` by default); ``catch_up`` the operation launched when the
+  listen may have missed something (reopened, or the core restarted), none by default;
+  ``account`` the name of an account, required when the opening holds the mark;
 * ``{"do": "when", "listen_tool", "match", "arguments"}`` (``WhenAsk``, 0.18.0): the same tool
   launched by what the listen of the tool ``listen_tool`` hears, for each event whose fields
   equal ``match`` (1 to ``MOST_MATCH`` plain keys to scalars).
@@ -114,7 +116,7 @@ _FIELDS: Final[dict[str, tuple[frozenset[str], frozenset[str]]]] = {
     "world": (frozenset({"do", "request"}), frozenset({"do", "request"})),
     "listen": (
         frozenset({"do", "url", "opening", "keep"}),
-        frozenset({"do", "url", "opening", "keep", "when", "then", "account"}),
+        frozenset({"do", "url", "opening", "keep", "when", "then", "catch_up", "account"}),
     ),
     "when": (
         frozenset({"do", "listen_tool", "match"}),
@@ -202,7 +204,9 @@ class WorldAsk:
 class ListenAsk:
     """Hear the device at ``url`` (``ws`` or ``wss``): played with ``opening``, the messages that
     have every key and value of ``when`` kept as the fields of ``keep``, handed to the operation
-    ``then`` of this tool, the account named ``account`` put where the opening marks it."""
+    ``then`` of this tool, the account named ``account`` put where the opening marks it; the
+    operation ``catch_up`` of this tool (none: nothing) launched when it may have missed
+    something."""
 
     url: str
     opening: list[JsonObject]
@@ -210,6 +214,7 @@ class ListenAsk:
     when: JsonObject
     then: str
     account: str | None
+    catch_up: str | None = None
 
     @property
     def address(self) -> tuple[str, int]:
@@ -429,12 +434,17 @@ def _listen(raw: JsonObject) -> ListenAsk:
         then = "heard"
     if not isinstance(then, str) or _OPERATION.fullmatch(then) is None:
         raise AskNotRight("then is the name of an operation of this tool")
+    catch_up = raw.get("catch_up")
+    if catch_up is not None and (
+        not isinstance(catch_up, str) or _OPERATION.fullmatch(catch_up) is None
+    ):
+        raise AskNotRight("catch_up is the name of an operation of this tool")
     account = raw.get("account")
     if account is not None and (not isinstance(account, str) or not _ACCOUNT.fullmatch(account)):
         raise AskNotRight("account is the name of an account: 2 to 40 of a-z, 0-9 and _")
     if secret and account is None:
         raise AskNotRight(f"an opening with {SECRET_MARK} names the account it stands for")
-    return ListenAsk(url, opening, dict(kept), when, then, account)
+    return ListenAsk(url, opening, dict(kept), when, then, account, catch_up)
 
 
 def _when(raw: JsonObject) -> WhenAsk:

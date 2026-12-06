@@ -141,14 +141,17 @@ def listen(
     when: dict[str, object] | None = None,
     then: str = "heard",
     account: str | None = None,
+    catch_up: str | None = None,
 ) -> object:
     """Hears a device of the house at ``url`` (``ws://`` or ``wss://``, an open address of this
     tool's), held open by the gatekeeper: ``opening`` is played on each connection (``{"send":
     {...}}`` and ``{"expect": {...}}``; the account's secret only as the value ``"$secret"`` in
     the first ``send``), each message that has every key and value of ``when`` is kept as the
     fields of ``keep`` (a name to a dotted path in the message), and the operation ``then`` of
-    this tool is launched with them, a second's worth at a time, as ``events``. Asked again for
-    the same address, it replaces the listen. ``{"listen": "<id>"}``."""
+    this tool is launched with them, a second's worth at a time, as ``events``. When the listen
+    may have missed something (reconnected, the core restarted), the operation ``catch_up`` of
+    this tool is launched, when one is named. Asked again for the same address, it replaces the
+    listen. ``{"listen": "<id>"}``."""
     return _ask(
         "listen",
         {
@@ -157,6 +160,7 @@ def listen(
             "keep": keep,
             "when": {} if when is None else when,
             "then": then,
+            "catch_up": catch_up,
             "account": account,
         },
     )

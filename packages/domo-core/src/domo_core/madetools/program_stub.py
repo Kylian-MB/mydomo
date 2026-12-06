@@ -80,6 +80,7 @@ def listen(
     when: dict[str, object] | None = None,
     then: str = "heard",
     account: str | None = None,
+    catch_up: str | None = None,
 ) -> object:
     """Hears a device of the house at an open address, its events handed to ``then``."""
     raise NotImplementedError(_ONLY_IN_THE_SANDBOX)

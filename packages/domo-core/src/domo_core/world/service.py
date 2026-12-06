@@ -53,8 +53,8 @@ class Seen:
     """A thing a source lists: its identifier, the name it may give, its kind, the identifier of
     its place (``SeenPlace.source_id``), its state, what can be done to it
     and the source's label; ``state_at``, when the source says it, the moment its state took
-    effect by the source's own clock (Home Assistant's ``last_changed``: what its changes heard
-    later are compared with), else the core's now."""
+    effect by the source's own clock (what its changes heard later are compared with), else the
+    core's now."""
 
     source_id: str
     name: str | None

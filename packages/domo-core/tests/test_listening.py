@@ -63,6 +63,7 @@ LISTEN: dict[str, Any] = {
     "keep": KEEP,
     "when": {"type": "event"},
     "then": "heard",
+    "catch_up": "sync",
     "account": "home",
 }
 SYNC_BEGIN: JsonObject = {"do": "begin", "operation": "sync"}
@@ -537,6 +538,92 @@ async def test_a_listen_lost_by_the_gatekeeper_is_opened_again_and_sync_runs(
         await until(lambda: asyncio.sleep(0, ran_with(sandbox, "heard")))
     assert [one.id for one in gatekeeper.opened] == [listen_id, listen_id]
     assert ran_with(sandbox, "sync") == [{"do": "sync"}]
+
+
+# A tool of the assistant's own that is not ``home``: its listen names the operation that catches
+# up on what it may have missed (``catch_up``), or none.
+BELL_OPERATIONS: dict[str, Any] = {
+    "watch": {"says": "Hears the doorbell.", "risks": []},
+    "heard": {"says": "Takes in what the doorbell said.", "risks": []},
+    "refresh": {"says": "Reads the doorbell again.", "risks": []},
+    "ring": {"says": "Rings the doorbell.", "risks": ["physical"]},
+}
+BELL_WS = f"ws://{HA_HOST}:{HA_PORT}/bell"
+BELL_LISTEN: dict[str, Any] = {
+    "do": "listen",
+    "url": BELL_WS,
+    "opening": [{"send": {"listen": "rings"}}],
+    "keep": {"id": "id", "state": "state"},
+    "then": "heard",
+}
+WATCH_BEGIN: JsonObject = {"do": "begin", "operation": "watch"}
+
+
+async def test_a_reopened_listen_relaunches_the_operation_its_tool_named(
+    session_factory, live_clock, alex
+):
+    tool = await add_tool(session_factory, "bell", BELL_OPERATIONS)
+    await opened(session_factory, "bell")
+    gatekeeper = FakeListens()
+    sandbox = by_program(
+        bell=by_do(start=answered(WATCH_BEGIN, {**BELL_LISTEN, "catch_up": "refresh"}))
+    )
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        await until(lambda: asyncio.sleep(0, gatekeeper.opened))
+        gatekeeper.reopen(listen_id)
+        await until(lambda: asyncio.sleep(0, ran_with(sandbox, "refresh")))
+        await asyncio.sleep(0.3)
+    # The operation the tool named, never one the core knows of another tool.
+    assert ran_with(sandbox, "refresh") == [{"do": "refresh"}]
+    assert ran_with(sandbox, "sync") == []
+
+
+async def test_a_listen_that_names_no_catch_up_relaunches_nothing(
+    session_factory, live_clock, alex
+):
+    tool = await add_tool(session_factory, "bell", BELL_OPERATIONS)
+    await opened(session_factory, "bell")
+    gatekeeper = FakeListens()
+    sandbox = by_program(bell=by_do(start=answered(WATCH_BEGIN, BELL_LISTEN)))
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        await until(lambda: asyncio.sleep(0, gatekeeper.opened))
+        gatekeeper.reopen(listen_id)
+        await until(lambda: asyncio.sleep(0, gatekeeper.drained(listen_id)))
+        gatekeeper.lose(listen_id)
+        await until(lambda: asyncio.sleep(0, len(gatekeeper.opened) == 2))
+        await asyncio.sleep(0.3)
+    # Only the launch that listened ran.
+    assert [one.entry["arguments"] for one in sandbox.runs] == [{"do": "start"}]
+
+
+async def test_catch_up_must_be_a_riskless_operation_of_the_tool(session_factory, live_clock, alex):
+    tool = await add_tool(session_factory, "bell", BELL_OPERATIONS)
+    await opened(session_factory, "bell")
+    gatekeeper = FakeListens()
+    sandbox = by_program(
+        bell=by_do(
+            start=answered(
+                WATCH_BEGIN,
+                {**BELL_LISTEN, "catch_up": "ring"},
+                {**BELL_LISTEN, "catch_up": "nothing_like_it"},
+                {**BELL_LISTEN, "catch_up": "Not a name"},
+            )
+        )
+    )
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    came = await launch(deps, tool.id, arguments={"do": "start"}, for_whom=HOUSE, cause="trigger")
+    assert came.result == [
+        None,
+        {"refused": "not_riskless"},
+        {"refused": "unknown_operation"},
+        {"refused": "not_valid"},
+    ]
+    async with session_factory() as reader:
+        assert (await reader.scalars(select(Listen))).all() == []
 
 
 async def test_a_closed_listen_is_never_opened_again(session_factory, live_clock, alex):

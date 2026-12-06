@@ -19,8 +19,8 @@ listen (``_Follower``):
   house's account it names (never its value), and the opening, the fields and the filter the
   tool wrote. A refusal that would come back (anything but the gatekeeper out of reach) closes
   the listen for good: ``state`` ``closed``, its code in ``last_error``, nobody woken; asking the
-  far side again would only hand it the token again. Domo opens it again by asking again
-  (``home``'s ``sync`` does);
+  far side again would only hand it the token again. Domo opens it again by asking again (a
+  tool's own operation does, when it asks to listen once more);
 * it waits on what the listen hears (``listen_next``, a second at most each time): for each
   ``event`` trigger on it, the events its ``match`` fits are handed to its tool, launched for whom
   the trigger is (``launch.launch`` with ``heard``: not counted in the tool's launches of the
@@ -29,8 +29,9 @@ listen (``_Follower``):
   and counted);
 * a listen the gatekeeper reopened by itself (``reopened``), or no longer holds (``ListenLost``:
   it restarted, and is held again at once), may have missed changes: its tool is launched with
-  ``{"do": "sync"}``, one at a time. Every listen found when the supervisor starts is synced too:
-  the core was not listening while it was stopped;
+  ``{"do": catch_up}``, the operation it named when it asked to listen (``Listen.catch_up``),
+  one at a time; nothing when it named none. Every listen found when the supervisor starts
+  catches up too: the core was not listening while it was stopped;
 * one audit line ``listen.heard`` (``HEARD``) per listen and per ``AUDIT_EVERY`` at most says what
   it heard since the last one: the events, the launches and what was dropped (by the gatekeeper,
   or here); never an event.
@@ -171,8 +172,8 @@ async def keep_listen(
 ) -> uuid.UUID:
     """The listen ``ask`` of ``tool`` kept (its row, and its own ``event`` trigger that launches
     ``then``), in place of the one it had at that address; flushed. Asked again as it is, an open
-    listen is not opened again (``opened_at`` is what makes the supervisor do so): a sync that
-    asks again what it asked before costs nothing."""
+    listen is not opened again (``opened_at`` is what makes the supervisor do so): an operation
+    that asks again what it asked before costs nothing."""
     row = await session.scalar(
         select(Listen).where(Listen.tool_id == tool.id, Listen.url == ask.url).with_for_update()
     )
@@ -185,6 +186,7 @@ async def keep_listen(
             when=dict(ask.when),
             account=ask.account,
             operation=operation,
+            catch_up=ask.catch_up,
             opened_at=now,
         )
         session.add(row)
@@ -196,7 +198,7 @@ async def keep_listen(
             ask.when,
             ask.account,
         )
-        row.operation = operation
+        row.operation, row.catch_up = operation, ask.catch_up
         if not same:
             row.opening, row.keep, row.when = list(ask.opening), dict(ask.keep), dict(ask.when)
             row.account, row.state, row.last_error = ask.account, "open", None
@@ -282,6 +284,7 @@ class _Held:
     when: dict[str, object]
     account: str | None
     operation: str
+    catch_up: str | None
     opened_at: datetime
 
 
@@ -377,23 +380,25 @@ def restart_wait(times: int) -> float:
 
 class _Follower:
     """One listen followed (see the module docstring): held in the gatekeeper, its batches handed
-    to its triggers, synced when it may have missed something."""
+    to its triggers, caught up when it may have missed something."""
 
-    def __init__(self, deps: LaunchDeps, way: ListenWay, held: _Held, *, sync_first: bool) -> None:
+    def __init__(
+        self, deps: LaunchDeps, way: ListenWay, held: _Held, *, catch_up_first: bool
+    ) -> None:
         self.deps = deps
         self.way = way
         self.held = held
-        self.sync_first = sync_first
+        self.catch_up_first = catch_up_first
         self.closed_for_good = False
         # Whether a batch was handed over whole: a follower that did is no failure in a row.
         self.healthy = False
         self._task: asyncio.Task[None] | None = None
         self._runs: dict[uuid.UUID, _Run] = {}
-        self._sync: asyncio.Task[None] | None = None
+        self._catching: asyncio.Task[None] | None = None
         # The wake that tells Domo the listen closed for good: never cancelled by a stop (the
         # supervisor stops a follower as soon as its row reads closed).
         self._telling: asyncio.Task[None] | None = None
-        self._sync_again = False
+        self._catch_up_again = False
         self._counts = _Counts()
         self._written: datetime | None = None
 
@@ -405,11 +410,11 @@ class _Follower:
         self._task = asyncio.create_task(self._follow())
 
     async def stop(self) -> None:
-        """Stop following: its task, its runs and its sync are cancelled and waited for; Domo
+        """Stop following: its task, its runs and its catch-up are cancelled and waited for; Domo
         told of a close for good first (``TELL_SECONDS`` at most)."""
         if self._telling is not None and not self._telling.done():
             await asyncio.wait({self._telling}, timeout=TELL_SECONDS)
-        tasks = [self._task, self._sync, *(run.task for run in self._runs.values())]
+        tasks = [self._task, self._catching, *(run.task for run in self._runs.values())]
         live = [task for task in tasks if task is not None and not task.done()]
         for task in live:
             task.cancel()
@@ -421,8 +426,8 @@ class _Follower:
         try:
             if not await self._opened():
                 return
-            if self.sync_first:
-                self._synced()
+            if self.catch_up_first:
+                self._catch_up()
             after = 0
             wait = FIRST_RETRY_SECONDS
             while True:
@@ -433,7 +438,7 @@ class _Follower:
                     if not await self._opened():
                         return
                     after = 0
-                    self._synced()
+                    self._catch_up()
                     continue
                 except GatekeeperError:
                     # Out of reach: asked again, waiting longer each time.
@@ -446,19 +451,19 @@ class _Follower:
                     await self._take(batch)
                     self.healthy = True
                 except Exception as error:
-                    # What could not be handed is lost: the tool syncs instead, and the listen
+                    # What could not be handed is lost: the tool catches up instead, and the listen
                     # goes on (asking the gatekeeper to hold it again would reconnect it).
                     logger.error("A batch of a listen was lost (%s)", type(error).__name__)
-                    self._synced()
+                    self._catch_up()
                 if batch.state == "reopened":
-                    self._synced()
+                    self._catch_up()
                 elif batch.state == "closed":
                     await self._closed(batch.reason or "closed")
                     return
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            # Its kind alone; the supervisor follows it again, later each time, and syncs it.
+            # Its kind alone; the supervisor follows it again, later each time, and catches it up.
             logger.error("A listen could not be followed (%s)", type(error).__name__)
 
     async def _opened(self) -> bool:
@@ -490,7 +495,7 @@ class _Follower:
     async def _closed(self, code: str) -> None:
         """The listen closed for good, with ``code``: kept on its row, audited (``CLOSED``), and
         Domo woken with it as a tool in trouble (``troubles``): the house no longer hears that
-        device until a sync asks again."""
+        device until its tool asks again."""
         self.closed_for_good = True
         code = code[:MOST_ERROR]
         logger.warning("A listen of the tool %s is closed: %s", self.held.tool_name, code)
@@ -609,30 +614,35 @@ class _Follower:
             except Exception as error:
                 logger.error("A trigger of a listen could not launch (%s)", type(error).__name__)
 
-    def _synced(self) -> None:
-        """The listening tool launched with ``{"do": "sync"}``: once at a time, and once more
-        when asked again while it ran."""
-        if self._sync is not None and not self._sync.done():
-            self._sync_again = True
+    def _catch_up(self) -> None:
+        """The listening tool launched with ``{"do": catch_up}``, the operation it named to catch
+        up on what it may have missed: once at a time, and once more when asked again while it
+        ran. Nothing when it named none."""
+        if self.held.catch_up is None:
             return
-        self._sync = asyncio.create_task(self._sync_runs())
+        if self._catching is not None and not self._catching.done():
+            self._catch_up_again = True
+            return
+        self._catching = asyncio.create_task(self._catch_up_runs())
 
-    async def _sync_runs(self) -> None:
+    async def _catch_up_runs(self) -> None:
+        catch_up = self.held.catch_up
+        assert catch_up is not None
         while True:
-            self._sync_again = False
+            self._catch_up_again = False
             try:
                 await launch(
                     self.deps,
                     self.held.tool_id,
-                    arguments={"do": "sync"},
+                    arguments={"do": catch_up},
                     for_whom=HOUSE,
                     cause="trigger",
                 )
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                logger.error("A listen's sync could not launch (%s)", type(error).__name__)
-            if not self._sync_again:
+                logger.error("A listen's catch-up could not launch (%s)", type(error).__name__)
+            if not self._catch_up_again:
                 return
 
     async def _audited(self) -> None:
@@ -682,6 +692,7 @@ async def _to_hold(deps: LaunchDeps) -> list[_Held]:
                 when=dict(row.when),
                 account=row.account,
                 operation=row.operation,
+                catch_up=row.catch_up,
                 opened_at=row.opened_at,
             )
             for row, name in found.all()
@@ -711,10 +722,10 @@ async def listen_supervisor(
                     same = found is not None and found.held.opened_at == one.opened_at
                     if same and found is not None and not found.done:
                         continue
-                    sync_first = first
+                    catch_up_first = first
                     if same:
                         # Its follower failed: followed again later each time (asking the
-                        # gatekeeper to hold it again sends the token again), and synced.
+                        # gatekeeper to hold it again sends the token again), and caught up.
                         # One that handed a batch over whole before it failed starts again from
                         # the first wait: a failure once a week never waits a minute.
                         times, not_before = (
@@ -725,12 +736,12 @@ async def listen_supervisor(
                         if time.monotonic() < not_before:
                             continue
                         failed[one.id] = (times + 1, time.monotonic() + restart_wait(times))
-                        sync_first = True
+                        catch_up_first = True
                     else:
                         failed.pop(one.id, None)
                     if found is not None:
                         await found.stop()
-                    follower = _Follower(deps, gatekeeper, one, sync_first=sync_first)
+                    follower = _Follower(deps, gatekeeper, one, catch_up_first=catch_up_first)
                     followers[one.id] = follower
                     follower.start()
                 wanted = {one.id for one in held}

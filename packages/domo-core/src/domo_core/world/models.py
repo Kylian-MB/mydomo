@@ -1,9 +1,9 @@
 """The tables of the world (spec 3.5): places, things, the kinds of things and presence.
 
-A source (Home Assistant, through a tool) is not the truth: it tells what it sees, and Domo or a
-person corrects it. A field somebody corrected is named in ``locked`` and a later sync never
-writes it again. A thing or a place a source stops listing is not deleted: it gets ``gone_at``.
-A tool's own things are the rows with its ``tool_id``; a place of no tool (``tool_id`` null) is one
+A source (a system of the house, through a tool) is not the truth: it tells what it sees, and Domo
+or a person corrects it. A field somebody corrected is named in ``locked`` and a later sync never
+writes it again. A thing or a place a source stops listing is not deleted: it gets ``gone_at``. A
+tool's own things are the rows with its ``tool_id``; a place of no tool (``tool_id`` null) is one
 somebody named."""
 
 import uuid

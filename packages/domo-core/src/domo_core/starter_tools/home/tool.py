@@ -14,7 +14,8 @@ A sync ends by asking to hear the house (``domo.listen``): Home Assistant's webs
 with the token the gatekeeper puts where ``$secret`` stands, every change of state kept as its
 ``id``, ``state``, ``at`` and ``name``. What is heard comes back to ``heard`` in batches, with no
 model: the last state of each thing goes in the world, a sensor that senses someone puts someone
-in its place (and takes them out when it turns off). Domo is woken only for the things he asked
+in its place (and takes them out when it turns off). When the listen may have missed changes
+(reconnected), ``sync`` runs again (``catch_up``). Domo is woken only for the things he asked
 to hear (``heard`` with ``ids`` and no events: none by default).
 
 A request refused for its address or its account (the house not connected yet) is told with the
@@ -529,6 +530,7 @@ def _listened(base, told):
             when={"type": "event"},
             then="heard",
             account=ACCOUNT,
+            catch_up="sync",
         )
     except domo.Refused as refused:
         told["listen_refused"] = refused.reason

@@ -237,12 +237,13 @@ class Listen(Base):
     account, never its value), the messages that have every key and value of ``when`` kept as the
     fields of ``keep``. What it hears goes to the ``event`` triggers on it, the tool's own first
     (``MadeToolTrigger.listen_id``). ``operation`` is the operation it was asked under. One per
-    tool and address: asking again replaces it in place (the triggers on it stay). ``open``
-    while it is to be held; ``closed`` for good once the gatekeeper gave it up for a reason that
-    would come back (``last_error``, its code): reopening it would only hand the far side the
-    token again. When it was (re)opened (``opened_at``: a change of it opens it again in the
-    gatekeeper) and when it last heard something (``last_event_at``, written once a minute at
-    most). It goes with its tool."""
+    tool and address: asking again replaces it in place (the triggers on it stay). ``catch_up``
+    is the operation of the tool launched when it may have missed something (reopened, the core
+    restarted), none when the tool named none. ``open`` while it is to be held; ``closed`` for
+    good once the gatekeeper gave it up for a reason that would come back (``last_error``, its
+    code): reopening it would only hand the far side the token again. When it was (re)opened
+    (``opened_at``: a change of it opens it again in the gatekeeper) and when it last heard
+    something (``last_event_at``, written once a minute at most). It goes with its tool."""
 
     __tablename__ = "listens"
     __table_args__ = (
@@ -258,6 +259,7 @@ class Listen(Base):
     when: Mapped[dict[str, object]] = mapped_column(JSONB)
     account: Mapped[str | None]
     operation: Mapped[str]
+    catch_up: Mapped[str | None]
     state: Mapped[ListenState] = mapped_column(Text(), server_default=text("'open'"))
     opened_at: Mapped[datetime]
     last_event_at: Mapped[datetime | None]
