@@ -26,6 +26,13 @@ own conversation (``connected``: a line of its own, ``kind`` ``connect``, measur
 and summed apart: its seconds, how long the sync took once the token was given, whether the
 world was filled and the house heard, the calls of the models and what they cost).
 
+What a pass counts is the calls made for its person from their message until the turn is read:
+calls with no person (a wake for the house, the upkeep), calls after the turn was read (a review
+of the memory, texts written in the background), each stack's first setup (the key's check, its
+first texts) and the owner's teaching are not counted in it (``NOT_COUNTED``, said with the
+report). Every run also writes, whatever ended it, one line of what its stack spent (``spent``,
+``kind`` ``spend``): every call of the models its database recorded, by task.
+
 What was read is kept too, not only summed: ``each_call`` (per call of the conversation's model:
 when it began since the message, how long, its tokens, and from the log its first item, its
 level, its thinking and whether it could call a tool), ``each_launch`` (the tool, the name of
@@ -407,6 +414,81 @@ def usd_of(calls: Sequence[Row]) -> str:
     return f"{total:.6f}"
 
 
+# The line of what a run's stack spent (``spent``): one per run, whatever ended it.
+SPEND: Final = "spend"
+# What the figures of a pass, a connection or a replay turn do not count, said with the report.
+NOT_COUNTED: Final = (
+    "Not counted in a pass, a connection or a replay turn: calls with no person (a wake for "
+    "the house, the upkeep), calls after the turn was read (a review of the memory, texts "
+    "written in the background), each stack's first setup (the key's check, its first texts) "
+    "and the owner's teaching. The line spent by the stack counts every call its database "
+    "recorded when the run ended; still not counted: what a kept stack spends afterwards, and "
+    "what a provider bills that the product does not record."
+)
+
+
+def spent(
+    calls: Sequence[Row] | None,
+    *,
+    label: str,
+    level: str,
+    tool: str,
+    house: str,
+    ended: str,
+) -> Pass:
+    """The line of what a run's stack spent (``kind`` ``spend``): every call of the models its
+    database holds (``task``, ``cost_usd``, ``person``: whether it was made for someone), of
+    every task, by task, and how many were made for no person; ``ended`` says what ended the
+    run (``done``, ``stopped``, ``failed: <the kind of error>``). ``calls`` ``None``: they could
+    not be read (``read`` false, nothing summed)."""
+    line: Pass = {
+        "kind": SPEND,
+        "label": label,
+        "level": level,
+        "tool": tool,
+        "house": house,
+        "ended": ended,
+        "read": calls is not None,
+        "model_calls": None,
+        "usd": None,
+        "by_task": {},
+        "with_no_person": None,
+    }
+    if calls is None:
+        return line
+    by_task: dict[str, list[Row]] = {}
+    for call in calls:
+        by_task.setdefault(str(call.get("task")), []).append(call)
+    line |= {
+        "model_calls": len(calls),
+        "usd": usd_of(calls),
+        "by_task": {
+            task: {"calls": len(ones), "usd": usd_of(ones)} for task, ones in by_task.items()
+        },
+        "with_no_person": sum(1 for call in calls if not call.get("person")),
+    }
+    return line
+
+
+def spends_report(lines: Sequence[Pass]) -> list[str]:
+    """What each run's stack spent, in words, then what a pass does not count."""
+    told: list[str] = []
+    for one in lines:
+        head = f"{one.get('label')}, {one.get('level')}, spent by the stack ({one.get('ended')})"
+        if not one.get("read"):
+            told.append(f"{head}: could not be read")
+            continue
+        by_task = cast(Mapping[str, Mapping[str, object]], one.get("by_task") or {})
+        tasks = ", ".join(
+            f"{task} {each['calls']} for {each['usd']} $" for task, each in by_task.items()
+        )
+        told.append(
+            f"{head}: {one.get('model_calls')} calls, {one.get('usd')} $ "
+            f"({one.get('with_no_person')} for no person; {tasks})"
+        )
+    return [*told, NOT_COUNTED]
+
+
 def usd_sum(values: Iterable[object]) -> str:
     """The sum of ``usd`` values as ``usd_of`` writes them (``None`` counts nothing)."""
     total = sum((Decimal(str(value or "0")) for value in values), Decimal(0))
@@ -753,7 +835,7 @@ def summary(passes: Iterable[Pass]) -> list[dict[str, object]]:
     words), the passes made after a pause apart, in the order the series first appear."""
     told: list[dict[str, object]] = []
     # A replay and a connection are lines of their own, summed apart.
-    passes = [one for one in passes if one.get("kind") not in ("replay", CONNECT)]
+    passes = [one for one in passes if one.get("kind") not in ("replay", CONNECT, SPEND)]
     for (label, phrase, level, warm, warm_phrase, paused), ones in _series_of(passes).items():
         right = [one for one in ones if one["right"]]
         times = [
@@ -898,6 +980,7 @@ def report(passes: Iterable[Pass]) -> str:
         lines.append("replays of the owner's example:")
         for name, value in replay_summary(replays).items():
             lines.append(f"  {name}: {value}")
+    lines.extend(spends_report([one for one in passes if one.get("kind") == SPEND]))
     return "\n".join(lines)
 
 

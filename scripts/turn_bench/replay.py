@@ -49,8 +49,9 @@ FOUND_SAID: Final = "oui, c'est ça"
 SENSOR_SAID: Final = "non, c'est le capteur de l'alarme"
 WRONG_SAID: Final = "non, pas celui-là"
 NOTHING_SAID: Final = "essaie"
-# How many turns a replay makes at most before the find.
-MAX_TRIES: Final = 14
+# How many turns a replay makes at most before the find: thirteen candidates at one relay a turn
+# need fourteen at best, and room is left for a wrong one asked again or a turn that only asked.
+MAX_TRIES: Final = 20
 # The one sensor of the fake's house system (``tests/fakes/fake_device``: ``ALARM_SENSOR``).
 ALARM_SENSOR: Final = "binary_sensor.alarm_zone_12_contact"
 # The words of a steered name too short to tell anything (``to``, ``at``): never searched for.

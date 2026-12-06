@@ -1243,17 +1243,19 @@ def test_the_replay_answers_by_what_the_house_was_asked():
     ]
 
 
-def test_the_replay_stops_at_the_find_or_at_fourteen_turns():
+def test_the_replay_stops_at_the_find_or_at_twenty_turns():
+    """Thirteen candidates at one relay a turn need fourteen turns at best: twenty leave room for
+    a wrong one asked again or a turn that asked instead of acting."""
     from scripts.turn_bench import replay
 
     found = Replayed([[act("r01")], [act("r03")]])
     done = replay.replay(found, found, "r03")
     assert (done.found_at, len(done.said), len(done.acts)) == (1, 3, 3)
-    never = Replayed([[act("r01")]] * 20)
+    never = Replayed([[act("r01")]] * 30)
     lost = replay.replay(never, never, "r03")
-    assert lost.found_at is None and len(lost.said) == replay.MAX_TRIES == 14
-    record = replay.recorded(lost, [{"acted": True}] * 14, desk="r03", steered=None, other=None)
-    assert record["kind"] == "replay" and record["found_at"] is None and record["turns"] == 14
+    assert lost.found_at is None and len(lost.said) == replay.MAX_TRIES == 20
+    record = replay.recorded(lost, [{"acted": True}] * 20, desk="r03", steered=None, other=None)
+    assert record["kind"] == "replay" and record["found_at"] is None and record["turns"] == 20
 
 
 def test_a_wrong_id_asked_twice_is_counted():
@@ -1742,3 +1744,121 @@ def test_volume_reads_heard_launches_and_model_calls():
     told = volume.told(found)
     assert "model calls added: 3 (must be 0)" in told
     assert "wakes asked: 4 (must be 0)" in told
+
+
+# --- what a paid run spent, whatever ends it -----------------------------------------------------
+
+
+class SpentStack:
+    """A stack whose ``model_calls`` hold ``calls`` (``None``: they cannot be read)."""
+
+    def __init__(self, calls: list[dict[str, Any]] | None) -> None:
+        self.calls = calls
+        self.downs = 0
+
+    def rows(self, query: str) -> list[dict[str, object]]:
+        assert "FROM model_calls" in query
+        if self.calls is None:
+            raise RuntimeError("a query of the measure failed")
+        return list(self.calls)
+
+    def down(self) -> None:
+        self.downs += 1
+
+
+SPENT_CALLS: list[dict[str, Any]] = [
+    {"task": "key_check", "cost_usd": "0.000100", "person": True},
+    {"task": "conversation", "cost_usd": "0.012000", "person": True},
+    {"task": "memory", "cost_usd": "0.002000", "person": False},
+    {"task": "conversation", "cost_usd": None, "person": False},
+]
+
+
+def spending_series(out: Any, *more: str) -> run.Asked:
+    return home_series(
+        "--phrase", "allume le salon", "--expects", "living_room=on", "--out", str(out), *more
+    )
+
+
+def spend_lines(path: Any) -> list[dict[str, object]]:
+    return [one for one in measure.read_passes(path) if one.get("kind") == measure.SPEND]
+
+
+@pytest.mark.parametrize(
+    ("raised", "ended"),
+    [
+        (None, "done"),
+        (KeyboardInterrupt(), "stopped"),
+        (RuntimeError("the house was not synced and heard"), "failed: RuntimeError"),
+    ],
+)
+def test_a_paid_run_writes_what_its_stack_spent_whatever_ends_it(
+    tmp_path, raised: BaseException | None, ended: str
+):
+    """A run that ends, fails (a connection that did not take, a pass that raised) or is stopped
+    (Ctrl-C) writes one line of what its stack spent: every call of the models it recorded, of
+    every task, with a person or none, the first setup's included. Then the stack goes down."""
+    out = tmp_path / "o.jsonl"
+    asked = spending_series(out)
+    stack = SpentStack(SPENT_CALLS)
+    if raised is None:
+        with run.put_away(stack, asked):  # pyright: ignore[reportArgumentType]
+            pass
+    else:
+        with pytest.raises(type(raised)), run.put_away(stack, asked):  # pyright: ignore[reportArgumentType]
+            raise raised
+    [line] = spend_lines(out)
+    assert line["ended"] == ended
+    assert (line["model_calls"], line["usd"]) == (4, "0.014100")
+    assert line["by_task"] == {
+        "key_check": {"calls": 1, "usd": "0.000100"},
+        "conversation": {"calls": 2, "usd": "0.012000"},
+        "memory": {"calls": 1, "usd": "0.002000"},
+    }
+    assert line["with_no_person"] == 2
+    assert stack.downs == 1
+
+
+def test_a_kept_stack_still_leaves_its_record_and_says_what_it_will_not_count(tmp_path, capsys):
+    out = tmp_path / "o.jsonl"
+    asked = spending_series(out, "--keep")
+    stack = SpentStack(SPENT_CALLS)
+    with run.put_away(stack, asked):  # pyright: ignore[reportArgumentType]
+        pass
+    [line] = spend_lines(out)
+    assert line["ended"] == "done" and line["model_calls"] == 4
+    assert stack.downs == 0
+    told = capsys.readouterr().out
+    assert "--keep" in told and "not counted" in told
+
+
+def test_a_spend_that_cannot_be_read_is_still_written_as_unread(tmp_path):
+    out = tmp_path / "o.jsonl"
+    asked = spending_series(out)
+    stack = SpentStack(None)
+    with pytest.raises(KeyboardInterrupt), run.put_away(stack, asked):  # pyright: ignore[reportArgumentType]
+        raise KeyboardInterrupt
+    [line] = spend_lines(out)
+    assert (line["ended"], line["read"], line["model_calls"], line["usd"]) == (
+        "stopped",
+        False,
+        None,
+        None,
+    )
+    assert stack.downs == 1
+
+
+def test_the_report_tells_what_was_spent_and_what_a_pass_does_not_count():
+    """A pass's figures count the calls made for its person from their message until the turn
+    is read: the report says so, and gives what each run's stack spent apart."""
+    spend = measure.spent(
+        SPENT_CALLS, label="after", level="medium", tool="home", house="house", ended="done"
+    )
+    told = report([spend])
+    assert "spent by the stack" in told and "0.014100 $" in told and "4 calls" in told
+    for not_counted in ("no person", "after the turn", "first setup"):
+        assert not_counted in told
+    assert summary([spend]) == []
+    for module in (run, measure):
+        doc = " ".join((module.__doc__ or "").split())
+        assert "not counted" in doc

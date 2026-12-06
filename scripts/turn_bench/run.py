@@ -77,7 +77,14 @@ tells after a reset and is heard with no model (a launch by a trigger) is never 
 pass.
 
 One JSON line per pass is added to ``--out`` (``measure.measured``), and the summary of the file
-is printed at the end (``measure.report``). ``--dry-run`` starts nothing: it prints the commands
+is printed at the end (``measure.report``). Whatever ends a run (done, a connection that did not
+take, a pass that raised, Ctrl-C, ``--keep``), one more line says what its stack spent
+(``measure.spent``, ``kind`` ``spend``): every call of the models its database recorded, with a
+person or none, the first setup's and the teaching's included. Not counted in a pass, a
+connection or a replay turn: calls with no person, calls after the turn was read, each stack's
+first setup and the teaching (``measure.NOT_COUNTED``, printed with the summary); not counted
+anywhere: what a kept stack spends afterwards, and what a provider bills that the product does
+not record. ``--dry-run`` starts nothing: it prints the commands
 and the passes it would make. ``--keep`` leaves the stack up at the end, to look at it: the key
 of the model then stays in the vault's volume of the Compose project ``domo-bench-<label>``
 until the next run of that label, or until the command the script prints is run.
@@ -95,10 +102,11 @@ import secrets
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, cast
+from typing import Final, Protocol, cast
 from urllib.parse import urlencode
 
 import httpx
@@ -108,6 +116,8 @@ from scripts.turn_bench import replay, seed
 from scripts.turn_bench.measure import (
     EVERY_SWITCH,
     MEMORY_KEEP,
+    NOT_COUNTED,
+    SPEND,
     Connection,
     Rows,
     connected,
@@ -118,6 +128,7 @@ from scripts.turn_bench.measure import (
     read_passes,
     reply_shown,
     report,
+    spent,
     usd_of,
     write_pass,
 )
@@ -1153,57 +1164,96 @@ def _replay_pass(browser: Browser, stack: Stack, asked: Asked, one: Planned) -> 
 
 
 def _measure(asked: Asked, key: str) -> None:
-    """Bring the product up, set it up, make the passes, write each one."""
+    """Bring the product up, set it up, make the passes, write each one; then what the stack
+    spent, whatever ended the run (``put_away``)."""
     device_token = "dt-" + secrets.token_hex(16)
     stack = Stack(asked, stack_environment(asked, device_token=device_token))
     stack.up()
-    try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch()
-            try:
-                context = browser.new_context(ignore_https_errors=True, locale="en-US")
-                owner_password = secrets.token_urlsafe(18)
-                seed.first_setup(
-                    context.new_page(),
-                    stack,
-                    kind=os.environ.get(PROVIDER_VARIABLE, "anthropic"),
-                    key=key,
-                    password=owner_password,
-                )
-                context.close()
-                seeded = seed.seed_for(stack, level=asked.level, tool=asked.tool, house=asked.house)
-                if connects(asked):
-                    _connect(browser, stack, asked, owner_password, device_token)
-                else:
-                    seed.give_the_token(stack, seeded["form"], device_token)
-                rooms = rooms_of(stack) if asked.house == "house" else {}
-                _teach(browser, stack, teaching(asked, rooms), owner_password, rooms)
-                if asked.replay is not None:
-                    for one in planned(asked):
-                        found = _replay_pass(browser, stack, asked, one)
-                        write_pass(asked.out, found)
-                        print(
-                            f"replay {one.index}: found at {found['found_at']}, asked "
-                            f"{found['asked']}, wrong twice={found['wrong_twice']}",
-                            flush=True,
-                        )
-                    return
-                expected = resolved(expected_of(asked.expects), rooms) if asked.expects else {}
-                switches = switches_of(stack)
-                on = start_on(switches, rooms)
-                start = reset_path(off_at_start(switches, expected, on))
+    with put_away(stack, asked), sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            context = browser.new_context(ignore_https_errors=True, locale="en-US")
+            owner_password = secrets.token_urlsafe(18)
+            seed.first_setup(
+                context.new_page(),
+                stack,
+                kind=os.environ.get(PROVIDER_VARIABLE, "anthropic"),
+                key=key,
+                password=owner_password,
+            )
+            context.close()
+            seeded = seed.seed_for(stack, level=asked.level, tool=asked.tool, house=asked.house)
+            if connects(asked):
+                _connect(browser, stack, asked, owner_password, device_token)
+            else:
+                seed.give_the_token(stack, seeded["form"], device_token)
+            rooms = rooms_of(stack) if asked.house == "house" else {}
+            _teach(browser, stack, teaching(asked, rooms), owner_password, rooms)
+            if asked.replay is not None:
                 for one in planned(asked):
-                    found = _one_pass(browser, stack, asked, one, expected, start)
+                    found = _replay_pass(browser, stack, asked, one)
                     write_pass(asked.out, found)
                     print(
-                        f"pass {one.index}: {found['turn_seconds']} s, "
-                        f"{found['model_calls']} calls of the model, acted={found['acted']}, "
-                        f"right={found['right']}, {found['usd']} $",
+                        f"replay {one.index}: found at {found['found_at']}, asked "
+                        f"{found['asked']}, wrong twice={found['wrong_twice']}",
                         flush=True,
                     )
-            finally:
-                browser.close()
+                return
+            expected = resolved(expected_of(asked.expects), rooms) if asked.expects else {}
+            switches = switches_of(stack)
+            on = start_on(switches, rooms)
+            start = reset_path(off_at_start(switches, expected, on))
+            for one in planned(asked):
+                found = _one_pass(browser, stack, asked, one, expected, start)
+                write_pass(asked.out, found)
+                print(
+                    f"pass {one.index}: {found['turn_seconds']} s, "
+                    f"{found['model_calls']} calls of the model, acted={found['acted']}, "
+                    f"right={found['right']}, {found['usd']} $",
+                    flush=True,
+                )
+        finally:
+            browser.close()
+
+
+class Spending(Protocol):
+    """What ``put_away`` needs of a stack: its rows read, and taken down."""
+
+    def rows(self, query: str) -> list[dict[str, object]]: ...
+
+    def down(self) -> None: ...
+
+
+@contextmanager
+def put_away(stack: Spending, asked: Asked) -> Generator[None]:
+    """Whatever ends what runs inside (done, an error, Ctrl-C): first the line of what the stack
+    spent is added to ``--out`` (``measure.spent``: every call of the models its database
+    recorded, with a person or none, the first setup's included; ``read`` false when it could
+    not be read), then the stack is taken down, or kept with ``--keep``."""
+    ended = "done"
+    try:
+        yield
+    except KeyboardInterrupt:
+        ended = "stopped"
+        raise
+    except BaseException as error:
+        ended = f"failed: {type(error).__name__}"
+        raise
     finally:
+        try:
+            calls: list[dict[str, object]] | None = stack.rows(
+                "SELECT task, cost_usd::text AS cost_usd, person_id IS NOT NULL AS person "
+                "FROM model_calls ORDER BY started_at"
+            )
+        except Exception as error:
+            print(f"what the stack spent could not be read ({type(error).__name__})", flush=True)
+            calls = None
+        line = spent(
+            calls, label=asked.label, level=asked.level, tool=asked.tool, house=asked.house,
+            ended=ended,
+        )  # fmt: skip
+        write_pass(asked.out, line)
+        print(f"spent by the stack ({ended}): {line['model_calls']} calls, {line['usd']} $")
         if asked.keep:
             print(kept_notice(asked), flush=True)
         else:
@@ -1216,7 +1266,8 @@ def kept_notice(asked: Asked) -> str:
     return (
         f"--keep: the stack of the project {project_of(asked)} is still up, and the key of the "
         "model is still in its vault's volume. It stays there until the next run with this "
-        f"label, or until you run:\n  {down}"
+        f"label, or until you run:\n  {down}\nWhat it spends from now on is not counted in "
+        f"{asked.out}."
     )
 
 
@@ -1263,6 +1314,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             when = f"after {asked.pause_minutes} minutes" if one.after_a_pause else "at once"
             expecting = "nothing changed" if asked.no_action else asked.expects
             print(f"pass {one.index}: {said}, {when}, expecting {expecting}")
+        print(
+            f"at the end, whatever ends the run: one line of what the stack spent ({SPEND}), "
+            f"then the summary. {NOT_COUNTED}"
+        )
         if asked.keep:
             print(kept_notice(asked))
         return 0
