@@ -21,6 +21,10 @@ what the check adds to a reply with no action), how many memories the turn kept
 log tells of the check (``gap``). A series with nothing expected (``--no-action``) is right when
 nothing changed. A replay of the owner's example (``replay``) is a line of its own, summed apart
 (``replay.replay_summary``).
+Since 0.18.0 a series of the tool ``home`` begins with the owner connecting Home Assistant in his
+own conversation (``connected``: a line of its own, ``kind`` ``connect``, measured once per series
+and summed apart: its seconds, how long the sync took once the token was given, whether the
+world was filled and the house heard, the calls of the models and what they cost).
 
 What was read is kept too, not only summed: ``each_call`` (per call of the conversation's model:
 when it began since the message, how long, its tokens, and from the log its first item, its
@@ -230,8 +234,9 @@ def gaps_of(text: str) -> list[str]:
     return [found["gap"] for line in text.splitlines() if (found := _GAP.search(line))]
 
 
-# The operations of a tool that list the house, and the one that acts (both shapes of the tool).
-_LISTING: Final = ("list", "list_all", "list_kind")
+# The operations of a tool that list the house, and the one that acts (both shapes of the tool
+# seeded for 0.17.0, and the starter tool ``home`` of 0.18.0, whose listing is ``look``).
+_LISTING: Final = ("list", "list_all", "list_kind", "look")
 _ACTING: Final = "act"
 MEMORY_KEEP: Final = "memory_keep"
 
@@ -505,6 +510,77 @@ def measured(
     return found
 
 
+@dataclass(frozen=True)
+class Connection:
+    """What was read of the owner connecting Home Assistant in his conversation (``--tool
+    home``). Times are seconds since the epoch: ``asked_at`` when he said where it is,
+    ``given_at`` when the token was typed into the vault's form (``None``: no form was shown),
+    ``synced_at`` when the world first held things (``None``: never), ``settled_at`` when the
+    turns it brought (his, and the wake of the first sync) were over. ``listening``: the listen
+    of ``home`` was open then; ``things`` what the world held; ``calls`` the calls of the models
+    made since he spoke (every task, the wake's among them); ``replies`` the words written to
+    him meanwhile (the bench's own house, no real person)."""
+
+    asked_at: float
+    given_at: float | None
+    synced_at: float | None
+    settled_at: float
+    listening: bool
+    things: int
+    calls: Sequence[Row]
+    replies: Sequence[str] = ()
+
+
+CONNECT: Final = "connect"
+
+
+def connected(connection: Connection, *, label: str, level: str, house: str, rooms: str) -> Pass:
+    """The line of a connection by the conversation: never a pass, summed apart."""
+    conversation = [call for call in connection.calls if call.get("task") == CONVERSATION]
+    synced = connection.synced_at is not None and connection.things > 0
+    return {
+        "kind": CONNECT,
+        "label": label,
+        "level": level,
+        "house": house,
+        "rooms": rooms,
+        "seconds": round(connection.settled_at - connection.asked_at, 3),
+        "synced_seconds": (
+            round(connection.synced_at - connection.given_at, 3)
+            if connection.synced_at is not None and connection.given_at is not None
+            else None
+        ),
+        "synced": synced,
+        "listening": connection.listening,
+        "things": connection.things,
+        "model_calls": len(conversation),
+        "other_calls": len(connection.calls) - len(conversation),
+        "usd": usd_of(connection.calls),
+        "replies": [reply_shown(reply) for reply in connection.replies],
+    }
+
+
+def connections_report(lines: Sequence[Pass]) -> list[str]:
+    """The connections by the conversation of a file, in words, per label and level."""
+    told: list[str] = []
+    by: dict[tuple[str, str], list[Pass]] = {}
+    for one in lines:
+        by.setdefault((str(one.get("label")), str(one.get("level"))), []).append(one)
+    for (label, level), ones in by.items():
+        synced = [one for one in ones if one.get("synced")]
+        median = _median(one.get("seconds") for one in synced) if synced else None
+        sync = _median(
+            one.get("synced_seconds") for one in synced if one.get("synced_seconds") is not None
+        )
+        told.append(
+            f"{label}, {level}, connected by the conversation: {len(synced)} of {len(ones)} "
+            f"synced, median {_absent(median)}, sync after the token {_absent(sync)} (median), "
+            f"{sum(1 for one in ones if one.get('listening'))} heard, "
+            f"{usd_sum(one.get('usd') for one in ones)} $"
+        )
+    return told
+
+
 def ours(right: Sequence[Pass]) -> list[dict[str, object]]:
     """Our own steps over the passes of ``right`` that kept timing lines: per service and work
     (in the order they first appear), the median number of times it was done in a pass and,
@@ -676,7 +752,8 @@ def summary(passes: Iterable[Pass]) -> list[dict[str, object]]:
     """One summary per series (a label, a phrase, a level, warm or not and with which second
     words), the passes made after a pause apart, in the order the series first appear."""
     told: list[dict[str, object]] = []
-    passes = [one for one in passes if one.get("kind") != "replay"]
+    # A replay and a connection are lines of their own, summed apart.
+    passes = [one for one in passes if one.get("kind") not in ("replay", CONNECT)]
     for (label, phrase, level, warm, warm_phrase, paused), ones in _series_of(passes).items():
         right = [one for one in ones if one["right"]]
         times = [
@@ -755,8 +832,8 @@ def summed_tasks(ones: Iterable[Pass]) -> dict[str, dict[str, object]]:
 
 def report(passes: Iterable[Pass]) -> str:
     """The summaries in words, one paragraph per series."""
-    lines: list[str] = []
     passes = list(passes)
+    lines = connections_report([one for one in passes if one.get("kind") == CONNECT])
     for series in summary(passes):
         when = "after a pause" if series["after_a_pause"] else "back to back"
         kind = f"{series['label']}, {series['level'] or 'level not said'}"

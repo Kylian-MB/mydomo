@@ -1488,3 +1488,212 @@ def test_a_teaching_that_was_not_kept_stops_the_run():
     assert run.teaching_missed(["merci"], rooms, []) == ["a memory"]
     assert run.teaching_missed(["merci"], rooms, ["he says thanks"]) == []
     assert run.teaching_missed([], rooms, []) == []
+
+
+# --- the house of 0.18.0: the tool home, connected by the conversation, and a chatty house --------
+
+
+def home_series(*more: str) -> run.Asked:
+    return run.arguments(
+        ["--checkout", ".", "--label", "after", "--passes", "2", "--level", "medium",
+         "--out", "o.jsonl", "--tool", "home", *more]
+    )  # fmt: skip
+
+
+def a_connection(**given: Any) -> "measure.Connection":
+    """A connection by the conversation that went well, but for what ``given`` says."""
+    said: dict[str, Any] = {
+        "asked_at": 1000.0,
+        "given_at": 1009.0,
+        "synced_at": 1031.5,
+        "settled_at": 1040.0,
+        "listening": True,
+        "things": 1800,
+        "calls": [call(1000.2), call(1004.0), call(1012.0), call(1032.0, task="review")],
+        "replies": ["I opened the address; type its token in the form.", "The living room..."],
+    }
+    return measure.Connection(**(said | given))
+
+
+def test_the_home_series_starts_with_the_connection_and_measures_it_apart(capsys):
+    """With ``--tool home`` a series begins with the owner connecting Home Assistant in his own
+    conversation (the token typed in the vault's form, never said), measured once, on a line of
+    its own that no summary of the passes counts; the fake speaks as Home Assistant over the
+    house asked, and with ``--rooms learned`` over the house whose rooms Home Assistant names in
+    English, with ids as long as real ones."""
+    assert run.CONNECT == "Connecte Home Assistant, il est à http://device:8000."
+    asked = home_series("--phrase", "allume le salon", "--expects", "living_room=on",
+                        "--rooms", "learned")  # fmt: skip
+    assert asked.tool == "home"
+    environment = run.stack_environment(asked, device_token="dt-x")
+    assert environment["FAKE_DEVICE_HA_HOUSE"] == "house"
+    assert (environment["FAKE_DEVICE_PLAIN_NAMES"], environment["FAKE_DEVICE_LONG_IDS"]) == (
+        "1",
+        "1",
+    )
+    relays = home_series("--house", "relays", "--replay", "desk=relay.cellar_board_2_channel_11")
+    assert run.stack_environment(relays, device_token="dt-x")["FAKE_DEVICE_HA_HOUSE"] == "relays"
+    # The tools of 0.17.0 keep their house as it was measured then.
+    old = series("--phrase", "p", "--expects", "living_room=on", "--rooms", "learned")
+    environment = run.stack_environment(old, device_token="dt-x")
+    assert (environment["FAKE_DEVICE_PLAIN_NAMES"], environment["FAKE_DEVICE_LONG_IDS"]) == (
+        "0",
+        "1",
+    )
+    assert run.connects(asked) and run.connects(relays) and not run.connects(old)
+
+    # The link of the vault's form, as the page shows it, is typed into through its path.
+    assert run.form_path_of("https://localhost:18484/vault/r/abc?t=1") == "/vault/r/abc?t=1"
+    assert run.form_path_of("/vault/r/abc") == "/vault/r/abc"
+
+    run.main(
+        ["--checkout", ".", "--label", "after", "--passes", "2", "--level", "medium",
+         "--out", "o.jsonl", "--tool", "home", "--phrase", "éteins tout",
+         "--expects", "switch.*=off", "--dry-run"]
+    )  # fmt: skip
+    out = capsys.readouterr().out
+    connect_at = out.index(f"connected first, once, measured apart: « {run.CONNECT} »")
+    assert connect_at < out.index("pass 0: « éteins tout » said once")
+    assert "the token typed into the vault's form" in out
+
+    record = measure.connected(
+        a_connection(), label="after", level="medium", house="house", rooms="learned"
+    )
+    assert record["kind"] == "connect"
+    assert (record["seconds"], record["synced_seconds"]) == (40.0, 22.5)
+    assert (record["synced"], record["listening"], record["things"]) == (True, True, 1800)
+    assert (record["model_calls"], record["other_calls"]) == (3, 1)
+    assert record["usd"] == "0.048000"
+    never = measure.connected(
+        a_connection(given_at=None, synced_at=None, listening=False, things=0),
+        label="after",
+        level="medium",
+        house="house",
+        rooms="learned",
+    )
+    assert (never["synced"], never["seconds"], never["synced_seconds"]) == (False, 40.0, None)
+
+    passes = [record, a_pass(0), a_pass(1)]
+    [only] = summary(passes)
+    assert only["passes"] == 2
+    told = report(passes)
+    assert "connected by the conversation: 1 of 1 synced, median 40.0 s" in told
+    # A pass of home that looked before it acted listed first.
+    assert measure.listed_first([{"operation": "look"}, {"operation": "act"}])
+    # What the house told after a reset and launched with no model is no launch of a pass.
+    stack: Any = FakeStack([1000.0])
+    run._rows_of(stack, "p-1", 0, 0)  # pyright: ignore[reportPrivateUsage]
+    assert "l.cause <> 'trigger'" in "\n".join(stack.queries)
+
+
+class Exec:
+    """A stack whose core takes the seed's commands and answers as the seed's code would."""
+
+    base_url = "https://localhost:1"
+
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    def exec(self, service: str, command: Any, *, timeout: float = 120.0) -> seed.Done:
+        assert service == "core"
+        self.sent.append(json.loads(command[-1]))
+        return seed.Done(0, '{"owner": "o-1"}\n', "")
+
+    def logs(self, service: str) -> str:
+        return ""
+
+
+def test_the_home_seed_seeds_no_tool():
+    """With ``home`` nothing of the house is seeded: no tool, no account, no address. Only the
+    owner's set-up and the level of the conversation (with no word of his own when a page
+    opens): the rest is what the owner says."""
+    assert "home" in seed.TOOLS
+    assert seed.home_given(level="medium") == {
+        "phase": "choices",
+        "level": "medium",
+        "why": seed.CHOICES_WHY,
+    }
+    stack: Any = Exec()
+    assert seed.seed_for(stack, level="small", tool="home", house="relays") == {"owner": "o-1"}
+    [sent] = stack.sent
+    assert sent["phase"] == "choices"
+    for name in ("tool", "code", "account", "host", "port", "operations", "purpose"):
+        assert name not in sent
+    assert 'GIVEN["phase"] == "choices"' in seed.IN_THE_CORE
+    # The tools of 0.17.0 are seeded as they were.
+    seed.seed_for(stack, level="small", tool="new", house="house")
+    assert stack.sent[-1] == seed.house_given(level="small", tool="new", house="house")
+
+
+def test_volume_reads_heard_launches_and_model_calls():
+    """``volume.py``: the fake house says ``--chatter`` changes a second; what the listen heard is
+    read from its own audit lines (events, launches of ``heard``, dropped), the time of each
+    launch from its trace, the processor time from ``docker stats`` samples, and the calls of a
+    model added in the window, which must be none."""
+    from scripts.turn_bench import volume
+
+    asked = volume.arguments(["--chatter", "20", "--seconds", "300"])
+    assert (asked.chatter, asked.seconds) == (20, 300)
+    with pytest.raises(SystemExit):
+        volume.arguments(["--chatter", "0", "--seconds", "300"])
+    with pytest.raises(SystemExit):
+        volume.arguments(["--chatter", "20", "--seconds", "0"])
+    environment = volume.environment(asked, device_token="dt-x")
+    assert environment["FAKE_DEVICE_CHATTER"] == "20"
+    assert environment["FAKE_DEVICE_HA_HOUSE"] == "house"
+    assert environment["FAKE_DEVICE_TOKEN"] == "dt-x"
+
+    # Connected by seeding, with no model: the address and the account of home, then a sync
+    # launched by the core's own runner of the tools' triggers.
+    given = volume.connect_given()
+    assert (given["tool"], given["account"], given["host"], given["port"]) == (
+        "home",
+        "home",
+        "device",
+        8000,
+    )
+    assert volume.sync_given()["arguments"] == {"do": "sync", "base": "http://device:8000"}
+    assert json.loads(json.dumps(given)) == given
+    for piece in ("open_address(", "ask_account(", "MadeToolTrigger(", 'kind="time"'):
+        assert piece in volume.IN_THE_CORE
+
+    lines = [
+        {"at": 100.0, "details": {"events": 900, "launches": 40, "dropped": 0}},
+        {"at": 160.0, "details": {"events": 1200, "launches": 58, "dropped": 0}},
+        {"at": 220.0, "details": {"events": 1190, "launches": 60, "dropped": 3}},
+    ]
+    heard = volume.heard_of(lines, since=100.0)
+    assert heard == {"events": 2390, "launches": 118, "dropped": 3, "covered_seconds": 120.0}
+    launches = volume.launches_of(
+        [{"seconds": 0.2, "status": "done"}, {"seconds": 0.4, "status": "done"},
+         {"seconds": 0.3, "status": "failed"}]
+    )  # fmt: skip
+    assert launches == {"traced": 3, "failed": 1, "median_seconds": 0.3, "worst_seconds": 0.4}
+    samples = [
+        "domo-bench-after-core-1\t12.50%",
+        "domo-bench-after-sandbox-1\t3.10%",
+        "domo-bench-after-core-1\t7.50%",
+        "domo-bench-after-sandbox-1\t4.90%",
+        "something else\t--",
+    ]
+    names = {"core": "domo-bench-after-core-1", "sandbox": "domo-bench-after-sandbox-1"}
+    cpu = volume.cpu_of(samples, names, seconds=300)
+    assert cpu["core"] == {
+        "samples": 2,
+        "mean_percent": 10.0,
+        "worst_percent": 12.5,
+        "processor_seconds": 30.0,
+    }
+    assert cpu["sandbox"]["mean_percent"] == 4.0
+
+    found = volume.measured_volume(asked, heard=heard, launches=launches, cpu=cpu, model_calls=[])
+    assert found["model_calls_added"] == 0 and found["events_per_second"] == 19.917
+    told = volume.told(found)
+    assert "model calls added: 0" in told and "dropped: 3" in told
+    calls = [{"task": "conversation"}, {"task": "conversation"}, {"task": "review"}]
+    found = volume.measured_volume(
+        asked, heard=heard, launches=launches, cpu=cpu, model_calls=calls
+    )
+    assert found["model_calls_added"] == 3
+    assert found["model_calls_by_task"] == {"conversation": 2, "review": 1}
+    assert "model calls added: 3 (must be 0)" in volume.told(found)

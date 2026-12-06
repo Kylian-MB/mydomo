@@ -29,6 +29,10 @@ device name), and the record adds every act nobody asked for (an act on the name
 act that switches something off but an undo) and the memories written that hold a word of the
 name.
 
+With ``--tool home`` (0.18.0) the same replay reads the same house: the fake speaks as Home
+Assistant over the relays (``FAKE_DEVICE_HA_HOUSE=relays``) and keeps each call of a service in
+``/relays/asked``, by the relays' own ids, as an act (``toggle`` as the state ``"toggle"``).
+
 Pure but for ``replay``, which speaks through the two protocols it is given: nothing here starts a
 container or calls a model. A development tool, never part of an installation.
 """
