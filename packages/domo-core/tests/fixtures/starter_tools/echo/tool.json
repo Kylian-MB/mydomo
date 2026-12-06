@@ -1,0 +1,17 @@
+{
+  "name": "echo",
+  "line": "echo: gives a text back",
+  "connect": "echo: needs nothing, ready",
+  "description": "Gives back the text it is given.",
+  "parameters": {
+    "type": "object",
+    "properties": {"text": {"type": "string"}},
+    "required": ["text"],
+    "additionalProperties": false
+  },
+  "operations": {
+    "echo": {"says": "Gives a text back and sends nothing.", "risks": ["outward"]}
+  },
+  "examples": [{"entry": {"text": "hello"}, "expected": {"echo": "hello"}}],
+  "settings": {}
+}

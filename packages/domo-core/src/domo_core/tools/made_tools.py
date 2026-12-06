@@ -1,13 +1,14 @@
 """``tool_build``, ``tool_change``, ``tool_remove``, ``tool_look``, ``tool_find``,
-``tool_launch_when``, ``tools_settings``, ``tool_set``, ``tool_back`` and ``tool_check``: Domo
-opens the build of a tool of his own, asks for a new version, removes one, looks at one, finds one,
-gives one a time to launch at (spec 5.5 to 5.7), reads and changes the bounds of his tools, for the
-house or for one tool (spec 12.1, ``madetools.settings``), goes back to an earlier version of one
-and runs its examples again (spec 12.3).
+``tool_launch_when``, ``tools_settings``, ``tool_set``, ``tool_back``, ``tool_check`` and
+``tool_take_starter``:
+Domo opens the build of a tool of his own, asks for a new version, removes one, looks at one,
+finds one, gives one a time to launch at (spec 5.5 to 5.7), reads and changes the bounds of his
+tools, for the house or for one tool (spec 12.1, ``madetools.settings``), goes back to an earlier
+version of one and runs its examples again (spec 12.3).
 
-All ten are silent (``policy.catalog.TOOL_ACTIONS``): never judged, never shown, in anyone's turn,
-a guest's too. Domo decides on his own judgement, while he serves anyone's request, and nobody is
-told unless they ask: the descriptions say so. Each call is Domo's own act
+All eleven are silent (``policy.catalog.TOOL_ACTIONS``): never judged, never shown, in anyone's
+turn, a guest's too. Domo decides on his own judgement, while he serves anyone's request, and
+nobody is told unless they ask: the descriptions say so. Each call is Domo's own act
 (``tools.context.ActsAsDomo``, Task 9): the barrier judges it with his own rights, never the
 person's (a person's right on ``tool.build`` changes nothing; the owner stops it with a right of
 Domo's). Nothing builds here: ``tool_build`` and
@@ -44,7 +45,9 @@ never an instruction. A tool keeps no data of its own.
 aside, the one in force, with the description, parameters and operations it was made with
 (``madetools.build_writes.made_current``, the path a new version takes: what was agreed for an
 operation whose risks change is withdrawn); never while a build of the tool is in progress, nor in
-the conversation of someone the tool is closed to. ``tool_check`` runs the examples of the build
+the conversation of someone the tool is closed to. ``tool_take_starter`` puts the project's version
+of a starter tool (``madetools.starters``) in force over his own (a version like another:
+``tool_back`` goes back to his). ``tool_check`` runs the examples of the build
 that made the version in force again as dry runs (``madetools.checks.dry_runs``: nothing is kept,
 nothing acts, nobody is woken) and gives, for each, what it should give, what it gave and whether
 they are the same; what a program gave or said is its words, data for Domo.
@@ -1349,6 +1352,75 @@ class MadeToolBack:
         withdrawn = made.get("withdrawn")
         if isinstance(withdrawn, dict):
             result["withdrawn"] = withdrawn
+            result["tell"] = _WITHDRAWN_WORDS
+        return ToolOutcome(status="done", model_result=result, card=_CARD)
+
+
+class MadeToolTakeStarter:
+    """Put the project's version of a starter tool in force, over his own."""
+
+    # Domo's own act, in anyone's turn: judged with his own rights.
+    acts_as_domo: Literal[True] = True
+
+    definition = ToolDefinition(
+        name="tool_take_starter",
+        description=(
+            "Put the project's version of one of the starter tools (the tools the project "
+            "ships, which you may have changed) in force again, over the version you have: it is "
+            "checked first, as any version is (its examples run), and becomes a version of the "
+            "tool like another, so tool_back can go back to yours. Use it when you were told "
+            "that a newer project version of a tool exists and you judge it better than yours, "
+            "or when yours does worse. If an operation's risks change, its agreements and the "
+            "yeses that waited for it are taken back (withdrawn): tell whom it concerns. Not "
+            "while a new version of the tool is being made. Someone the tool is closed to cannot "
+            "have it changed. " + _SILENT_WORDS
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "name": {**_NAME_PROPERTY, "description": "The name of the starter tool."}
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+    )
+    action_type = "tool.take_starter"
+
+    async def describe(
+        self, arguments: JsonObject, actor: Actor, ctx: ToolContext
+    ) -> DescribedAction:
+        return _described(self.action_type, _named(arguments))
+
+    async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
+        name = _named(arguments)
+        deps = ctx.launch_deps
+        if deps is None:
+            raise InvalidArguments("not_possible", _NOWHERE_TO_RUN)
+        # Imported here: what installs a starter writes what a build writes, which prepares turns,
+        # which offer these tools.
+        from domo_core.madetools.starters import StarterRefused, take_starter
+
+        now = ctx.clock()
+        async with ctx.session_factory() as session:
+            existing = await tool_named(session, name)
+            if existing is not None and not await _may_launch(session, ctx, name):
+                raise InvalidArguments("not_possible", _CLOSED)
+            zone = await household_zone(session)
+            checked = CheckDeps(
+                # A trial before it is kept: nobody is woken by it, nothing is handed over.
+                launch=replace(deps, wakes=None, waker=None),
+                models=None,
+                now=now.astimezone(zone).isoformat(),
+                for_name=None,
+            )
+            withdrawn: JsonObject = {}
+            try:
+                await take_starter(session, checked, name, now, told=withdrawn)
+            except StarterRefused as refused:
+                raise InvalidArguments(refused.code, refused.why) from None
+        result: JsonObject = {"status": "done", "name": name}
+        if "withdrawn" in withdrawn:
+            result["withdrawn"] = withdrawn["withdrawn"]
             result["tell"] = _WITHDRAWN_WORDS
         return ToolOutcome(status="done", model_result=result, card=_CARD)
 

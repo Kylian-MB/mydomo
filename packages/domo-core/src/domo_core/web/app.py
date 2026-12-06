@@ -97,7 +97,7 @@ from domo_core.confirmations.expiring import expiring_pass
 from domo_core.confirmations.weighed_again import weighed_again_pass
 from domo_core.conversation.kept import KeptMessages
 from domo_core.conversation.listeners import Listeners
-from domo_core.conversation.prepare import TurnDeps
+from domo_core.conversation.prepare import TurnDeps, made_tool_deps
 from domo_core.conversation.shelf import Shelves
 from domo_core.conversation.starts import Wakes, notifier
 from domo_core.conversation.tool_wakes import tool_wakes_pass
@@ -115,7 +115,9 @@ from domo_core.household.upkeep import (
 from domo_core.llm.speech.at_home import AtHome
 from domo_core.llm.speech.client import SpeechClient
 from domo_core.llm.speech.home import speech_home_pass
+from domo_core.madetools.checks import CheckDeps
 from domo_core.madetools.places import places_pass
+from domo_core.madetools.starters import starters_pass
 from domo_core.madetools.triggers import triggers_pass
 from domo_core.madetools.upkeep import toolmaking_pass
 from domo_core.memory.embedder import LocalEmbedder
@@ -367,6 +369,19 @@ def create_app(settings: CoreSettings) -> FastAPI:
             # Domo's ``places`` to the sandbox, which takes it without a restart: at once as
             # the core starts, and again each round for a sandbox that started again since.
             places_pass(app.state.session_factory, lambda: sandbox_of(app)),
+            # The project's starter tools, installed as tools of Domo's once the sandbox answers
+            # (at the first round it does, and again each round until then) and brought up when a
+            # newer version ships; no model reviews them.
+            starters_pass(
+                CheckDeps(
+                    launch=made_tool_deps(turns.app_turn_deps(app)),
+                    models=None,
+                    now="",
+                    for_name=None,
+                ),
+                app.state.session_factory,
+                now,
+            ),
             # After the reviews and the plans, which it must never hold back: a bounded number of
             # vectors per round (``upkeep.VECTORS_PER_PASS``).
             memory_vectors_pass(app.state.session_factory, app.state.embedder),

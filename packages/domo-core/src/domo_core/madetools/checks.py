@@ -126,6 +126,8 @@ type RefusedFor = Literal[
 _SECRET: Final = "a text has the shape of a secret (a key, a token, a code): none goes in a tool"
 _BAD_OUTPUT: Final = "bad_output"
 _NO_EXAMPLE: Final = "there is no example to check it against"
+# What the review says when none was asked (``check`` with ``review=False``).
+NOT_REVIEWED: Final = "no review was asked: the code is the project's own"
 
 
 class ReviewModels(Protocol):
@@ -702,6 +704,7 @@ async def check(
     name: str | None = None,
     settings: Mapping[str, int] | None = None,
     open_addresses: Sequence[OpenAddress] = (),
+    review: bool = True,
 ) -> CheckReport:
     """The five checks of a version (see the module docstring), in order, the first that fails
     ending them. ``purpose`` is what the tool must do (for the reviewer), ``open_addresses`` the
@@ -710,8 +713,11 @@ async def check(
     ``run_seconds`` of ``settings``), ``operations`` those the tool declares (a ``begin`` of any
     other is refused, as it would be when it runs), ``name`` the tool's (a dry run that launches it
     is refused, as it would be), ``settings`` the bounds of the dry runs (``None``: the starts).
-    It never raises for what the sandbox or the model do: a sandbox that does not answer is
-    ``sandbox_down``, a reviewer that does not, ``unavailable``."""
+    ``review=False`` leaves out the review alone (a starter tool is the project's own code, read by
+    its authors: no model is asked, and the review is ``fine`` with ``NOT_REVIEWED`` as its
+    reason; the other four checks run as for any version). It never raises for what the sandbox
+    or the model do: a sandbox that does not answer is ``sandbox_down``, a reviewer that does not,
+    ``unavailable``."""
     bounds = starts() if settings is None else settings
     seconds = bounds["run_seconds"] if max_seconds is None else max_seconds
     declared = operations or {}
@@ -742,6 +748,9 @@ async def check(
         report.sandbox_down = True
         return report
     if not all(run.passed for run in report.dry_runs):
+        return report
+    if not review:
+        report.review, report.review_reason = "fine", NOT_REVIEWED
         return report
     report.review, report.review_reason = await _review(
         deps.models,

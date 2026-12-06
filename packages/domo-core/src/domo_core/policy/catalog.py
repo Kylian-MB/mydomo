@@ -316,6 +316,7 @@ _KNOWN: Final[tuple[str, ...]] = (
     "tool.set",
     "tool.back",
     "tool.check",
+    "tool.take_starter",
     # What a running program asks the core (the tools are Domo's own, 2026-11-18): beginning an
     # operation, reading and writing its base, running later, waking Domo, and a program run by
     # hand. Everyone's, never judged nor shown.
@@ -448,6 +449,7 @@ TOOL_ACTIONS: Final = frozenset(
         "tool.set",
         "tool.back",
         "tool.check",
+        "tool.take_starter",
     }
 )
 # What Domo does to look at his tools: the judge is not asked about it. Checking one runs its

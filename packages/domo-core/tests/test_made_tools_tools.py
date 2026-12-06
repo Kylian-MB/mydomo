@@ -83,6 +83,7 @@ MADE_TOOLS = (
     "tool_set",
     "tool_back",
     "tool_check",
+    "tool_take_starter",
 )
 CODE = "def run(entry):\n    return {'result': None}\n"
 TALLY_PARAMETERS: dict[str, Any] = {

@@ -818,6 +818,52 @@ async def _bounds_written(
     return None
 
 
+async def kind_opened(
+    session: AsyncSession,
+    name: str,
+    description: str,
+    operations: Mapping[str, Operation],
+    now: datetime,
+) -> JsonObject:
+    """The kind of a tool new under ``name`` opened, with the four risks of its ``operations``
+    together (a name a removed tool freed has its kind opened again for this one). What the
+    ``madetool.built`` entry says of it: its risks. Flushed."""
+    kind = _kind_of(name, description, operations)
+    known = await session.get(ActionKind, kind.action_type)
+    told: JsonObject = {"risks": _risks_shown(kind)}
+    if known is None:
+        await add_kind(session, kind, now=now)
+    else:
+        await replace_kind(session, kind, now=now)
+    return told
+
+
+async def tool_added(
+    session: AsyncSession,
+    tool: MadeTool,
+    version: MadeToolVersion,
+    *,
+    build_id: uuid.UUID | None = None,
+) -> None:
+    """Add the new ``tool`` and make ``version``, one that passed (added to the session here when
+    it is new), the one in force: the versions a build (``build_id``) made before the tool existed
+    become the tool's. Flushed."""
+    session.add(tool)
+    await session.flush()
+    if build_id is not None:
+        await session.execute(
+            update(MadeToolVersion)
+            .where(MadeToolVersion.build_id == build_id, MadeToolVersion.tool_id.is_(None))
+            .values(tool_id=tool.id)
+            .execution_options(synchronize_session=False)
+        )
+    version.tool_id = tool.id
+    session.add(version)
+    await session.flush()
+    tool.current_version_id = version.id
+    await session.flush()
+
+
 async def _made(
     session: AsyncSession,
     build: ToolBuild,
@@ -847,14 +893,7 @@ async def _made(
         if kept is not None:
             told["kept"] = kept
         return tool, told
-    kind = _kind_of(given.name, given.description, operations)
-    known = await session.get(ActionKind, kind.action_type)
-    told: JsonObject = {"risks": _risks_shown(kind)}
-    if known is None:
-        await add_kind(session, kind, now=now)
-    else:
-        # A name a removed tool freed: its kind is opened again for this one.
-        await replace_kind(session, kind, now=now)
+    told = await kind_opened(session, given.name, given.description, operations, now)
     tool = MadeTool(
         name=given.name,
         description=given.description,
@@ -867,15 +906,5 @@ async def _made(
     kept = await _bounds_written(session, tool, given, policy)
     if kept is not None:
         told["kept"] = kept
-    session.add(tool)
-    await session.flush()
-    await session.execute(
-        update(MadeToolVersion)
-        .where(MadeToolVersion.build_id == build.id, MadeToolVersion.tool_id.is_(None))
-        .values(tool_id=tool.id)
-        .execution_options(synchronize_session=False)
-    )
-    version.tool_id = tool.id
-    tool.current_version_id = version.id
-    await session.flush()
+    await tool_added(session, tool, version, build_id=build.id)
     return tool, told

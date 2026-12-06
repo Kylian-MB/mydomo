@@ -172,6 +172,7 @@ async def test_the_model_only_sees_tools_allowed_for_the_role(guest_chat):
         # And keeping them up on his own (2026-11-21, spec 12.3).
         "tool_back",
         "tool_check",
+        "tool_take_starter",
         # And what he runs by hand at once (2026-11-18, spec 5.4).
         "program_run",
         # And what was kept aside of a result too big to read whole.

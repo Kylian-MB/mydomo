@@ -240,6 +240,7 @@ _FAMILIES: Final[tuple[Family, ...]] = (
                 "tool_set",
                 "tool_back",
                 "tool_check",
+                "tool_take_starter",
             }
         ),
     ),

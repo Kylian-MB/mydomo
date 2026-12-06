@@ -56,6 +56,7 @@ from domo_core.tools.made_tools import (
     MadeToolLaunchWhen,
     MadeToolLook,
     MadeToolRemove,
+    MadeToolTakeStarter,
     ToolSet,
     ToolsSettings,
 )
@@ -249,6 +250,7 @@ _TOOLS: tuple[InternalTool, ...] = (
     ToolSet(),
     MadeToolBack(),
     MadeToolCheck(),
+    MadeToolTakeStarter(),
     ProgramRun(),
     # What a tool of his or a program gave back that was too big to read whole.
     ShelfLook(),

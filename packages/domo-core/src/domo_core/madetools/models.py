@@ -34,7 +34,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from domo_core.db import Base
 
-Origin = Literal["domo", "project"]
+Origin = Literal["domo", "project", "starter"]
 ToolState = Literal["ready", "set_aside", "removed"]
 VersionState = Literal["checking", "ready", "refused"]
 TriggerKind = Literal["time", "arrival", "return"]
@@ -62,7 +62,7 @@ class MadeTool(Base):
         CheckConstraint(NAME_RULE, name="name_format"),
         CheckConstraint("jsonb_typeof(settings) = 'object'", name="settings_is_an_object"),
         CheckConstraint("char_length(description) BETWEEN 1 AND 200", name="description_length"),
-        CheckConstraint("origin IN ('domo', 'project')", name="origin_values"),
+        CheckConstraint("origin IN ('domo', 'project', 'starter')", name="origin_values"),
         CheckConstraint("state IN ('ready', 'set_aside', 'removed')", name="state_values"),
         CheckConstraint(
             "launches_today >= 0 AND wakes_today >= 0 AND failures_in_a_row >= 0",
@@ -86,6 +86,12 @@ class MadeTool(Base):
     description: Mapped[str]
     parameters: Mapped[dict[str, object]] = mapped_column(JSONB)
     origin: Mapped[Origin] = mapped_column(Text(), server_default=text("'domo'"))
+    # A starter tool (``madetools.starters``): the fingerprint of the shipped code its current
+    # version came from, or the last one installed while Domo's own version is in force (``None``
+    # for a tool that is no starter); and the fingerprint of a newer shipped version he was told
+    # of (``None``: none he has not been told of).
+    starter_fingerprint: Mapped[str | None]
+    starter_newer: Mapped[str | None]
     state: Mapped[ToolState] = mapped_column(Text(), server_default=text("'ready'"))
     operations: Mapped[dict[str, object]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     settings: Mapped[dict[str, object]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
