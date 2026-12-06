@@ -87,6 +87,8 @@ CLOSED: Final = "listen.closed"
 AUDIT_EVERY: Final = timedelta(minutes=1)
 # The most events that wait for one trigger's next run: the oldest go first.
 MOST_MERGED: Final = 2_000
+# How long a stop waits for Domo to be told of a listen closed for good.
+TELL_SECONDS: Final = 30.0
 # How often the supervisor reads the listens to hold.
 CHECK_SECONDS: Final = 2.0
 # How long a listen waits before the gatekeeper is asked again when it did not answer, at first
@@ -366,6 +368,13 @@ async def listen_open_of(deps: LaunchDeps, lookup: Lookup, held: _Held) -> Liste
         return "bad_request"
 
 
+def restart_wait(times: int) -> float:
+    """How long a listen whose follower failed ``times`` times in a row waits before it is
+    followed again: doubled each time, from ``FIRST_RETRY_SECONDS`` to ``LONGEST_RETRY_SECONDS``
+    (the exponent bounded: a count that grows for days never overflows)."""
+    return min(FIRST_RETRY_SECONDS * 2 ** min(max(times, 0), 16), LONGEST_RETRY_SECONDS)
+
+
 class _Follower:
     """One listen followed (see the module docstring): held in the gatekeeper, its batches handed
     to its triggers, synced when it may have missed something."""
@@ -376,9 +385,14 @@ class _Follower:
         self.held = held
         self.sync_first = sync_first
         self.closed_for_good = False
+        # Whether a batch was handed over whole: a follower that did is no failure in a row.
+        self.healthy = False
         self._task: asyncio.Task[None] | None = None
         self._runs: dict[uuid.UUID, _Run] = {}
         self._sync: asyncio.Task[None] | None = None
+        # The wake that tells Domo the listen closed for good: never cancelled by a stop (the
+        # supervisor stops a follower as soon as its row reads closed).
+        self._telling: asyncio.Task[None] | None = None
         self._sync_again = False
         self._counts = _Counts()
         self._written: datetime | None = None
@@ -391,7 +405,10 @@ class _Follower:
         self._task = asyncio.create_task(self._follow())
 
     async def stop(self) -> None:
-        """Stop following: its task, its runs and its sync are cancelled and waited for."""
+        """Stop following: its task, its runs and its sync are cancelled and waited for; Domo
+        told of a close for good first (``TELL_SECONDS`` at most)."""
+        if self._telling is not None and not self._telling.done():
+            await asyncio.wait({self._telling}, timeout=TELL_SECONDS)
         tasks = [self._task, self._sync, *(run.task for run in self._runs.values())]
         live = [task for task in tasks if task is not None and not task.done()]
         for task in live:
@@ -427,6 +444,7 @@ class _Follower:
                 after = batch.last
                 try:
                     await self._take(batch)
+                    self.healthy = True
                 except Exception as error:
                     # What could not be handed is lost: the tool syncs instead, and the listen
                     # goes on (asking the gatekeeper to hold it again would reconnect it).
@@ -500,10 +518,9 @@ class _Follower:
             # Imported here: what wakes Domo launches tools in turn.
             from domo_core.madetools.troubles import Trouble, wake_for_trouble
 
-            await wake_for_trouble(
-                self.deps,
-                Trouble("listen_closed", self.held.tool_name, code, tool_id=self.held.tool_id),
-            )
+            trouble = Trouble("listen_closed", self.held.tool_name, code, tool_id=self.held.tool_id)
+            self._telling = asyncio.create_task(wake_for_trouble(self.deps, trouble))
+            await asyncio.shield(self._telling)
 
     async def _take(self, batch: ListenBatch) -> None:
         """A batch: each trigger handed the events it fits, and what it says counted."""
@@ -698,11 +715,16 @@ async def listen_supervisor(
                     if same:
                         # Its follower failed: followed again later each time (asking the
                         # gatekeeper to hold it again sends the token again), and synced.
-                        times, not_before = failed.get(one.id, (0, 0.0))
+                        # One that handed a batch over whole before it failed starts again from
+                        # the first wait: a failure once a week never waits a minute.
+                        times, not_before = (
+                            (0, 0.0)
+                            if found is not None and found.healthy
+                            else failed.get(one.id, (0, 0.0))
+                        )
                         if time.monotonic() < not_before:
                             continue
-                        wait = min(FIRST_RETRY_SECONDS * 2**times, LONGEST_RETRY_SECONDS)
-                        failed[one.id] = (times + 1, time.monotonic() + wait)
+                        failed[one.id] = (times + 1, time.monotonic() + restart_wait(times))
                         sync_first = True
                     else:
                         failed.pop(one.id, None)

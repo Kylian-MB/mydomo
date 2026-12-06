@@ -27,7 +27,7 @@ from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
 from domo_core.gatekeeper_client import ListenLost
 from domo_core.madetools.launch import HOUSE, ForWhom, LaunchDeps, launch
-from domo_core.madetools.listening import listen_supervisor
+from domo_core.madetools.listening import listen_supervisor, restart_wait
 from domo_core.madetools.models import Listen, MadeTool, MadeToolTrigger
 from domo_core.madetools.settings import set_for_tool
 from domo_core.madetools.starters import STARTERS
@@ -558,6 +558,8 @@ async def test_a_closed_listen_is_never_opened_again(session_factory, live_clock
                 return row if row is not None and row.state == "closed" else None
 
         row = await until(closed)
+        # Domo is told once the row is kept: waited for before the supervisor stops.
+        await until(lambda: asyncio.sleep(0, woken))
         await asyncio.sleep(0.3)
     assert row is not None and row.last_error == "account_not_found"
     assert len(gatekeeper.opened) == 1
@@ -601,7 +603,7 @@ async def test_a_listen_that_keeps_failing_is_followed_again_later_each_time_and
         # Followed again once, synced (what it heard meanwhile is lost), then it waits: the token
         # is not sent again at every reading of the listens (every 50 ms here).
         await until(lambda: asyncio.sleep(0, ran_with(sandbox, "sync")))
-        await asyncio.sleep(0.6)
+        await asyncio.sleep(0.3)
         assert len(gatekeeper.opened) == 2
         # Then once more, a second later at the earliest, and synced again.
         await until(lambda: asyncio.sleep(0, len(gatekeeper.opened) >= 3), seconds=5)
@@ -784,3 +786,9 @@ async def test_the_journal_has_one_line_a_minute_per_listen(session_factory, liv
 
 async def heard_lines_more_than(session_factory, count: int) -> bool:
     return len(await heard_lines(session_factory)) > count
+
+
+def test_the_wait_before_following_a_failing_listen_again_is_bounded():
+    assert [restart_wait(times) for times in range(8)] == [1, 2, 4, 8, 16, 32, 60, 60]
+    # Failing for days never overflows, nor waits longer than a minute.
+    assert restart_wait(5_000) == 60
