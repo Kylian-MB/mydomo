@@ -656,3 +656,22 @@ async def test_a_return_trigger_that_cannot_be_claimed_never_holds_back_the_othe
 def test_the_triggers_pass_is_one_of_the_upkeep():
     source = Path(web_app.__file__).read_text(encoding="utf-8")
     assert "triggers_pass(turns.app_turn_deps(app))" in source
+
+
+def test_the_arguments_of_a_trigger_may_name_a_thing_of_the_house_never_a_token():
+    """A trigger that switches a thing is given its identifier (review, I-7)."""
+    from domo_core.madetools.program_actions import trigger_arguments
+    from domo_core.tools.context import InvalidArguments
+
+    schema = {"type": "object", "properties": {"ids": {"type": "array"}, "state": {}}}
+    relay, light = "relay.cellar_board_2_channel_11", "switch.living_room_ceiling_light_2"
+    trigger_arguments(schema, {"ids": [relay, light], "state": "on"}, 1_000)
+    for token in (
+        "sk_live.9f8a7b6c5d4e3f2a1b0c",
+        "ab12cd34ab12cd34ab12cd34",
+        "switch.token_a1b2c3d4e5f6a7",
+        "Relay.Cellar_Board_2_Channel_11",
+    ):
+        with pytest.raises(InvalidArguments) as refused:
+            trigger_arguments(schema, {"ids": [relay, token], "state": "on"}, 1_000)
+        assert refused.value.code == "not_possible", token

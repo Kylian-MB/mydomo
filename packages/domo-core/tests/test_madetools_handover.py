@@ -25,6 +25,7 @@ from domo_core.channels.turns import app_turn_deps
 from domo_core.conversation.prepare import TOOL_MARKER, made_tool_deps
 from domo_core.conversation.starts import Wakes
 from domo_core.conversation.tool_wakes import tool_wake_turn, tool_wakes_pass
+from domo_core.learning.models import WentWrong
 from domo_core.llm.models import ProviderUser
 from domo_core.llm.types import ChatMessage, ToolCall
 from domo_core.madetools import handover
@@ -42,10 +43,12 @@ from domo_core.madetools.models import (
     MadeToolRun,
     MadeToolTrigger,
     MadeToolVersion,
+    ToolBuild,
 )
 from domo_core.madetools.offered import READ_AS
 from domo_core.madetools.service import fingerprint, set_aside
 from domo_core.madetools.settings import set_for_tool, set_house
+from domo_core.madetools.troubles import Trouble, wake_for_trouble
 from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.roles import Actor
 from domo_core.prompts import ToolWake, tool_wake_heading
@@ -1016,3 +1019,126 @@ async def test_a_program_run_by_hand_is_told_as_a_program_even_without_its_run()
         [ToolWake(handover.BY_HAND, 1, given_by="program")],
         [ToolWake(handover.BY_HAND, 2)],
     ]
+
+
+# --- a build refused round after round (piece B, Task 4) ----------------------------------------
+
+BUILD_CODE = "def run(entry):\n    return entry['arguments']['do']\n"
+BUILD_EXAMPLE = {"entry": {"do": "list the rooms upstairs"}, "expected": {"rooms": []}}
+PROGRAM_SAID = "KeyError: 'do'"
+
+
+async def refused_build(session_factory, clock, tool: MadeTool | None, refused: int = 5):
+    """A build of ``tool`` (``None``: of a new tool, ``lamps``) paused after ``refused`` rounds
+    in a row that made no tool, with the version its last round refused; committed."""
+    async with session_factory() as writer:
+        build = ToolBuild(
+            name="lamps" if tool is None else tool.name,
+            purpose="Lists the rooms of the house.",
+            examples=[BUILD_EXAMPLE],
+            tool_id=None if tool is None else tool.id,
+            state="waiting",
+            rounds=refused,
+            refused_in_a_row=refused,
+            not_before=clock() + timedelta(seconds=10),
+            last_progress_at=clock(),
+        )
+        writer.add(build)
+        await writer.flush()
+        writer.add(
+            MadeToolVersion(
+                tool_id=build.tool_id,
+                build_id=build.id,
+                fingerprint=fingerprint(BUILD_CODE),
+                code=BUILD_CODE,
+                state="refused",
+                checks={"passed": False, "dry_runs": [{"example": 1, "status": "error"}]},
+            )
+        )
+        await writer.commit()
+        return build
+
+
+async def test_what_he_is_woken_with_names_the_check_and_the_way_out(
+    session_factory, live_clock, dana
+):
+    woken: Woken = []
+    deps = deps_of(session_factory, live_clock, FakeSandbox(), woken)
+    # The build of a new version of a tool that exists.
+    tool = await add_tool(session_factory, "house")
+    changed = await refused_build(session_factory, live_clock, tool)
+    await wake_for_trouble(
+        deps,
+        Trouble.build_refused(changed, "dry_runs", "example 1 ended error", error=PROGRAM_SAID),
+    )
+    # The build of a tool that does not exist yet, refused by the reviewer.
+    new = await refused_build(session_factory, live_clock, None, refused=1)
+    await wake_for_trouble(deps, Trouble.build_refused(new, "review", "it answers a bare ok"))
+    # On his own, in the owner's conversation.
+    [(whom, [first]), (again, [second])] = woken
+    assert whom == again == dana.id
+    assert first == ToolWake(
+        tool="house",
+        content={
+            "trouble": "build_refused",
+            "reason": "example 1 ended error",
+            "refused_in_a_row": 5,
+            "check": "dry_runs",
+            "says": (
+                "the last 5 rounds of the build of your tool house were refused; the tool is as "
+                "it was, nothing new is in force. Look (tool_look); if what you asked was wrong, "
+                "correct it (tool_change or tool_build with replace: on your own the pause "
+                "stays), else wait, or give the request another way"
+            ),
+            "build": str(changed.id),
+            # The program's words, under the key a failed launch gives them: data.
+            "error": PROGRAM_SAID,
+        },
+    )
+    assert second == ToolWake(
+        tool="lamps",
+        content={
+            "trouble": "build_refused",
+            "reason": "it answers a bare ok",
+            "refused_in_a_row": 1,
+            "check": "review",
+            "says": (
+                "the last round of the build of your tool lamps was refused; the tool does not "
+                "exist yet. If what you asked was wrong, correct it (tool_build with replace: on "
+                "your own the pause stays), else wait, or give the request another way"
+            ),
+            "build": str(new.id),
+        },
+    )
+    # No code, no example, no purpose: he looks if he wants them.
+    for wake in (first, second):
+        told = json.dumps(wake.content)
+        assert "def run" not in told and "upstairs" not in told and "Lists the rooms" not in told
+    # Nothing is noted as having gone wrong: the builds go on.
+    async with session_factory() as reader:
+        assert list(await reader.scalars(select(WentWrong))) == []
+        states = {build.state for build in await reader.scalars(select(ToolBuild))}
+    assert states == {"waiting"}
+
+
+async def test_enough_wakes_today_and_he_is_not_woken(session_factory, live_clock, dana):
+    async with session_factory() as writer:
+        await set_house(writer, {"trouble_wakes_per_day": 1})
+        await writer.commit()
+    woken: Woken = []
+    deps = deps_of(session_factory, live_clock, FakeSandbox(), woken)
+    first = await refused_build(session_factory, live_clock, None)
+    await wake_for_trouble(deps, Trouble.build_refused(first, "imports", "line 1: no"))
+    tool = await add_tool(session_factory, "house")
+    second = await refused_build(session_factory, live_clock, tool)
+    await wake_for_trouble(deps, Trouble.build_refused(second, "imports", "line 1: no"))
+    # Once today: the second he finds with tool_look.
+    assert [(whom, [wake.tool for wake in wakes]) for whom, wakes in woken] == [
+        (dana.id, ["lamps"])
+    ]
+    async with session_factory() as writer:
+        await set_house(writer, {"trouble_wakes_per_day": 0})
+        await writer.commit()
+    live_clock.advance(timedelta(days=1))
+    await wake_for_trouble(deps, Trouble.build_refused(second, "imports", "line 1: no"))
+    assert len(woken) == 1

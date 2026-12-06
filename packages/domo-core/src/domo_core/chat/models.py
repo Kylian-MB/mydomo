@@ -89,9 +89,10 @@ class MessageAction(Base):
     in ``confirmation_id``), ``refused`` by the barrier, ``invalid`` (the arguments were
     rejected) or ``failed``. ``summary`` is what the chat page shows as the action's card: it
     holds no secret, token or link. ``action_type`` is empty when the model called a name that
-    is no tool's. ``by_domo``: the call was judged as Domo's own act (making his tools, or any
-    call of a turn he acts in on his own, Task 9): it is in his history, never in the person's
-    whose conversation it is (``policy.facts``).
+    is no tool's. ``seen`` is what the call was on and what it gave, reduced to short values
+    (``conversation.seen``), for the history a model is sent. ``by_domo``: the call was judged
+    as Domo's own act (making his tools, or any call of a turn he acts in on his own, Task 9):
+    it is in his history, never in the person's whose conversation it is (``policy.facts``).
     """
 
     __tablename__ = "message_actions"
@@ -101,6 +102,9 @@ class MessageAction(Base):
         ),
         # "The actions of these replies" (the page, the history sent to the model).
         Index("ix_message_actions_message_id", "message_id"),
+        # What the call was on and what it gave, reduced and bounded (``conversation.seen``): the
+        # worst case, every quote escaped, is about 620 characters.
+        CheckConstraint("seen IS NULL OR char_length(seen::text) <= 1000", name="seen_length"),
         # The assistant's reason, one line (``confirmations.judge.MAX_JUDGE_REASON_LENGTH``).
         CheckConstraint("char_length(idea_reason) <= 200", name="idea_reason_length"),
         # "What was done about this thing, lately" (``policy.subjects``).
@@ -124,4 +128,11 @@ class MessageAction(Base):
     subject_key: Mapped[str | None]
     # Why the assistant did it, when it was his own idea; ``None`` for what a person asked.
     idea_reason: Mapped[str | None]
+    # What the call was on and what it gave (``{"on": str, "gave": str, "from_tool": bool}``,
+    # ``conversation.seen.seen_of``): short values only. A text of 40 characters at most is kept
+    # as it is, whoever wrote it (a name, a short reason); never a value under a key that names
+    # a secret nor a text with the shape of one, never a note's words, never what the steps of a
+    # chain or a changed request carried.
+    # ``None``: nothing is kept of it (his own mind, a note's words, a row from before).
+    seen: Mapped[dict[str, object] | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())

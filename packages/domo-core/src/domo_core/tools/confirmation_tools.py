@@ -230,8 +230,9 @@ class ConfirmationRequireExplicit:
             "or that would make a sensible person doubt: it does not sound like them, something "
             "contradicts what you know, it looks like a mistake. That an action is serious or "
             "cannot be undone is no such reason: telling it once to someone who does not know is "
-            "your judge's business, and someone who says they know is not asked again. It never "
-            "asks less than what is asked already. The reason is shown on the request: write it "
+            "your judge's business, and someone who says they know is not asked again. Nor is the "
+            "wording of a yes they gave: a yes is the intent, in any words. It never asks less "
+            "than what is asked already. The reason is shown on the request: write it "
             "for the person, in their language, in a few plain words."
         ),
         parameters={
@@ -293,7 +294,8 @@ class AskBeforeActing:
             "make a sensible person doubt: it does not sound like them, something contradicts "
             "what you know, it looks like a mistake. That an action is serious or cannot be "
             "undone is no such reason: telling it once to someone who does not know is your "
-            "judge's business, and someone who says they know is not asked again. Call it right "
+            "judge's business, and someone who says they know is not asked again. Nor is the "
+            "wording of a yes they gave: a yes is the intent, in any words. Call it right "
             "before that action, with the reason, for the person. It never asks less, and it "
             "never lets you do what the judge refused."
         ),

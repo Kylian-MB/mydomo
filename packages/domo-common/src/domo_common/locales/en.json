@@ -1199,6 +1199,7 @@
   "audit.line.madetool.settings_changed": "{when}: the assistant changed the bounds of his own tools.",
   "audit.line.madetool.went_back": "{when}: in the conversation of {who}, the assistant brought back an earlier version of one of his own tools.",
   "audit.line.madetool.build_opened": "{when}: in the conversation of {who}, the assistant began to make one of his own tools.",
+  "audit.line.madetool.build_rewritten": "{when}: in the conversation of {who}, the assistant corrected what he had asked of one of his own tools that was being made.",
   "audit.line.madetool.removed": "{when}: in the conversation of {who}, the assistant removed one of his own tools.",
   "audit.line.madetool.trigger_set": "{when}: in the conversation of {who}, the assistant gave one of his own tools a time or an event to launch at.",
   "audit.line.madetool.trigger_cancelled": "{when}: in the conversation of {who}, the assistant took away a time or an event one of his own tools launched at.",

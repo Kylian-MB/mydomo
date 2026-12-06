@@ -93,7 +93,7 @@ from domo_core.plans.schedule import as_local
 from domo_core.policy.actions import DescribedAction, FactValue
 from domo_core.policy.asks import Asked, AskedBy
 from domo_core.policy.catalog import Risks
-from domo_core.policy.facts import STOPPED_FOR_A_YES
+from domo_core.policy.facts import OUTCOME_UNKNOWN, STOPPED_FOR_A_YES
 from domo_core.policy.rights import Approver, load_rights
 from domo_core.policy.roles import Actor
 from domo_core.policy.settings import load_policy_settings
@@ -154,6 +154,8 @@ _SILENT_CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 # went through.
 _STOPPED_CARD: Final[JsonObject] = {**_SILENT_CARD, "launch": STOPPED_FOR_A_YES}
 _FAILED_CARD: Final[JsonObject] = {"key": "action.card.failed", "params": {}}
+# A launch that failed once its requests may already have left: what it did is unknown.
+_UNKNOWN_CARD: Final[JsonObject] = {**_FAILED_CARD, "reason": OUTCOME_UNKNOWN}
 _LONG_AGO: Final = datetime.min.replace(tzinfo=UTC)
 
 
@@ -497,7 +499,9 @@ def outcome_of(launched: Launched) -> ToolOutcome:
     with a card nobody is shown (``made.*`` is silent). A launch that stopped for a yes is no
     failure (the call, and the yes that ran it, went as far as they could: ``"launch":
     "stopped"``, and what it waits for in its result) and no use of the tool either: its card says
-    so (``_STOPPED_CARD``). One that stopped with nothing to ask is a failure."""
+    so (``_STOPPED_CARD``). One that stopped with nothing to ask is a failure. A failure whose
+    requests may already have left (``Launched.may_have_acted``) says so on its card
+    (``OUTCOME_UNKNOWN``): it may have acted."""
     told: JsonObject = {"launch": launched.status, "result": launched.result}
     if launched.status == "running":
         told["detail"] = RUNNING_DETAIL
@@ -507,7 +511,8 @@ def outcome_of(launched: Launched) -> ToolOutcome:
         return ToolOutcome(
             status="done", model_result={**told, "next": STOPPED_NEXT}, card=_STOPPED_CARD
         )
-    return ToolOutcome(status="failed", model_result=told, card=_FAILED_CARD)
+    card = _UNKNOWN_CARD if launched.may_have_acted else _FAILED_CARD
+    return ToolOutcome(status="failed", model_result=told, card=card)
 
 
 # What Domo reads with what a program gave back: whose words they are, and how to read them.

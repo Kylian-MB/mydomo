@@ -30,6 +30,7 @@ TaskKind = Literal[
     "voice_print",
     "attention",
     "heard_sorting",
+    "done_check",
 ]
 
 # What a model does for a task: talk (a chat model), or one of the jobs of sound.
@@ -67,6 +68,13 @@ TASKS: Final[Mapping[TaskKind, TaskSpec]] = MappingProxyType(
         # Whether a heard phrase is for Domo, and the sorting of what was heard.
         "attention": TaskSpec(False, "small", None),
         "heard_sorting": TaskSpec(True, "small", None),
+        # Whether an answer says something was just done (``conversation.done_check``): one
+        # short question. It starts on a medium model (ruling B25): asked live on 80 answers in
+        # four languages, a medium model was right on 79 with no false yes (median 0.71 s), a
+        # small one on 75 with 4 false yes, where the gate allows 2 (a false yes replaces a good
+        # reply). No minimum: his choice of a level or of a model for it (``models_choose``) is
+        # his lever on the check.
+        "done_check": TaskSpec(False, "medium", None),
     }
 )
 

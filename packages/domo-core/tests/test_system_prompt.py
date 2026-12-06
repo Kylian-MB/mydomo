@@ -159,6 +159,13 @@ def test_the_fixed_text_stays_under_9000():
     assert len(fixed_text()) < 9000
 
 
+def test_the_record_of_his_acts_made_the_fixed_text_shorter():
+    """The sentence about the action lines was exchanged for a shorter one (18 characters
+    fewer): nothing else of that piece went into the fixed text. Proof 10 of piece B later
+    took what was left under 9 000 (``FIXED_TEXT_AT_MOST``)."""
+    assert len(fixed_text()) <= FIXED_TEXT_AT_MOST
+
+
 # The length of the fixed text when the people of the house became the assistant's to keep (Task
 # 0 of that chantier, measured on the merged tree): what he must know of his gestures on people is
 # in his tools' descriptions and the context, never more fixed text. Measured again at the merge
@@ -203,8 +210,8 @@ def test_not_possible_became_look_for_a_way():
         "once and tell the person in your words what is to be done and at what cost: their yes "
         "runs it; on your own for the house, the cost is yours to judge. The first time something "
         "you do on your own touches someone, tell them if you judge they do not know; when they "
-        "no longer want it, stop it, cancel what was set for them and remember it. Do not speak "
-        "of your tools unless they ask. Never promise what you cannot do, nor invent results."
+        "no longer want it, stop it, cancel what was set for them and remember it. Never promise "
+        "what you cannot do, nor invent results."
     ) in prompt
     # The ask is the call itself: nothing waits for their agreement before calling (R20).
     assert "once they agree" not in prompt
@@ -362,8 +369,9 @@ def test_the_memory_line_of_the_fixed_text():
     assert "not earlier conversations yet" not in prompt
     assert "earlier conversations" not in prompt
     for sentence in (
-        "Memory: you keep what matters with your memory tools, and it comes back to you in the "
-        "context.",
+        # Piece B (Task 14): what he is taught or told is wrong is kept in the same answer.
+        "Memory: keep what matters with your memory tools, at once if taught or corrected; it "
+        "returns in context.",
         # F3 (the owner's trial of 0.9.0): no "noted", no "I'll keep that in mind".
         "You decide what to keep, change and forget, without asking or announcing it (no "
         '"noted", no "I\'ll keep that in mind"; a plain "okay" is fine); know things, do not '
@@ -381,6 +389,41 @@ def test_the_memory_line_of_the_fixed_text():
     ):
         assert sentence in prompt, sentence
     assert len(fixed_text()) < 9000
+
+
+def test_the_fixed_text_tells_him_to_keep_at_once_what_he_is_taught():
+    """Piece B (Task 14): the gesture was missing on the owner's evening (nothing kept of what he
+    was told the rooms were). This proves the edit, not the behaviour (live proof 10 does); the
+    fixed text did not grow for it."""
+    prompt = " ".join(fixed_text().split())
+    assert "at once if taught or corrected" in prompt
+    assert "and it comes back to you in the context" not in prompt
+    assert len(fixed_text()) <= FIXED_TEXT_AT_MOST
+
+
+def test_a_yes_is_the_intent_and_a_harmless_try_is_no_guess():
+    """Proof 10 of piece B (the owner's example): told to go on, he asked again and again for
+    "a real yes" in set words, and kept asking which thing it was rather than trying. The
+    owner's rules: a yes is the intention, in any words; what is understood is done; trying what
+    is harmless and can be undone is fine, and the person says which one it was. Said once, in
+    general: nothing here is about one kind of thing or one word. The second smoke: he still
+    called a wrong try a risk, asked before each next one, and stopped by himself after nine; a
+    try is no guess even if wrong, and he goes on, unasked, until it is found or none is left.
+    Other words were made shorter for it (what never naming tools to people already says is
+    gone)."""
+    prompt = " ".join(fixed_text().split())
+    assert (
+        "When what a person asks is unclear, ask rather than guess. A harmless try you can undo "
+        "is no guess, even if wrong: try one thing, ask if it was that, and go on to the next "
+        "without asking, until found or none is left."
+    ) in prompt
+    assert "without asking whether they are sure. A yes is the intent, in any words." in prompt
+    assert len(fixed_text()) <= FIXED_TEXT_AT_MOST
+
+
+# The bound of the fixed text: 8 971 before Task 14 of piece B (measured, its sentence exchanged
+# for others); proof 10 of piece B took it to just under 9 000, never beyond.
+FIXED_TEXT_AT_MOST = 8999
 
 
 def a_memory(content: str, **named) -> MemoryLine:
@@ -624,7 +667,6 @@ def test_every_identifier_in_the_text_is_a_tool_or_a_field_of_a_pending_request(
         "when the person waits, do it yourself now, by hand if you must (program_run)",
         "when it will be asked again, build yourself a tool for it",
         "a request that must wait for a tool is kept in a plan",
-        "do not speak of your tools unless they ask",
         # A stop for a yes is called again with yes_for at once, told in his words (R20).
         "call it again with yes_for at once and tell the person in your words",
         # What he does on his own: told once if they do not know, stopped when they say so.
@@ -636,7 +678,7 @@ def test_every_identifier_in_the_text_is_a_tool_or_a_field_of_a_pending_request(
         # owner's first real try of the voice, 2026-11-27: his own setting refused twice).
         "the person may explain or insist: then call it again, your judge weighs it",
         # The summary lines of earlier actions (decision D7) are the system's, never Domo's.
-        "never write such lines yourself",
+        "the system's record of what you did and got. never write them.",
     ],
 )
 def test_the_sentences_that_bind_domo_are_in_the_text(sentence):
@@ -751,11 +793,24 @@ def test_the_fixed_text_is_short_and_plain():
     assert "\r" not in prompt
 
 
-def test_the_example_of_an_action_line_is_the_one_the_history_uses():
-    """The text shows Domo what the history's summary of an action looks like: it must be the
-    exact format the chat writes, or Domo would not recognise the real lines."""
-    action = MessageAction(action_type="household.list", status="done")
-    assert action_line(action) in fixed_text()
+def test_the_fixed_text_names_the_record_of_his_acts():
+    """The text tells him what the lines at the start of his earlier replies are: the system's
+    record of what he did and got, which he never writes himself. (This proves the edit: that he
+    reads them is proven by the live proofs.) The lines start as the text says they do."""
+    said = (
+        "Earlier replies start with [action ...] lines, the system's record of what you did "
+        "and got. Never write them."
+    )
+    assert said in fixed_text()
+    assert "Earlier replies may start with lines like" not in fixed_text()
+    short = MessageAction(action_type="household.list", status="done")
+    detailed = MessageAction(
+        action_type="made.house",
+        status="done",
+        seen={"on": '{"ids":["r07"]}', "gave": '{"after":[]}', "from_tool": True},
+    )
+    for line in (action_line(short), action_line(detailed, detailed=True)):
+        assert line.startswith("[action ") and line.endswith("]")
 
 
 def test_the_fixed_text_is_the_same_for_everyone():

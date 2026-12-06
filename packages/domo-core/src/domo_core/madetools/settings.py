@@ -171,7 +171,8 @@ _ALL: Final = (
         "trouble_wakes_per_day",
         5,
         0,
-        "How many times a day you are woken because a tool was set aside or a build abandoned.",
+        "How many times a day you are woken because a tool was set aside, a build abandoned or "
+        "a build refused round after round.",
     ),
     # Going out (step 2, spec 13.3): what one request a program sends through the gatekeeper may
     # take, and how many one launch sends; how long a site's session is kept unused.

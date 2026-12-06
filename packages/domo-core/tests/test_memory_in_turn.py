@@ -16,16 +16,19 @@ from datetime import UTC, timedelta
 from typing import Any
 
 import anyio
+import pytest
 from chat_support import ChatPilot, ChatServer
 from domo_core.accounts.models import Person
 from domo_core.chat.models import Message
 from domo_core.conversation.prepare import RECALL_QUERY_CHARS, recall_query
 from domo_core.llm.models import ModelChoices
+from domo_core.llm.types import ToolCall
 from domo_core.memory.models import Kind, Memory
 from domo_core.memory.search import QUERY_SECONDS
 from domo_core.memory.service import keep
-from fakes import FakeChatModel
+from fakes import FakeChatModel, FakeSandbox
 from sqlalchemy import select
+from test_madetools_in_turn import add_tool, answers, done
 
 WHY = "the person asked to spend less"
 CORE_HEADING = "What you know (always): "
@@ -379,3 +382,78 @@ async def test_what_a_turn_gave_is_marked_served_once_it_is_over(
     await chat_server.wait_for_wakes()
     served = await stored(chat_server, [bike, other])
     assert served[bike].served_at is not None and served[other].served_at is None
+
+
+# --- what he is taught, kept in the turn that answers it (piece B, Task 14, ruling B18) ---------
+
+CORRECTION = "non, c'est le capteur de l'alarme"
+NO_PARAMETERS = {"type": "object", "properties": {}, "additionalProperties": False}
+# What his tool of the house gives back: a name nobody of the house wrote.
+LISTED = [{"id": "binary_sensor.alarm_zone_12_contact", "name": "Alarm sensor"}]
+
+
+def keeping(content: str, their_words: str | None = None) -> ToolCall:
+    arguments: dict[str, Any] = {
+        "content": content,
+        "subject": "house",
+        "kind": "fact",
+        "private": False,
+        "core": False,
+    }
+    if their_words is not None:
+        arguments["their_words"] = their_words
+    return ToolCall("k1", "memory_keep", json.dumps(arguments))
+
+
+LAUNCH = ToolCall("c1", "t_house", "{}")
+
+
+async def origin_of_a_turn(
+    chat: ChatPilot, chat_server: ChatServer, session_factory, script: list[Any], content: str
+) -> str | None:
+    """The turn answers the correction with ``script`` (a real launch of a tool he made among its
+    calls); the origin of the memory it kept, ``content``."""
+    chat_server.sandbox = FakeSandbox(answers(done(LISTED)))
+    await add_tool(session_factory, "house", parameters=NO_PARAMETERS)
+    chat.use_model(FakeChatModel(tool_script=script))
+    reply = await chat.say(CORRECTION)
+    assert {"tool": "t_house", "status": "done"} in reply.actions
+    async with session_factory() as session:
+        return await session.scalar(select(Memory.origin).where(Memory.content == content))
+
+
+async def test_kept_before_the_launch_it_is_their_own_words(
+    owner_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    content = "What I switched first is the alarm sensor, not the office light."
+    script = [keeping(content), LAUNCH, "D'accord."]
+    origin = await origin_of_a_turn(owner_chat, chat_server, session_factory, script, content)
+    assert origin == "own_words"
+
+
+async def test_kept_after_the_launch_in_his_own_sentence_it_is_others_words(
+    owner_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    content = "What I switched first is the alarm sensor, not the office light."
+    script = [LAUNCH, keeping(content), "D'accord."]
+    origin = await origin_of_a_turn(owner_chat, chat_server, session_factory, script, content)
+    assert origin == "others_words"
+
+
+async def test_kept_after_the_launch_as_their_own_sentence_it_is_their_own_words(
+    owner_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    content = "c'est le capteur de l'alarme"
+    script = [LAUNCH, keeping(content, their_words=content), "D'accord."]
+    origin = await origin_of_a_turn(owner_chat, chat_server, session_factory, script, content)
+    assert origin == "own_words"
+
+
+@pytest.mark.parametrize("cited", ["c'est le capteur de l'alarme", "capteur", None])
+async def test_a_tool_s_text_kept_after_the_launch_is_never_their_own_words_whatever_passage_is_cited(  # noqa: E501
+    owner_chat: ChatPilot, chat_server: ChatServer, session_factory, cited: str | None
+):
+    content = "Alarm sensor is the thing by the cellar door."
+    script = [LAUNCH, keeping(content, their_words=cited), "D'accord."]
+    origin = await origin_of_a_turn(owner_chat, chat_server, session_factory, script, content)
+    assert origin == "others_words"

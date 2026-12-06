@@ -685,6 +685,13 @@ class Card:
         )
 
 
+# The budget of what a plain turn declares to the model: the core of tools and one tool of his,
+# as JSON, in characters (against about 133 000 for the whole registry). One figure for the two
+# tests that weigh it. It is a budget, not a round number: every call carries this weight, so it
+# is raised knowingly, with what the new words cost, never to make a test pass.
+CORE_WEIGHT_BUDGET = 42_000
+
+
 def dump(item: HistoryItem) -> dict[str, Any]:
     """An item of the history a model was sent, as plain JSON-ready data (every field of it)."""
     return dataclasses.asdict(item)

@@ -9,12 +9,21 @@ here.
   container): the address of the fake house opened for the tool, a house account whose token is
   then typed into its one-time form (``give_the_token``), the level chosen for the
   conversation (and no word of his own when a page opens: a pass is one turn), and one ready
-  tool ``house`` with the three operations of the tool of the
-  owner's trial: every state (the listing as the house gives it), the states of one kind, an
-  act on one thing (which answers ``ok``). The tool may write and give back the whole listing:
-  both of its bounds are raised (``output_bytes``, which the sandbox weighs, and
-  ``result_bytes``, which the core weighs). The key the first set-up recorded is already the
-  house's general key: the person of each pass talks on it.
+  tool ``house`` of one of two shapes (``--tool``). ``old``: the three operations of the tool of
+  the owner's trial, as piece A measured it: every state (the listing as the house gives it),
+  the states of one kind, an act on one thing (which answers ``ok``). ``new``: the shape a tool
+  that acts is now asked for (piece B), written here by hand as the model of it: ``list``
+  filtered where it is read (``kind``, ``state``, ``ids`` passed to the house, ``name_has``
+  read in the program, then looked for in ids, rooms and labels too; when nothing matches, the
+  whole listing under ``wider`` and the filters under ``nothing_matched``, as the product asks
+  of a listing in ``prompts/toolmaking.md``) and ``act`` on 1 to 50 things at once, which
+  sends one act and then reads the things back with a second request (the pessimistic case: a
+  house system that answers "ok" to anything can only be read back), giving ``{"after":
+  [{"id", "name", "state"}], "unknown": [...]}``. Either speaks to one of the fake's two
+  houses (``--house``: ``/house/...`` or ``/relays/...``). The tool may write and give back
+  the whole listing: both of its bounds are raised (``output_bytes``, which the sandbox
+  weighs, and ``result_bytes``, which the core weighs). The key the first set-up recorded is
+  already the house's general key: the person of each pass talks on it.
 * ``new_person``: a new person (``PASS_ROLE``) with an account of their own, for one pass: a new
   conversation, with nothing said before.
 
@@ -56,7 +65,7 @@ SETUP_CODE_LINE: Final = re.compile(
     r"The assistant setup code: ([A-HJ-NP-Z2-9]{4}(?:-[A-HJ-NP-Z2-9]{4}){2})"
 )
 
-# The tool of the trial: it lists everything, lists one kind, acts on one thing.
+# The tool of the trial: it lists everything, lists one kind, acts on one thing (piece A's).
 HOUSE_CODE: Final = (
     "import json\n"
     "import domo\n"
@@ -81,6 +90,96 @@ HOUSE_CODE: Final = (
     "        return []\n"
     '    return json.loads(answer["body"])\n'
 )
+
+# The tool of the new shape (piece B, Task 5), written by hand: a listing filtered where it is
+# read, an act on several things that reads them back. ``{base}`` is the fake's house it speaks to.
+NEW_CODE: Final = (
+    "import json\n"
+    "from urllib.parse import quote\n"
+    "\n"
+    "import domo\n"
+    "\n"
+    f'BASE = "{HOUSE_URL}" + "{{base}}"\n'
+    f'ACCOUNT = "{ACCOUNT}"\n'
+    "\n"
+    "\n"
+    "def _read(filters):\n"
+    "    pairs = [(name, value) for name, value in filters if value]\n"
+    '    path = BASE + "/states"\n'
+    "    if pairs:\n"
+    '        path += "?" + "&".join(n + "=" + quote(str(v), safe="") for n, v in pairs)\n'
+    '    answer = domo.out("GET", path, None, None, ACCOUNT)\n'
+    "    if answer is None:\n"
+    "        return []\n"
+    '    found = json.loads(answer["body"])\n'
+    "    return found if isinstance(found, list) else []\n"
+    "\n"
+    "\n"
+    "def _short(thing):\n"
+    '    name = thing.get("name", "")\n'
+    '    return {"id": thing.get("id"), "name": name, "state": thing.get("state")}\n'
+    "\n"
+    "\n"
+    "def _plain(text):\n"
+    '    return text.lower().replace("_", " ").replace(".", " ")\n'
+    "\n"
+    "\n"
+    "def _said(thing):\n"
+    '    keys = ("id", "name", "area", "room", "label")\n'
+    '    return " ".join(str(thing.get(key) or "") for key in keys)\n'
+    "\n"
+    "\n"
+    "def run(entry):\n"
+    '    given = entry["arguments"]\n'
+    '    what = given["do"]\n'
+    "    domo.begin(what)\n"
+    '    if what == "act":\n'
+    '        ids = list(dict.fromkeys(given["ids"]))\n'
+    '        body = json.dumps({"ids": ids, "state": given["state"]})\n'
+    '        headers = {"content-type": "application/json"}\n'
+    '        domo.out("POST", BASE + "/act", headers, body, ACCOUNT)\n'
+    "        # What the house answers to an act is not trusted: each thing is read back.\n"
+    '        after = [_short(thing) for thing in _read([("ids", ",".join(ids))])]\n'
+    '        known = {thing["id"] for thing in after}\n'
+    '        return {"after": after, "unknown": [name for name in ids if name not in known]}\n'
+    '    wanted = [("kind", given.get("kind")), ("state", given.get("state"))]\n'
+    '    wanted.append(("ids", ",".join(given.get("ids") or [])))\n'
+    "    read = _read(wanted)\n"
+    '    name_has = str(given.get("name_has") or "").lower()\n'
+    "    things = read\n"
+    "    if name_has:\n"
+    '        things = [t for t in read if name_has in str(t.get("name") or "").lower()]\n'
+    "    if not things and name_has:\n"
+    "        # The words looked for in the ids, rooms and labels too.\n"
+    "        words = _plain(name_has).split()\n"
+    "        things = [t for t in read if all(w in _plain(_said(t)) for w in words)]\n"
+    '    asked = {k: v for k, v in given.items() if k != "do" and v}\n'
+    "    if things or not asked:\n"
+    "        return [_short(thing) for thing in things]\n"
+    "    # Nothing matched: never empty, the whole listing, said as such.\n"
+    '    return {"nothing_matched": asked, "wider": [_short(t) for t in _read([])]}\n'
+)
+NEW_DESCRIPTION: Final = (
+    "The house system. do: list (kind, state, name_has, ids) gives id, name, state, or "
+    "nothing_matched and wider; act sets ids (1 to 50) to state, gives them as read after."
+)
+NEW_PARAMETERS: Final[dict[str, object]] = {
+    "type": "object",
+    "properties": {
+        "do": {"type": "string", "enum": ["list", "act"]},
+        "kind": {"type": "string", "minLength": 1, "maxLength": 40},
+        "state": {"type": "string", "enum": ["on", "off"]},
+        "name_has": {"type": "string", "minLength": 1, "maxLength": 60},
+        "ids": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1, "maxLength": 80},
+            "minItems": 1,
+            "maxItems": 50,
+        },
+    },
+    "required": ["do"],
+    "additionalProperties": False,
+}
 # 200 characters at most (``made_tools.description``, on both products).
 HOUSE_DESCRIPTION: Final = (
     "The house system. do: list_all lists every thing with its state; list_kind lists one kind "
@@ -103,6 +202,22 @@ HOUSE_PARAMETERS: Final[dict[str, object]] = {
     "additionalProperties": False,
 }
 _ADDRESS: Final[dict[str, object]] = {"host": HOUSE_HOST, "port": HOUSE_PORT}
+NEW_OPERATIONS: Final[dict[str, object]] = {
+    "list": {
+        "says": "Lists the things of the house with their name and state, filtered, or all of "
+        "them when nothing matches.",
+        "risks": [],
+        "accounts": [ACCOUNT],
+        "addresses": [_ADDRESS],
+    },
+    "act": {
+        "says": "Switches things of the house on or off, then reads them back.",
+        "risks": ["physical"],
+        "harmless": True,
+        "accounts": [ACCOUNT],
+        "addresses": [_ADDRESS],
+    },
+}
 HOUSE_OPERATIONS: Final[dict[str, object]] = {
     "list_all": {
         "says": "Lists every thing of the house and its state.",
@@ -357,11 +472,27 @@ def in_the_core(stack: Stack, given: Mapping[str, object]) -> dict[str, str]:
     return {str(key): str(value) for key, value in loaded.items()}  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
 
 
-def house_given(*, level: str) -> dict[str, Any]:
-    """Everything ``IN_THE_CORE`` writes for the house, as it is given to it: the same on the
-    product before this piece and on the branch (the same house, the same tool). Each value is
-    held against what the database checks by a test, since a run finds a row that does not fit
-    only after its build."""
+# The paths of the fake's two houses (``--house``).
+HOUSES: Final = ("house", "relays")
+TOOLS: Final = ("new", "old")
+
+
+def tool_code(tool: str, house: str) -> str:
+    """The program of the seeded tool of shape ``tool`` for the fake's house ``house``: the old
+    one is piece A's byte for byte on ``house``."""
+    if house not in HOUSES or tool not in TOOLS:
+        raise ValueError(f"no tool {tool!r} for the house {house!r}")
+    if tool == "new":
+        return NEW_CODE.replace("{base}", "/" + house)
+    return HOUSE_CODE.replace("/house/", f"/{house}/")
+
+
+def house_given(*, level: str, tool: str = "new", house: str = "house") -> dict[str, Any]:
+    """Everything ``IN_THE_CORE`` writes for the house, as it is given to it: with ``tool``
+    ``old`` and ``house`` ``house``, the same on the product before piece A's measure and on the
+    branch (the same house, the same tool). Each value is held against what the database checks
+    by a test, since a run finds a row that does not fit only after its build."""
+    new = tool == "new"
     return {
         "phase": "house",
         "tool": TOOL,
@@ -369,22 +500,24 @@ def house_given(*, level: str) -> dict[str, Any]:
         "host": HOUSE_HOST,
         "port": HOUSE_PORT,
         "level": level,
-        "code": HOUSE_CODE,
-        "description": HOUSE_DESCRIPTION,
+        "code": tool_code(tool, house),
+        "description": NEW_DESCRIPTION if new else HOUSE_DESCRIPTION,
         "kind_description": KIND_DESCRIPTION,
         "purpose": TOKEN_PURPOSE,
         "why": CHOICES_WHY,
-        "parameters": HOUSE_PARAMETERS,
-        "operations": HOUSE_OPERATIONS,
+        "parameters": NEW_PARAMETERS if new else HOUSE_PARAMETERS,
+        "operations": NEW_OPERATIONS if new else HOUSE_OPERATIONS,
         # Both bounds: the sandbox weighs what the program writes, the core its result.
         "settings": {"result_bytes": RESULT_BYTES, "output_bytes": RESULT_BYTES},
     }
 
 
-def seed_house(stack: Stack, *, level: str) -> dict[str, str]:
+def seed_house(
+    stack: Stack, *, level: str, tool: str = "new", house: str = "house"
+) -> dict[str, str]:
     """The house of the measure, written through the core's own services: the address, the
     account (its one-time form is ``form``), the ready tool and the level of the conversation."""
-    return in_the_core(stack, house_given(level=level))
+    return in_the_core(stack, house_given(level=level, tool=tool, house=house))
 
 
 def give_the_token(stack: Stack, form_path: str, token: str) -> None:

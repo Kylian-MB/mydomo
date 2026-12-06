@@ -16,6 +16,9 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.accounts.models import Person
+from domo_core.accounts.sessions import is_active
+from domo_core.audit.log import append_audit
 from domo_core.madetools.models import (
     MadeTool,
     MadeToolTrigger,
@@ -180,6 +183,78 @@ async def cancel_triggers_of(session: AsyncSession, tool_ids: list[uuid.UUID]) -
 
 
 NOT_CHECKED: Final = "its build ended before its checks could run"
+# Where a version keeps that its build's purpose and examples were replaced after it
+# (``rewrite_build``): its report and its digest are of the old words, no round reads them.
+BEFORE_REWRITE: Final = "before_rewrite"
+REWRITTEN: Final = "madetool.build_rewritten"
+
+
+async def payer_of(session: AsyncSession, build: ToolBuild, now: datetime) -> Person | None:
+    """Who pays the rounds of ``build`` at ``now``, as the build pass reads it: the one who
+    opened it while they are of the house; else (a build the assistant opened on his own, or
+    whose opener left) the one the house's builds are paid by, the active holder of the house;
+    ``None`` when there is nobody. The pause of a build is that person's brake
+    (``tools.made_tools``: only their own correction clears it)."""
+    if build.opened_by is not None:
+        opener = await session.get(Person, build.opened_by)
+        if opener is not None and is_active(opener, now):
+            return opener
+    found = await session.scalars(select(Person).where(Person.role == "owner"))
+    return next((person for person in found.all() if is_active(person, now)), None)
+
+
+async def rewrite_build(
+    session: AsyncSession,
+    build: ToolBuild,
+    *,
+    purpose: str,
+    examples: list[object],
+    now: datetime,
+    keep_the_pace: bool,
+    actor: str,
+) -> ToolBuild | None:
+    """The build in progress ``build`` takes ``purpose`` and ``examples`` instead of its own,
+    under its row's lock; ``None``, and nothing is touched, when it is no longer in progress
+    once the lock is held (it became ready or was abandoned meanwhile: an ended build is never
+    set back to waiting). It is ``waiting`` again with ``now`` as its progress, so that the worker
+    that held it loses it at its next write (``build_writes``) and the next pass takes it (a build
+    left ``building`` would wait until it is stale). Its rounds, its waits, its tool, the run it
+    started from and who opened it stay (meant: whoever corrects it, the one who opened it still
+    pays). Its run of refusals and its pause start again, unless ``keep_the_pace`` (a turn nobody
+    asked for: a wake buys no free rounds; or someone who did not open it: the pause is the
+    brake of the one who pays). Its version waiting for its checks is refused
+    (``refuse_unchecked``), and every version it has so far is marked ``BEFORE_REWRITE``: the
+    next round is sent no report of the old words, and the same code may be submitted again
+    (``build._last_report``). Audited (``REWRITTEN``, by ``actor``): the tool's name and how many
+    examples, never a word of them. Flushed, not committed."""
+    await session.flush()
+    await session.refresh(build, with_for_update=True)
+    if build.state not in IN_PROGRESS:
+        return None
+    build.purpose = purpose
+    build.examples = examples
+    build.state = "waiting"
+    build.last_progress_at = now
+    if not keep_the_pace:
+        build.refused_in_a_row = 0
+        build.not_before = None
+    await refuse_unchecked(session, [build.id])
+    found = await session.scalars(
+        select(MadeToolVersion)
+        .where(MadeToolVersion.build_id == build.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    for version in found.all():
+        version.checks = {**version.checks, BEFORE_REWRITE: True}
+    await session.flush()
+    await append_audit(
+        session,
+        actor=actor,
+        action=REWRITTEN,
+        details={"tool": build.name, "examples": len(examples)},
+    )
+    return build
 
 
 async def refuse_unchecked(session: AsyncSession, build_ids: list[uuid.UUID]) -> None:

@@ -20,7 +20,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from chat_support import ChatPilot, ChatServer, Member
+from chat_support import WAIT_SECONDS, ChatPilot, ChatServer, Member
 from domo_common.sandbox_api import JsonObject, RunRequest, ScanFinding
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
@@ -190,7 +190,8 @@ async def test_a_long_run_is_handed_over_like_a_tools_and_wakes_domo_with_its_re
     [run] = await hand_runs(chat_server.session_factory)
     assert (came.model_result["launch"], came.model_result["run"]) == ("running", str(run.id))
     sandbox.gate.set()
-    async with asyncio.timeout(5):
+    # The run ends, is kept and wakes him in a task of its own: a loaded machine takes its time.
+    async with asyncio.timeout(WAIT_SECONDS):
         while wakes.pending:
             await asyncio.sleep(0.01)
     # Domo is woken for Dana with what it gave, as a program he ran by hand, by its run id
@@ -270,6 +271,25 @@ async def test_code_or_arguments_holding_a_secret_run_nothing(
     assert SECRET not in json.dumps(
         [e.details for e in await all_audit(chat_server.session_factory)]
     )
+
+
+async def test_a_long_thing_identifier_in_the_arguments_is_no_secret(
+    chat_server: ChatServer, tool_context: ToolContext, dana: Person
+):
+    # Ruling B23, a fourth place: a program run by hand is given the thing to act on. A plainly
+    # dotted lowercase identifier of a thing is not a secret shape there; what stands beside it
+    # is read as everywhere else.
+    sandbox = FakeSandbox(program=doubles)
+    deps = deps_of(chat_server.session_factory, chat_server.clock, sandbox, [])
+    ctx = context_of(tool_context, dana, deps)
+    things = ["relay.cellar_board_2_channel_11", "binary_sensor.alarm_zone_12_contact"]
+    outcome = await ran_by_hand(ctx, by_hand(arguments={"n": 21, "ids": things}))
+    assert outcome.status == "done"
+    assert len(sandbox.runs) == 1
+    with pytest.raises(InvalidArguments) as beside:
+        await ran_by_hand(ctx, by_hand(arguments={"n": 2, "ids": things, "key": SECRET}))
+    assert beside.value.code == "not_possible"
+    assert len(sandbox.runs) == 1
 
 
 async def test_a_tool_it_launches_is_judged_for_whom_it_runs(
@@ -471,11 +491,15 @@ async def test_nothing_is_shown(adult_chat: ChatPilot, chat_server: ChatServer):
     assert reply.cards_html == ""
     assert 'data-tool="program_run"' not in (await adult_chat.get("/chat")).text
     assert not [call for call in chat_server.calls if is_judge_call(call.system)]
-    # No line in the history the model reads on the next turns.
+    # Silent on the page, and since piece B told to him again in the history of the next turns:
+    # what the program was given and what it gave, labelled as its data; never its code.
     model = adult_chat.use_model(FakeChatModel(["ok"]))
     await adult_chat.say("and now?")
-    sent = json.dumps([[str(m) for m in call.messages] for call in model.calls])
-    assert "program" not in sent and "[action" not in sent
+    [past] = [m.content for m in model.calls[0].messages if m.role == "assistant"]
+    assert past.splitlines()[0] == (
+        '[action program.run: done; on {"n":21}; the tool gave (data): 42]'
+    )
+    assert "def run" not in past
 
 
 # --- kept as a tool ------------------------------------------------------------------------------

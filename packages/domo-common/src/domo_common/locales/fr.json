@@ -1199,6 +1199,7 @@
   "audit.line.madetool.settings_changed": "{when} : l'assistant a changé les bornes de ses propres outils.",
   "audit.line.madetool.went_back": "{when} : dans la conversation de {who}, l'assistant a remis une version précédente de l'un de ses propres outils.",
   "audit.line.madetool.build_opened": "{when} : dans la conversation de {who}, l'assistant a commencé à fabriquer l'un de ses propres outils.",
+  "audit.line.madetool.build_rewritten": "{when} : dans la conversation de {who}, l'assistant a corrigé ce qu'il avait demandé pour l'un de ses propres outils en cours de fabrication.",
   "audit.line.madetool.removed": "{when} : dans la conversation de {who}, l'assistant a retiré l'un de ses propres outils.",
   "audit.line.madetool.trigger_set": "{when} : dans la conversation de {who}, l'assistant a donné à l'un de ses propres outils un moment ou un événement où se lancer.",
   "audit.line.madetool.trigger_cancelled": "{when} : dans la conversation de {who}, l'assistant a retiré à l'un de ses propres outils un moment ou un événement où se lancer.",

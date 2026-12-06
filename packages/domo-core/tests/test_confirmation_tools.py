@@ -870,13 +870,11 @@ async def test_the_history_tells_what_became_of_a_changed_request(adult_chat):
     history = model.calls[-1].messages
     # The first request was replaced; the reply that changed it made a new one, which waits.
     assert ChatMessage("assistant", "[action profile.rename: replaced]\nok") in history
-    assert (
-        ChatMessage(
-            "assistant",
-            "[action profile.rename: waiting]\n[action confirmation.amend: done]\nD'accord ?",
-        )
-        in history
-    )
+    [changed] = [m for m in history if m.role == "assistant" and m.content.endswith("D'accord ?")]
+    waiting, amended, said = changed.content.splitlines()
+    # The line of a request is its own; the change of it is told with what it was on.
+    assert (waiting, said) == ("[action profile.rename: waiting]", "D'accord ?")
+    assert amended.startswith(f'[action confirmation.amend: done; on {{"request_id":"{rid}"')
 
 
 async def test_the_history_tells_that_domo_dropped_a_request(adult_chat, session_factory):
@@ -902,7 +900,9 @@ async def test_the_history_tells_that_domo_dropped_a_request(adult_chat, session
         "assistant", "[action profile.rename: expired]\nok"
     )
     assert model.calls[0].messages[3] == ChatMessage(
-        "assistant", "[action confirmation.expire: done]\nok"
+        "assistant",
+        "[action confirmation.expire: done; "
+        f'on {{"request_id":"{reply.pending_confirmation_id}"}}]\nok',
     )
 
 
@@ -1786,6 +1786,9 @@ def test_asking_more_than_the_judge_needs_a_reason_of_his_own(name: str):
     assert "it does not sound like them, something contradicts what you know" in described
     assert "That an action is serious or cannot be undone is no such reason" in described
     assert "someone who says they know is not asked again" in described
+    # Proof 10 of piece B: "go on" was answered by "I need a real yes": the words of a yes given
+    # are no reason to ask more.
+    assert "Nor is the wording of a yes they gave: a yes is the intent, in any words." in described
 
 
 # --- what cannot be undone: asked a first time, then as agreed (Task 26) -------------------------

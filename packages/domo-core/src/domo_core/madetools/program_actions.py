@@ -29,7 +29,7 @@ from domo_core.madetools.models import NAME_PATTERN, MadeTool, MadeToolTrigger
 from domo_core.madetools.schema import schema_problem
 from domo_core.madetools.service import tool_named
 from domo_core.madetools.settings import told, value
-from domo_core.memory.service import refuses_secret_shapes
+from domo_core.memory.service import refuses_secrets_beside_thing_ids
 from domo_core.plans.schedule import as_local, next_after
 from domo_core.policy.actions import DescribedAction
 from domo_core.policy.catalog import MADE_PREFIX
@@ -101,7 +101,8 @@ def trigger_arguments(parameters: object, arguments: JsonObject, most: int) -> N
     (``too_long``, ``arguments_within``) or hold the shape of a secret (``not_possible``). A dry
     run checks them the same way."""
     arguments_within(arguments, most)
-    if any(refuses_secret_shapes(text) for text in _strings(arguments)):
+    # A trigger names the things it acts on: a thing's identifier is no secret here.
+    if any(refuses_secrets_beside_thing_ids(text) for text in _strings(arguments)):
         raise InvalidArguments("not_possible", _SECRET)
     problem = schema_problem(parameters, arguments)
     if problem is not None:

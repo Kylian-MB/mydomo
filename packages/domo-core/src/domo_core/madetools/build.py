@@ -30,7 +30,9 @@ answers by calling ``submit`` or ``give_up``:
   (``SUBMITTED``: its code, name, description, parameters, time, operations and launches a day).
   A submission whose digest is that of a version this build already had refused (the same code,
   submitted the same way) is not checked again: the next round is told it submitted the same
-  code;
+  code. A build whose purpose and examples were replaced meanwhile (``tool_build`` or
+  ``tool_change`` with ``replace``: ``service.rewrite_build``) reads neither the report nor the
+  digests of the versions it had before;
 * ``give_up``: the build is ``abandoned``, with the reason as its ``outcome``;
 * neither: a round with nothing submitted, which the next round is told.
 
@@ -64,7 +66,8 @@ model (read without recursion). An abandoned build, like one whose tool was remo
 submission waiting for its checks refused (``service.refuse_unchecked``). A build abandoned for
 any reason but its tool removed wakes Domo on his own with it once its round ended
 (``madetools.troubles``: its name, why, the setting that caused it, the last error of its dry
-runs).
+runs). So does the round that brings a build to its first pause after refused rounds in a row
+(``build_writes``: which check refused it and why), while the build goes on at its pace.
 
 A version that passed is made, in one transaction: for a new tool, its kind ``made.<name>``
 (``policy.open_catalog.add_kind``, or ``replace_kind`` for a name a removed tool freed), whose four
@@ -108,7 +111,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
-from domo_core.accounts.sessions import is_active
 from domo_core.conversation.prepare import TurnDeps, made_tool_deps
 from domo_core.llm.costs import estimate_tokens
 from domo_core.llm.person_picker import person_picker
@@ -161,7 +163,9 @@ from domo_core.madetools.models import (
 from domo_core.madetools.risks import OperationsNotRight, read_operations
 from domo_core.madetools.schema import unsupported
 from domo_core.madetools.service import (
+    BEFORE_REWRITE,
     build_in_progress,
+    payer_of,
     tool_named,
 )
 from domo_core.madetools.settings import all_values, own_values, told, wait_for
@@ -356,7 +360,7 @@ async def run_build(deps: TurnDeps, build_id: uuid.UUID) -> None:
             logger.error("A round of a tool's build failed (%s)", type(error).__name__)
             return
         if outcome.trouble is not None:
-            # Abandoned: Domo is woken on his own with it.
+            # Abandoned, or paused after refused rounds in a row: Domo is woken on his own with it.
             await wake_for_trouble(made_tool_deps(deps), outcome.trouble)
         if outcome.end != "again":
             return
@@ -437,20 +441,6 @@ async def _picker(
     )
 
 
-async def _active(
-    session: AsyncSession, person_id: uuid.UUID | None, now: datetime
-) -> Person | None:
-    if person_id is None:
-        return None
-    person = await session.get(Person, person_id)
-    return person if person is not None and is_active(person, now) else None
-
-
-async def _owner(session: AsyncSession, now: datetime) -> Person | None:
-    found = await session.scalars(select(Person).where(Person.role == "owner"))
-    return next((person for person in found.all() if is_active(person, now)), None)
-
-
 def _pending_of(version: MadeToolVersion) -> "tuple[uuid.UUID, Submission] | None":
     """The submission a version that waits for its checks keeps (``keep``)."""
     kept = version.checks.get(PENDING)
@@ -484,13 +474,16 @@ async def _last_report(
     session: AsyncSession, build_id: uuid.UUID
 ) -> tuple[dict[str, object] | None, frozenset[str], "tuple[uuid.UUID, Submission] | None"]:
     """The report of the build's last submission that was settled, the digests of its
-    submissions refused, and its submission that waits for its checks, if any."""
+    submissions refused, and its submission that waits for its checks, if any. The versions made
+    before the build's purpose and examples were replaced (``service.rewrite_build``) give
+    neither a report nor a digest: they were checked against the old words, and the code that was
+    right under wrong examples may be submitted again."""
     found = await session.scalars(
         select(MadeToolVersion)
         .where(MadeToolVersion.build_id == build_id)
         .order_by(MadeToolVersion.created_at, MadeToolVersion.id)
     )
-    versions = list(found.all())
+    versions = [v for v in found.all() if not v.checks.get(BEFORE_REWRITE)]
     refused = frozenset(
         str(v.checks[SUBMITTED]) for v in versions if v.state == "refused" and SUBMITTED in v.checks
     )
@@ -529,8 +522,9 @@ async def _read_in(
         tool = None if build.tool_id is None else await session.get(MadeTool, build.tool_id)
         if build.tool_id is not None and (tool is None or tool.state == "removed"):
             return progress, TOOL_REMOVED
-        opener = await _active(session, build.opened_by, now)
-        payer = opener or await _owner(session, now)
+        payer = await payer_of(session, build, now)
+        # The one whose turn opened it, while they are of the house (none: the house's).
+        opener = payer if payer is not None and payer.id == build.opened_by else None
         picker = None if payer is None else await _picker(session, deps, payer, now, build)
         if picker is None:
             return _Waits(progress)

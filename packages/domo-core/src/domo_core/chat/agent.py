@@ -210,7 +210,15 @@ class TurnFailed:
     partial_text: str
 
 
-TurnEvent = TextDelta | ActionTaken | TurnDone | TurnFailed
+@dataclass(frozen=True)
+class AskedAgain:
+    """The answer that would have ended the turn was shown back to the model with a message of
+    the caller (``run_turn``'s ``before_done``), and the model is asked again. That answer
+    stands until something of the next one is given (a ``TextDelta`` or an ``ActionTaken``): what
+    is given from then on replaces it. When nothing is, the turn ends ``TurnDone`` on it."""
+
+
+TurnEvent = TextDelta | ActionTaken | AskedAgain | TurnDone | TurnFailed
 
 
 class ToolCallHandler(Protocol):
@@ -290,6 +298,7 @@ async def run_turn(
     tools_now: Callable[[], Sequence[ToolDefinition]] | None = None,
     together: Callable[[ToolCall], bool] | None = None,
     together_at_once: int = TOGETHER_AT_ONCE,
+    before_done: Callable[[str, bool], Awaitable[str | None]] | None = None,
 ) -> AsyncGenerator[TurnEvent]:
     """Ask the model of ``models`` to continue ``history`` and stream what it says and does as
     events (the model is asked for again before each round).
@@ -327,6 +336,22 @@ async def run_turn(
     that number begins only when one of those before it ended), and its events and results are
     given in the order of the calls once the run is over; every other call is handled alone, in
     its place. Without it, every call is handled alone.
+
+    ``before_done`` is asked, once per turn at most, with the text of the answer that is about
+    to end the turn and whether a call of the answer that follows could be handled (tools, and a
+    round left): an answer with words that made no call, or made calls that are not handled
+    (no round left), and was not cut short (with or without calls); also when the turn fell back
+    to no tools. When it
+    gives a message, the conversation of the turn gains that answer (its words alone) and the
+    message as the person's side, ``AskedAgain`` is yielded and the model is asked again, with
+    the same tools and the rounds it has left: it may act, and each call is handled like any
+    other. **That first answer stands until something of the second is given**: when the second
+    call cannot be had or fails before it gave anything (a limit reached between the two calls
+    included), stops at the token limit with nothing said, or says nothing (spaces are
+    nothing: those a new answer begins with are not given) and makes no call that is handled,
+    the turn ends ``TurnDone``, not cut and not failed, and nothing of that
+    call was yielded. Once a piece of text or an action of it was yielded, the turn goes on as
+    any turn does. ``before_done`` decides nothing here: what it raises is a bug and propagates.
     """
     if together_at_once < 1:
         raise ValueError("together_at_once is one at least")
@@ -347,6 +372,10 @@ async def run_turn(
     thinking_factor = 1
     received: list[str] = []
     usage: ChatUsage | None = None
+    # Whether ``before_done`` was asked (once per turn), and whether the model was asked again
+    # after it and nothing of that new answer was given yet: the answer before it stands.
+    asked_before_done = False
+    first_stands = False
     while True:
         if tools_now is not None and not retried_without_tools:
             offered = tuple(tools_now())
@@ -358,6 +387,12 @@ async def run_turn(
         try:
             model = await models.conversation()
         except ModelCallError as error:
+            if first_stands:
+                logger.info(
+                    "No model for the answer asked again (%s): the first stands", error.kind
+                )
+                yield TurnDone(usage, without_tools=retried_without_tools)
+                return
             yield TurnFailed(error.kind, "".join(received))
             return
         level = None if thinking is None else thinking()
@@ -393,12 +428,17 @@ async def run_turn(
         try:
             async for item in stream:
                 if isinstance(item, ChatChunk):
+                    if first_stands and not item.text.strip():
+                        # Asked again, the spaces a new answer begins with are not given: an
+                        # answer of spaces alone replaces nothing.
+                        continue
                     if item.text:
                         if spoke_before and not text:
                             received.append(_ROUND_SEPARATOR)
                             yield TextDelta(_ROUND_SEPARATOR)
                         text.append(item.text)
                         received.append(item.text)
+                        first_stands = False
                         yield TextDelta(item.text)
                 elif isinstance(item, ToolCall):
                     calls.append(item)
@@ -413,6 +453,15 @@ async def run_turn(
             # upstream connection is gone.
             with anyio.move_on_after(_RELEASE_SECONDS, shield=True):
                 await stream.aclose()
+        if first_stands and (failure is not None or (cut_short and not calls)):
+            # Asked again, the model gave nothing before it failed or stopped at the token
+            # limit: the answer before it is the turn's, complete.
+            logger.info(
+                "The answer asked again %s before it said anything: the first stands",
+                "stopped at the token limit" if failure is None else f"failed ({failure})",
+            )
+            yield TurnDone(usage, without_tools=retried_without_tools)
+            return
         if failure is not None:
             if failure == "bad_request" and offered and rounds == 0 and not text and not calls:
                 # D6: a model that does not know tools. Once, the same call without them.
@@ -472,6 +521,24 @@ async def run_turn(
                 len(calls),
             )
         if not calls or not may_call or handle_tool_call is None:
+            answer = "".join(text)
+            if (
+                before_done is not None
+                and not asked_before_done
+                and not cut_short
+                and answer.strip()
+            ):
+                asked_before_done = True
+                message = await before_done(answer, may_call and handle_tool_call is not None)
+                if message is not None:
+                    # His words alone (calls that were not handled are not sent back), then
+                    # the message; what the next answer gives replaces this one.
+                    messages.append(ChatMessage("assistant", answer))
+                    messages.append(ChatMessage("user", message))
+                    received = []
+                    first_stands = True
+                    yield AskedAgain()
+                    continue
             yield TurnDone(usage, without_tools=retried_without_tools)
             return
         results: list[ToolResult] = []
@@ -496,6 +563,7 @@ async def run_turn(
                 handled = [await handle_tool_call(calls[position], over_limit=True)]
             for call, record in zip(calls[position:end], handled, strict=True):
                 records.append(record)
+                first_stands = False
                 yield ActionTaken(record, round=rounds + 1, closes_round=len(records) == len(calls))
                 content = json.dumps(record.model_result, ensure_ascii=False)
                 results.append(ToolResult(call.id, call.name, content))

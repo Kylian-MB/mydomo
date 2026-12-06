@@ -51,7 +51,11 @@ from domo_core.accounts.sessions import is_active
 from domo_core.audit.log import append_audit
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools.models import ToolBuild
-from domo_core.memory.service import SecretRefused, refuses_secret_shapes
+from domo_core.memory.service import (
+    SecretRefused,
+    refuses_secret_shapes,
+    refuses_secrets_beside_thing_ids,
+)
 from domo_core.plans.models import Plan
 from domo_core.plans.schedule import MAX_REPEAT, as_local, valid_repeat
 from domo_core.plans.service import (
@@ -172,7 +176,8 @@ def _why(value: object) -> str:
         raise InvalidArguments(
             "invalid", "why has a control character, a separator or a direction mark"
         )
-    if refuses_secret_shapes(text):
+    # As the service reads it (``plans.service``): a thing's identifier is no secret here.
+    if refuses_secrets_beside_thing_ids(text):
         raise InvalidArguments("invalid", SECRET_REFUSED)
     return text
 

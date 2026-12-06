@@ -23,6 +23,7 @@ from domo_core.chat.agent import ActionRecord
 from domo_core.confirmations.intent import ShownRequest, classifier_prompt, read_replies
 from domo_core.confirmations.judge import judge_prompt
 from domo_core.conversation import prepare as conversation_prepare
+from domo_core.conversation.done_check import done_check_prompt
 from domo_core.conversation.shelf import Shelves, set_aside
 from domo_core.llm.adapters.openai_compat import OpenAICompatChat
 from domo_core.llm.types import (
@@ -70,9 +71,14 @@ from tests.fakes.fake_llm.app import (
     CLASSIFIER_FIRST_LINE,
     CORE_MARKER,
     DECIDED_MARKER,
+    DONE_CHECK_FIRST_LINE,
+    DONE_CHECK_MARKER,
+    DONE_CHECK_NO,
+    DONE_CHECK_YES,
     DUE_MARKER,
     FAKE_MODELS,
     FIGURES_SEPARATOR,
+    GAP_MARKER,
     GIVE_UP_TOOL_NAME,
     JUDGE_DEFAULT,
     JUDGE_FIRST_LINE,
@@ -124,6 +130,7 @@ from tests.fakes.fake_llm.app import (
     WORDS_ONLY_LINE,
     WRITER_FIRST_LINE,
     decided_in,
+    is_conversation_call,
     is_judge_call,
     judge_answer,
     kept_ids_told,
@@ -2164,6 +2171,36 @@ def test_the_weighing_of_a_yes_lets_it_run_but_for_its_markers(fake, stream, cas
     assert answered(fake, payload) == (said, [])
 
 
+def test_the_core_s_check_of_an_answer_starts_with_the_fake_s_first_line():
+    assert done_check_prompt().startswith(DONE_CHECK_FIRST_LINE)
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    ("case", "said"),
+    [
+        (json.dumps({"answer": "C'est fait.", "acted": [], "earlier": []}), DONE_CHECK_NO),
+        (
+            json.dumps({"answer": f"{DONE_CHECK_MARKER} c'est fait", "acted": [], "earlier": []}),
+            DONE_CHECK_YES,
+        ),
+        # The marker anywhere else than in the answer says nothing.
+        (json.dumps({"answer": "ok", "acted": [DONE_CHECK_MARKER], "earlier": []}), DONE_CHECK_NO),
+        ("not JSON", DONE_CHECK_NO),
+    ],
+)
+def test_the_check_of_an_answer_says_no_but_for_its_marker(fake, stream, case, said):
+    payload = asking("fake-sonnet", case, stream=stream, system=done_check_prompt(), tools=[])
+    assert answered(fake, payload) == (said, [])
+
+
+def test_the_check_of_an_answer_is_not_a_call_of_the_conversation():
+    case = json.dumps({"answer": "ok", "acted": [], "earlier": []})
+    payload = asking("fake-sonnet", case, stream=False, system=done_check_prompt(), tools=[])
+    assert not is_conversation_call(payload)
+    assert is_conversation_call(asking("fake-sonnet", "hello", stream=False))
+
+
 # --- a script of steps, and the sizes of what the fake was sent ---------------------------------
 
 STEPS = [
@@ -2329,6 +2366,7 @@ def test_the_fake_tells_the_sizes_of_the_requests_of_the_conversation(fake):
         "kept_aside": ["r1"],
         "kept_told": ["r1", "r3"],
         "script": False,
+        "action_on": False,
     }
     assert second["tools"] == 0 and second["biggest_message"] == 5000
     assert (second["kept_aside"], second["kept_told"]) == ([], [])
@@ -2358,3 +2396,124 @@ def test_the_fake_knows_how_the_core_tells_what_is_kept_aside():
         source=None,
     )
     assert KEPT_KEY in aside.model_result
+
+
+# --- piece B: a script goes on across the check of an answer; what an action was on -------------
+
+
+def test_the_fake_knows_the_message_the_core_adds_after_the_check():
+    from domo_core.prompts import GAP_MARKER as CORE_GAP_MARKER
+    from domo_core.prompts import gap_message
+
+    assert GAP_MARKER == CORE_GAP_MARKER
+    assert gap_message("DONE-CLAIM c'est fait", [], spoken=False).startswith(GAP_MARKER)
+
+
+def test_a_script_goes_on_across_the_check_of_an_answer(fake):
+    """The check said yes to the first answer of a script: the message the core adds is not the
+    person's, so the script's next step is played, the first answer counted as a step."""
+    from domo_core.prompts import gap_message
+
+    script = [
+        {"say": "DONE-CLAIM c'est fait"},
+        {"calls": [{"name": "t_house", "arguments": {"do": "act", "ids": ["r01"]}}]},
+        {"say": "Le relais est allumé."},
+    ]
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": steps_message(script)},
+        {"role": "assistant", "content": "DONE-CLAIM c'est fait"},
+        {"role": "user", "content": gap_message("DONE-CLAIM c'est fait", [], spoken=False)},
+    ]
+    payload = {"model": "fake-1", "tools": OFFERED, "messages": messages}
+    [call] = post(fake, payload).json()["choices"][0]["message"]["tool_calls"]
+    assert call["function"]["name"] == "t_house"
+    messages += [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "t_house"}}],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": '{"status": "done"}'},
+    ]
+    answer = post(fake, payload).json()["choices"][0]["message"]
+    assert answer["content"] == "Le relais est allumé."
+    # The request of a turn that plays a script still says so across the check.
+    httpx.delete(fake.base_url + SEEN_PATH, trust_env=False)
+    post(fake, payload)
+    assert [request["script"] for request in seen(fake)] == [True]
+    # With no script, the check's message is answered as any message.
+    plain = with_tools(gap_message("ok", [], spoken=False))
+    assert post(fake, plain).json()["choices"][0]["message"]["content"].startswith(REPLY_PREFIX)
+
+
+def test_a_script_after_the_person_s_words_is_played_across_the_check(fake):
+    """The words come first and the script on the last line, as the stack's tests type it: the
+    script is played, and goes on across the check of an answer."""
+    from domo_core.prompts import gap_message
+
+    script = [
+        {"say": "DONE-CLAIM c'est fait"},
+        {"calls": [{"name": "t_house", "arguments": {"do": "act", "ids": ["r05"]}}]},
+        {"say": "Le relais cinq est allumé."},
+    ]
+    wrote = "allume le relais cinq\n" + STEPS_PREFIX + json.dumps(script, separators=(",", ":"))
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": wrote},
+    ]
+    payload = {"model": "fake-1", "tools": OFFERED, "messages": messages}
+    first = post(fake, payload).json()["choices"][0]["message"]
+    assert first["content"] == "DONE-CLAIM c'est fait"
+    messages += [
+        {"role": "assistant", "content": first["content"]},
+        {"role": "user", "content": gap_message(first["content"], [], spoken=False)},
+    ]
+    [call] = post(fake, payload).json()["choices"][0]["message"]["tool_calls"]
+    assert json.loads(call["function"]["arguments"])["ids"] == ["r05"]
+    # A script that cannot be read after the words is an ordinary message, words and all.
+    unread = "allume le bureau\n#steps [nope"
+    answer = post(fake, with_tools(unread)).json()["choices"][0]["message"]
+    assert answer["content"] == REPLY_PREFIX + unread
+
+
+def test_the_fake_tells_whether_a_request_held_what_an_action_was_on(fake):
+    """Whether a message holds the line of an action with what it was on: never its words."""
+    httpx.delete(fake.base_url + SEEN_PATH, trust_env=False)
+    line = (
+        '[action made.relays: done; on {"ids":["binary_sensor.alarm_zone_12_contact"]}; '
+        'the tool gave (data): {"after":[{"name":"Alarm sensor"}]}]'
+    )
+    held = {
+        "model": "fake-1",
+        "messages": [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "allume le bureau"},
+            {"role": "assistant", "content": "J'ai essayé.\n" + line},
+            {"role": "user", "content": "non"},
+        ],
+    }
+    post(fake, held)
+    post(fake, with_tools("[action made.relays: done]"))
+    told = seen(fake)
+    assert [request["action_on"] for request in told] == [True, False]
+    assert "alarm" not in json.dumps(told)
+    # Asked whether one such line holds texts the test gives, it says so per request, and still
+    # never gives a word of the line: each text must be in the same line.
+    holding = '["binary_sensor.alarm_zone_12_contact"]'
+    asked = httpx.get(
+        fake.base_url + SEEN_PATH,
+        params=[("holds", holding), ("holds", "Alarm sensor")],
+        trust_env=False,
+    ).json()
+    assert [request["action_holds"] for request in asked] == [True, False]
+    assert "alarm" not in json.dumps([{**r, "action_holds": None} for r in asked]).lower()
+    apart = httpx.get(
+        fake.base_url + SEEN_PATH,
+        params=[("holds", holding), ("holds", "allume le bureau")],
+        trust_env=False,
+    ).json()
+    assert [request["action_holds"] for request in apart] == [False, False]
+    assert "action_holds" not in seen(fake)[0]
+    httpx.delete(fake.base_url + SEEN_PATH, trust_env=False)
+    assert seen(fake) == []

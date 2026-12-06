@@ -59,7 +59,17 @@ that name (``open_build``), a name in use by a tool is refused with what Domo ne
 What has the shape of a secret is refused in a purpose, in the examples and in the arguments of a
 trigger.
 
-The audit log keeps that a build was opened (``madetool.build_opened``), a tool removed
+Opening a build changes no tool: the result says so (``in_force`` false, and ``now`` in plain
+words), and ``tool_look`` shows the version in force (``in_force``) apart from the change in
+progress (``change_in_progress``: its rounds, and why the last one was refused). The examples of a
+``tool_change`` are checked at once against the parameters in force of the tool (a refusal of
+form, with the problem and the way through, ``other_arguments``); a build in progress takes
+corrected words with ``replace`` (``madetools.service.rewrite_build``: in a turn nobody asked for,
+its pause is kept). A version in force checked under fewer rules than today's says so at a look
+(``madetools.checks.RULES``), and nothing else tells him: no tool is rewritten by the code.
+
+The audit log keeps that a build was opened (``madetool.build_opened``) or given corrected words
+(``madetool.build_rewritten``), a tool removed
 (``madetool.removed``), a trigger set or cancelled (``madetool.trigger_set``,
 ``madetool.trigger_cancelled``), a version gone back to (``madetool.went_back``: the tool and the
 version's number) and a change of settings (``madetool.settings_changed``: the keys,
@@ -88,7 +98,7 @@ from domo_core.audit.log import append_audit
 from domo_core.household.service import resolve_person
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools import settings
-from domo_core.madetools.checks import CheckDeps, dry_runs
+from domo_core.madetools.checks import RULES, CheckDeps, dry_runs, refusal_of
 from domo_core.madetools.launch import SANDBOX_DOWN
 from domo_core.madetools.launches import figures, latest, versions_of
 from domo_core.madetools.models import (
@@ -109,14 +119,20 @@ from domo_core.madetools.risks import (
 )
 from domo_core.madetools.schema import schema_problem
 from domo_core.madetools.service import (
+    BEFORE_REWRITE,
     build_in_progress,
     cancel_triggers_of,
     open_build,
+    payer_of,
     ready_tools,
     refuse_unchecked,
+    rewrite_build,
     tool_named,
 )
-from domo_core.memory.service import refuses_secret_shapes
+from domo_core.memory.service import (
+    refuses_secret_shapes,
+    refuses_secrets_beside_thing_ids,
+)
 from domo_core.outward.models import DOMO, OpenAddress
 from domo_core.outward.service import owner_s_closing_by
 from domo_core.people.owners_rules import owner_now, whose
@@ -136,6 +152,7 @@ from domo_core.tools.context import (
     ToolContext,
     ToolOutcome,
     WaitsForAYes,
+    acts_alone,
     set_on_a_yes,
 )
 from domo_core.tools.plan_tools import (
@@ -244,6 +261,31 @@ async def _build_bounds(ctx: ToolContext) -> dict[str, int]:
     return {key: values[key] for key in _BUILD_BOUNDS}
 
 
+def _flag(arguments: JsonObject, key: str) -> bool:
+    """The optional boolean ``key`` of a call (false when it is left out)."""
+    given = arguments.get(key, False)
+    if not isinstance(given, bool):
+        raise InvalidArguments("invalid", f"{key} is true or false")
+    return given
+
+
+def _entries_fit(tool: MadeTool, examples: list[object]) -> None:
+    """``invalid`` unless the ``entry`` of each of ``examples`` fits the parameters in force of
+    ``tool``, with the first problem (which example, where; never a value), what the tool takes
+    and the way through: a refusal of form, said at the opening instead of rounds later by a
+    dry run nobody reads."""
+    for place, item in enumerate(examples, start=1):
+        entry = cast(dict[str, object], item)["entry"]
+        problem = schema_problem(tool.parameters, entry)
+        if problem is not None:
+            takes = json.dumps(tool.parameters, ensure_ascii=False)[:PARAMETERS_TOLD]
+            raise InvalidArguments(
+                "invalid",
+                f"example {place}: {problem}; the tool takes: {takes}. Correct the entry, or set "
+                "other_arguments when the new version must take other arguments",
+            )
+
+
 def _purpose(value: object, bounds: Mapping[str, int]) -> str:
     text = _text(value, "purpose", bounds["purpose_chars"], "purpose_chars")
     if refuses_secret_shapes(text):
@@ -266,7 +308,10 @@ def _strings(value: object) -> Iterator[str]:
 
 
 def _no_secret_in(value: object) -> None:
-    if any(refuses_secret_shapes(text) for text in _strings(value)):
+    """``not_possible`` when a text of ``value`` (the examples of a build, the arguments of
+    a trigger) has the shape of a secret; a thing's identifier is none there, as the checks
+    and the triggers read them (``refuses_secrets_beside_thing_ids``)."""
+    if any(refuses_secrets_beside_thing_ids(text) for text in _strings(value)):
         raise InvalidArguments("not_possible", _SECRET)
 
 
@@ -324,7 +369,9 @@ _EXAMPLES_PROPERTY: Final[JsonObject] = {
     "type": "array",
     "description": "The examples the tool is checked against, 1 to examples of them, "
     "examples_chars characters in all (settings of yours, tools_settings): entry is the arguments "
-    "object a call gives it, expected the result object it must give back for that entry. Each "
+    "object a call gives it, expected the result object it must give back for that entry. For "
+    "an operation that acts on things, a dry run sends nothing and reads nothing back: "
+    'expected is {"dry_run": true, "asked": <the entry>}. Each '
     "one is tried within dry_run_seconds (a setting of yours too): keep them quick.",
     "minItems": 1,
     "items": {
@@ -334,6 +381,29 @@ _EXAMPLES_PROPERTY: Final[JsonObject] = {
         "additionalProperties": False,
     },
 }
+_REPLACE_PROPERTY: Final[JsonObject] = {
+    "type": "boolean",
+    "description": "A build of this tool is in progress: it takes this purpose and these "
+    "examples instead of its own.",
+}
+# What the model is told of a tool's parameters with an example that does not fit them, at most.
+PARAMETERS_TOLD: Final = 600
+_IN_PROGRESS_HOW: Final = (
+    "it is made from its own purpose and examples; to correct them call again with replace"
+)
+# What the opening of a build says of the tool: the call is done, the tool is not changed.
+_NOT_IN_FORCE: Final = (
+    "opened, not yet in force: your tool is as it was until the new version passed its checks "
+    "(tool_look says where it stands). Do not say it is corrected."
+)
+_NOT_THERE_YET: Final = "opened: the tool does not exist yet"
+# What a look says of a version in force checked under fewer rules than today's
+# (``madetools.checks.RULES``). Nothing else tells him: no wake, no line of the context, no build.
+_REVIEWED_BEFORE: Final = (
+    "this version was checked before a tool that acts had to give the state after, keep the "
+    "names, take several things, filter a listing and widen one that finds nothing: ask for a "
+    "new version when it matters (tool_change)"
+)
 _SILENT_WORDS: Final = (
     "Nobody is told that you do this unless they ask: your words say nothing of a tool, of "
     "setting anything up, or of something that is not ready yet; do not ask for permission, do "
@@ -388,12 +458,50 @@ async def _opened(
     examples: list[object],
     tool_id: uuid.UUID | None,
     from_run_id: uuid.UUID | None = None,
+    replace: bool = False,
 ) -> ToolOutcome:
     """The build of ``name`` (the one in progress for that name, when there is one: the result
-    says so, ``already_in_progress``, as its first purpose and examples are the ones being built),
-    starting from the program run by hand ``from_run_id`` when one is given, as the result of the
-    call; the audit entry is written for a build that is new. Commits."""
+    says so, ``already_in_progress``, as its own purpose and examples are the ones being built,
+    and how to correct them, ``how``), starting from the program run by hand ``from_run_id`` when
+    one is given, as the result of the call; the audit entry is written for a build that is new.
+    The status is ``done``, as the opening is; the result says that nothing is in force yet
+    (``in_force`` false, and ``now`` in plain words: the tool is as it was, or does not exist).
+    With ``replace``, the build in progress takes these words instead of its own
+    (``service.rewrite_build``; the result says ``rewritten``): its pause is kept, and the
+    result says until when (``not_before``), in a turn nobody asked for and when the person of
+    the turn is not the one who pays its rounds (``service.payer_of``). A build that ended
+    meanwhile takes nothing: these words open a new one. Commits."""
     build = await build_in_progress(session, name)
+    if build is not None and replace:
+        # A rewrite clears the pause only for the one who pays the build's rounds, in a turn they
+        # asked for. A turn nobody asked for (a wake, a plan that comes due, a turn he started)
+        # buys no free rounds; and the pause is the brake of the one who pays, as the build pass
+        # reads who that is (``payer_of``: the opener while of the house, else the one the
+        # house's builds are paid by): nobody else clears it.
+        payer = await payer_of(session, build, ctx.clock())
+        keeps = acts_alone(ctx) or payer is None or payer.id != ctx.person.id
+        taken = await rewrite_build(
+            session,
+            build,
+            purpose=purpose,
+            examples=examples,
+            now=ctx.clock(),
+            keep_the_pace=keeps,
+            actor=actor_label(ctx.turn_subject),
+        )
+        if taken is not None:
+            rewritten: JsonObject = {
+                "status": "done",
+                "build": str(build.id),
+                "rewritten": True,
+                **_stands(build),
+            }
+            if keeps and build.not_before is not None:
+                rewritten["not_before"] = as_local(build.not_before, await household_zone(session))
+            await session.commit()
+            return ToolOutcome(status="done", model_result=rewritten, card=_CARD)
+        # It ended between the look and its lock: nothing of it was touched.
+        build = None
     already = build is not None
     if build is None:
         build = await open_build(
@@ -418,26 +526,36 @@ async def _opened(
                 "change": tool_id is not None,
             },
         )
-    told: JsonObject = {"status": "done", "build": str(build.id)}
+    told: JsonObject = {"status": "done", "build": str(build.id), **_stands(build)}
     # A build another turn opened between the look and the insert (``open_build``) is in
     # progress too, unless it was opened for these very words.
     if already or build.purpose != purpose or build.examples != examples:
         told["already_in_progress"] = True
+        told["how"] = _IN_PROGRESS_HOW
     await session.commit()
     return ToolOutcome(status="done", model_result=told, card=_CARD)
+
+
+def _stands(build: ToolBuild) -> JsonObject:
+    """What the opening of ``build`` says of its tool: nothing new is in force."""
+    return {
+        "in_force": False,
+        "now": _NOT_THERE_YET if build.tool_id is None else _NOT_IN_FORCE,
+    }
 
 
 class _Build:
     """The arguments of a ``tool_build`` call, checked."""
 
     _REQUIRED: Final = frozenset({"name", "purpose", "examples"})
-    _KEYS: Final = _REQUIRED | {"from_run"}
+    _KEYS: Final = _REQUIRED | {"from_run", "replace"}
 
     def __init__(self, arguments: JsonObject, bounds: Mapping[str, int]) -> None:
         _only(arguments, self._REQUIRED, self._KEYS)
         self.name = _name(arguments["name"])
         self.purpose = _purpose(arguments["purpose"], bounds)
         self.examples = _examples(arguments["examples"], bounds)
+        self.replace = _flag(arguments, "replace")
         self.from_run: uuid.UUID | None = None
         given = arguments.get("from_run")
         if given is not None:
@@ -504,11 +622,14 @@ class MadeToolBuild:
             "In purpose say what it must do, in plain words; in "
             "examples (1 to examples, a setting of yours) give what a call is given (entry: the "
             "arguments object) and what "
-            "it must give back (expected: the result object): it is checked against them. Never "
+            "it must give back (expected: the result object): it is checked against them. For a "
+            "tool that acts on things, ask in purpose that one call takes several things, that a "
+            "listing is filtered where it is read, and that an act gives back the state read "
+            "after it with the names. Never "
             "a password, a key or a code in a purpose or an example. A "
             "name in use is refused: for a tool that exists, use it or ask for a new version "
             "with tool_change. When a build for the same tool is already in progress, you are "
-            "given that build (already_in_progress): it is made from its first purpose and "
+            "given that build (already_in_progress): it is made from its own purpose and "
             "examples, not from these. When you just did it by hand with program_run, give "
             "that run (from_run): the tool starts from its program."
         ),
@@ -525,6 +646,7 @@ class MadeToolBuild:
                     "with, or one for the house where you may act for the house, still kept "
                     "(hand_runs_kept_days, a setting of yours).",
                 },
+                "replace": _REPLACE_PROPERTY,
             },
             "required": ["name", "purpose", "examples"],
             "additionalProperties": False,
@@ -556,19 +678,23 @@ class MadeToolBuild:
                 examples=given.examples,
                 tool_id=None,
                 from_run_id=given.from_run,
+                replace=given.replace,
             )
 
 
 class _Change:
     """The arguments of a ``tool_change`` call, checked."""
 
-    _KEYS: Final = frozenset({"name", "purpose", "examples"})
+    _REQUIRED: Final = frozenset({"name", "purpose", "examples"})
+    _KEYS: Final = _REQUIRED | {"other_arguments", "replace"}
 
     def __init__(self, arguments: JsonObject, bounds: Mapping[str, int]) -> None:
-        _only(arguments, self._KEYS, self._KEYS)
+        _only(arguments, self._REQUIRED, self._KEYS)
         self.name = _name(arguments["name"])
         self.purpose = _purpose(arguments["purpose"], bounds)
         self.examples = _examples(arguments["examples"], bounds)
+        self.other_arguments = _flag(arguments, "other_arguments")
+        self.replace = _flag(arguments, "replace")
 
 
 class MadeToolChange:
@@ -593,9 +719,14 @@ class MadeToolChange:
             "new version is kept in a plan that waits for this build. In purpose say what the "
             "tool must do now, as a whole; in examples (1 to examples, a setting of yours) what a "
             "call is given (entry) and "
-            "what it must give back (expected). Never a password, a key or a code. When a build "
+            "what it must give back (expected). Never a password, a key or a code. An entry must "
+            "fit the tool's parameters in force (refused at once otherwise, with the problem); "
+            "set other_arguments when the new version takes other arguments. This answers "
+            "opened: the version in force does not change until the new one passed its checks. "
+            "When a build "
             "of this tool is already in progress you are given it (already_in_progress), made "
-            "from its first purpose and examples."
+            "from its own purpose and examples. To correct a build in progress, call again with "
+            "replace."
         ),
         parameters={
             "type": "object",
@@ -603,6 +734,12 @@ class MadeToolChange:
                 "name": {**_NAME_PROPERTY, "description": "The name of the tool."},
                 "purpose": _PURPOSE_PROPERTY,
                 "examples": _EXAMPLES_PROPERTY,
+                "other_arguments": {
+                    "type": "boolean",
+                    "description": "The new version takes other arguments than the version in "
+                    "force: the examples are not checked against it.",
+                },
+                "replace": _REPLACE_PROPERTY,
             },
             "required": ["name", "purpose", "examples"],
             "additionalProperties": False,
@@ -615,13 +752,17 @@ class MadeToolChange:
     ) -> DescribedAction:
         given = _Change(arguments, await _build_bounds(ctx))
         async with ctx.session_factory() as session:
-            await _reach_to_act(session, given.name, ctx)
+            tool = await _reach_to_act(session, given.name, ctx)
+            if not given.other_arguments:
+                _entries_fit(tool, given.examples)
         return _described(self.action_type, given.name)
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
         given = _Change(arguments, await _build_bounds(ctx))
         async with ctx.session_factory() as session:
             tool = await _reach_to_act(session, given.name, ctx)
+            if not given.other_arguments:
+                _entries_fit(tool, given.examples)
             return await _opened(
                 session,
                 ctx,
@@ -629,6 +770,7 @@ class MadeToolChange:
                 purpose=given.purpose,
                 examples=given.examples,
                 tool_id=tool.id,
+                replace=given.replace,
             )
 
 
@@ -709,13 +851,16 @@ class MadeToolLook:
         name="tool_look",
         description=(
             "Look at one of your tools by its name: what it does, its state (and why it was set "
-            "aside, if it was), what its checks said, the triggers that wait for it (their ids, "
+            "aside, if it was), the triggers that wait for it (their ids, "
             "to cancel one, and for whom each launches it; paused while it is set aside or while "
             "the person it is for is away, they go on afterwards), and how its latest launches "
-            "ended (how long each ran, and the error its program said). While a new version is "
-            "being made, its build, and when its next round may come when it was slowed down "
-            "(not_before); what its last version took back (last_build: agreements and yeses "
-            "withdrawn because an operation's risks changed, or addresses it lacks). Where it goes "
+            "ended (how long each ran, and the error its program said). The version in force "
+            "(in_force: its number, when it was made, what its checks said, and what it took "
+            "back, last_build: agreements and yeses withdrawn because an operation's risks "
+            "changed, or addresses it lacks) apart from the change in progress "
+            "(change_in_progress, null without one: its build, its rounds, the last refusal "
+            "with the check and why, and when its next round may come when it was slowed down, "
+            "not_before). Where it goes "
             "out: the addresses open for it and who opened them, those closed and who closed them "
             "(closed_by_the_owner: by the owner's rules; closed_by_former_owner: an earlier "
             "owner's), those its operations name that are not "
@@ -793,12 +938,13 @@ class MadeToolLook:
             if not await _may_launch(session, ctx, tool.name):
                 # The description and the state alone: the rest is for those who use it.
                 return ToolOutcome(status="done", model_result=result, card=_CARD)
-            await self._add_the_rest(session, tool, result, look, zone, ctx.clock())
+            quoted = await self._add_the_rest(session, tool, result, look, zone, ctx.clock())
             reaches = tuple(reaches_told(operations_of(tool.operations)))
         launches = cast(list[JsonValue], result.get("launches", []))
-        if any(isinstance(line, dict) and line.get("error") for line in launches):
-            # The error text a program said enters the turn: it is nobody of the house's (a tool
-            # he made, named for the judge).
+        if quoted or any(isinstance(line, dict) and line.get("error") for line in launches):
+            # The error text a program said enters the turn (a launch's, or the dry run's of the
+            # last refusal of a change in progress): it is nobody of the house's (a tool he made,
+            # named for the judge).
             ctx.raise_outside_text("tool", OutsideSource("tool", name=name, reaches=reaches))
         return ToolOutcome(status="done", model_result=result, card=_CARD)
 
@@ -810,15 +956,28 @@ class MadeToolLook:
         look: "_Look",
         zone: ZoneInfo,
         now: datetime,
-    ) -> None:
+    ) -> bool:
+        """What those who may launch ``tool`` are shown of it, added to ``result``: the version in
+        force (``in_force``) apart from the change in progress (``change_in_progress``), then the
+        rest. Whether a program's words are quoted by the last refusal of that change."""
         version = (
             None
             if tool.current_version_id is None
             else await session.get(MadeToolVersion, tool.current_version_id)
         )
         versions = await versions_of(session, tool)
+        in_force: JsonObject = {"version": None, "made_at": None}
         if version is not None:
-            result["checks"] = {"version": version.state, "summary": dict(version.checks)}
+            in_force["version"] = next(
+                (number for number, made in enumerate(versions, 1) if made.id == version.id), None
+            )
+            in_force["made_at"] = as_local(version.created_at, zone)
+            in_force["checks"] = {"version": version.state, "summary": _summary(version.checks)}
+            rules = version.checks.get("rules")
+            if not isinstance(rules, int) or isinstance(rules, bool) or rules < RULES:
+                in_force["reviewed_before"] = _REVIEWED_BEFORE
+        result["in_force"] = in_force
+        result["change_in_progress"], quoted = await _change_in_progress(session, tool, zone)
         coded = version
         if look.version is not None and look.code:
             if look.version > len(versions):
@@ -846,13 +1005,6 @@ class MadeToolLook:
                 }
                 for number, made in enumerate(versions, 1)
             ]
-        building = await build_in_progress(session, tool.name)
-        if building is not None:
-            shown: JsonObject = {"id": str(building.id), "state": building.state}
-            if building.not_before is not None:
-                # Its rounds are paced: it is not taken again before then.
-                shown["not_before"] = as_local(building.not_before, zone)
-            result["build"] = shown
         last = await session.scalar(
             select(ToolBuild)
             .where(ToolBuild.tool_id == tool.id, ToolBuild.state == "ready")
@@ -861,7 +1013,7 @@ class MadeToolLook:
         )
         if last is not None and last.outcome is not None:
             # What its last version took back (``build_writes.withdrawn_outcome``).
-            result["last_build"] = last.outcome
+            in_force["last_build"] = last.outcome
         triggers = await session.execute(
             select(MadeToolTrigger, Person.display_name)
             .outerjoin(Person, Person.id == MadeToolTrigger.for_person_id)
@@ -889,6 +1041,47 @@ class MadeToolLook:
             {"name": name, "operations": list[JsonValue](named)}
             for name, named in accounts_named(operations).items()
         ]
+        return quoted
+
+
+async def _change_in_progress(
+    session: AsyncSession, tool: MadeTool, zone: ZoneInfo
+) -> tuple[JsonObject | None, bool]:
+    """The build of a new version of ``tool`` that is waiting or building, as ``tool_look`` shows
+    it (``None`` without one): its id, its state, its rounds, how many made no tool in a row, why
+    the last one did not (``last_refusal``: the check and the reason in one line,
+    ``checks.refusal_of``, read from the build's newest refused version; what it had before its
+    words were replaced is not read: after a rewrite it is ``None`` until a version is refused
+    under the new words, which says less and never something false; with refused rounds and no
+    refused version at all, nothing was submitted), and from when its next round may come when
+    it is paced (``not_before``). And whether that reason quotes a program (a dry run's
+    error)."""
+    building = await build_in_progress(session, tool.name)
+    if building is None:
+        return None, False
+    kept = await session.scalars(
+        select(MadeToolVersion.checks)
+        .where(MadeToolVersion.build_id == building.id, MadeToolVersion.state == "refused")
+        .order_by(MadeToolVersion.created_at.desc(), MadeToolVersion.id.desc())
+    )
+    refused = kept.all()
+    newest = next((checks for checks in refused if not checks.get(BEFORE_REWRITE)), None)
+    refusal = None
+    if newest is not None:
+        refusal = refusal_of(newest)
+    elif building.refused_in_a_row > 0 and not refused:
+        refusal = refusal_of(None)
+    shown: JsonObject = {
+        "build": str(building.id),
+        "state": building.state,
+        "rounds": building.rounds,
+        "refused_in_a_row": building.refused_in_a_row,
+        "last_refusal": None if refusal is None else {"check": refusal.check, "why": refusal.why},
+    }
+    if building.not_before is not None:
+        # Its rounds are paced: it is not taken again before then.
+        shown["not_before"] = as_local(building.not_before, zone)
+    return shown, refusal is not None and refusal.error is not None
 
 
 async def _addresses_of(
@@ -992,6 +1185,22 @@ class _Look:
     code: bool
     figures: bool
     version: int | None
+
+
+def _summary(checks: Mapping[str, object]) -> JsonObject:
+    """What a look shows of the checks a version kept: all of it but where a dry run differed
+    from what was expected (``differs``, written for the model that writes a tool): a look brings
+    nothing of what a program returned; ``tool_check`` does, with its mark."""
+    shown = cast(JsonObject, dict(checks))
+    runs = shown.get("dry_runs")
+    if isinstance(runs, list):
+        shown["dry_runs"] = [
+            {key: value for key, value in run.items() if key != "differs"}
+            if isinstance(run, dict)
+            else run
+            for run in cast(list[JsonValue], runs)
+        ]
+    return shown
 
 
 def _checks_in_a_word(version: MadeToolVersion) -> JsonObject:

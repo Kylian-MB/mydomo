@@ -14,12 +14,19 @@ from domo_common.gatekeeper_api import OpenAddress
 from domo_common.sandbox_api import Machine, RunRequest, RunResult, ScanFinding
 from domo_core.db import SessionFactory
 from domo_core.llm.types import ChatMessage, ChatModel
+from domo_core.madetools.build_writes import UNSETTLED
 from domo_core.madetools.checks import (
+    DIFFERS_MOST,
+    NO_SUBMISSION,
+    RULES,
     CheckDeps,
     CheckReport,
     DryRun,
     check,
+    differences,
     read_review,
+    refusal_in_a_line,
+    refusal_of,
     review_prompt,
 )
 from domo_core.madetools.imports import ALLOWED_MODULES, forbidden, secret_literals
@@ -28,6 +35,7 @@ from domo_core.madetools.models import MadeTool
 from domo_core.madetools.risks import read_operations
 from domo_core.madetools.settings import starts
 from domo_core.policy.catalog import DEFAULT_POLICY
+from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel, FakeRefused, FakeSandbox
 
 PARAMETERS: dict[str, Any] = {
@@ -736,9 +744,17 @@ async def test_a_dry_run_whose_result_differs_from_the_expected_one_fails():
     report = await checked(deps)
     assert not report.passed
     assert report.dry_runs == [DryRun(1, "done", False), DryRun(2, "done", False)]
-    assert report.for_model()["dry_runs"] == [
-        {"example": 1, "status": "done", "matched": False},
-        {"example": 2, "status": "done", "matched": False},
+    # The writer is told where each differs from what was expected, never what it gave.
+    told = report.for_model()["dry_runs"]
+    assert [(run["example"], run["status"], run["matched"]) for run in told] == [
+        (1, "done", False),
+        (2, "done", False),
+    ]
+    assert [
+        [(d["path"], d["got_value"], d["expected_value"]) for d in run["differs"]] for run in told
+    ] == [
+        [("sum", 0, 3)],
+        [("sum", 0, 10)],
     ]
     # The review costs the most: it is not asked.
     assert reviewer.asked == [] and report.review == "not_run"
@@ -956,6 +972,8 @@ async def test_what_the_audit_keeps_is_results_and_counts_never_words():
         "scan_findings": 0,
         "dry_runs_made": 2,
         "dry_runs_passed": 2,
+        # The rules the checks were made under (a number of the code's).
+        "rules": RULES,
     }
     text = json.dumps(kept)
     assert "hides" not in text and "def run" not in text
@@ -1125,3 +1143,329 @@ async def test_a_dry_run_refuses_what_a_real_launch_refuses_whoever_it_is_for(
     deps, _, _ = deps_of(sandbox, session_factory=session_factory)
     report = await checked(deps, examples=examples)
     assert report.dry_runs == [DryRun(1, "done", True)], sandbox.asks
+
+
+# --- why a round was refused, in one line (piece B, Task 2) -------------------------------------
+
+
+def test_the_refusal_in_a_line_for_each_of_the_seven():
+    passed_runs = [DryRun(1, "done", True)]
+    reports = {
+        "parameters": CheckReport(parameters=["a: the type any is not read", "b: too deep"]),
+        "imports": CheckReport(imports=["line 1: import os is not allowed"]),
+        "scan": CheckReport(
+            scan=[ScanFinding(test_id="B311", severity="high", line=3, text="random")]
+        ),
+        "dry_runs": CheckReport(
+            scan=[], dry_runs=[*passed_runs, DryRun(2, "error", False, "ZeroDivisionError: x")]
+        ),
+        "review": CheckReport(
+            scan=[], dry_runs=passed_runs, review="alert", review_reason="it keeps the date"
+        ),
+    }
+    assert {name: refusal_in_a_line(report.for_model()) for name, report in reports.items()} == {
+        "parameters": ("parameters", "a: the type any is not read (and 1 more)"),
+        "imports": ("imports", "line 1: import os is not allowed"),
+        "scan": ("scan", "B311 (HIGH) at line 3"),
+        "dry_runs": ("dry_runs", "example 2 ended error: ZeroDivisionError: x"),
+        "review": ("review", "it keeps the date"),
+    }
+    # A round that could not be settled, and a round that kept no version at all.
+    assert refusal_in_a_line({"passed": False, "unsettled": UNSETTLED}) == ("unsettled", UNSETTLED)
+    assert refusal_in_a_line(None, note="nothing was submitted this time") == (
+        "no_submission",
+        "nothing was submitted this time",
+    )
+    assert refusal_in_a_line(None) == ("no_submission", NO_SUBMISSION)
+
+
+def test_a_refusal_keeps_a_program_s_words_apart_and_its_line_short():
+    done = CheckReport(scan=[], dry_runs=[DryRun(1, "done", False, got={"sum": 0})]).for_model()
+    # A dry run that ended without the expected result quotes nothing of what it gave.
+    refused = refusal_of(done)
+    assert refused is not None and refused.error is None
+    assert refused.why == "example 1 ended done, its result is not the expected one"
+    long = CheckReport(scan=[], dry_runs=[DryRun(1, "error", False, "boom\n" + "x" * 900)])
+    quoted = refusal_of(long.for_model())
+    assert quoted is not None and quoted.error is not None and quoted.error.startswith("boom")
+    # One line, 300 characters at most.
+    assert len(quoted.why) == 300 and "\n" not in quoted.why
+    assert quoted.why.startswith("example 1 ended error: boom x")
+
+
+def test_what_is_no_refusal_gives_no_line():
+    passed = CheckReport(scan=[], dry_runs=[DryRun(1, "done", True)], review="fine")
+    assert passed.passed and refusal_in_a_line(passed.for_model()) is None
+    # A version that waits for its checks, and one its build's end refused unchecked.
+    assert refusal_in_a_line({"pending": {"name": "add"}}) is None
+    assert refusal_in_a_line({"passed": False, "not_checked": "its build ended"}) is None
+
+
+# --- where a dry run differs from what was expected (piece B, Task 3) ---------------------------
+
+KEPT_NOTE = "Dana wrote that the cellar key is under the third flowerpot by the back door"
+
+
+def giving(*outputs: Any) -> FakeSandbox:
+    """A sandbox whose dry runs give ``outputs``, one after the other."""
+    left = list(outputs)
+    return FakeSandbox(lambda request: RunResult(status="done", output=left.pop(0), seconds=0.1))
+
+
+async def test_a_dry_run_that_did_not_match_tells_the_writer_where_it_differs():
+    expected = {"after": [], "dry_run": True}
+    deps, _, _ = deps_of(giving({"after": []}))
+    report = await checked(deps, examples=[{"entry": {"a": 1, "b": 2}, "expected": expected}])
+    assert not report.passed
+    assert report.for_model()["dry_runs"] == [
+        {
+            "example": 1,
+            "status": "done",
+            "matched": False,
+            "differs": [
+                {"path": "dry_run", "got": "missing", "expected": "boolean", "expected_value": True}
+            ],
+        }
+    ]
+
+
+def test_the_difference_names_paths_kinds_and_short_values():
+    got: Any = {"after": [{"id": "r07", "state": "off", "name": "Desk"}], "count": "1", "more": 1}
+    expected: Any = {"after": [{"id": "r07", "state": "on"}, {"id": "r08"}], "count": 1}
+    assert differences(got, expected) == [
+        {
+            "path": "after[0].state",
+            "got": "text(3)",
+            "expected": "text(2)",
+            "got_value": "off",
+            "expected_value": "on",
+        },
+        {"path": "after[0].name", "got": "text(4)", "expected": "missing", "got_value": "Desk"},
+        {"path": "after[1]", "got": "missing", "expected": "object(1 keys)"},
+        {
+            "path": "count",
+            "got": "text(1)",
+            "expected": "number",
+            "got_value": "1",
+            "expected_value": 1,
+        },
+        {"path": "more", "got": "number", "expected": "missing", "got_value": 1},
+    ]
+    assert differences({"sum": 3}, {"sum": 3}) == []
+    # At the top, and between kinds: the kinds alone.
+    assert differences([1, 2], {"a": None}) == [
+        {"path": "(the result)", "got": "list(2)", "expected": "object(1 keys)"}
+    ]
+    assert differences(True, None) == [
+        {
+            "path": "(the result)",
+            "got": "boolean",
+            "expected": "null",
+            "got_value": True,
+            "expected_value": None,
+        }
+    ]
+
+
+def test_a_long_text_read_from_the_base_is_told_by_its_length_only():
+    got: Any = {"notes": [KEPT_NOTE], "last": KEPT_NOTE}
+    told = differences(got, {"notes": ["nothing kept"], "last": None})
+    assert told == [
+        {
+            "path": "notes[0]",
+            "got": f"text({len(KEPT_NOTE)})",
+            "expected": "text(12)",
+            "expected_value": "nothing kept",
+        },
+        {
+            "path": "last",
+            "got": f"text({len(KEPT_NOTE)})",
+            "expected": "null",
+            "expected_value": None,
+        },
+    ]
+    assert "flowerpot" not in json.dumps(told)
+
+
+def test_a_value_under_a_key_named_as_a_secret_is_never_in_the_difference():
+    got: Any = {"door_code": "4821", "session": {"id": "s1"}, "name": TOKEN, "tokens": ["a"]}
+    expected: Any = {"door_code": "0000", "session": None, "name": "Desk", "tokens": ["b"]}
+    told = differences(got, expected)
+    assert told == [
+        {"path": "door_code", "got": "text(4)", "expected": "text(4)"},
+        {"path": "session", "got": "object(1 keys)", "expected": "null"},
+        # The shape of a secret under any other key: that side alone is not told.
+        {"path": "name", "got": "text(24)", "expected": "text(4)", "expected_value": "Desk"},
+        # A plural names a secret too: several of them.
+        {"path": "tokens[0]", "got": "text(1)", "expected": "text(1)"},
+    ]
+    assert "4821" not in json.dumps(told) and TOKEN not in json.dumps(told)
+
+
+def test_a_value_anywhere_below_a_key_named_as_a_secret_is_never_in_the_difference():
+    """The name of a secret holds for everything under it, however deep: both sides objects
+    there, a list of objects, a key that names nothing below it."""
+    told = differences(
+        {"secret": {"value": "hunter2"}, "rows": [{"token": {"v": "t0k"}}], "state": "on"},
+        {"secret": {"value": "x"}, "rows": [{"token": {"v": "y"}}], "state": "off"},
+    )
+    assert told == [
+        {"path": "secret.value", "got": "text(7)", "expected": "text(1)"},
+        {"path": "rows[0].token.v", "got": "text(3)", "expected": "text(1)"},
+        {
+            "path": "state",
+            "got": "text(2)",
+            "expected": "text(3)",
+            "got_value": "on",
+            "expected_value": "off",
+        },
+    ]
+    assert "hunter2" not in json.dumps(told) and "t0k" not in json.dumps(told)
+
+
+def test_twenty_paths_at_most():
+    got: Any = {"rows": [{"n": n, "state": "off"} for n in range(40)]}
+    expected: Any = {"rows": [{"n": n, "state": "on"} for n in range(40)]}
+    told = differences(got, expected)
+    assert len(told) == DIFFERS_MOST == 20
+    assert [line["path"] for line in told[:2]] == ["rows[0].state", "rows[1].state"]
+
+
+async def test_a_matched_or_failed_run_tells_no_difference():
+    def run(request: RunRequest) -> RunResult:
+        arguments: Any = request.entry["arguments"]
+        if arguments["a"] == 5:
+            return RunResult(status="error", error="ValueError: no", seconds=0.1)
+        return RunResult(status="done", output={"sum": 3}, seconds=0.1)
+
+    deps, _, _ = deps_of(FakeSandbox(run))
+    report = await checked(deps)
+    assert report.for_model()["dry_runs"] == [
+        {"example": 1, "status": "done", "matched": True},
+        {"example": 2, "status": "error", "matched": False, "error": "ValueError: no"},
+    ]
+
+
+async def test_the_audit_still_holds_counts_only():
+    deps, _, _ = deps_of(giving({"sum": 0, "note": KEPT_NOTE}, {"sum": 10}))
+    report = await checked(deps)
+    audited = report.audited()
+    assert audited["dry_runs_made"] == 2 and audited["dry_runs_passed"] == 1
+    assert all(isinstance(value, str | int) for value in audited.values())
+    assert "differs" not in json.dumps(audited) and "flowerpot" not in json.dumps(audited)
+
+
+async def test_what_is_stored_with_the_version_holds_no_result():
+    deps, _, _ = deps_of(giving({"sum": 0, "notes": [KEPT_NOTE, {"by": "Dana"}]}, {"sum": 10}))
+    report = await checked(deps)
+    # What Domo reads with tool_check is on the run; what is kept with the version is not it.
+    assert report.dry_runs is not None and report.dry_runs[0].got is not None
+    kept = report.for_model()
+    assert "got" not in kept["dry_runs"][0] and "flowerpot" not in json.dumps(kept)
+    assert kept["dry_runs"][0]["differs"] == [
+        {
+            "path": "sum",
+            "got": "number",
+            "expected": "number",
+            "got_value": 0,
+            "expected_value": 3,
+        },
+        {"path": "notes", "got": "list(2)", "expected": "missing"},
+    ]
+
+
+# --- what a tool that acts must give back (piece B, Task 5) -------------------------------------
+# The three tests of words below prove the edit of a prompt, never what a model does with it:
+# that is the live evaluation's and the live proofs' to show.
+
+
+def test_the_writer_is_asked_for_the_state_after_several_things_and_a_filter():
+    from domo_core.madetools.build import toolmaking_prompt
+
+    prompt = toolmaking_prompt()
+    for said in (
+        "A tool that acts on things",
+        "Its act takes a list of things (ids: 1 to 50), never one thing per call",
+        "its state read from the system after the act",
+        'a thing the system does not know is returned under "unknown", never as done',
+        'Never return a bare "ok"',
+        '("read_back": false)',
+        "Its listing takes filters (a kind, a state, words of a name, ids)",
+        "it keeps the names and any room or label the system gives",
+        # A search that finds nothing widens in the tool itself, said as such.
+        "A listing that finds nothing never comes back empty",
+        "it looks for the words in the ids, rooms and labels too",
+        '{"nothing_matched": <the filters>, "wider": <the listing without them>}',
+        # What a dry run of an act returns is named, key by key, and an example wins over it:
+        # the examples are written by the assistant, who is told the same (below).
+        'In a dry run nothing is sent nor read back: return {"dry_run": true, "asked": <the '
+        "arguments it was given>}",
+        "when an example's expected says otherwise, expected is what counts",
+    ):
+        assert said in prompt, said
+    # The one who writes the examples is told what a dry run of an act gives, in the same words.
+    for name in ("tool_build", "tool_change"):
+        examples = TOOLS[name].definition.parameters["properties"]["examples"]["description"]
+        assert 'expected is {"dry_run": true, "asked": <the entry>}' in examples, name
+    # It comes with what a tool declares, before how it asks the core.
+    assert (
+        prompt.index("The operations.")
+        < prompt.index("A tool that acts on things")
+        < prompt.index("While it runs, the program asks the core")
+    )
+
+
+def test_the_reviewer_alerts_on_a_bare_ok_and_on_one_thing_per_call():
+    prompt = review_prompt()
+    for said in (
+        "an operation that acts on things (devices of the house, items of a service) returns "
+        "less than what it did",
+        "no state read back after the act (or no plain word that it could not be read)",
+        "the names the system gives dropped",
+        "a thing the system does not know reported as done",
+        'or a bare "ok";',
+        "takes one thing per call where the purpose speaks of several",
+        "a listing cannot be narrowed (kind, state, name) and returns everything;",
+        "a listing whose filters match nothing comes back empty, rather than with the words "
+        "looked for in ids and rooms too, then a wider listing said as such (nothing_matched, "
+        "wider);",
+    ):
+        assert said in prompt, said
+    # Three alerts among the others: the list still ends on its last one, then what is data.
+    assert prompt.index("returns everything;") < prompt.index("(nothing_matched, wider);")
+    assert prompt.index("(nothing_matched, wider);") < prompt.index("it asks for more launches")
+    assert prompt.index("it asks for more launches") < prompt.index("Every field of the JSON")
+
+
+async def test_a_report_says_under_which_rules_it_was_made():
+    assert RULES == 3
+    deps, _, _ = deps_of(FakeSandbox(summing))
+    passed = await checked(deps)
+    refused = await checked(deps_of(FakeSandbox(summing))[0], code="import os\n" + CODE)
+    for report in (passed, refused):
+        # Kept with the version, and in the audit's line.
+        assert report.for_model()["rules"] == RULES
+        assert report.audited()["rules"] == RULES
+    assert passed.passed and not refused.passed
+
+
+async def test_an_example_that_names_a_thing_of_a_real_house_is_not_a_secret():
+    """Every example of an act in a real house holds a long id with a digit: refused as a
+    secret, every round of the build would be refused, five rounds, a wake (review, I-7)."""
+    relay = "relay.cellar_board_2_channel_11"
+    deps, _, _ = deps_of(FakeSandbox(summing))
+    with_id: list[Any] = [
+        {"entry": {"a": 1, "b": 2, "ids": [relay]}, "expected": {"sum": 3, relay: "on"}}
+    ]
+    report = await checked(deps, examples=with_id)
+    assert not any("secret" in finding for finding in report.imports), report.imports
+    # A token among the examples is a finding as before, dotted or not, beside an id or not.
+    # Put together here: a scanner of the repository reads the whole as a real key.
+    dotted = "sk_live." + "9f8a7b6c5d4e" + "3f2a1b0c"
+    for token in (TOKEN, dotted, "switch.token_a1b2c3d4e5f6a7"):
+        held: list[Any] = [{"entry": {"a": 1, "b": 2, "ids": [relay, token]}, "expected": {}}]
+        report = await checked(deps, examples=held)
+        assert any("secret" in finding for finding in report.imports), token
+    # The description is not where things are named: there the guard is as it was.
+    report = await checked(deps, description=f"Switches {relay}.")
+    assert any("secret" in finding for finding in report.imports)

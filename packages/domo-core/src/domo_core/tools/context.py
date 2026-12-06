@@ -321,6 +321,15 @@ class ToolContext:
     member's words. His other notes, and a member's, are only ``told_outside`` (the judge weighs
     them).
 
+    ``history_shows_tool_data``: the history this turn is sent shows, on a detailed line of a
+    past reply, what a program gave (a tool he made, a program run by hand:
+    ``conversation.prepare.action_line``, labelled as the tool's data). The turn is **not**
+    marked by it as holding text from outside (ruling B3: what the person asks there is still
+    theirs, and the judge is told nothing more). One thing reads it, and nothing else may: where
+    a memory written in the turn comes from (``tools.memory_tools.origin_for``), so that a
+    sentence a device gave ten replies ago is never kept as the person's own words on the
+    turn's word alone.
+
     ``told_unsure``: the turn was given sentences of the person heard from a voice the house was
     not sure was theirs (``Message.heard_unsure``), shown apart from their own messages (a review
     of what was said, ``memory.review``): probably theirs, never their own words, so what is kept
@@ -411,6 +420,7 @@ class ToolContext:
     told_outside: bool = False
     told_unknown: bool = False
     told_unsure: bool = False
+    history_shows_tool_data: bool = False
     tool_woke: bool = False
     woke_by: tuple[OutsideSource, ...] = ()
     outside: OutsideText = field(default_factory=lambda: OutsideText(), repr=False)

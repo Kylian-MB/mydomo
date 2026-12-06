@@ -19,7 +19,13 @@ its stream (``channels.sse``), each event's data one JSON object:
 * a card that, on the page, sends the person to the button under it (``CARDS_IN_WORDS``) is said
   by a sentence of its own that says where they find it (``in_words``);
 * ``Failed``: ``failed`` ``{"reason", "sentence"}``, the sentence of ``chat.error.<reason>``;
-* ``Ended``: ``ended`` ``{"status"}``, after which the stream ends.
+* ``Withdrawn``: ``replaced`` ``{"kept"}``: of the ``words`` given so far in this reply, only
+  ``kept`` stands (their beginning: the rounds before the answer taken back, empty when it was
+  all); those that follow come after it (the ``acted`` events stand);
+* ``AnswerGiven`` is not told: the words come as they are given;
+* ``Ended``: ``ended`` ``{"status"}``, after which the stream ends. After a ``replaced`` it also
+  carries ``"replaced": true``, so that a client that does not know ``replaced`` can tell that
+  the text it put together is two answers glued, and read the reply as it is kept instead.
 
 A step this channel cannot take (a vault form, which needs a safe screen: the key of a model) is
 said by the sentence of its card, and nothing else of it is given: its address is not.
@@ -55,7 +61,16 @@ from domo_core.confirmations.service import (
 from domo_core.confirmations.store import approver_of, ask_of
 from domo_core.conversation.cards import card_sentence, shown_actions
 from domo_core.conversation.channel import ListenerGone
-from domo_core.conversation.events import Acted, Decided, Ended, Event, Failed, Words
+from domo_core.conversation.events import (
+    Acted,
+    AnswerGiven,
+    Decided,
+    Ended,
+    Event,
+    Failed,
+    Withdrawn,
+    Words,
+)
 from domo_core.db import SessionFactory
 from domo_core.llm.types import JsonObject
 from domo_core.policy.open_catalog import load_policy
@@ -246,8 +261,12 @@ class Render:
         self._texts = texts
         self._session_factory = session_factory
         self._clock = clock
+        # Whether the words of the reply this renders were taken back (``Withdrawn``).
+        self._replaced = False
 
-    async def event(self, event: Event) -> tuple[str, JsonObject]:
+    async def event(self, event: Event) -> tuple[str, JsonObject] | None:
+        """The event of the stream ``event`` is told as, and its data; ``None`` for one the API
+        does not tell (``AnswerGiven``)."""
         match event:
             case Words(text=text):
                 return "words", {"text": text}
@@ -257,8 +276,13 @@ class Render:
                 return "acted", await self._decided(confirmation_id, record, outcome)
             case Failed(reason=reason):
                 return "failed", {"reason": reason, "sentence": self._texts(f"chat.error.{reason}")}
+            case AnswerGiven():
+                return None
+            case Withdrawn(kept=kept):
+                self._replaced = True
+                return "replaced", {"kept": kept}
             case Ended(status=status):
-                return "ended", {"status": status}
+                return "ended", ended_data(status, replaced=self._replaced)
 
     async def _acted(self, record: ActionRecord) -> JsonObject:
         sentence = sentence_of(record, self._texts)
@@ -307,6 +331,12 @@ class Render:
         }
 
 
+def ended_data(status: str, *, replaced: bool) -> JsonObject:
+    """The data of ``ended``: the status, and ``"replaced": true`` only for a reply whose words
+    were taken back on the way."""
+    return {"status": status, "replaced": True} if replaced else {"status": status}
+
+
 def as_data(data: JsonObject) -> str:
     """The data of an event: one line of JSON."""
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
@@ -331,7 +361,10 @@ class ApiListener:
             raise ListenerGone from gone
 
     async def emit(self, event: Event) -> None:
-        name, data = await self._render.event(event)
+        told = await self._render.event(event)
+        if told is None:
+            return
+        name, data = told
         try:
             await self._relay.emit(name, as_data(data))
         except ClientGone as gone:

@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import Any
 
+import domo_core.tools.made_tools as made_tools_module
 import pytest
 from chat_support import ChatPilot
 from domo_common.i18n import t
@@ -29,7 +30,8 @@ from domo_core.conversation.execution import handle_tool_call
 from domo_core.db import SessionFactory
 from domo_core.household.service import disable
 from domo_core.llm.types import ToolCall
-from domo_core.madetools.build import OPEN_TO
+from domo_core.madetools.build import OPEN_TO, UNSETTLED
+from domo_core.madetools.checks import RULES
 from domo_core.madetools.launches import record
 from domo_core.madetools.means import OUT_DONE
 from domo_core.madetools.models import (
@@ -61,6 +63,7 @@ from domo_core.policy.roles import Actor
 from domo_core.policy.subjects import Subject, concerned_of, subject_of
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import ActsAsDomo, InvalidArguments, NamesPeople, ToolContext
+from domo_core.tools.made_tools import _IN_PROGRESS_HOW
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel
 from sqlalchemy import select
@@ -197,7 +200,7 @@ async def test_a_build_is_opened_for_the_person_and_kept_as_given(session_factor
     alex, sam, _, _ = await household(session_factory)
     ctx = context(sam, session_factory)
     result = await run("tool_build", ctx, **build_arguments())
-    assert set(result) == {"status", "build"} and result["status"] == "done"
+    assert set(result) == {"status", "build", "in_force", "now"} and result["status"] == "done"
     (build,) = await rows(session_factory, ToolBuild)
     assert str(build.id) == result["build"]
     assert (build.name, build.state) == ("tally", "waiting")
@@ -214,7 +217,7 @@ async def test_two_builds_of_one_name_for_one_thing_give_one_build(session_facto
     first = await run("tool_build", ctx, **build_arguments())
     second = await run("tool_build", ctx, **build_arguments(purpose="Something else entirely."))
     # The second is the first build, and Domo is told so: its own purpose is not the one built.
-    assert second == {**first, "already_in_progress": True}
+    assert second == {**first, "already_in_progress": True, "how": _IN_PROGRESS_HOW}
     assert "already_in_progress" not in first
     (build,) = await rows(session_factory, ToolBuild)
     assert build.purpose == PURPOSE
@@ -227,7 +230,7 @@ async def test_a_build_of_a_name_in_progress_is_one_build_whoever_asks(
     alex, sam, *_ = await household(session_factory)
     first = await run("tool_build", context(alex, session_factory), **build_arguments())
     second = await run("tool_build", context(sam, session_factory), **build_arguments())
-    assert second == {**first, "already_in_progress": True}
+    assert second == {**first, "already_in_progress": True, "how": _IN_PROGRESS_HOW}
     assert len(await rows(session_factory, ToolBuild)) == 1
 
 
@@ -406,7 +409,7 @@ async def test_a_change_opens_a_build_that_names_the_tool(session_factory: Sessi
         purpose="Else",
         examples=EXAMPLES,
     )
-    assert again == {**result, "already_in_progress": True}
+    assert again == {**result, "already_in_progress": True, "how": _IN_PROGRESS_HOW}
     assert len(await rows(session_factory, ToolBuild)) == 1
 
 
@@ -510,7 +513,10 @@ async def test_a_look_at_ones_own_tool_shows_how_it_is_going(session_factory: Se
     assert [(source.kind, source.name) for source in ctx.outside_sources] == [("tool", "tally")]
     assert seen["name"] == "tally" and seen["state"] == "ready" and "for" not in seen
     assert seen["description"] == "Does tally." and seen["aside_reason"] is None
-    assert seen["checks"] == {"version": "ready", "summary": {"imports": "ok", "review": "ok"}}
+    assert seen["in_force"]["checks"] == {
+        "version": "ready",
+        "summary": {"imports": "ok", "review": "ok"},
+    }
     # A tool keeps no data of its own: none is shown.
     assert "data" not in seen and "data_characters" not in seen
     # Each trigger says for whom it launches the tool.
@@ -898,7 +904,7 @@ async def test_someone_a_tool_is_closed_to_sees_its_description_and_state_only(
     # A guest the tool is open to is one of them.
     await add_tool(session_factory, "greeting", roles=("owner", "adult", "child", "guest"))
     welcome = await run("tool_look", context(paul, session_factory), name="greeting")
-    assert "checks" in welcome
+    assert "checks" in welcome["in_force"]
 
 
 async def test_a_look_is_for_the_tool_asked_and_the_code_is_a_boolean(
@@ -1571,3 +1577,759 @@ async def test_a_look_without_an_error_leaves_the_turn_free_of_outside_text(
     seen = await run("tool_look", ctx, name="tally")
     assert [launch["error"] for launch in seen["launches"]] == [None]
     assert not ctx.outside_text
+
+
+# --- the examples against the tool, and a build corrected (piece B, Task 1) --------------------
+
+DO_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {"do": {"type": "string", "enum": ["list", "act"]}, "ids": {"type": "array"}},
+    "required": ["do"],
+    "additionalProperties": False,
+}
+
+
+async def with_parameters(session_factory: SessionFactory, name: str, parameters: Any) -> None:
+    async with session_factory() as writer:
+        tool = (await writer.scalars(select(MadeTool).where(MadeTool.name == name))).one()
+        tool.parameters = parameters
+        await writer.commit()
+
+
+async def test_an_entry_that_does_not_fit_the_parameters_in_force_is_refused_at_once(
+    session_factory: SessionFactory,
+):
+    _, sam, *_ = await household(session_factory)
+    await add_tool(session_factory, "house")
+    await with_parameters(session_factory, "house", DO_PARAMETERS)
+    ctx = context(sam, session_factory)
+    arguments = {
+        "name": "house",
+        "purpose": PURPOSE,
+        "examples": [
+            {"entry": {"do": "list"}, "expected": {}},
+            {"entry": {"ids": ["r01"]}, "expected": {}},
+        ],
+    }
+    with pytest.raises(InvalidArguments) as described:
+        await TOOLS["tool_change"].describe(arguments, ctx.actor, ctx)
+    refused = await refusal("tool_change", ctx, **arguments)
+    for error in (described.value, refused):
+        assert error.code == "invalid" and error.detail is not None
+        # Which example, what is wrong with it, what the tool takes, and the way through.
+        assert error.detail.startswith("example 2: do is missing; the tool takes: ")
+        assert '"required": ["do"]' in error.detail and "other_arguments" in error.detail
+    assert await rows(session_factory, ToolBuild) == []
+    assert await audit_entries(session_factory, "madetool.build_opened") == []
+
+
+async def test_the_parameters_told_with_a_refusal_are_cut(session_factory: SessionFactory):
+    _, sam, *_ = await household(session_factory)
+    await add_tool(session_factory, "house")
+    wide = {**DO_PARAMETERS, "description": "x" * 2000}
+    await with_parameters(session_factory, "house", wide)
+    refused = await refusal(
+        "tool_change",
+        context(sam, session_factory),
+        name="house",
+        purpose=PURPOSE,
+        examples=[{"entry": {}, "expected": {}}],
+    )
+    assert refused.detail is not None and len(refused.detail) < 900
+
+
+async def test_other_arguments_lets_a_new_shape_through(session_factory: SessionFactory):
+    _, sam, *_ = await household(session_factory)
+    tool_id = await add_tool(session_factory, "house")
+    await with_parameters(session_factory, "house", DO_PARAMETERS)
+    ctx = context(sam, session_factory)
+    arguments = {
+        "name": "house",
+        "purpose": PURPOSE,
+        "examples": [{"entry": {"act": "on", "things": ["r01"]}, "expected": {}}],
+    }
+    assert (await refusal("tool_change", ctx, **arguments)).code == "invalid"
+    result = await run("tool_change", ctx, **arguments, other_arguments=True)
+    assert result["status"] == "done"
+    (build,) = await rows(session_factory, ToolBuild)
+    assert build.tool_id == tool_id and build.examples == arguments["examples"]
+    wrong = await refusal("tool_change", ctx, **arguments, other_arguments="yes")
+    assert wrong.code == "invalid"
+
+
+async def test_a_new_tool_has_nothing_to_check_its_entries_against(
+    session_factory: SessionFactory,
+):
+    _, sam, *_ = await household(session_factory)
+    assert "other_arguments" not in TOOLS["tool_build"].definition.parameters["properties"]
+    result = await run(
+        "tool_build",
+        context(sam, session_factory),
+        **build_arguments(examples=[{"entry": {"anything": [1, {"at": "all"}]}, "expected": {}}]),
+    )
+    assert result["status"] == "done"
+
+
+async def in_progress(session_factory: SessionFactory, **columns: Any) -> ToolBuild:
+    """The one build there is, after ``columns`` were written on it."""
+    async with session_factory() as writer:
+        build = (await writer.scalars(select(ToolBuild))).one()
+        for key, value in columns.items():
+            setattr(build, key, value)
+        await writer.commit()
+    (build,) = await rows(session_factory, ToolBuild)
+    return build
+
+
+NEW_EXAMPLES = [{"entry": {"amount": 3}, "expected": {"total": 3}}]
+
+
+async def test_replace_gives_the_build_in_progress_the_new_words(session_factory: SessionFactory):
+    alex, sam, *_ = await household(session_factory)
+    tool_id = await add_tool(session_factory, "tally")
+    change = {"name": "tally", "purpose": PURPOSE, "examples": EXAMPLES}
+    first = await run("tool_change", context(sam, session_factory), **change)
+    paced = NOW + timedelta(minutes=5)
+    await in_progress(session_factory, rounds=7, refused_in_a_row=6, not_before=paced)
+    # The one who opened it corrects it, in their own turn.
+    result = await run(
+        "tool_change",
+        context(sam, session_factory),
+        name="tally",
+        purpose="Keep the total, from zero.",
+        examples=NEW_EXAMPLES,
+        replace=True,
+    )
+    assert result["status"] == "done" and result["build"] == first["build"]
+    assert result["rewritten"] is True
+    assert "already_in_progress" not in result and "not_before" not in result
+    (build,) = await rows(session_factory, ToolBuild)
+    assert (build.purpose, build.examples) == ("Keep the total, from zero.", NEW_EXAMPLES)
+    assert (build.state, build.refused_in_a_row, build.not_before) == ("waiting", 0, None)
+    assert (build.rounds, build.opened_by, build.tool_id) == (7, sam.id, tool_id)
+    assert len(await audit_entries(session_factory, "madetool.build_opened")) == 1
+    (entry,) = await audit_entries(session_factory, "madetool.build_rewritten")
+    assert entry.actor == f"person:{sam.id}"
+    assert entry.details == {"tool": "tally", "examples": 1}
+    assert alex.id != sam.id
+
+
+async def test_someone_else_s_replace_keeps_the_pause_of_the_one_who_opened_it(
+    session_factory: SessionFactory,
+):
+    """Who opened the build pays its rounds: its pause is their brake, and another person's
+    correction never clears it. The words are taken; who opened it does not move."""
+    alex, sam, *_ = await household(session_factory)
+    first = await run("tool_build", context(sam, session_factory), **build_arguments())
+    paced = NOW + timedelta(minutes=5)
+    await in_progress(session_factory, rounds=7, refused_in_a_row=6, not_before=paced)
+    result = await run(
+        "tool_build",
+        context(alex, session_factory),
+        **build_arguments(examples=NEW_EXAMPLES),
+        replace=True,
+    )
+    assert result["build"] == first["build"] and result["rewritten"] is True
+    assert datetime.fromisoformat(result["not_before"]) == paced
+    (build,) = await rows(session_factory, ToolBuild)
+    assert build.examples == NEW_EXAMPLES and build.opened_by == sam.id
+    assert (build.state, build.refused_in_a_row, build.not_before) == ("waiting", 6, paced)
+    (entry,) = await audit_entries(session_factory, "madetool.build_rewritten")
+    assert entry.actor == f"person:{alex.id}"
+
+
+async def test_in_a_turn_nobody_asked_for_a_rewrite_keeps_the_pause(
+    session_factory: SessionFactory,
+):
+    """A plan that comes due without their words, a turn he started: nobody asked, though the
+    turn is not a wake for the house. The pause stands there too, or a plan of his would buy
+    the free rounds a wake cannot."""
+    _, sam, *_ = await household(session_factory)
+    first = await run("tool_build", context(sam, session_factory), **build_arguments())
+    paced = NOW + timedelta(minutes=5)
+    await in_progress(session_factory, rounds=5, refused_in_a_row=5, not_before=paced)
+    due = replace(context(sam, session_factory), reply_message_id=None)
+    assert not due.on_his_own and not due.they_asked
+    result = await run("tool_build", due, **build_arguments(examples=NEW_EXAMPLES), replace=True)
+    assert result["build"] == first["build"] and result["rewritten"] is True
+    assert datetime.fromisoformat(result["not_before"]) == paced
+    (build,) = await rows(session_factory, ToolBuild)
+    assert (build.state, build.refused_in_a_row, build.not_before) == ("waiting", 5, paced)
+
+
+async def test_a_build_that_ended_meanwhile_is_not_set_back_to_waiting(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    """The build ended between the look and its lock: a rewrite touches nothing of it, and the
+    corrected words open a new build."""
+    _, sam, *_ = await household(session_factory)
+    ctx = context(sam, session_factory)
+    first = await run("tool_build", ctx, **build_arguments())
+    found = made_tools_module.build_in_progress
+
+    async def then_it_ends(session: Any, name: str) -> ToolBuild | None:
+        build = await found(session, name)
+        if build is not None:
+            async with session_factory() as other:
+                ended = await other.get(ToolBuild, build.id)
+                assert ended is not None
+                ended.state = "abandoned"
+                await other.commit()
+        return build
+
+    monkeypatch.setattr(made_tools_module, "build_in_progress", then_it_ends)
+    result = await run("tool_build", ctx, **build_arguments(examples=NEW_EXAMPLES), replace=True)
+    assert result["status"] == "done" and "rewritten" not in result
+    assert result["build"] != first["build"]
+    builds = {str(build.id): build for build in await rows(session_factory, ToolBuild)}
+    assert builds[first["build"]].state == "abandoned"
+    assert builds[first["build"]].examples == EXAMPLES
+    assert builds[result["build"]].examples == NEW_EXAMPLES
+    assert await audit_entries(session_factory, "madetool.build_rewritten") == []
+
+
+async def test_on_his_own_a_rewrite_keeps_the_pause_and_says_until_when(
+    session_factory: SessionFactory,
+):
+    alex, sam, *_ = await household(session_factory)
+    first = await run("tool_build", context(sam, session_factory), **build_arguments())
+    paced = NOW + timedelta(minutes=5)
+    await in_progress(session_factory, rounds=5, refused_in_a_row=5, not_before=paced)
+    alone = replace(context(alex, session_factory), on_his_own=True)
+    result = await run("tool_build", alone, **build_arguments(examples=NEW_EXAMPLES), replace=True)
+    assert result["build"] == first["build"] and result["rewritten"] is True
+    # A wake buys no free rounds: the pause stands, and he is told until when.
+    assert datetime.fromisoformat(result["not_before"]) == paced
+    (build,) = await rows(session_factory, ToolBuild)
+    assert build.examples == NEW_EXAMPLES and build.opened_by == sam.id
+    assert (build.state, build.refused_in_a_row, build.not_before) == ("waiting", 5, paced)
+    (entry,) = await audit_entries(session_factory, "madetool.build_rewritten")
+    assert entry.actor == "domo"
+
+
+async def _opened_on_his_own(session_factory: SessionFactory, alex: Person) -> dict[str, Any]:
+    """A build he opened in a turn of his own (nobody's: the house's, on the key of the one
+    who pays for the house), paced after five refused rounds."""
+    alone = replace(context(alex, session_factory), on_his_own=True)
+    first = await run("tool_build", alone, **build_arguments())
+    build = await in_progress(
+        session_factory, rounds=5, refused_in_a_row=5, not_before=NOW + timedelta(minutes=5)
+    )
+    assert build.opened_by is None
+    return first
+
+
+async def test_the_one_who_pays_clears_the_pause_of_a_build_he_opened_on_his_own(
+    session_factory: SessionFactory,
+):
+    """The pause is the brake of the one who pays, as the build pass reads who that is: the
+    one who opened it while they are of the house, else the one who pays for the house. A build
+    he opened on his own is paid by the house: the one who pays for it corrects it in their own
+    turn, and it starts again at once."""
+    alex, *_ = await household(session_factory)
+    first = await _opened_on_his_own(session_factory, alex)
+    result = await run(
+        "tool_build",
+        context(alex, session_factory),
+        **build_arguments(examples=NEW_EXAMPLES),
+        replace=True,
+    )
+    assert result["build"] == first["build"] and result["rewritten"] is True
+    assert "not_before" not in result
+    (build,) = await rows(session_factory, ToolBuild)
+    assert build.examples == NEW_EXAMPLES and build.opened_by is None
+    assert (build.state, build.refused_in_a_row, build.not_before) == ("waiting", 0, None)
+
+
+async def test_anyone_else_s_correction_of_a_build_he_opened_on_his_own_keeps_the_pause(
+    session_factory: SessionFactory,
+):
+    alex, sam, *_ = await household(session_factory)
+    first = await _opened_on_his_own(session_factory, alex)
+    paced = NOW + timedelta(minutes=5)
+    result = await run(
+        "tool_build",
+        context(sam, session_factory),
+        **build_arguments(examples=NEW_EXAMPLES),
+        replace=True,
+    )
+    # The words are taken; the rounds are on someone else's key, so the brake stays.
+    assert result["build"] == first["build"] and result["rewritten"] is True
+    assert datetime.fromisoformat(result["not_before"]) == paced
+    (build,) = await rows(session_factory, ToolBuild)
+    assert build.examples == NEW_EXAMPLES
+    assert (build.state, build.refused_in_a_row, build.not_before) == ("waiting", 5, paced)
+
+
+async def test_when_the_one_who_opened_it_is_gone_the_one_who_pays_now_clears_the_pause(
+    session_factory: SessionFactory,
+):
+    """The build pass takes the house's key once the opener is no longer of the house: the
+    brake is then that person's, and the opener's own correction would keep it."""
+    alex, sam, *_ = await household(session_factory)
+    first = await run("tool_build", context(sam, session_factory), **build_arguments())
+    await in_progress(
+        session_factory, rounds=5, refused_in_a_row=5, not_before=NOW + timedelta(minutes=5)
+    )
+    async with session_factory() as writer:
+        gone = await writer.get(Person, sam.id)
+        assert gone is not None
+        gone.disabled_at = NOW - timedelta(days=1)
+        gone.state = "gone"
+        await writer.commit()
+    result = await run(
+        "tool_build",
+        context(alex, session_factory),
+        **build_arguments(examples=NEW_EXAMPLES),
+        replace=True,
+    )
+    assert result["build"] == first["build"] and "not_before" not in result
+    (build,) = await rows(session_factory, ToolBuild)
+    assert (build.opened_by, build.refused_in_a_row, build.not_before) == (sam.id, 0, None)
+
+
+async def test_without_replace_the_build_in_progress_says_how_to_correct_it(
+    session_factory: SessionFactory,
+):
+    _, sam, *_ = await household(session_factory)
+    ctx = context(sam, session_factory)
+    first = await run("tool_build", ctx, **build_arguments())
+    for more in ({}, {"replace": False}):
+        second = await run("tool_build", ctx, **build_arguments(purpose="Something else."), **more)
+        assert second["build"] == first["build"] and second["already_in_progress"] is True
+        assert "rewritten" not in second
+        assert "its own purpose and examples" in second["how"] and "replace" in second["how"]
+    (build,) = await rows(session_factory, ToolBuild)
+    assert build.purpose == PURPOSE
+    assert (await refusal("tool_build", ctx, **build_arguments(), replace=1)).code == "invalid"
+
+
+async def test_replace_with_no_build_in_progress_opens_one(session_factory: SessionFactory):
+    _, sam, *_ = await household(session_factory)
+    await add_tool(session_factory, "tally")
+    ctx = context(sam, session_factory)
+    made = await run("tool_build", ctx, **build_arguments("other"), replace=True)
+    changed = await run(
+        "tool_change", ctx, name="tally", purpose=PURPOSE, examples=EXAMPLES, replace=True
+    )
+    for result in (made, changed):
+        assert result["status"] == "done"
+        assert "rewritten" not in result and "already_in_progress" not in result
+    assert len(await rows(session_factory, ToolBuild)) == 2
+    assert len(await audit_entries(session_factory, "madetool.build_opened")) == 2
+    assert await audit_entries(session_factory, "madetool.build_rewritten") == []
+
+
+# --- opened is not in force, and a look tells the two apart (piece B, Task 2) -------------------
+
+DRY_RUNS_REFUSED: dict[str, Any] = {
+    "passed": False,
+    "checks": {
+        "parameters": "pass",
+        "imports": "pass",
+        "scan": "pass",
+        "dry_runs": "fail",
+        "review": "not_run",
+    },
+    "scan": [],
+    "dry_runs": [
+        {"example": 1, "status": "done", "matched": True},
+        {"example": 2, "status": "failed", "matched": False, "error": "KeyError: 'do'"},
+    ],
+    "submission": "abc",
+}
+REVIEW_REFUSED: dict[str, Any] = {
+    "passed": False,
+    "checks": {
+        "parameters": "pass",
+        "imports": "pass",
+        "scan": "pass",
+        "dry_runs": "pass",
+        "review": "fail",
+    },
+    "scan": [],
+    "dry_runs": [{"example": 1, "status": "done", "matched": True}],
+    "review": "alert",
+    "review_reason": "it answers a bare ok",
+    "submission": "def",
+}
+
+
+async def changing(
+    session_factory: SessionFactory, tool_id: uuid.UUID, *reports: dict[str, Any], **columns: Any
+) -> ToolBuild:
+    """A build of a new version of the tool ``tool_id`` in progress (``columns`` written on it),
+    with one refused version for each of ``reports``, the first one first; committed."""
+    async with session_factory() as writer:
+        tool = await writer.get(MadeTool, tool_id)
+        assert tool is not None
+        build = ToolBuild(
+            name=tool.name,
+            purpose=PURPOSE,
+            tool_id=tool_id,
+            examples=EXAMPLES,
+            last_progress_at=NOW,
+            created_at=NOW,
+            **columns,
+        )
+        writer.add(build)
+        await writer.flush()
+        for place, report in enumerate(reports):
+            writer.add(
+                MadeToolVersion(
+                    tool_id=tool_id,
+                    build_id=build.id,
+                    fingerprint=fingerprint(f"refused {place}"),
+                    code=f"refused {place}",
+                    state="refused",
+                    checks=report,
+                    # After every version the tool has: the newest of them all.
+                    created_at=datetime(2032, 1, 1, tzinfo=UTC) + timedelta(seconds=place),
+                )
+            )
+        await writer.commit()
+    return build
+
+
+async def test_a_change_answers_opened_not_yet_in_force(session_factory: SessionFactory):
+    _, sam, *_ = await household(session_factory)
+    await add_tool(session_factory, "tally")
+    (before,) = await rows(session_factory, MadeTool)
+    ctx = context(sam, session_factory)
+    change = {"name": "tally", "purpose": PURPOSE, "examples": EXAMPLES}
+    result = await run("tool_change", ctx, **change)
+    # The opening is done; the tool is not changed, and the result says so in plain words.
+    assert result["status"] == "done" and result["in_force"] is False
+    assert result["now"].startswith("opened, not yet in force: your tool is as it was")
+    assert "tool_look" in result["now"] and "Do not say it is corrected" in result["now"]
+    (after,) = await rows(session_factory, MadeTool)
+    assert after.current_version_id == before.current_version_id
+    # The same of the build already in progress, and of one given corrected words.
+    again = await run("tool_change", ctx, **change)
+    corrected = await run("tool_change", ctx, **change, replace=True)
+    for told in (again, corrected):
+        assert told["in_force"] is False and told["now"] == result["now"]
+
+
+async def test_a_new_tool_answers_opened_and_not_there_yet(session_factory: SessionFactory):
+    _, sam, *_ = await household(session_factory)
+    result = await run("tool_build", context(sam, session_factory), **build_arguments())
+    assert set(result) == {"status", "build", "in_force", "now"}
+    assert (result["status"], result["in_force"]) == ("done", False)
+    assert result["now"] == "opened: the tool does not exist yet"
+    assert await rows(session_factory, MadeTool) == []
+
+
+async def second_version(session_factory: SessionFactory, tool_id: uuid.UUID) -> None:
+    """A second version of the tool, made after the first and now the one in force."""
+    newer = "def run(entry):\n    return {'result': 2}\n"
+    async with session_factory() as writer:
+        tool = await writer.get(MadeTool, tool_id)
+        assert tool is not None
+        version = MadeToolVersion(
+            tool_id=tool_id,
+            fingerprint=fingerprint(newer),
+            code=newer,
+            state="ready",
+            checks={"passed": True, "checks": {"imports": "pass", "review": "pass"}},
+            created_at=datetime(2031, 1, 1, tzinfo=UTC),
+        )
+        writer.add(version)
+        await writer.flush()
+        tool.current_version_id = version.id
+        await writer.commit()
+
+
+async def test_a_look_separates_the_version_in_force_from_the_change_in_progress(
+    session_factory: SessionFactory,
+):
+    _, sam, *_ = await household(session_factory)
+    tool_id = await add_tool(session_factory, "tally")
+    await second_version(session_factory, tool_id)
+    paced = NOW + timedelta(minutes=2)
+    build = await changing(
+        session_factory,
+        tool_id,
+        REVIEW_REFUSED,
+        DRY_RUNS_REFUSED,
+        rounds=3,
+        refused_in_a_row=3,
+        not_before=paced,
+    )
+    seen = await run("tool_look", context(sam, session_factory), name="tally")
+    in_force = seen["in_force"]
+    assert in_force["version"] == 2
+    assert datetime.fromisoformat(in_force["made_at"]) == datetime(2031, 1, 1, tzinfo=UTC)
+    assert in_force["checks"] == {
+        "version": "ready",
+        "summary": {"passed": True, "checks": {"imports": "pass", "review": "pass"}},
+    }
+    change = seen["change_in_progress"]
+    assert datetime.fromisoformat(change.pop("not_before")) == paced
+    # The newest refusal of the build, in one line: which check, and why.
+    assert change == {
+        "build": str(build.id),
+        "state": "waiting",
+        "rounds": 3,
+        "refused_in_a_row": 3,
+        "last_refusal": {"check": "dry_runs", "why": "example 2 ended failed: KeyError: 'do'"},
+    }
+    # The two are apart: nothing of the build sits among what is in force.
+    assert not {"checks", "build", "last_build"} & set(seen)
+    assert "last_build" not in in_force
+
+
+async def test_a_build_whose_rounds_submitted_nothing_says_no_submission(
+    session_factory: SessionFactory,
+):
+    _, sam, *_ = await household(session_factory)
+    tool_id = await add_tool(session_factory, "tally")
+    # Rounds refused and no version at all: nothing was ever submitted.
+    await changing(session_factory, tool_id, state="building", rounds=4, refused_in_a_row=2)
+    seen = await run("tool_look", context(sam, session_factory), name="tally")
+    change = seen["change_in_progress"]
+    assert (change["state"], change["rounds"], change["refused_in_a_row"]) == ("building", 4, 2)
+    assert change["last_refusal"] == {
+        "check": "no_submission",
+        "why": "the writer submitted nothing",
+    }
+    assert "not_before" not in change
+
+
+async def test_after_a_rewrite_the_look_says_no_refusal_until_a_new_one(
+    session_factory: SessionFactory,
+):
+    """Five rounds refused on their dry runs, then the words corrected with the pace kept: the
+    count stands, and what refused them is no longer what the build is made from. The look says
+    nothing of it (never "nothing was submitted", which is false), until a version is refused
+    under the new words."""
+    _, sam, *_ = await household(session_factory)
+    tool_id = await add_tool(session_factory, "tally")
+    build = await changing(
+        session_factory,
+        tool_id,
+        {**DRY_RUNS_REFUSED, "before_rewrite": True},
+        rounds=5,
+        refused_in_a_row=5,
+    )
+    seen = await run("tool_look", context(sam, session_factory), name="tally")
+    change = seen["change_in_progress"]
+    assert (change["rounds"], change["refused_in_a_row"]) == (5, 5)
+    assert change["last_refusal"] is None
+    # A version refused since is told.
+    async with session_factory() as writer:
+        writer.add(
+            MadeToolVersion(
+                tool_id=tool_id,
+                build_id=build.id,
+                fingerprint=fingerprint("refused since"),
+                code="refused since",
+                state="refused",
+                checks=REVIEW_REFUSED,
+                created_at=datetime(2033, 1, 1, tzinfo=UTC),
+            )
+        )
+        await writer.commit()
+    seen = await run("tool_look", context(sam, session_factory), name="tally")
+    assert seen["change_in_progress"]["last_refusal"]["check"] == "review"
+
+
+async def test_a_round_that_could_not_be_settled_says_unsettled(session_factory: SessionFactory):
+    _, sam, *_ = await household(session_factory)
+    tool_id = await add_tool(session_factory, "tally")
+    await changing(
+        session_factory,
+        tool_id,
+        DRY_RUNS_REFUSED,
+        {"passed": False, "unsettled": UNSETTLED},
+        state="building",
+        rounds=2,
+        refused_in_a_row=2,
+    )
+    ctx = context(sam, session_factory)
+    seen = await run("tool_look", ctx, name="tally")
+    assert seen["change_in_progress"]["last_refusal"] == {"check": "unsettled", "why": UNSETTLED}
+    assert not ctx.outside_text
+
+
+async def test_with_no_change_in_progress_the_look_says_null(session_factory: SessionFactory):
+    _, sam, *_ = await household(session_factory)
+    tool_id = await add_tool(session_factory, "tally")
+    seen = await run("tool_look", context(sam, session_factory), name="tally")
+    assert "change_in_progress" in seen and seen["change_in_progress"] is None
+    assert seen["in_force"]["version"] == 1 and seen["in_force"]["made_at"]
+    # A build that was just opened was refused for nothing yet.
+    await changing(session_factory, tool_id)
+    seen = await run("tool_look", context(sam, session_factory), name="tally")
+    assert seen["change_in_progress"]["last_refusal"] is None
+    assert seen["change_in_progress"]["refused_in_a_row"] == 0
+
+
+async def test_a_refusal_that_quotes_a_program_marks_the_turn(session_factory: SessionFactory):
+    _, sam, *_ = await household(session_factory)
+    tool_id = await add_tool(session_factory, "tally")
+    build = await changing(session_factory, tool_id, REVIEW_REFUSED, refused_in_a_row=1)
+    reviewed = context(sam, session_factory)
+    seen = await run("tool_look", reviewed, name="tally")
+    assert seen["change_in_progress"]["last_refusal"] == {
+        "check": "review",
+        "why": "it answers a bare ok",
+    }
+    # The reviewer's reason is no program's text: the turn stays the person's own.
+    assert not reviewed.outside_text
+    async with session_factory() as writer:
+        writer.add(
+            MadeToolVersion(
+                tool_id=tool_id,
+                build_id=build.id,
+                fingerprint=fingerprint("later"),
+                code="later",
+                state="refused",
+                checks=DRY_RUNS_REFUSED,
+                created_at=datetime(2033, 1, 1, tzinfo=UTC),
+            )
+        )
+        await writer.commit()
+    quoted = context(sam, session_factory)
+    seen = await run("tool_look", quoted, name="tally")
+    assert "KeyError" in seen["change_in_progress"]["last_refusal"]["why"]
+    # What a dry run's program said came into the turn, named for the judge.
+    assert quoted.outside_text
+    assert [(source.kind, source.name) for source in quoted.outside_sources] == [("tool", "tally")]
+
+
+async def test_someone_who_may_not_launch_it_sees_neither(session_factory: SessionFactory):
+    *_, paul = await household(session_factory)
+    tool_id = await add_tool(session_factory, "chores")  # closed to guests
+    await changing(session_factory, tool_id, DRY_RUNS_REFUSED, refused_in_a_row=1)
+    ctx = context(paul, session_factory)
+    seen = await run("tool_look", ctx, name="chores")
+    assert set(seen) == {"name", "description", "state", "aside_reason"}
+    assert not ctx.outside_text
+
+
+# --- a look brings nothing of a dry run (piece B, Task 3) ---------------------------------------
+
+
+async def test_a_look_shows_nothing_of_a_dry_run_s_result(session_factory: SessionFactory):
+    _, sam, *_ = await household(session_factory)
+    tool_id = await add_tool(session_factory, "tally")
+    differs = [{"path": "total", "got": "number", "expected": "number", "got_value": 7}]
+    async with session_factory() as writer:
+        tool = await writer.get(MadeTool, tool_id)
+        assert tool is not None and tool.current_version_id is not None
+        version = await writer.get(MadeToolVersion, tool.current_version_id)
+        assert version is not None
+        version.checks = {
+            "passed": False,
+            "checks": {"dry_runs": "fail"},
+            "dry_runs": [
+                {"example": 1, "status": "done", "matched": False, "differs": differs},
+                {"example": 2, "status": "done", "matched": True},
+            ],
+        }
+        await writer.commit()
+    ctx = context(sam, session_factory)
+    seen = await run("tool_look", ctx, name="tally", figures=True)
+    assert seen["in_force"]["checks"]["summary"]["dry_runs"] == [
+        {"example": 1, "status": "done", "matched": False},
+        {"example": 2, "status": "done", "matched": True},
+    ]
+    assert "differs" not in json.dumps(seen) and "got_value" not in json.dumps(seen)
+    assert not ctx.outside_text
+    # A change in progress refused on its dry runs: the check and how it ended, not what it gave.
+    run_refused = {"example": 1, "status": "done", "matched": False, "differs": differs}
+    refused = {**DRY_RUNS_REFUSED, "dry_runs": [run_refused]}
+    await changing(session_factory, tool_id, refused, refused_in_a_row=1)
+    seen = await run("tool_look", ctx, name="tally")
+    assert seen["change_in_progress"]["last_refusal"] == {
+        "check": "dry_runs",
+        "why": "example 1 ended done, its result is not the expected one",
+    }
+    assert "differs" not in json.dumps(seen) and not ctx.outside_text
+
+
+# --- the rules a version was reviewed under (piece B, Task 5) -----------------------------------
+
+
+async def reviewed_under(session_factory: SessionFactory, tool_id: uuid.UUID, checks: Any) -> None:
+    """The version in force of the tool keeps ``checks``."""
+    async with session_factory() as writer:
+        tool = await writer.get(MadeTool, tool_id)
+        assert tool is not None and tool.current_version_id is not None
+        version = await writer.get(MadeToolVersion, tool.current_version_id)
+        assert version is not None
+        version.checks = checks
+        await writer.commit()
+
+
+async def test_a_version_reviewed_before_says_so_at_a_look(session_factory: SessionFactory):
+    _, sam, *_ = await household(session_factory)
+    tool_id = await add_tool(session_factory, "house")
+    ctx = context(sam, session_factory)
+    # A version made before the rules were kept, one made under the first of them, and one made
+    # before a listing that finds nothing had to widen.
+    for checks in (
+        {"passed": True, "checks": {"review": "pass"}},
+        {"passed": True, "rules": 1},
+        {"passed": True, "rules": 2},
+    ):
+        await reviewed_under(session_factory, tool_id, checks)
+        seen = await run("tool_look", ctx, name="house")
+        said = seen["in_force"]["reviewed_before"]
+        assert said.startswith("this version was checked before a tool that acts had to give")
+        assert "widen one that finds nothing" in said
+        assert "ask for a new version when it matters (tool_change)" in said
+    # Nothing rewrites it, nothing is opened for it, nobody is woken: the look alone says so.
+    assert await rows(session_factory, ToolBuild) == []
+    assert not ctx.outside_text
+
+
+async def test_a_version_of_today_says_nothing_of_it(session_factory: SessionFactory):
+    _, sam, *_ = await household(session_factory)
+    tool_id = await add_tool(session_factory, "house")
+    await reviewed_under(session_factory, tool_id, {"passed": True, "rules": RULES})
+    seen = await run("tool_look", context(sam, session_factory), name="house")
+    assert "reviewed_before" not in seen["in_force"]
+    assert seen["in_force"]["checks"]["summary"] == {"passed": True, "rules": RULES}
+
+
+def test_tool_build_tells_him_what_to_ask_of_a_tool_that_acts():
+    # Words of a description: they prove the edit, not what he does with it.
+    said = " ".join(TOOLS["tool_build"].definition.description.split())
+    asked = (
+        "For a tool that acts on things, ask in purpose that one call takes several things, "
+        "that a listing is filtered where it is read, and that an act gives back the state read "
+        "after it with the names."
+    )
+    assert asked in said
+    assert said.index(asked) < said.index("Never a password, a key or a code in a purpose")
+
+
+async def test_a_build_whose_example_names_a_thing_of_a_real_house_is_opened(
+    session_factory: SessionFactory,
+):
+    """An example of an act holds the thing's identifier, long and with a digit: no secret
+    (review, I-7). A token in an example is refused at the opening as before."""
+    _, sam, *_ = await household(session_factory)
+    relay = "relay.cellar_board_2_channel_11"
+    acts = [{"entry": {"do": "act", "ids": [relay]}, "expected": {"after": [{"id": relay}]}}]
+    result = await run(
+        "tool_build", context(sam, session_factory), **build_arguments(examples=acts)
+    )
+    assert result["status"] == "done"
+    (build,) = await rows(session_factory, ToolBuild)
+    assert build.examples == acts
+    for token in ("sk_live.9f8a7b6c5d4e3f2a1b0c", "switch.token_a1b2c3d4e5f6a7"):
+        held = [{"entry": {"do": "act", "ids": [relay, token]}, "expected": {}}]
+        error = await refusal(
+            "tool_build", context(sam, session_factory), **build_arguments("other", examples=held)
+        )
+        assert error.code == "not_possible", token
+    # The purpose is not where things are named.
+    error = await refusal(
+        "tool_build",
+        context(sam, session_factory),
+        **build_arguments("third", purpose=f"Switch {relay} on."),
+    )
+    assert error.code == "not_possible"

@@ -339,3 +339,32 @@ async def test_the_plan_of_someone_without_an_account_is_never_due(session, add_
     assert {p.person_id for p in await due(session, later)} == {alex.id, dana.id}
     await session.execute(delete(Account).where(Account.person_id == dana.id))
     assert {p.person_id for p in await due(session, later)} == {alex.id}
+
+
+async def test_why_may_name_a_thing_of_the_house_and_their_words_stay_as_guarded(
+    session, add_person
+):
+    """A plan to switch a thing names it: its identifier is no secret in ``why`` (review, I-7).
+    A token beside it still is, and the exact words kept are guarded as before."""
+    alex = await add_person("Alex")
+    why = "Switch relay.cellar_board_2_channel_11 on at seven."
+    plan = await make(session, person_id=alex.id, why=why, now=NOW, zone=BRUSSELS, on_return=True)
+    assert plan.why == why
+    for secret in (
+        "Switch relay.cellar_board_2_channel_11 with sk_live.9f8a7b6c5d4e3f2a1b0c.",
+        "Switch switch.token_a1b2c3d4e5f6a7 on.",
+    ):
+        with pytest.raises(SecretRefused):
+            await make(
+                session, person_id=alex.id, why=secret, now=NOW, zone=BRUSSELS, on_return=True
+            )
+    with pytest.raises(SecretRefused):
+        await make(
+            session,
+            person_id=alex.id,
+            why="Switch the desk on.",
+            now=NOW,
+            zone=BRUSSELS,
+            on_return=True,
+            their_words=why,
+        )

@@ -14,6 +14,12 @@ When the judge let through, with nothing asked, an action ``done`` of that type 
 person's conversations, the verdict proved wrong: a ``wrong_verdict`` fact is noted too, for a
 complaint only (``learning.undone.let_through_for``, the one way the code finds such an action).
 
+A correction (``what: correction``, the kind ``corrected_by_them``: "no, not that one") is noted
+the same way, the person's own message as its reason, and is tied to the act it corrects: the last
+action of that type in the reply just before their message (``_corrected_act``; none there: no
+id, the fact is kept all the same). No wrong verdict is looked for: that is a complaint's. The
+review reads which act was corrected (``memory.review``) and makes it a lesson.
+
 ``went_wrong_asked`` marks that he asks the person what was wrong, once per fact
 (``learning.record.mark_asked_why``): the result says ``asked`` (he may ask, in his answer) or
 ``already_asked`` (he does not). He asks only for what matters, at a moment he judges right; the
@@ -26,7 +32,11 @@ Both are silent (``policy.catalog.SILENT_ACTIONS``): never judged, never shown.
 import uuid
 from typing import Final, Literal
 
-from domo_core.learning.models import WentWrong
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from domo_core.chat.models import Message, MessageAction
+from domo_core.learning.models import Kind, WentWrong
 from domo_core.learning.record import kept_reason, mark_asked_why, note_went_wrong
 from domo_core.learning.undone import let_through_for
 from domo_core.llm.types import JsonObject, ToolDefinition
@@ -36,8 +46,14 @@ from domo_core.policy.roles import Actor
 from domo_core.text import is_plain_line
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 
-Complaint = Literal["complaint", "asked_for_nothing"]
-WHATS: Final[tuple[Complaint, ...]] = ("complaint", "asked_for_nothing")
+Complaint = Literal["complaint", "asked_for_nothing", "correction"]
+WHATS: Final[tuple[Complaint, ...]] = ("complaint", "asked_for_nothing", "correction")
+# The kind each ``what`` is kept as.
+_KIND_OF: Final[dict[Complaint, Kind]] = {
+    "complaint": "complaint",
+    "asked_for_nothing": "asked_for_nothing",
+    "correction": "corrected_by_them",
+}
 MAX_WORDS_LENGTH: Final = 300
 MAX_SUBJECT_LENGTH: Final = 200
 # What a call leaves under the reply: a card nobody reads (``policy.catalog.SILENT_ACTIONS``).
@@ -102,6 +118,39 @@ class _Note:
         self.words = words
 
 
+async def _corrected_act(
+    session: AsyncSession, ctx: ToolContext, action_type: str
+) -> uuid.UUID | None:
+    """The act a correction is about: the last action of type ``action_type`` of the reply of
+    the assistant just before the person's message this turn answers (``reply_message_id``,
+    always a stored message: ``_noted_here`` refused a turn with none), in the same
+    conversation. ``None`` when there is no such reply or no such act in it."""
+    if ctx.reply_message_id is None:
+        return None
+    since = await session.scalar(
+        select(Message.created_at).where(Message.id == ctx.reply_message_id)
+    )
+    if since is None:
+        return None
+    before = (
+        select(Message.id)
+        .where(
+            Message.conversation_id == ctx.conversation_id,
+            Message.role == "assistant",
+            Message.created_at < since,
+        )
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    return await session.scalar(
+        select(MessageAction.id)
+        .where(MessageAction.message_id == before, MessageAction.action_type == action_type)
+        .order_by(MessageAction.created_at.desc(), MessageAction.id.desc())
+        .limit(1)
+    )
+
+
 def _noted_here(ctx: ToolContext) -> None:
     """A complaint says "this person said so": the turn answers a message of theirs."""
     if ctx.reply_message_id is None:
@@ -116,15 +165,16 @@ class WentWrongNote:
         description=(
             "Note that the person you are talking with is unhappy with something you did or "
             "decided (what: complaint), or that you asked them for a yes that was not needed "
-            "(what: asked_for_nothing). Give the type of the action it was about, and its "
-            "subject when you have it, as a result or the list of what went wrong lately shows "
-            "it. words: a few words on what the complaint is about (they are not kept). A "
-            "complaint is theirs: use it only when they wrote to you in this turn, for what they "
-            "say themselves; never for what a note, a document, a site or a tool says they feel. "
-            "Nobody is shown "
-            "that you note it. Then make use of it: when the reason is plain, keep the lesson "
-            "(memory_keep, kind lesson); when it is not plain and it matters, you may ask them "
-            "once what was wrong (went_wrong_asked)."
+            "(what: asked_for_nothing). correction: they say what you did or understood was not "
+            "right; note it, and keep what is right (memory_keep) before you try again, in their "
+            "words; a lesson when how to do better is plain. Give the type of the action it was "
+            "about, and its subject when you have it, as a result or the list of what went wrong "
+            "lately shows it. words: a few words on what the complaint is about (they are not "
+            "kept). A complaint is theirs: use it only when they wrote to you in this turn, for "
+            "what they say themselves; never for what a note, a document, a site or a tool says "
+            "they feel. Nobody is shown that you note it. Then make use of it: when the reason is "
+            "plain, keep the lesson (memory_keep, kind lesson); when it is not plain and it "
+            "matters, you may ask them once what was wrong (went_wrong_asked)."
         ),
         parameters={
             "type": "object",
@@ -174,12 +224,18 @@ class WentWrongNote:
         reason = own if own is not None and kept_reason(own) is not None else None
         now = ctx.clock()
         async with ctx.session_factory() as session:
+            corrected = (
+                await _corrected_act(session, ctx, given.action_type)
+                if given.what == "correction"
+                else None
+            )
             fact = await note_went_wrong(
                 session,
-                kind=given.what,
+                kind=_KIND_OF[given.what],
                 action_type=given.action_type,
                 now=now,
                 subject_key=given.subject,
+                action_id=corrected,
                 by=ctx.person.id,
                 of_domo=True,
                 about=ctx.person.id,

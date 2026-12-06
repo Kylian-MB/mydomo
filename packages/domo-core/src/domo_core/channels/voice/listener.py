@@ -20,6 +20,12 @@ the words stay written in the discussion, the sink is told once, by a typed mess
 ``{"type": "speech_unavailable", "reason"}`` that the page puts in words, and the rest of the reply
 goes on silently.
 
+``AnswerGiven`` (the answer is whole, and is being looked at) says at once what was not yet cut
+into a sentence: the end of an answer is never said later because it is looked at. ``Withdrawn``
+(the answer given no longer stands: he answers again) drops nothing: all of the first answer was
+given to be said, and is said, as the reply keeps it; the correction is said after it, and the
+reply is not cut.
+
 ``reading`` is true while the socket is open and the microphone is on (``sink.open``) and nothing of
 the reply was cut: ``stop`` before the last sentence was sent, or the page telling that what it
 played was not whole (``played``). ``emit(Ended)`` waits until what was queued is sent (or dropped),
@@ -40,7 +46,16 @@ from domo_core.channels.voice import protocol
 from domo_core.channels.voice.sentences import Fence, SentenceCutter, speakable
 from domo_core.conversation.cards import card_sentence as plain_card_sentence
 from domo_core.conversation.channel import ListenerGone
-from domo_core.conversation.events import Acted, Decided, Ended, Event, Failed, Words
+from domo_core.conversation.events import (
+    Acted,
+    AnswerGiven,
+    Decided,
+    Ended,
+    Event,
+    Failed,
+    Withdrawn,
+    Words,
+)
 from domo_core.llm.speech.client import SpeechError
 from domo_core.llm.types import JsonObject
 from domo_core.policy.catalog import shown
@@ -177,6 +192,8 @@ class VoiceListener:
             case Failed(reason=reason):
                 self._end_of_words()
                 self._queue_all([self._failure(reason)])
+            case AnswerGiven() | Withdrawn():
+                self._end_of_words()
             case Ended():
                 self._queue_words(self._cutter.flush())
                 if self._fence.open:

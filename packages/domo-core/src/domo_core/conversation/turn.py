@@ -66,6 +66,32 @@ channel of such words says hears them besides (``TurnRequest.also_hears``: the v
 them) is given the reply's events from when it reads them (``Turn.hear_also``). A yes said so is
 read as any yes in words only at the start of a turn: the one after.
 
+An answer that says done with nothing done
+------------------------------------------
+
+When an answer is about to end a turn in which nothing acted on anything (every call that took
+effect is among what changes nothing, ``conversation.seen.acts_on_the_world``, none was
+given up on with its outcome unknown, and no request was just decided), a model is asked one
+question about it, within two seconds (``conversation.done_check``): does it say that something
+was just done? On a yes, and
+only then, he is shown his answer and what is seen, once (``prompts.gap_message``), in the same
+conversation of the turn, and answers again: he may act (each call is decided like any other),
+say it was done earlier, or say what is true. The code blocks nothing and writes nothing in his
+place; no answer of that model (none for the task, a key at its limit, a failure, too slow)
+leaves the reply as it is.
+
+Before the check, the answer is given whole (``AnswerGiven``: a voice says at once what it kept
+back to cut sentences; said aloud, what was held behind a failed attempt is given too, so that
+all of it is heard). The first answer stands until something of the new one gets out:
+``Withdrawn`` is then given, once, and what follows replaces that answer, the last of the reply.
+Read on a page, the reply kept is the rounds before it, then the new answer (``Withdrawn.kept``:
+what stands); said aloud (``Prepared.spoken``, or a voice that hears the turn besides:
+``Turn.hear_also``), the first was heard, so the reply keeps both, as heard (and the page shows
+both). When the new call fails, is refused for a limit, is cut or says nothing, or the turn is
+stopped before anything of it got out, the first answer is the reply, complete. When the new
+answer claims the same again and he did nothing in his earlier replies either, a fact is noted
+(``said_done_nothing_done``); the reply goes as he wrote it.
+
 The end of the turn
 -------------------
 
@@ -86,7 +112,7 @@ from collections.abc import Callable, Coroutine, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 
 import anyio
 from sqlalchemy import select
@@ -99,6 +125,7 @@ from domo_core.chat.agent import (
     ActionRecord,
     ActionStatus,
     ActionTaken,
+    AskedAgain,
     TextDelta,
     TurnDone,
     TurnFailed,
@@ -150,13 +177,16 @@ from domo_core.confirmations.store import (
 )
 from domo_core.conversation.cards import card_sentence, made_good, storable
 from domo_core.conversation.channel import NOBODY_LISTENS, Abilities, Listener, ListenerGone
+from domo_core.conversation.done_check import said_done
 from domo_core.conversation.events import (
     Acted,
+    AnswerGiven,
     Decided,
     Ended,
     Event,
     Failed,
     FailureReason,
+    Withdrawn,
     Words,
 )
 from domo_core.conversation.execution import (
@@ -167,10 +197,12 @@ from domo_core.conversation.execution import (
     store_action,
 )
 from domo_core.conversation.once import said_once
+from domo_core.conversation.seen import acts_on_the_world, seen_of
 from domo_core.conversation.shelf import set_aside
 from domo_core.conversation.speaker import joined_by
 from domo_core.conversation.visits import clear_news
 from domo_core.db import SessionFactory
+from domo_core.learning.record import note_went_wrong
 from domo_core.llm.catalog import Catalog
 from domo_core.llm.costs import estimate_tokens
 from domo_core.llm.models import Provider
@@ -199,6 +231,7 @@ from domo_core.policy.asks import Ask, most_demanding
 from domo_core.policy.catalog import PROGRAM_RUN, is_silent
 from domo_core.policy.catalog import shown as action_shown
 from domo_core.policy.decision import doubted
+from domo_core.policy.facts import effect_unknown
 from domo_core.policy.rights import load_rights
 from domo_core.policy.roles import Actor, Role
 from domo_core.policy.settings import PolicySettings
@@ -232,6 +265,7 @@ from domo_core.prompts import (
     WriterTime,
     build_system_prompt,
     build_upkeep_prompt,
+    gap_message,
 )
 from domo_core.text import PlainStream
 from domo_core.texts.view import REFERENCE, Texts
@@ -263,6 +297,14 @@ TurnEnd = Literal["spoke", "silent", "failed"]
 # How long each attempt to store the end of a turn may take, and marking a request as shown again
 # (see ``Turn._settle``).
 _SETTLE_SECONDS: Final = 15.0
+# How long keeping what a call was on and what it gave may take (``Turn._note_seen``): past it
+# the turn goes on, and the action's line in the history is simply short.
+_SEEN_SECONDS: Final = 2.0
+# How long noting that an answer still said done with nothing done may take (``Turn._note_gap``).
+_GAP_NOTE_SECONDS: Final = 2.0
+# What the log tells of the check of an answer (``Turn._log_the_end``): it was not handed back,
+# it was, or it was and the answer that replaced it claimed the same.
+Gap = Literal["none", "shown", "stayed"]
 # What separates the sentence that answers in Domo's stead from the text he had begun (as the
 # text of one round of a turn is from the round before).
 _FALLBACK_SEPARATOR: Final = "\n\n"
@@ -349,6 +391,11 @@ class HeldBack:
                 break
         given, self._held = self._held[:kept], self._held[kept:]
         return given
+
+    def drop_words(self) -> None:
+        """The words given so far no longer stand (another answer replaces them): those still
+        held are never given. The cards held stay, and go out in their order."""
+        self._held = [item for item in self._held if not isinstance(item, Words)]
 
     def end(self) -> list[Given]:
         """The answer is over: whatever was held."""
@@ -701,6 +748,13 @@ class Prepared:
     # How many of them run at the same time: the sandbox's places as the turn was prepared
     # (``prepare.wave_of``). A launch over that number has not begun while it waits.
     together_at_once: int = TOGETHER_AT_ONCE
+    # Whether what he says is said aloud (``Abilities.spoken``): an answer taken back was heard,
+    # so the reply keeps both, and he is told to correct it in a few words.
+    spoken: bool = False
+    # The types of what he did in the earlier replies whose acts the history details, the newest
+    # first (types only): told to the check of an answer, so that "yes, it is sent" about an
+    # earlier act is not read as a claim about now.
+    earlier: tuple[str, ...] = ()
     # When the turn began to be prepared (``time.perf_counter``, at the start of
     # ``prepare_turn``): the log tells how long the turn took and how long before its first call
     # of the model.
@@ -858,6 +912,27 @@ def _decided_card(
     return {"key": "confirmation.card.refused", "params": {}}
 
 
+def _asked(call: ToolCall) -> JsonObject | None:
+    """The arguments of ``call`` when they are a JSON object (a call that ran had one), else
+    ``None``: read again here for what is kept of the call, never to act on."""
+    try:
+        arguments: object = json.loads(call.arguments)
+    except (ValueError, RecursionError):
+        return None
+    return cast(JsonObject, arguments) if isinstance(arguments, dict) else None
+
+
+@dataclass
+class _Live:
+    """What the model's turn is being given through while it runs (``Turn._talk``): the check of
+    an answer reads and completes it from inside ``run_turn`` (``Turn._gap``)."""
+
+    listener: Listener
+    so_far: _SoFar
+    plain: PlainStream
+    held: HeldBack
+
+
 class Turn:
     """One turn, prepared (``Prepared``), to be run once (``run``). See the module docstring."""
 
@@ -870,6 +945,12 @@ class Turn:
         # Whoever listens, once the turn runs, and who hears it besides (``hear_also``).
         self._listener: Listener | None = None
         self._also: list[Listener] = []
+        # Whether a voice was given the turn's events besides (``hear_also``: only a voice says
+        # it hears words another channel answers): the reply was then heard, as a spoken one.
+        self._heard_besides = False
+        # Whether the first answer was heard, read once when the check gave it back (``_gap``)
+        # and kept for its replacement (``_replace``): a voice that joins after never heard it.
+        self._gap_aloud = False
         # How the turn ended, once it ran, whether it acted (an action that is never shown does
         # not count), and whether such an action took effect (done, or waiting for a yes).
         self._ended: TurnEnd = "failed"
@@ -886,6 +967,20 @@ class Turn:
         self._memories_written = False
         # How many results of the turn were set aside on the shelf (``_set_aside``).
         self._kept_aside = 0
+        # The check of an answer that says done (``_gap``). ``_effects``: the type of each call
+        # that ended done or waiting for a yes. ``_acts``: one of them acts on anything
+        # (``conversation.seen.acts_on_the_world``), or a call was given up on because it took
+        # too long (whether it happened is unknown): such a turn is never checked, so nothing is
+        # ever "done again" because of a gap. ``_gap_came_to``: what the log tells. While
+        # ``_replacing``, he was asked again and nothing of his new answer got out yet: the first
+        # stands; ``_replaced`` once it did (``_second_at``: where it begins in what is kept).
+        self._effects: list[str] = []
+        self._acts = False
+        self._gap_came_to: Gap = "none"
+        self._replacing = False
+        self._replaced = False
+        self._second_at = 0
+        self._live: _Live | None = None
         # What the log tells of the turn once it is over (``_log_the_end``): how it ended, when
         # its first call of the conversation's model was made, how many there were, and how many
         # calls it handled.
@@ -966,13 +1061,15 @@ class Turn:
         ``scripts/turn_bench``): the reply, how it ended, how long it took since it began to be
         prepared, how long before the first call of the conversation's model (the whole turn
         when none was made), how many such calls, how many calls of tools it handled, how many
-        results it set aside, and how many tools its last call declared. Never a word of the
-        conversation: an id, a status, times and counts."""
+        results it set aside, how many tools its last call declared, and what the check of its
+        answer came to (``gap``: ``none``, ``shown`` when the answer was handed back to him,
+        ``stayed`` when the answer that replaced it claimed the same). Never a word of the
+        conversation: an id, a status, times, counts and that key."""
         now = time.perf_counter()
         first = now if self._first_call is None else self._first_call
         logger.info(
             "turn ended: reply=%s status=%s seconds=%.3f prepared=%.3f model_calls=%d actions=%d "
-            "kept_aside=%d tools_declared=%d",
+            "kept_aside=%d tools_declared=%d gap=%s",
             self._p.reply_id,
             self._came_to,
             now - self._p.began,
@@ -981,6 +1078,7 @@ class Turn:
             self._actions,
             self._kept_aside,
             len(self._declared_now),
+            self._gap_came_to,
         )
 
     def _thinking_of_a_call(self) -> Thinking | None:
@@ -1004,6 +1102,7 @@ class Turn:
                 if other is not None:
                     await other.open()
                     self._also.append(other)
+                    self._heard_besides = True
             except Exception as error:
                 logger.error("A listener besides could not be had (%s)", type(error).__name__)
 
@@ -1296,6 +1395,9 @@ class Turn:
         if read.decided:
             # A request was just decided: what he may do about it comes with it.
             self._needs = self._needs | {REQUESTS}
+            # What it did, or that it was refused, is of this turn though no call of his answer
+            # made it: an answer that tells it is never checked (``_gap``).
+            self._acts = True
         turn = run_turn(
             models=self._models,
             system_prompt=system,
@@ -1319,15 +1421,20 @@ class Turn:
             # answer that was all thinking is a lesson about the model.
             thinking=self._thinking_of_a_call,
             on_all_thinking=self._models.note_all_thinking,
+            # An answer that says done with nothing done is shown back to him, once.
+            before_done=self._gap,
         )
         # What waits behind a failed attempt the next round may make good (spec 6.7).
         held = HeldBack()
+        self._live = _Live(listener, so_far, plain, held)
         async with aclosing(turn) as events:
             async for event in events:
                 match event:
                     case TextDelta(text=raw):
                         piece = plain.feed(storable(raw))
                         if piece:
+                            if self._replacing:
+                                await self._replace(listener, so_far, held)
                             if so_far.new_round:
                                 # The first words of a round that follows a round of calls.
                                 so_far.rounds_at.append(len(so_far.received))
@@ -1337,6 +1444,8 @@ class Turn:
                     case ActionTaken(record=record, round=round_, closes_round=closes):
                         # What the action counts for was noted when its call ended (``_handle``).
                         if action_shown(record.action_type or "", record.status):
+                            if self._replacing:
+                                await self._replace(listener, so_far, held)
                             so_far.acted = True
                         if closes:
                             so_far.new_round = True
@@ -1347,10 +1456,157 @@ class Turn:
                         so_far.without_tools, so_far.cut_short = refused, cut
                     case TurnFailed(kind=kind):
                         so_far.status, so_far.failure = "error", kind
+                    case AskedAgain():
+                        # The first answer stands until something of the next one gets out.
+                        self._replacing = True
         # What is still held goes out once the answer is over, in its order.
         await self._let_out(listener, held.end())
+        await self._whether_the_gap_stayed(so_far)
         # What the turn learned and has not written yet (it never raises).
         await self._models.write_lessons()
+
+    @property
+    def _aloud(self) -> bool:
+        """Whether the reply is heard: said aloud (``Prepared.spoken``), or a voice was given its
+        events besides (``hear_also``). What was heard of a first answer is never taken back."""
+        return self._p.spoken or self._heard_besides
+
+    async def _gap(self, answer: str, may_act: bool = True) -> str | None:
+        """``run_turn``'s ``before_done``: asked once, with the answer that is about to end the
+        turn. When nothing of the turn acted on anything and a model says that the answer claims
+        an act of now (``done_check.said_done``, bounded: no model for it, a key at its limit, a
+        failure, a slow or unreadable answer all leave the reply as it is), what he is shown
+        back, once (``prompts.gap_message``: that he may do it only when ``may_act``, a call of
+        his next answer could be handled); ``None`` otherwise.
+
+        It blocks nothing and writes nothing in his place: he is shown what is seen and answers
+        again, as he judges. A turn that acted (anything outside what changes nothing, or a call
+        whose outcome is unknown) is never checked, nor one that tells a request just decided
+        (what it did is of this turn); an upkeep turn neither (it has no
+        conversation, and its calls are on the general key), nor a turn he started that may stay
+        silent and answers no one (a wake: nobody asked anything in it). An arrival is checked.
+
+        Before the model is asked, the answer is complete for whoever reads it: what was kept
+        back of its last pieces is given, and the reply is noted complete, so that a turn
+        stopped while the check runs stores a finished reply. An arrival is noted complete only
+        once the check is over: one that the person's message stops meanwhile goes, as any
+        arrival stopped before its end (R74)."""
+        live = self._live
+        if (
+            live is None
+            or self._acts
+            or not answer.strip()
+            or self._p.main_task == "upkeep"
+            or (self._p.silent_ok and not self._p.arrival)
+        ):
+            return None
+        # Read once: what the held words, the message he is shown and the replacement go by
+        # (a voice that joins later never heard this answer).
+        aloud = self._aloud
+        so_far = live.so_far
+        rest = live.plain.flush()
+        live.plain.reset()
+        if rest:
+            if so_far.new_round:
+                so_far.rounds_at.append(len(so_far.received))
+                so_far.new_round = False
+            so_far.received.append(rest)
+            await self._let_out(live.listener, live.held.words(Words(rest)))
+        if aloud:
+            # Said aloud, what follows is said after it: what was held behind a failed attempt
+            # is given now, so that what is kept and what he is told was said is what was heard.
+            await self._let_out(live.listener, live.held.end())
+        # Whole: a voice says at once the end it kept back, before the check (the first word is
+        # never later for it).
+        await live.listener.emit(AnswerGiven())
+        if not self._p.arrival:
+            so_far.status = "complete"
+        claims = await said_done(
+            self._models, answer=answer, acted=self._effects, earlier=self._p.earlier
+        )
+        so_far.status = "complete"
+        if claims is not True:
+            return None
+        self._gap_came_to = "shown"
+        self._gap_aloud = aloud
+        return gap_message(answer, self._effects, spoken=aloud, may_act=may_act)
+
+    async def _replace(self, listener: Listener, so_far: _SoFar, held: HeldBack) -> None:
+        """Something of the answer he gives after the gap is about to get out: from here on it
+        replaces the first one, the last answer of the reply (the one he was shown). Read on a
+        page, the reply kept is the rounds before it, then the new answer (what is shown is what
+        is stored); heard (``_aloud`` as ``_gap`` read it when the check ran: said aloud, or by a
+        voice besides already then), the first answer was heard (all of it was given: ``_gap``),
+        so it stays, and the new one follows it. A voice that joined after the check never heard
+        it: the reply is then the page's. The words
+        of the first answer still held are never given; the listeners are told what stands of
+        the words given so far (``Withdrawn``)."""
+        self._replacing = False
+        self._replaced = True
+        so_far.status = "partial"
+        if self._gap_aloud:
+            so_far.received.append(_FALLBACK_SEPARATOR)
+        else:
+            # Where the last answer began: the first words of the last round that spoke (none:
+            # the reply was that answer alone).
+            cut = so_far.rounds_at[-1] if so_far.rounds_at else 0
+            del so_far.received[cut:]
+            so_far.rounds_at[:] = [at for at in so_far.rounds_at if at < cut]
+            if cut:
+                # The new answer is a round of its own, after the rounds that stand.
+                so_far.rounds_at.append(cut)
+                so_far.received.append(_FALLBACK_SEPARATOR)
+        so_far.new_round = False
+        self._second_at = len(so_far.received)
+        held.drop_words()
+        await listener.emit(Withdrawn(kept="".join(so_far.received)))
+
+    async def _whether_the_gap_stayed(self, so_far: _SoFar) -> None:
+        """Once the turn's answers are over, when the first was handed back and another replaced
+        it, complete, with still nothing done that acts on anything: the check is asked once
+        more, about the new answer. When it claims an act again, the log says so (``stayed``) and,
+        only when he did nothing in the earlier replies either (the code cannot tell a true "it
+        was done before" from a false "done"), the fact is noted
+        (``said_done_nothing_done``). The reply goes as he wrote it."""
+        if (
+            not self._replaced
+            or so_far.status != "complete"
+            or so_far.cut_short
+            or self._acts
+            or self._gap_came_to != "shown"
+        ):
+            return
+        second = "".join(so_far.received[self._second_at :])
+        if not second.strip():
+            return
+        claims = await said_done(
+            self._models, answer=second, acted=self._effects, earlier=self._p.earlier
+        )
+        if claims is not True:
+            return
+        self._gap_came_to = "stayed"
+        if not self._p.earlier:
+            await self._note_gap()
+
+    async def _note_gap(self) -> None:
+        """Note that an answer said done with nothing done, twice in the turn: a fact of his own,
+        about the person he answered, in a session of its own, shielded and bounded. Never
+        raises: what goes wrong is logged by its kind."""
+        try:
+            with anyio.move_on_after(_GAP_NOTE_SECONDS, shield=True):
+                async with self._deps.session_factory() as session:
+                    await note_went_wrong(
+                        session,
+                        kind="said_done_nothing_done",
+                        action_type="",
+                        now=self._ctx.clock(),
+                        by="code",
+                        of_domo=True,
+                        about=self._ctx.person.id,
+                    )
+                    await session.commit()
+        except Exception as error:
+            logger.info("A gap that stayed could not be noted (%s)", type(error).__name__)
 
     def _together(self, call: ToolCall) -> bool:
         """Whether ``call`` may run at the same time as its neighbours of the same answer
@@ -2093,9 +2349,32 @@ class Turn:
                 # it (remind, let lapse, change) is declared from his next step.
                 self._needs = self._needs | {REQUESTS}
             self._count(record)
+            await self._note_seen(call, record)
             return self._set_aside(self._shown_if_not_open(call, record))
         # A shield without a deadline that nobody cancels never stops what it holds.
         raise AssertionError("unreachable")
+
+    async def _note_seen(self, call: ToolCall, record: ActionRecord) -> None:
+        """Keep with the action just stored what its call was on and what it gave, reduced and
+        bounded (``conversation.seen.seen_of``: short values, never a secret, never a note's
+        words; nothing for his own mind), while the whole result is still in hand: the history
+        of the next turns shows it on the action's line. One short write of its own, inside the
+        shield of ``_handle`` and bounded by ``_SEEN_SECONDS``. It never fails the turn: what
+        goes wrong is logged by its kind, never by a word of the call, and the line is simply
+        short. A call that left no action row (a review's, a name that is no tool's) keeps
+        nothing."""
+        if record.action_id is None:
+            return
+        try:
+            seen = seen_of(_asked(call), record.model_result, record.action_type)
+            if seen is None:
+                return
+            with anyio.move_on_after(_SEEN_SECONDS):
+                async with self._ctx.session_factory() as session:
+                    await ConversationStore(session).set_seen(record.action_id, seen)
+                    await session.commit()
+        except Exception as error:
+            logger.info("What an action gave could not be kept (%s)", type(error).__name__)
 
     def _count(self, record: ActionRecord) -> None:
         """Note what a call that ended counts for in the turn, as soon as it ended and not when
@@ -2112,6 +2391,15 @@ class Turn:
                 self._took_effect = True
         if record.status == "done" and record.action_type in _WRITES_MEMORY:
             self._memories_written = True
+        if record.action_type is not None and record.status in ("done", "waiting"):
+            # What took effect, for the check of an answer that says done (``_gap``).
+            self._effects.append(record.action_type)
+            if acts_on_the_world(record.action_type):
+                self._acts = True
+        if record.status == "failed" and effect_unknown(record.card):
+            # Given up on because it took too long, or a launch whose requests may already have
+            # left: it may have happened all the same.
+            self._acts = True
 
     def _shown_if_not_open(self, call: ToolCall, record: ActionRecord) -> ActionRecord:
         """``record``, or, when the model called with wrong arguments a tool of the turn that
