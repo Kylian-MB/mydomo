@@ -40,3 +40,4 @@ une seule page, avec une ligne « Remplace ».
 | [0027](0027-seulement-ce-qui-te-sert-sur-le-nouveau-tour.md) | « Seulement ce qui te sert » se construit sur le nouveau tour | 2026-12-02 | en vigueur, à construire (étape 4 de la restructuration) |
 | [0028](0028-appel-direct-ou-programme-un-melange.md) | Appel direct ou programme : un mélange, pour aller vite avec peu de tokens | 2026-12-05 | en vigueur, à construire (étape 2 de la restructuration) |
 | [0029](0029-domo-garde-sa-version-d-un-outil-de-depart.md) | Domo garde sa version d'un outil de départ | 2026-12-05 | en vigueur, à construire (étape 2 de la restructuration) |
+| [0030](0030-un-enfant-et-ce-qui-peut-blesser-domo-juge.md) | Un enfant et ce qui peut blesser : Domo juge | 2026-12-06 | en vigueur, à construire (étape 3 de la restructuration) |

@@ -5,7 +5,7 @@ Date : 2026-12-06. Troisième des cinq étapes de la restructuration
 `main` après la fusion de l'étape 2 (0.18.0). Version visée : 0.19.0. Branche proposée :
 `feat/natural-access`.
 
-« Mon choix » marque ce que j'ai tranché sans toi ; la liste est en partie 6.
+Ce que j'ai tranché sans toi est en partie 6.
 
 ## 1. Ce qui change pour toi
 
@@ -153,19 +153,22 @@ déroulé du tour et la consigne (étape 4). La vérification du « c'est fait �
 - **Le juge unique doit être bon** : son jeu d'essai est écrit avant lui, et sa consigne courte est
   mesurée contre l'ancienne sur les mêmes cas.
 
-## 6. Mes choix
+## 6. Tes réponses et mes choix
 
-Aucune question nouvelle : tes réponses du 2026-12-02 et tes décisions d'avant couvrent le reste. Mes
-choix, à contredire :
+Tes réponses du 2026-12-06 :
 
-1. **Un enfant et ce qui peut blesser** : ni verrou d'office, ni accès naturel ; Domo juge (3.2). C'est
-   ta règle « le socle dans le code, le reste au jugement de Domo », appliquée ici.
-2. Les anciennes règles de droits ne sont pas reprises (partie 5).
-3. Le moteur du niveau 0 est du Python simple, pas Cedar : trois couches et des faits, lisibles et
+1. **Un enfant et ce qui peut blesser** (« un enfant seul dans la cuisine dit "allume le four" ») :
+   « Domo juge ». Ni verrou d'office, ni accès naturel (3.2).
+2. La conception : « Oui, elle me va ».
+
+Mes choix, à contredire :
+
+3. Les anciennes règles de droits ne sont pas reprises (partie 5).
+4. Le moteur du niveau 0 est du Python simple, pas Cedar : trois couches et des faits, lisibles et
    testés par scènes. Cedar reste possible plus tard si Domo doit écrire des règles vérifiables.
-4. Une personne peut porter plusieurs rôles, plus ses propres clés et verrous.
-5. Le réflexe est préparé ici (sa place, ses exemples) et allumé à l'étape 4.
-6. Une phrase qui répond à une demande en attente (« oui », « vas-y, mais demain ») est lue par le même
+5. Une personne peut porter plusieurs rôles, plus ses propres clés et verrous.
+6. Le réflexe est préparé ici (sa place, ses exemples) et allumé à l'étape 4.
+7. Une phrase qui répond à une demande en attente (« oui », « vas-y, mais demain ») est lue par le même
    juge, pas par un lecteur à part.
 
 ## 7. Ce qui prouve que c'est fini
