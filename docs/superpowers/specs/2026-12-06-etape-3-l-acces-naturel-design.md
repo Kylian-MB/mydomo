@@ -81,6 +81,7 @@ Une fonction pure, testée seule, qui répond **oui**, **non** ou **pas de règl
    Domo, avec si besoin une fin, des heures, un montant ou un nombre de fois. → oui. « Elle tient ce qui
    l'ouvre » (la clé de la maison → la porte d'entrée, le code → l'alarme) est une clé comme une autre,
    marquée **sur place** : elle vaut quand la personne est à la maison ou devant, pas à distance (3.6).
+   « Ne me demande plus pour ça » est une clé aussi.
 5. Sinon : **pas de règle**, et c'est le jugement qui répond (3.4).
 
 Ce qui coûte, ne se défait pas ou touche la chose d'un autre n'est jamais « naturel » : il faut une clé,
