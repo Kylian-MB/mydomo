@@ -379,6 +379,51 @@ def test_look_at_an_address_that_does_not_answer_says_why(home: Home):
     assert found["reason"] == "out_unreachable"
 
 
+def test_a_request_refused_for_its_account_says_the_account_to_ask(home: Home):
+    """A house not connected yet: the refusal comes with the call that connects it, its
+    arguments written out (Domo cannot guess the account's name nor where its token goes)."""
+    port = int(home.base.rpartition(":")[2])
+    asked = {
+        "account_ask": {
+            "name": "home",
+            "for": "house",
+            "hosts": [{"host": "127.0.0.1", "port": port}],
+            "place": {"kind": "header", "name": "authorization", "template": "Bearer {value}"},
+        }
+    }
+    for reason in ("account_not_yours", "account_removed"):
+        home.stub.refuse = reason
+        synced = home.call(do="sync")
+        assert synced == {
+            "places": 0, "things": 0, "gone": 0, "error": "refused", "reason": reason,
+            "needs": asked,
+        }  # fmt: skip
+        looked = home.call(do="look", kind="switch")
+        assert looked["reason"] == reason and looked["needs"] == asked
+        # Said once for the whole act, not for each thing.
+        acted = home.call(do="act", ids=["switch.office", "light.desk"], state="on")
+        assert acted["needs"] == asked
+        assert "needs" not in json.dumps(acted["things"]) + json.dumps(acted["errors"])
+    # An address not open yet: the call that opens it, for this tool.
+    home.stub.refuse = "closed_address"
+    closed = home.call(do="sync")
+    assert closed["needs"] == {"address_open": {"host": "127.0.0.1", "port": port, "tool": "home"}}
+    # Any other refusal needs nothing of him, and the next call that goes through says none.
+    home.stub.refuse = "out_unreachable"
+    assert "needs" not in home.call(do="sync")
+    home.stub.refuse = None
+    assert "needs" not in home.call(do="look", kind="switch")
+
+
+def test_the_address_of_a_base_is_its_host_and_port():
+    address_of = tool_in(StubDomo())["address_of"]
+    assert address_of("http://device:8000") == ("device", 8000)
+    assert address_of("https://HA.example.org/") == ("ha.example.org", 443)
+    assert address_of("http://homeassistant.local") == ("homeassistant.local", 80)
+    assert address_of("http://[fd00::5]:8123/api") == ("fd00::5", 8123)
+    assert address_of("homeassistant.local:8123") is None
+
+
 def test_a_missing_id_is_not_an_error_for_look(home: Home):
     found = home.call(do="look", ids=["switch.nowhere"])
     assert found == {"things": [], "more": 0}

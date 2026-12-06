@@ -12,7 +12,13 @@ with the token the gatekeeper puts where ``$secret`` stands, every change of sta
 ``id``, ``state``, ``at`` and ``name``. What is heard comes back to ``heard`` in batches, with no
 model: the last state of each thing goes in the world, a sensor that senses someone puts someone
 in its place (and takes them out when it turns off). Domo is woken only for the things he asked
-to hear (``heard`` with ``ids`` and no events: none by default)."""
+to hear (``heard`` with ``ids`` and no events: none by default).
+
+A request refused for its address or its account (the house not connected yet) is told with the
+call that lifts it, its arguments written out (``needs``: ``address_open`` for this tool, or
+``account_ask`` for the account ``home`` of the household, its token a Bearer in the
+``authorization`` header): Domo cannot guess the account's name nor where its token goes, and
+judges what he does of it."""
 
 import json
 import re
@@ -21,6 +27,20 @@ from datetime import datetime
 import domo
 
 ACCOUNT = "home"
+# This tool's name, for the address it opens.
+TOOL = "home"
+# Where the account's token goes: the header Home Assistant reads (and the websocket's login).
+PLACE = {"kind": "header", "name": "authorization", "template": "Bearer {value}"}
+# The refusals of a request that a call of Domo's can lift: what to call, by the refusal.
+LIFTED_BY = {
+    "closed_address": "address_open",
+    "account_not_yours": "account_ask",
+    "account_removed": "account_ask",
+}
+# The calls that lift what the launch was refused (``needs``), filled as it goes.
+NEEDED = {}
+# An http or https address: its scheme, host (an IPv6 literal in brackets) and port.
+_ADDRESS = re.compile(r"^(https?)://(?:[^@/?#]*@)?(\[[^\]/]*\]|[^/:?#]+)(?::(\d+))?", re.IGNORECASE)
 # Most things one look gives back: the rest is counted, never listed.
 MOST_THINGS = 60
 # Up to this many ids are read one by one; more are read from the whole listing.
@@ -136,6 +156,32 @@ def _base(given):
     return None
 
 
+def address_of(url):
+    """The host and port of ``url`` (http or https), as an address is opened; ``None`` when it
+    is not one."""
+    found = _ADDRESS.match(url.strip())
+    if found is None:
+        return None
+    scheme, host, port = found.groups()
+    default = 443 if scheme.lower() == "https" else 80
+    return host.strip("[]").lower(), int(port) if port else default
+
+
+def _needs(reason, url):
+    """Note the call that lifts the refusal ``reason`` of a request to ``url``, with its
+    arguments written out: Domo reads it in what the launch gives (``needs``)."""
+    call = LIFTED_BY.get(reason)
+    address = address_of(url)
+    if call is None or address is None:
+        return
+    host, port = address
+    if call == "address_open":
+        NEEDED[call] = {"host": host, "port": port, "tool": TOOL}
+    else:
+        hosts = [{"host": host, "port": port}]
+        NEEDED[call] = {"name": ACCOUNT, "for": "house", "hosts": hosts, "place": PLACE}
+
+
 class Broken(Exception):
     """Home Assistant did not answer as it should: its one argument says what, as data, for Domo
     to tell."""
@@ -147,6 +193,7 @@ def _send(method, url, headers, body):
     try:
         return domo.out(method, url, headers, body, ACCOUNT)
     except domo.Refused as refused:
+        _needs(refused.reason, url)
         raise Broken({"error": "refused", "reason": refused.reason}) from None
 
 
@@ -505,6 +552,15 @@ def heard(given):
 
 
 def run(entry):
+    """What the launch gives, with the calls that lift what it was refused (``needs``)."""
+    NEEDED.clear()
+    told = _run(entry)
+    if NEEDED and isinstance(told, dict):
+        told["needs"] = dict(NEEDED)
+    return told
+
+
+def _run(entry):
     given = entry["arguments"]
     what = given["do"]
     domo.begin(what)

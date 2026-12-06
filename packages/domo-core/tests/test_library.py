@@ -210,12 +210,19 @@ async def test_library_look_gives_the_sheet_and_opens_the_tool_for_the_turn(
         "ways",
     }
     assert sheet["name"] == "home"
+    # The accounts an operation uses are named: the one to ask for when it is refused.
     assert sheet["operations"]["act"] == {
         "says": "acts on things and reads them back",
         "risks": ["physical"],
         "targets": "ids",
+        "accounts": ["home"],
     }
-    assert sheet["operations"]["look"] == {"says": "reads things' states", "risks": []}
+    assert sheet["operations"]["look"] == {
+        "says": "reads things' states",
+        "risks": [],
+        "accounts": ["home"],
+    }
+    assert sheet["operations"]["heard"] == {"says": "takes in what the house said", "risks": []}
     assert sheet["parameters"] == HOME.sheet["parameters"]
     # Three examples at most: the starter's own, not the fourth kept beside them.
     assert sheet["examples"] == HOME.sheet["examples"]

@@ -3,12 +3,12 @@
 
 The turn carries the library's index, one line per tool (``madetools.library_index``); the sheet
 is read on demand: what the tool is for, its operations (what each does, its risks, the argument
-that carries the things it acts on), its parameters, up to three examples (those of the build that
-made the version in force, or those a starter passed with), whether it has an open address
-(``connected``), whether the project ships a newer version of a starter than the one Domo kept
-(``newer_from_project``), and how each way went for it lately (``ways``: called directly, or from a
-program, with how long and how many tokens). The tool is opened for the rest of the turn: its
-definition is declared from the next call (``ToolContext.opened_tools``, read by
+that carries the things it acts on, the accounts it uses), its parameters, up to three examples
+(those of the build that made the version in force, or those a starter passed with), whether it
+has an open address (``connected``), whether the project ships a newer version of a starter than
+the one Domo kept (``newer_from_project``), and how each way went for it lately (``ways``: called
+directly, or from a program, with how long and how many tokens). The tool is opened for the rest
+of the turn: its definition is declared from the next call (``ToolContext.opened_tools``, read by
 ``conversation.turn``), as a family ``tools_open`` opens is; any tool of his is callable by its
 name all the same (``ToolContext.made_tool_named``, the path ``tool_find`` relies on).
 
@@ -53,8 +53,8 @@ def _name_of(arguments: JsonObject) -> str:
 
 
 def _sheet_operations(raw: object) -> JsonObject:
-    """What each operation does, its risks and, when it says it, the argument that carries the
-    things it acts on."""
+    """What each operation does, its risks and, when it says them, the argument that carries the
+    things it acts on and the accounts it uses (what to ask for when it is refused one)."""
     told: JsonObject = {}
     for name, operation in operations_of(raw).items():
         one: JsonObject = {
@@ -63,6 +63,8 @@ def _sheet_operations(raw: object) -> JsonObject:
         }
         if operation.targets is not None:
             one["targets"] = operation.targets
+        if operation.accounts:
+            one["accounts"] = list(operation.accounts)
         told[name] = one
     return told
 
