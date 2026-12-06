@@ -9,7 +9,7 @@ socket's frames and when the speakers really played something.
 
 What the trials measure is written beside the recorded set (``DOMO_VOICE_TRIALS_RESULTS``,
 ``stack-<device>.json``) and copied by hand into
-``docs/superpowers/followups/2026-11-24-voice-trials.md``.
+``docs/history/followups/2026-11-24-voice-trials.md``.
 
 Opt-in (heavy: a few gigabytes of models, a graphics card when there is one):
 ``DOMO_SPEECH_TEST_MODELS=1``, ``DOMO_VOICE_MODELS_DIR`` (the folder that holds the weights), the

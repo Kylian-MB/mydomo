@@ -1,0 +1,29 @@
+# Pas de serveur MCP : les outils sont une bibliothèque appelée en « mode code »
+
+Décidé le 2026-12-02. État : en vigueur, à construire (étape 2 de la restructuration).
+
+Remplace : le client MCP dans le gardien, proposé le même jour.
+
+## Tes mots
+
+> « Je préfère ne pas utiliser de serveur mcp mais principalement le "mode code" d'anthropique »
+> (2026-12-02)
+
+## Ce que ça veut dire
+
+- Domo ne se branche pas à des serveurs MCP.
+- Les outils livrés avec le projet et ceux que Domo se crée ont la même forme et font une seule
+  bibliothèque de fonctions.
+- Pour s'en servir, Domo écrit un petit programme qui tourne dans le bac à sable et appelle ces
+  fonctions. Les longues listes restent dans le programme, elles ne repassent pas par le modèle.
+- Home Assistant est le premier outil de départ. Il parle à la maison par le gardien.
+- Chaque fonction qui agit dit ce qu'elle fait, et passe par la barrière avant de partir.
+- Ce qu'un outil lit dehors reste marqué comme venu de dehors.
+
+## Où ça se voit
+
+- Déjà là : `tools/program_run.py`, `madetools/asks.py`, `madetools/means.py`,
+  `packages/domo-sandbox/src/domo_sandbox/program_module.py`.
+- À construire : `docs/superpowers/specs/2026-12-05-etape-2-la-maison-et-la-bibliotheque-design.md`,
+  parties 3.1 à 3.4.
+- Raisons : `docs/superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, partie 5.2.
