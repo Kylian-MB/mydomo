@@ -93,8 +93,10 @@ rien qui le lie à cette installation (ni identifiant, ni adresse, ni secret dan
 **Après ton essai : un nouveau chantier, « Domo crée ses connexions ».** Dans l'ordre : trouver les
 appareils ; le tuyau et le programme qui reste en vie (MQTT d'abord) ; la clé radio ; ce qui s'affiche
 sur un écran ou un téléphone ; sortir et prendre un outil, puis le mettre en ligne dans son dépôt git,
-avec ton accord. L'affichage rejoint les chantiers déjà prévus des ordinateurs (décision 0013) et du
-téléphone (décision 0016). Il aura sa conception courte, avec tes retours d'essai.
+avec ton accord. Les plugins seront ensuite tenus par les Domo eux-mêmes, à plusieurs, si leurs
+propriétaires le permettent (décision 0033) : rien n'est conçu pour ça aujourd'hui. L'affichage rejoint
+les chantiers déjà prévus des ordinateurs (décision 0013) et du téléphone (décision 0016). Il aura sa
+conception courte, avec tes retours d'essai.
 
 ## 5. Ton essai
 

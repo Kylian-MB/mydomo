@@ -34,6 +34,9 @@ outils de départ).
 > juge utile pour tout le monde, ou que le propriétaire lui demande de mettre en ligne, sur le compte
 > git du propriétaire, ou en créant un compte pour le propriétaire si besoins » (2026-12-06)
 
+> « C'est ça, les plugins deviendront donc des outils créé par domo et maintenu par eux aussi, des
+> sortes de projet de collaboration entre les domo si les propriétaire le permet » (2026-12-06)
+
 ## Ce que ça veut dire
 
 - **La maison se commande par Domo.** Home Assistant n'est plus le passage prévu : c'est un choix. Qui
@@ -57,6 +60,11 @@ outils de départ).
   accord** : c'est ta règle dite exprès, pas un oui que le code ajoute. Il le met sur ton compte git,
   et t'en crée un s'il le faut. Ce qui part ne contient ni secret, ni rien de personnel, ni rien de ta
   maison.
+- **Les plugins sont tenus par les Domo eux-mêmes**, comme des projets auxquels plusieurs Domo
+  travaillent ensemble, si leurs propriétaires le permettent. Un Domo peut proposer une correction au
+  plugin d'un autre, et reprendre les siennes. Ce qui vient d'un autre Domo reste un contenu de
+  dehors, contrôlé comme un outil qu'il construit ; la permission de chaque propriétaire est sa règle
+  dite exprès.
 
 Ma lecture, que tu n'as pas dite avec ces mots : l'outil `home` de l'étape 2 reste, comme outil de
 départ que Domo peut lire, changer ou remplacer (décision 0029) ; l'étape 2 n'est pas arrêtée ; aucune
