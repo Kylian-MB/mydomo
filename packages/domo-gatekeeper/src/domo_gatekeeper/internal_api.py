@@ -95,6 +95,7 @@ _OUT_STATUSES: dict[OutRefusalCode, int] = {
     "closed_address": 403,
     "never_reachable": 403,
     "host_not_opened": 403,
+    "not_on_host": 403,
     "needs_https": 403,
     "account_not_for_address": 403,
     "account_not_found": 404,

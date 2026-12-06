@@ -412,6 +412,12 @@ def test_a_request_refused_for_its_account_says_the_account_to_ask(home: Home):
     home.stub.refuse = "closed_address"
     closed = home.call(do="sync")
     assert closed["needs"] == {"address_open": {"host": "127.0.0.1", "port": port, "tool": "home"}}
+    # Open as a port of the machine that hosts Domo while it leads to a device of the house (bench
+    # round 7), or the other way round: the call opens it again as what it is.
+    for reason, on_host in (("not_on_host", False), ("host_not_opened", True)):
+        home.stub.refuse = reason
+        opened = {"host": "127.0.0.1", "port": port, "tool": "home", "on_host": on_host}
+        assert home.call(do="sync")["needs"] == {"address_open": opened}
     # Any other refusal needs nothing of him, and the next call that goes through says none.
     home.stub.refuse = "out_unreachable"
     assert "needs" not in home.call(do="sync")

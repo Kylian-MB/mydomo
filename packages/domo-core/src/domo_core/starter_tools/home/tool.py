@@ -37,9 +37,13 @@ PLACE = {"kind": "header", "name": "authorization", "template": "Bearer {value}"
 # The refusals of a request that a call of Domo's can lift: what to call, by the refusal.
 LIFTED_BY = {
     "closed_address": "address_open",
+    "not_on_host": "address_open",
+    "host_not_opened": "address_open",
     "account_not_yours": "account_ask",
     "account_removed": "account_ask",
 }
+# An address open as what it is not: opened again as a port of the machine that hosts Domo, or not.
+ON_HOST = {"not_on_host": False, "host_not_opened": True}
 # The calls that lift what the launch was refused (``needs``), filled as it goes.
 NEEDED = {}
 # How the first sync tells the calls that name the house's places and kinds in the household's
@@ -191,6 +195,8 @@ def _needs(reason, url):
     host, port = address
     if call == "address_open":
         NEEDED[call] = {"host": host, "port": port, "tool": TOOL}
+        if reason in ON_HOST:
+            NEEDED[call]["on_host"] = ON_HOST[reason]
     else:
         hosts = [{"host": host, "port": port}]
         NEEDED[call] = {"name": ACCOUNT, "for": "house", "hosts": hosts, "place": PLACE}

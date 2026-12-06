@@ -21,7 +21,7 @@ from domo_core.madetools.checks import CheckDeps
 from domo_core.madetools.handover import wake_for as real_wake_for
 from domo_core.madetools.launch import LaunchDeps
 from domo_core.madetools.models import ActionKind, MadeTool, MadeToolVersion
-from domo_core.madetools.service import fingerprint
+from domo_core.madetools.service import fingerprint, project_starters
 from domo_core.madetools.starters import (
     StarterRefused,
     shipped,
@@ -385,3 +385,35 @@ async def test_a_wake_that_failed_is_told_at_the_next_round(
     await setup.run_pass()
     assert len(setup.woken) == 1
     assert (await tool_of(session_factory)).starter_newer is not None
+
+
+class _Passed:
+    """A report of checks that passed: the shipped code's own checks run in a real sandbox."""
+
+    sandbox_down = False
+    passed = True
+
+    def for_model(self) -> dict[str, object]:
+        return {}
+
+
+async def test_the_shipped_home_is_installed_as_running_the_project_s_code(
+    session_factory, live_clock, monkeypatch
+):
+    """Bench round 7: the house's own ``home``, installed by the upkeep's pass as on a fresh
+    stack, is among the starters whose first sync gets the core's sentence on names; once Domo
+    changes it, it is not."""
+    held = Setup(session_factory, live_clock, starters_module.STARTERS)
+
+    async def passed(*_: object) -> _Passed:
+        return _Passed()
+
+    monkeypatch.setattr(starters_module, "_checked", passed)
+    await held.run_pass()
+    tool = await tool_of(session_factory, "home")
+    assert (tool.state, tool.origin) == ("ready", "starter")
+    async with session_factory() as reader:
+        assert "home" in await project_starters(reader)
+    await domo_changes_it(session_factory, "home")
+    async with session_factory() as reader:
+        assert "home" not in await project_starters(reader)

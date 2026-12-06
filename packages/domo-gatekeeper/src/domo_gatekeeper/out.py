@@ -372,7 +372,9 @@ class ProgramRelay:
         if zone == "host" and not any(o.on_host for o in matching):
             raise OutRefused("host_not_opened")
         if zone != "host" and all(o.on_host for o in matching):
-            raise OutRefused("closed_address")
+            # Open, but only as a port of the machine that hosts Domo: said as such, so that it
+            # is opened again as what it is (never the same opening once more).
+            raise OutRefused("not_on_host")
         return _Target(url=url, host=host, port=port, address=address, zone=zone)
 
     async def _judge_hop(self, current: _Target, location: str, open: list[OpenAddress]) -> _Target:

@@ -308,11 +308,14 @@ class ProviderZone(_Model):
 
 
 # Why the gatekeeper did not relay a program's request: the only thing said of a refusal or of a
-# failure, never the text of an error.
+# failure, never the text of an error. ``host_not_opened``: it leads to the machine that hosts Domo,
+# and is not open as such; ``not_on_host``: it is open only as a port of that machine, and leads
+# elsewhere (each is opened again as what it is).
 OutRefusalCode = Literal[
     "closed_address",
     "never_reachable",
     "host_not_opened",
+    "not_on_host",
     "needs_https",
     "account_not_for_address",
     "account_not_found",
