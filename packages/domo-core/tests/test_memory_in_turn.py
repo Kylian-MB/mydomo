@@ -328,6 +328,11 @@ async def test_a_model_that_fails_leaves_the_words_to_answer(
     assert WORDS_ONLY in call.system
 
 
+# Windows' monotonic clock ticks about every 15.6 ms, so a wait of the whole delay can measure up
+# to one tick short: a waited delay is checked against the delay less this.
+CLOCK_TICK_SECONDS = 0.05
+
+
 async def test_a_model_that_never_answers_does_not_hold_the_turn(
     owner_chat: ChatPilot, chat_server: ChatServer
 ):
@@ -338,7 +343,7 @@ async def test_a_model_that_never_answers_does_not_hold_the_turn(
     with anyio.fail_after(QUERY_SECONDS + 20):
         reply = await owner_chat.say("Oven ready?")
     assert reply.text == "ok"
-    assert time.monotonic() - started >= QUERY_SECONDS
+    assert time.monotonic() - started >= QUERY_SECONDS - CLOCK_TICK_SECONDS
     (call,) = model.calls
     # The search gave up on the meaning and found by the words.
     assert contents(call.system, RECALL_HEADING) == ["Oven needs ten minutes."]

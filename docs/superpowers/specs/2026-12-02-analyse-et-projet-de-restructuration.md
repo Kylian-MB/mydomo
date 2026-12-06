@@ -296,7 +296,7 @@ Découpage cible du cœur, par rôle et non par historique des chantiers :
 | `channels/`, `llm/`, `texts/` | inchangés dans leur rôle | |
 
 Avec ça : des noms techniques dans le code ; plus de fonction de plus de 150 lignes ; le code mort retiré ;
-les 76 migrations réunies en une seule (aucune installation réelle n'existe ; ton instance `domo-try`
+les 76 migrations réunies en une seule (aucune installation réelle n'existe ; ton instance d'essai
 repartirait d'une base neuve) ; et des tests réorganisés autour de **scénarios** (une maison simulée, une
 phrase, ce qui doit se passer, en combien de temps) plutôt que de milliers de tests de détail.
 
@@ -391,7 +391,7 @@ Tes réponses du 2026-12-02 :
 Encore ouvert, avec ma proposition :
 
 7. **Les migrations** : les réunir en une seule à l'étape 5, ce qui remet à zéro la base de ton instance
-   `domo-try`.
+   d'essai.
 8. **La documentation** : les anciennes conceptions déplacées dans `docs/history/`, un seul document
    d'architecture tenu à jour, une page par décision (étape 2).
 
