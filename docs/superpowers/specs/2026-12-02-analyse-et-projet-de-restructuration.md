@@ -23,6 +23,9 @@
 >   n'est plus un travail de l'étape 4 ;
 > - MCP : Domo ne s'y branche pas (décision 0025) ; la « porte ouverte » de la partie 5.2 n'est ni
 >   construite ni prévue ;
+> - Home Assistant n'est plus le passage prévu vers la maison, c'est un choix : le projet livre des
+>   moyens et Domo crée ses connexions (décision 0033). Ce que ça change aux cinq étapes, et le chantier
+>   qui s'ajoute après ton essai : `2026-12-06-revue-du-plan-domo-cree-ses-connexions.md` ;
 > - réunir les migrations en une seule (partie 8, point 7) reste à trancher avec toi, à l'étape 5 ;
 > - les lignes d'état (« en cours », « rien n'est poussé », les comptes de lignes et de tests) datent
 >   du 2026-12-02 : la 0.17.0 est fusionnée, et l'étape 2 se construit.

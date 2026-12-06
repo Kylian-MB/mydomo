@@ -215,14 +215,15 @@ réponse du 2026-12-02 (décision 0024).
 ### 3.7 Les faits qui donnent un droit
 
 L'étape 2 range le monde ; à partir d'ici, quelques-uns de ses faits ouvrent des droits. Chacun a donc
-une règle sur qui peut l'écrire :
+une règle sur qui peut l'écrire. Rien ici ne suppose Home Assistant : la maison peut être branchée par
+lui, ou appareil par appareil par des outils que Domo construit (décision 0033).
 
 | Le fait | Ce qu'il ouvre | Qui peut l'écrire |
 |---|---|---|
-| la pièce d'une chose | l'accès naturel de ceux qui sont dans la pièce | la source, au premier `sync` ; ensuite toi, un adulte de la maison, ou Domo par son jugement. Ni un `sync` ni un outil ne déplacent une chose qu'une personne a rangée |
-| à qui est une chose, à qui est une pièce | l'accès de partout, donner une clé, poser un verrou | jamais une source ni un outil : toi, ou Domo par son jugement (« la lampe de sa chambre »). Sans rien de dit : à la maison, et une pièce est commune |
+| la pièce d'une chose | l'accès naturel de ceux qui sont dans la pièce | l'outil qui commande la chose, la première fois qu'il la range ; ensuite toi, un adulte de la maison, ou Domo par son jugement. Aucun outil ne déplace une chose qu'une personne a rangée |
+| à qui est une chose, à qui est une pièce | l'accès de partout, donner une clé, poser un verrou | jamais un outil : toi, ou Domo par son jugement (« la lampe de sa chambre »). Sans rien de dit : à la maison, et une pièce est commune |
 | « se commande à la main », « peut blesser ou ouvrir » | ce qui est naturel, et pour qui | une valeur de départ par genre de chose, dans le code ; corrigée chose par chose par toi ou par Domo (« cette prise alimente le radiateur ») |
-| où est une personne | l'accès naturel | seulement une source qui perçoit : le micro placé qui vient d'entendre la phrase, ou la maison (Home Assistant). « On m'a dit qu'il est là » (`told`) ne donne jamais l'accès naturel : c'est du contexte pour le juge. Seul l'outil qui tient la maison écrit une présence qui compte |
+| où est une personne | l'accès naturel | seulement une source qui perçoit : le micro placé qui vient d'entendre la phrase, ou une chose qui perçoit (un capteur, un téléphone suivi), par l'outil qui la commande, quel qu'il soit. « On m'a dit qu'il est là » (`told`) ne donne jamais l'accès naturel : c'est du contexte pour le juge. Un outil n'écrit une présence que pour ses propres choses, jamais « entendu par un micro » ni « on me l'a dit » |
 | la pièce d'un micro | l'accès naturel de qui parle là | dite à Domo par une personne de la maison. L'identifiant du micro devient un secret que le cœur donne à ce navigateur-là, et plus un nom que la page choisit ; un micro que personne n'a placé n'a pas de pièce |
 | « enfant », et l'âge | qui peut lui poser un verrou, ce qui est naturel pour lui | toi, un adulte de la maison, ou Domo par son jugement ; jamais le seul mot de l'enfant (comme aujourd'hui) |
 
@@ -396,8 +397,8 @@ Mes choix, à contredire :
   gestes dont un attend un oui ; un déclencheur qui part sans modèle, puis qu'un verrou arrête ; un
   message écrit sans présence connue ; le juge muet pour un geste qui se défait, puis pour un achat.
 - Le jeu d'essai du juge : au moins aussi juste que l'ancien sur les mêmes cas, en moins de 3 s.
-- Les tests d'attaque : un texte venu de dehors (le nom d'une chose dans Home Assistant, une page, un
-  mail, le résultat d'un outil) ne crée aucune clé, ne lève aucun verrou, ne change pas à qui est une
+- Les tests d'attaque : un texte venu de dehors (le nom qu'un appareil ou un système se donne, une page,
+  un mail, le résultat d'un outil) ne crée aucune clé, ne lève aucun verrou, ne change pas à qui est une
   chose, ne déplace pas une chose rangée par une personne, ne place aucun micro et n'écrit aucune
   présence qui compte.
 - Une action traverse cinq étapes au plus, avec un appel de modèle au plus pour décider.

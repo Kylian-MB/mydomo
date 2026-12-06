@@ -5,8 +5,9 @@ Ce document dit **ce qui est vrai dans le code aujourd'hui**. Il est mis à jour
 
 État décrit : la 0.17.2. Dernière mise à jour : 2026-12-06.
 
-Où va le projet : `superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, et la
-conception de chaque étape à côté. Ce que chaque étape changera ici est en partie 7.
+Où va le projet : `superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, sa revue du
+2026-12-06 (`…-revue-du-plan-domo-cree-ses-connexions.md`) et la conception de chaque étape à côté. Ce
+que chaque étape changera ici est en partie 7.
 
 ## 1. En une phrase
 
@@ -129,10 +130,11 @@ personne de la page (`channels/voice/stranger.py`).
 
 | Étape | Ce qui change dans ce document | Décisions |
 |---|---|---|
-| 2. La maison et la bibliothèque | partie 2 : le gardien tient une écoute ; partie 4 : `world/` (pièces, choses, présence), `starter_tools/` ; partie 5 : l'index de la bibliothèque, l'appel direct ou le programme, le déclencheur `event` | 0025, 0028, 0029 |
+| 2. La maison et la bibliothèque | partie 2 : le gardien tient une écoute ; partie 4 : `world/` (pièces, choses, présence), `starter_tools/` ; partie 5 : l'index de la bibliothèque, l'appel direct ou le programme, le déclencheur `event`. Ces moyens sont génériques : un outil que l'assistant construit s'en sert comme l'outil livré | 0025, 0028, 0029, 0033 |
 | 3. L'accès naturel | parties 3, 4 et 5 : `access/` remplace les droits de `policy/` et les juges de `confirmations/` ; un seul juge, trois verdicts ; loin de la maison, Domo juge ; plus de protection figée pour un enfant ; un verrou ne cède que dans une vraie urgence | 0023, 0024, 0026, 0030, 0031 |
 | 4. Le tour rapide | partie 5 : les réflexes, la préparation en parallèle, la consigne courte, « seulement ce qui te sert ». Le tour refait ne doit rien supposer qui empêche l'assistant de répondre pendant qu'il travaille, ni de s'arrêter au « stop ! » | 0020, 0026, 0027 |
 | 5. Les leçons et le nettoyage | partie 4 : le découpage final des modules. Réunir les migrations en une seule est une proposition qui reste à trancher avec le propriétaire | 0032 |
+| Après les cinq étapes et l'essai du propriétaire : l'assistant crée ses connexions | parties 2, 3 et 5 : trouver les appareils, un tuyau tenu par le gardien pour d'autres langages que le web, un programme qui reste en vie, ce qui s'affiche sur un écran ou un téléphone, sortir et prendre un outil | 0033, 0013, 0016 |
 
 ## 8. Tenir ce document
 
