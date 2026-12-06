@@ -1456,10 +1456,18 @@ async def _to_check(session: AsyncSession, ctx: ToolContext, name: str) -> _ToCh
         raise InvalidArguments("not_possible", _NO_VERSION_IN_FORCE)
     build = None if version.build_id is None else await session.get(ToolBuild, version.build_id)
     examples = [] if build is None else list(build.examples)
-    if build is None or not examples:
+    if build is None:
+        # A starter's version has no build: the examples it passed with are kept on its checks.
+        kept = version.checks.get("examples")
+        examples = list(cast(list[object], kept)) if isinstance(kept, list) else []
+    if not examples:
         raise InvalidArguments("not_possible", _NO_EXAMPLE)
     now = ctx.clock()
-    opener = None if build.opened_by is None else await session.get(Person, build.opened_by)
+    opener = (
+        None
+        if build is None or build.opened_by is None
+        else await session.get(Person, build.opened_by)
+    )
     zone = await household_zone(session)
     return _ToCheck(
         name=tool.name,

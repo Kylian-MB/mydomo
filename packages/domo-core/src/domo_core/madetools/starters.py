@@ -188,7 +188,11 @@ def _version_of(
         fingerprint=starter.fingerprint,
         code=starter.code,
         state="ready",
-        checks=report.for_model(),
+        # The examples it passed with: no build keeps them, and ``tool_check`` runs them again.
+        checks={
+            **report.for_model(),
+            "examples": list(cast(list[object], starter.sheet["examples"])),
+        },
         description=str(starter.sheet["description"]),
         parameters=dict(cast(dict[str, object], starter.sheet["parameters"])),
         operations=kept_operations(_operations(starter)),
@@ -301,7 +305,16 @@ async def _tell(
             "the project's version in force instead of yours"
         ),
     }
-    await wake_for(deps.launch, None, AskingTool(tool_id, starter.name), content)
+    try:
+        await wake_for(deps.launch, None, AskingTool(tool_id, starter.name), content)
+    except Exception:
+        # Not told: the note is taken back, so that the next round tells him.
+        async with factory() as session:
+            tool = await session.get(MadeTool, tool_id, with_for_update=True)
+            if tool is not None and tool.starter_newer == starter.fingerprint:
+                tool.starter_newer = None
+                await session.commit()
+        raise
 
 
 async def _one(deps: CheckDeps, factory: SessionFactory, starter: Starter, now: datetime) -> None:

@@ -16,7 +16,9 @@ from typing import Any
 import pytest
 from domo_common.sandbox_api import RunRequest, RunResult
 from domo_core.accounts.models import Person
+from domo_core.madetools import starters as starters_module
 from domo_core.madetools.checks import CheckDeps
+from domo_core.madetools.handover import wake_for as real_wake_for
 from domo_core.madetools.launch import LaunchDeps
 from domo_core.madetools.models import ActionKind, MadeTool, MadeToolVersion
 from domo_core.madetools.service import fingerprint
@@ -349,3 +351,37 @@ def test_a_folder_whose_sheet_does_not_hold_is_left_out(setup, caplog):
     assert [starter.name for starter in found] == ["echo"]
     assert any("broken" in record.getMessage() for record in caplog.records)
     assert shipped(setup.root / "nothing") == []
+
+
+async def test_tool_check_runs_the_examples_of_a_starter(setup, session_factory, owner):
+    await setup.run_pass()
+    ctx = replace(context(owner, session_factory), launch_deps=setup.deps.launch, clock=setup.clock)
+    told = await run("tool_check", ctx, name="echo")
+    assert told["all_same"] is True
+    [example] = told["examples"]
+    assert example["entry"] == {"text": "hello"} and example["same"] is True
+
+
+async def test_a_wake_that_failed_is_told_at_the_next_round(
+    setup, session_factory, owner, monkeypatch
+):
+    await setup.run_pass()
+    await domo_changes_it(session_factory)
+    setup.write("echo", "def run(entry):\n    return {'echo': entry['arguments']['text']}  # n\n")
+    real = real_wake_for
+    calls = 0
+
+    async def failing_once(*given: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("no wake")
+        await real(*given)
+
+    monkeypatch.setattr(starters_module, "wake_for", failing_once)
+    await setup.run_pass()
+    assert (await tool_of(session_factory)).starter_newer is None
+    assert setup.woken == []
+    await setup.run_pass()
+    assert len(setup.woken) == 1
+    assert (await tool_of(session_factory)).starter_newer is not None
