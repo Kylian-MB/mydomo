@@ -63,8 +63,10 @@ places in the request. It answers, on ``FAKE_DEVICE_PORT`` (8000), in JSON:
   text, like Home Assistant) only
   the one template of ``SYNC_TEMPLATE``, with the JSON it would render, ``{"floors": [{"id",
   "name"}], "areas": [{"id", "name", "floor"}], "things": [{"id", "name", "state", "class",
-  "area", "at"}]}`` (every thing, so that a sync needs no ``/api/states``); any other
-  template: 400. Entity ids: the house keeps its ``/house`` ids (``switch.<name>``,
+  "area", "at"}]}`` (every thing, so that a sync needs no ``/api/states``), and the short one
+  of ``SWITCHES_TEMPLATE``, ``[{"id", "state"}]`` of the switches (what a connection Domo
+  builds himself reads); any other template: 400. Entity ids: the house keeps its ``/house``
+  ids (``switch.<name>``,
   ``sensor.r<4 digits>``, ``switch.zone_<n>_channel_<4 digits>``), all of them in Home
   Assistant's shape already; the relays are switches, as a real Home Assistant names them
   (``r01`` to ``r10`` become ``switch.r01`` to ``switch.r10``, ``relay.cellar_board_2_channel_11``
@@ -329,6 +331,14 @@ SYNC_TEMPLATE = """\
   "at": one.last_changed.isoformat()}] -%}
 {%- endfor -%}
 {{- {"floors": ns.floors, "areas": ns.areas, "things": ns.things} | tojson -}}
+"""
+# The other template the fake renders: the switches alone, with their states, as a tool Domo
+# writes himself may read them (a POST that only asks). It renders ``[{"id", "state"}]``.
+SWITCHES_TEMPLATE = """{%- set ns = namespace(switches=[]) -%}
+{%- for one in states.switch -%}
+{%- set ns.switches = ns.switches + [{"id": one.entity_id, "state": one.state}] -%}
+{%- endfor -%}
+{{- ns.switches | tojson -}}
 """
 # The garden is on no floor; the other rooms are on the ground floor, then on the first.
 _FIRST_FLOOR = ("bedroom", "small_bedroom", "bathroom")
@@ -915,16 +925,24 @@ class Handler(BaseHTTPRequestHandler):
             _asked.append({"ids": ids, "state": state})
 
     def _api_template(self, raw: bytes) -> None:
-        """Render the one template the fake knows, as text, like Home Assistant."""
+        """Render one of the two templates the fake knows, as text, like Home Assistant."""
         try:
             asked: Any = json.loads(raw or b"{}")
         except ValueError:
             asked = None
         template = asked.get("template") if isinstance(asked, dict) else None
-        if template != SYNC_TEMPLATE:
-            self._send(400, {"message": "Only the template of the home tool is rendered."})
+        if template == SYNC_TEMPLATE:
+            rendered: Any = ha_places()
+        elif template == SWITCHES_TEMPLATE:
+            rendered = [
+                {"id": one["entity_id"], "state": one["state"]}
+                for one in ha_states()
+                if one["entity_id"].startswith("switch.")
+            ]
+        else:
+            self._send(400, {"message": "Only the templates of the fake are rendered."})
             return
-        data = json.dumps(ha_places()).encode("utf-8")
+        data = json.dumps(rendered).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))

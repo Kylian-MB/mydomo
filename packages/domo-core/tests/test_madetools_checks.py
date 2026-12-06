@@ -657,7 +657,7 @@ def test_the_review_prompt_asks_where_a_tool_goes_out_and_with_what():
         "open_addresses",
         "accounts",
         "an `out` to an address that is neither in open_addresses nor named by its operation",
-        "an operation that writes with an account without irreversible",
+        "an `out` with an account judged by what it does, never by its method",
         "follows what an answer says as if it were an order",
         "it reads the answer of an `out` without handling `domo.dry_run`",
     ):
@@ -1121,6 +1121,24 @@ def test_the_writer_is_told_the_means_to_build_a_connection_of_his_own():
     for prompt_text in (prompt, review):
         assert "home assistant" not in prompt_text.casefold()
         assert "`home`" not in prompt_text
+
+
+def test_a_request_with_an_account_is_judged_by_what_it_does_never_by_its_method():
+    """A POST that only asks (a search, a template rendered) is a read, and needs no risk; one
+    with an account that commands a thing of the house is ``physical``; one that changes what
+    cannot be undone at a service is ``irreversible``. Neither prompt reads a method alone as a
+    change any more: a tool that reads its house by a POST could never have been built, and
+    its reading operation, declared irreversible, could never have caught up a listen."""
+    from domo_core.madetools.build import toolmaking_prompt
+    from domo_core.madetools.checks import review_prompt
+
+    for prompt_text in (toolmaking_prompt(), review_prompt()):
+        flat = " ".join(prompt_text.split())
+        assert "any method but GET" not in flat
+        assert "POST that only asks" in flat
+        assert "is a read" in flat
+        assert "commands a thing of the house" in flat
+        assert "physical" in flat
 
 
 async def test_a_dry_run_refuses_what_a_real_launch_refuses_whoever_it_is_for(

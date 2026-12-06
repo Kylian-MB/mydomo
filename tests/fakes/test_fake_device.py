@@ -8,10 +8,12 @@ import hashlib
 import json
 import re
 import time
+import types
 from collections.abc import Iterator
 from typing import Any
 
 import httpx
+import jinja2
 import pytest
 from domo_core.memory.service import refuses_secret_shapes
 from websockets.exceptions import ConnectionClosed
@@ -626,6 +628,30 @@ def test_the_relays_have_no_area_and_no_floor(ha_relays: httpx.Client):
         one for one in told["things"] if one["id"] == "binary_sensor.alarm_zone_12_contact"
     )
     assert sensor["class"] == "door"
+
+
+def test_the_switches_template_answers_each_switch_and_its_state_as_jinja_renders_it(
+    house: httpx.Client,
+):
+    answer = house.post("/api/template", json={"template": app.SWITCHES_TEMPLATE})
+    assert answer.status_code == 200
+    assert answer.headers["content-type"].startswith("text/plain")
+    told = json.loads(answer.text)
+    switches = {
+        one["entity_id"]: one["state"]
+        for one in app.ha_states()
+        if one["entity_id"].startswith("switch.")
+    }
+    assert told and {one["id"]: one["state"] for one in told} == switches
+    # As Home Assistant renders it: ``states.switch`` is every switch.
+    domain = types.SimpleNamespace(
+        switch=[
+            types.SimpleNamespace(entity_id=entity, state=state)
+            for entity, state in switches.items()
+        ]
+    )
+    rendered = jinja2.Environment().from_string(app.SWITCHES_TEMPLATE).render(states=domain)
+    assert json.loads(rendered) == told
 
 
 def test_another_template_is_refused(house: httpx.Client):

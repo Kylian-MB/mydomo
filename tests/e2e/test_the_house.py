@@ -26,10 +26,12 @@ other):
 5. a thing Domo renamed keeps its name over a new sync;
 6. a house that echoes its token in an event never gets it further than the gatekeeper: the
    world stores ``[REDACTED]``, and neither the database nor the logs hold the token;
-7. Domo builds his own connection, with no starter's privilege: a tool of origin ``domo``, made
-   through a build (its checks in the sandbox, the fake reviewer) from the means the project
-   ships, reads the house's switches in one request, puts them in the world, listens to the
-   house's WebSocket, and what the house says next reaches the world through it.
+7. Domo builds his own connection, with no starter's privilege and an account of its own: a
+   tool of origin ``domo``, made through a build (its checks in the sandbox, the fake reviewer)
+   from the means the project ships, reads the house's switches by a POST that only asks (no
+   risk), puts them in the world, listens to the house's WebSocket, switches a switch by a POST
+   with its account (``physical``), hears the change, and once the house's connection is lost
+   and opened again, catches up with its sync by itself, with no call of a model.
 """
 
 import json
@@ -41,6 +43,7 @@ from typing import Any
 import pytest
 from playwright.sync_api import Browser, expect
 
+from tests.fakes.fake_device.app import SWITCHES_TEMPLATE
 from tests.fakes.fake_llm.app import STEPS_PREFIX, SUBMIT_MARKER, TOOL_RESULT_PREFIX, WAKE_PATH
 from tests.stack.stack_support import (
     FAKE_LLM_COMPOSE_FILES,
@@ -139,16 +142,26 @@ ALL_OFF = {
 }
 
 # Test 7: the connection Domo builds himself, from the means the project ships (``domo.out``,
-# ``domo.world``, ``domo.listen``), with the house's account the owner gave in test 1. Its sync
-# reads the house once, keeps its switches, puts them in the world and listens to the house; what
-# the house then says comes back to ``heard``, which puts each state in the world. A reconnection
-# catches up with a sync (``catch_up``). In a dry run nothing is sent: it says what it was asked.
+# ``domo.world``, ``domo.listen``), with an account of its own the owner types in this test. Its
+# sync reads the house's switches by a POST that only asks (a template rendered: a read, which
+# declares no risk, as a catch-up must), puts them in the world and listens to the house; its act
+# commands switches by a POST with the account (``physical``) and gives back what the house says
+# changed; what the house then says comes back to ``heard``, which puts each state in the world. A
+# reconnection catches up with a sync (``catch_up``). In a dry run nothing is sent: it says what it
+# was asked.
 OWN = "house_switches"
+OWN_ACCOUNT = {
+    "name": "switches",
+    "for": "house",
+    "hosts": [DEVICE],
+    "place": {"kind": "header", "name": "authorization", "template": "Bearer {value}"},
+}
 OWN_CODE = (
     "import json\n"
     "import domo\n"
     "\n"
     f'BASE = "{DEVICE_URL}"\n'
+    f"TEMPLATE = {SWITCHES_TEMPLATE!r}\n"
     "OPENING = [\n"
     '    {"expect": {"type": "auth_required"}},\n'
     '    {"send": {"type": "auth", "access_token": "$secret"}},\n'
@@ -156,6 +169,11 @@ OWN_CODE = (
     '    {"send": {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}},\n'
     "]\n"
     'KEEP = {"id": "event.data.entity_id", "state": "event.data.new_state.state"}\n'
+    "\n"
+    "\n"
+    "def asked(path, body):\n"
+    '    answer = domo.out("POST", BASE + path, None, json.dumps(body), account="switches")\n'
+    '    return json.loads(answer["body"]) if answer["status"] == 200 else None\n'
     "\n"
     "\n"
     "def heard(events):\n"
@@ -170,21 +188,20 @@ OWN_CODE = (
     '    return {"heard": len(states)}\n'
     "\n"
     "\n"
-    "def sync(given):\n"
-    "    if domo.dry_run:\n"
-    '        return {"dry_run": True, "asked": given}\n'
-    '    answer = domo.out("GET", BASE + "/api/states", None, None, account="home")\n'
-    '    listed = json.loads(answer["body"]) if answer["status"] == 200 else []\n'
+    "def act(given):\n"
+    '    service = "turn_on" if given["state"] == "on" else "turn_off"\n'
+    '    told = asked("/api/services/switch/" + service, {"entity_id": given["ids"]})\n'
+    '    got = {one["entity_id"]: one["state"] for one in told or []}\n'
+    '    return {"things": [{"id": one, "wanted": given["state"], "got": got.get(one)}\n'
+    '                       for one in given["ids"]]}\n'
+    "\n"
+    "\n"
+    "def sync():\n"
+    '    listed = asked("/api/template", {"template": TEMPLATE}) or []\n'
     "    things = [\n"
-    "        {\n"
-    '            "id": one["entity_id"],\n'
-    '            "kind": "switch",\n'
-    '            "name": (one.get("attributes") or {}).get("friendly_name"),\n'
-    '            "state": {"state": one["state"]},\n'
-    '            "can": ["turn_on", "turn_off"],\n'
-    "        }\n"
+    '        {"id": one["id"], "kind": "switch", "state": {"state": one["state"]},\n'
+    '         "can": ["turn_on", "turn_off"]}\n'
     "        for one in listed\n"
-    '        if isinstance(one, dict) and str(one.get("entity_id", "")).startswith("switch.")\n'
     "    ]\n"
     '    domo.world({"do": "sync_begin"})\n'
     "    for start in range(0, len(things), 300):\n"
@@ -196,7 +213,7 @@ OWN_CODE = (
     "        KEEP,\n"
     '        when={"type": "event"},\n'
     '        then="heard",\n'
-    '        account="home",\n'
+    '        account="switches",\n'
     '        catch_up="sync",\n'
     "    )\n"
     '    return {"things": len(things), "gone": gone, "listening": "listen" in listen}\n'
@@ -207,33 +224,45 @@ OWN_CODE = (
     '    domo.begin(given["do"])\n'
     '    if given["do"] == "heard":\n'
     '        return heard(given.get("events") or [])\n'
-    "    return sync(given)\n"
+    "    if domo.dry_run:\n"
+    '        return {"dry_run": True, "asked": given}\n'
+    '    return act(given) if given["do"] == "act" else sync()\n'
 )
 OWN_SUBMISSION = {
     "name": OWN,
-    "description": "Puts the house's switches in the world and keeps them as the house says.",
+    "description": "Keeps the house's switches in the world as the house says them, and switches "
+    "them.",
     "parameters": {
         "type": "object",
         "properties": {
-            "do": {"type": "string", "enum": ["sync", "heard"]},
+            "do": {"type": "string", "enum": ["sync", "heard", "act"]},
             "events": {"type": "array", "items": {"type": "object"}, "maxItems": 2000},
+            "ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 50},
+            "state": {"type": "string", "enum": ["on", "off"]},
         },
         "required": ["do"],
         "additionalProperties": False,
     },
     "operations": {
         "sync": {
-            "says": "Reads the house's switches, puts them in the world and hears the house.",
+            "says": "Reads the house's switches (a template rendered), keeps them and hears it.",
             "risks": [],
-            "accounts": [HOME],
+            "accounts": [OWN_ACCOUNT["name"]],
             "addresses": [DEVICE],
+        },
+        "act": {
+            "says": "Switches switches of the house and gives back what the house says changed.",
+            "risks": ["physical"],
+            "accounts": [OWN_ACCOUNT["name"]],
+            "addresses": [DEVICE],
+            "targets": "ids",
         },
         "heard": {"says": "Puts in the world what the house said of its switches.", "risks": []},
     },
     "code": OWN_CODE,
 }
 # What a purpose may hold for this build (the submission is in it, as the fake model reads it).
-PURPOSE_ROOM = 4000
+PURPOSE_ROOM = 6000
 OWN_BUILD = {
     "name": OWN,
     "purpose": "Keep the house's switches in the world, as the house says them, with its account."
@@ -243,6 +272,13 @@ OWN_BUILD = {
         {
             "entry": {"do": "heard", "events": [{"id": "switch.kitchen", "state": "on"}]},
             "expected": {"heard": 1},
+        },
+        {
+            "entry": {"do": "act", "ids": ["switch.kitchen"], "state": "off"},
+            "expected": {
+                "dry_run": True,
+                "asked": {"do": "act", "ids": ["switch.kitchen"], "state": "off"},
+            },
         },
     ],
 }
@@ -370,7 +406,7 @@ def someone_in(place: str) -> str:
     return (
         "SELECT count(*) FROM presence p JOIN places pl ON pl.id = p.place_id "
         f"WHERE pl.name = '{place}' AND pl.gone_at IS NULL AND p.person_id IS NULL "
-        f"AND p.source = '{HOME}' AND p.until IS NULL"
+        "AND p.source = 'house_system' AND p.until IS NULL"
     )
 
 
@@ -619,11 +655,26 @@ def own_state_of(source_id: str) -> str:
     )
 
 
+def own_requests(stack: GoingOutStack) -> list[str]:
+    """Each request out of Domo's own tool, in order (the audit log): the operation it belongs
+    to, its method and what came of it."""
+    query = (
+        "SELECT (details->>'operation') || ' ' || (details->>'method') || ' ' "
+        "|| coalesce(details->>'status', details->>'refused') FROM audit_log "
+        f"WHERE action = 'madetool.out_done' AND details->>'tool' = '{OWN}' ORDER BY id"
+    )
+    text = database_text(stack, query)
+    return text.splitlines() if text else []
+
+
 def test_domo_builds_his_own_connection_from_the_project_s_means(household: Household):
-    """After test 1 (the house's account given). A tool nobody shipped: built, checked and
-    reviewed as any of Domo's, it goes out once, fills the world, listens, and hears."""
+    """After tests 1 to 6. A tool nobody shipped, with an account of its own: built, checked and
+    reviewed as any of Domo's, it reads the house by a POST that only asks, fills the world,
+    listens, commands a switch by a POST with its account, hears what changed, and catches up by
+    itself once the house's connection was lost and opened again, with no model."""
     owner, stack = household.owner, household.stack
     assert isinstance(stack, GoingOutStack)
+    the_house(stack, "POST", "/house/reset")
     # Its purpose carries the whole submission the fake model writes back: Domo gives himself
     # the room for it (a setting of his own, as any build may need).
     roomier = send_and_wait(
@@ -636,8 +687,25 @@ def test_domo_builds_his_own_connection_from_the_project_s_means(household: Hous
     origin = f"SELECT origin || ' ' || state FROM made_tools WHERE name = '{OWN}'"
     assert database_text(stack, origin) == "domo ready"
 
-    # Its address is opened for it, as for any tool of his; the account is the house's.
+    # Its address is opened for it, as for any tool of his; its account is its own, typed by the
+    # owner in the gatekeeper's form.
     opened(owner, "Use the house for it.", {**DEVICE, "tool": OWN})
+    asked_for = send_and_wait(
+        owner,
+        "il lui faut son propre jeton\n" + judged("do", tool_message("account_ask", OWN_ACCOUNT)),
+    )
+    expect(reply_text(asked_for)).to_have_text(TOOL_RESULT_PREFIX + "done", timeout=T)
+    give_the_account(
+        owner, account_form_link(asked_for), {"value": secrets_of(household).device_token}
+    )
+    account = (
+        "SELECT count(*) FROM service_accounts "
+        f"WHERE name = '{OWN_ACCOUNT['name']}' AND removed_at IS NULL"
+    )
+    assert database_text(stack, account) == "1"
+
+    # Its sync: one POST that only asks, answered 200 with the account (the house answers 401
+    # without it); the switches are in the world, and the listen is open.
     switches = [
         one["entity_id"]
         for one in the_house(stack, "GET", "/api/states")
@@ -650,21 +718,39 @@ def test_domo_builds_his_own_connection_from_the_project_s_means(household: Hous
     expect(reply_text(synced)).to_have_text(
         made({"things": len(switches), "gone": 0, "listening": True}), timeout=T
     )
+    assert own_requests(stack) == ["sync POST 200"]
     count = (
         "SELECT count(*) FROM things th JOIN made_tools t ON t.id = th.tool_id "
         f"WHERE t.name = '{OWN}' AND th.gone_at IS NULL"
     )
     assert database_text(stack, count) == str(len(switches))
     listen = (
-        "SELECT l.state || ' ' || coalesce(l.catch_up, '-') FROM listens l "
-        f"JOIN made_tools t ON t.id = l.tool_id WHERE t.name = '{OWN}'"
+        "SELECT l.state || ' ' || coalesce(l.catch_up, '-') || ' ' || coalesce(l.account, '-') "
+        f"FROM listens l JOIN made_tools t ON t.id = l.tool_id WHERE t.name = '{OWN}'"
     )
-    wait_for(stack, listen, "open sync", HEARD_S)
-
-    # What the house says next reaches the world through Domo's own tool.
+    wait_for(stack, listen, f"open sync {OWN_ACCOUNT['name']}", HEARD_S)
     kitchen = "switch.kitchen"
-    was = database_text(stack, own_state_of(kitchen))
-    now = "off" if was == "on" else "on"
-    the_house(stack, "POST", "/api/__events", [{"entity_id": kitchen, "state": now}])
-    # Only its own ``heard`` writes its own things: the state came through its listen.
-    wait_for(stack, own_state_of(kitchen), now, HEARD_S)
+    assert database_text(stack, own_state_of(kitchen)) == "on"
+
+    # Its act: one POST with the account that commands the switch; the house switches it, and
+    # what the house then says reaches the world through the tool's own listen (the act itself
+    # writes nothing in the world).
+    act = {"do": "act", "ids": [kitchen], "state": "off"}
+    dark = send_and_wait(owner, "éteins la cuisine\n" + judged("do", tool_message(f"t_{OWN}", act)))
+    expect(reply_text(dark)).to_have_text(
+        made({"things": [{"id": kitchen, "wanted": "off", "got": "off"}]}), timeout=T
+    )
+    assert own_requests(stack) == ["sync POST 200", "act POST 200"]
+    assert kitchen not in switches_on(stack)
+    wait_for(stack, own_state_of(kitchen), "off", HEARD_S)
+    calls_before = quiet_turns(stack)
+
+    # The house's connection is lost: the device restarts, as a house system does, and comes back
+    # with every switch on. The gatekeeper opens the listen again, and the core has the tool catch
+    # up with its sync: one more POST that only asks, and the world is the house's again, with no
+    # call of a model.
+    restarted = stack.compose("restart", "device")
+    assert restarted.returncode == 0, restarted.stderr
+    wait_for(stack, own_state_of(kitchen), "on", WOKEN_S)
+    assert own_requests(stack)[:3] == ["sync POST 200", "act POST 200", "sync POST 200"]
+    assert turns(stack) == calls_before
