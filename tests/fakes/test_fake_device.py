@@ -177,6 +177,11 @@ def test_the_house_needs_the_token(house: httpx.Client):
     assert house.get("/house/changed").json() == []
 
 
+# Windows' monotonic clock ticks about every 15.6 ms, so a wait of the whole delay can measure up
+# to one tick short: a waited delay is checked against the delay less this.
+CLOCK_TICK_SECONDS = 0.05
+
+
 def test_each_answer_of_the_house_waits_the_delay(
     house: httpx.Client, monkeypatch: pytest.MonkeyPatch
 ):
@@ -184,7 +189,7 @@ def test_each_answer_of_the_house_waits_the_delay(
     began = time.monotonic()
     house.get("/house/states", params={"kind": "switch"})
     house.post("/house/act", json={"ids": ["switch.office"], "state": "off"})
-    assert time.monotonic() - began >= 0.4
+    assert time.monotonic() - began >= 0.4 - CLOCK_TICK_SECONDS
     # The health check does not wait.
     began = time.monotonic()
     assert house.get("/health").status_code == 200
@@ -329,7 +334,7 @@ def test_the_relays_need_the_token_and_wait_the_delay(
     began = time.monotonic()
     relays.post("/relays/act", json={"ids": ["r01"], "state": "on"})
     relays.get("/relays/states", params={"ids": "r01"})
-    assert time.monotonic() - began >= 0.4
+    assert time.monotonic() - began >= 0.4 - CLOCK_TICK_SECONDS
 
 
 # The house of before, with rooms that must be learned and ids as long as real ones.

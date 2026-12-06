@@ -640,6 +640,11 @@ async def test_an_invitation_writes_the_invitees_language_on_the_inviters_keys(
     assert await who_paid(session_factory) == {(alex_key.id, alex.id)}
 
 
+# Windows' monotonic clock ticks about every 15.6 ms, so a wait of the whole delay can measure up
+# to one tick short: a waited delay is checked against the delay less this.
+CLOCK_TICK_SECONDS = 0.05
+
+
 async def test_an_invitation_page_waits_ten_seconds_at_most(
     chat_server: ChatServer, adult_member: Member, session_factory, monkeypatch
 ):
@@ -657,7 +662,7 @@ async def test_an_invitation_page_waits_ten_seconds_at_most(
         # held, so it did not wait for it; how long the rest took is the machine's own speed (a
         # shared build machine pauses for ten seconds at times), and no proof of anything.
         assert page.status_code == 200
-        assert waited >= 0.5
+        assert waited >= 0.5 - CLOCK_TICK_SECONDS
         assert not held.released
         assert '<html lang="en">' in page.text
         assert meaning("invite.submit") in plain(page.text)
