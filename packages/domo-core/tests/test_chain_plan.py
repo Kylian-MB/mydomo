@@ -101,9 +101,9 @@ DEPARTURE = chain(
 
 
 async def test_a_chain_that_waits_is_one_request_with_its_steps(
-    owner_chat, adult_member, child_member, steps_rows, confirmation_ask, lock_access
+    owner_chat, adult_member, child_member, steps_rows, confirmation_ask, session_factory
 ):
-    await judged_for(lock_access, owner_chat.person, "household.remove")
+    await judged_for(session_factory, owner_chat.person, "household.remove")
     reply = await owner_chat.say_with_tool(
         TOOL,
         chain(
@@ -241,10 +241,10 @@ async def test_a_guests_chain_of_his_own_gestures_goes(guest_chat, count_confirm
 
 
 async def test_a_chain_the_judge_lets_through_asks_for_no_yes(
-    adult_chat, owner_member, count_confirmations, lock_access, judged
+    adult_chat, owner_member, count_confirmations, judged, session_factory
 ):
     # Alex's notes go to the judge, which reads the whole chain once and lets it through.
-    await judged_for(lock_access, adult_chat.person, "note.leave")
+    await judged_for(session_factory, adult_chat.person, "note.leave")
     reply = await adult_chat.say_with_tool(
         TOOL,
         chain(("household_list", {}), ("note_leave", {"recipient": "Owner", "text": "x"})),
@@ -262,14 +262,9 @@ async def test_a_chain_the_judge_lets_through_asks_for_no_yes(
 
 
 async def test_a_step_that_cannot_be_described_yet_is_checked_in_its_turn_only_if_an_earlier_step_touches_it(  # noqa: E501
-    owner_chat,
-    adult_member,
-    steps_rows,
-    count_confirmations,
-    session_factory,
-    lock_access,
+    owner_chat, adult_member, steps_rows, count_confirmations, session_factory
 ):
-    await judged_for(lock_access, owner_chat.person, "household.transfer_ownership")
+    await judged_for(session_factory, owner_chat.person, "household.transfer_ownership")
     reply = await owner_chat.say_with_tool(TOOL, DEPARTURE, judge=ASK)
     assert reply.model_results[-1]["status"] == "waiting_for_confirmation"
     assert reply.model_results[-1]["steps"] == 2
@@ -348,9 +343,9 @@ async def test_a_step_that_cannot_be_described_yet_is_checked_in_its_turn_only_i
 
 
 async def test_a_step_may_follow_a_step_checked_in_its_turn_that_will_touch_it(
-    owner_chat, child_member, steps_rows, count_confirmations, lock_access
+    owner_chat, child_member, steps_rows, count_confirmations, session_factory
 ):
-    await judged_for(lock_access, owner_chat.person, "household.change_role")
+    await judged_for(session_factory, owner_chat.person, "household.change_role")
     # Sam is a child: the hand-over to Sam is checked in its turn (the first step makes Sam an
     # adult), and it will touch the owner, who gives, and Sam, who receives: "remove me" follows.
     reply = await owner_chat.say_with_tool(
@@ -388,9 +383,9 @@ async def test_a_step_may_follow_a_step_checked_in_its_turn_that_will_touch_it(
 
 
 async def test_an_invitation_may_follow_the_cancellation_of_the_one_that_holds_its_name(
-    owner_chat, invite_for_test, steps_rows, count_confirmations, lock_access
+    owner_chat, invite_for_test, steps_rows, count_confirmations, session_factory
 ):
-    await judged_for(lock_access, owner_chat.person, "household.cancel_invitation")
+    await judged_for(session_factory, owner_chat.person, "household.cancel_invitation")
     await invite_for_test("Dana", "guest")
     reply = await owner_chat.say_with_tool(
         TOOL,
@@ -499,15 +494,9 @@ async def test_a_chain_never_holds_a_request_tool_or_a_tool_the_person_is_not_sh
 
 
 async def test_a_chain_may_hold_the_form_for_the_models_key_and_several_links(
-    owner_chat,
-    adult_member,
-    child_member,
-    session_factory,
-    live_clock,
-    count_confirmations,
-    lock_access,
+    owner_chat, adult_member, child_member, session_factory, live_clock, count_confirmations
 ):
-    await judged_for(lock_access, owner_chat.person, "household.list", "household.invite")
+    await judged_for(session_factory, owner_chat.person, "household.list", "household.invite")
     # Each step that makes a link or opens the form for the model's key leaves it behind its own
     # button on the chain's card (spec 4.5): a chain may hold several, and the form.
     async with session_factory() as writer:
@@ -558,7 +547,7 @@ async def test_a_chain_is_a_list_of_tools_and_their_arguments(adult_chat, argume
 
 
 async def test_a_chain_has_one_to_twenty_steps(
-    adult_chat, owner_member, stored_notes, lock_access, steps_rows, count_confirmations
+    adult_chat, owner_member, stored_notes, steps_rows, count_confirmations, session_factory
 ):
     note = ("note_leave", {"recipient": "Owner", "text": "x"})
     one = await adult_chat.say_with_tool(TOOL, chain(note), judge="do")
@@ -579,7 +568,7 @@ async def test_a_chain_has_one_to_twenty_steps(
     assert (result["status"], len(result["steps"])) == ("done", 20)
     assert len(await stored_notes()) == 21
     # A chain of one step that waits is a request with the card of a chain.
-    await judged_for(lock_access, adult_chat.person, "profile.rename")
+    await judged_for(session_factory, adult_chat.person, "profile.rename")
     alone = await adult_chat.say_with_tool(
         TOOL, chain(("profile_rename", {"name": "Alex B"})), judge=ASK
     )
@@ -592,7 +581,7 @@ async def test_a_chain_has_one_to_twenty_steps(
 
 
 async def test_a_chain_inside_a_chain_is_flattened(
-    adult_chat, owner_member, child_member, stored_notes, lock_access, steps_rows, session_factory
+    adult_chat, owner_member, child_member, stored_notes, steps_rows, session_factory
 ):
     def note(recipient: str, text: str) -> tuple[str, dict[str, Any]]:
         return ("note_leave", {"recipient": recipient, "text": text})
@@ -612,7 +601,7 @@ async def test_a_chain_inside_a_chain_is_flattened(
     owner, sam = owner_member.person.id, child_member.person.id
     assert notes == {(owner, "a"), (sam, "b"), (owner, "c"), (sam, "d")}
     # Waiting, it is one request with its steps in their place, and its call as it runs.
-    await judged_for(lock_access, adult_chat.person, "note.leave")
+    await judged_for(session_factory, adult_chat.person, "note.leave")
     waiting = await adult_chat.say_with_tool(TOOL, nested, judge=ASK)
     assert waiting.model_results[-1]["steps"] == 4
     cid = waiting.pending_confirmation_id
@@ -683,14 +672,14 @@ async def test_the_request_tools_and_the_relaunch_are_called_beside_the_chain(
 
 
 async def test_the_chain_remembers_the_role_and_the_grants_of_the_moment(
-    owner_member, adult_chat, give_access, lock_access, chain_basis_of, session_factory
+    owner_member, adult_chat, give_access, chain_basis_of, session_factory
 ):
     alex = adult_chat.person
     mine = await give_access("note.leave", person=alex)
     # A grant on a role is not the person's own.
     await give_access("household.list", role="adult")
     # The judge keeps the chain waiting, so that its request is there to read.
-    await judged_for(lock_access, alex, "household.list")
+    await judged_for(session_factory, alex, "household.list")
     reply = await adult_chat.say_with_tool(
         TOOL,
         chain(("household_list", {}), ("note_leave", {"recipient": "Owner", "text": "x"})),
@@ -715,9 +704,9 @@ async def test_the_chain_remembers_the_role_and_the_grants_of_the_moment(
 
 
 async def test_the_page_shows_the_steps_of_a_waiting_chain(
-    owner_chat, adult_member, child_member, lock_access
+    owner_chat, adult_member, child_member, session_factory
 ):
-    await judged_for(lock_access, owner_chat.person, "household.remove")
+    await judged_for(session_factory, owner_chat.person, "household.remove")
     await owner_chat.say_with_tool(
         TOOL,
         chain(
@@ -733,10 +722,8 @@ async def test_the_page_shows_the_steps_of_a_waiting_chain(
     assert t("action.describe.household.remove", "en", name="Alex") in plain(steps)
 
 
-async def test_a_step_is_marked_with_what_came_of_it(
-    owner_chat, adult_member, session_factory, lock_access
-):
-    await judged_for(lock_access, owner_chat.person, "household.transfer_ownership")
+async def test_a_step_is_marked_with_what_came_of_it(owner_chat, adult_member, session_factory):
+    await judged_for(session_factory, owner_chat.person, "household.transfer_ownership")
     reply = await owner_chat.say_with_tool(TOOL, DEPARTURE, judge=ASK)
     cid = reply.pending_confirmation_id
     assert cid is not None
@@ -761,9 +748,9 @@ def step_items(card: str) -> list[str]:
 
 
 async def test_a_step_that_changes_the_successors_shows_the_list_to_the_owner_only(
-    owner_chat, adult_member, session_factory, live_clock, lock_access
+    owner_chat, adult_member, session_factory, live_clock
 ):
-    await judged_for(lock_access, owner_chat.person, "successors.set")
+    await judged_for(session_factory, owner_chat.person, "successors.set")
     async with session_factory() as writer:
         await replace_successors(
             writer,
@@ -789,7 +776,7 @@ async def test_a_step_that_changes_the_successors_shows_the_list_to_the_owner_on
     assert "confirmation-successors" not in second
     # The owner hands the role over: the one who asked is an adult now, and the chain still waits
     # on their page, without the list in it.
-    await judged_for(lock_access, owner_chat.person, "household.transfer_ownership")
+    await judged_for(session_factory, owner_chat.person, "household.transfer_ownership")
     handed = await owner_chat.say_with_tool(
         "household_transfer_ownership", {"person": "Alex"}, judge=ASK
     )
