@@ -107,6 +107,7 @@ from chat_support import (
     live_server,
 )
 from domo_common.meanings import all_keys, group_of, meaning, meaning_hash, written_groups
+from domo_core.access.models import STARTING_ROLES
 from domo_core.accounts import passwords
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person
@@ -296,6 +297,14 @@ async def _reset_database(database_url: str) -> None:
             "setup_code_hash = NULL, code_created_at = NULL, "
             "owner_created_at = NULL, model_configured_at = NULL"
         )
+        # The three starting roles the migration writes (``access.models.STARTING_ROLES``).
+        for kind, role_id in STARTING_ROLES.items():
+            await connection.execute(
+                "INSERT INTO roles (id, name, name_key, base, created_by, reason, starting) "
+                "VALUES ($1, $2::text, $2::text, $2::text, 'domo', 'a starting role', true)",
+                role_id,
+                kind,
+            )
     finally:
         await connection.close()
 

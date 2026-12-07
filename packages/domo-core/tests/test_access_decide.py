@@ -1,0 +1,284 @@
+"""``access.decide_now`` against the database: the facts gathered, level 0, the judge (a fake, once
+at most), whom to ask (design of step 3, parts 3.1, 3.4, 3.5 and 3.7)."""
+
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from types import MappingProxyType
+
+import pytest
+from domo_core.access import grants
+from domo_core.access.actor import Actor, domo_actor
+from domo_core.access.decide import Ask, Go, Stop, Verdict, decide_now
+from domo_core.access.grants import Bounds, NotAllowed, On
+from domo_core.access.level0 import NoRule, Question
+from domo_core.access.models import STARTING_ROLES, PersonRole
+from domo_core.access.question import Asking
+from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY, OpenKind
+from domo_core.actions.described import DescribedAction
+from domo_core.madetools.models import MadeTool
+from domo_core.world.models import Place, Presence, Thing
+from sqlalchemy import select
+
+NOW = datetime(2026, 12, 7, 18, 0, tzinfo=UTC)
+HOME = "made.home"
+POLICY = replace(
+    DEFAULT_POLICY,
+    known=DEFAULT_POLICY.known | {HOME},
+    kinds=MappingProxyType(
+        {
+            HOME: OpenKind(
+                HOME, False, False, True, False, MappingProxyType({}), frozenset(), "The house."
+            )
+        }
+    ),
+)
+GESTURE = DescribedAction("core", HOME, None, "read", "household", {"for_house": True})
+
+
+class FakeJudge:
+    """Answers ``verdict`` and keeps what it was asked."""
+
+    def __init__(self, verdict: Verdict | None = None) -> None:
+        self.verdict = verdict or Verdict("do")
+        self.asked: list[tuple[Question, NoRule, str]] = []
+
+    async def __call__(
+        self, question: Question, why: NoRule, action: DescribedAction, case: str
+    ) -> Verdict:
+        self.asked.append((question, why, case))
+        return self.verdict
+
+
+async def _person(session, name: str, role: str = "adult", *, child: bool = False) -> Person:
+    person = Person(display_name=name, role=role, is_child=child or role == "child")
+    session.add(person)
+    await session.flush()
+    await grants.start_person(session, person, domo_actor())
+    return person
+
+
+def _actor(person: Person, **marks: object) -> Actor:
+    return Actor(person.id, person.role, child=person.is_child, **marks)  # type: ignore[arg-type]
+
+
+@pytest.fixture
+async def house(session):
+    owner = await _person(session, "the owner", "owner")
+    alex = await _person(session, "Alex")
+    sam = await _person(session, "Sam", "child")
+    tool = MadeTool(name="home", description="The house.", parameters={"type": "object"})
+    session.add(tool)
+    await session.flush()
+    living = Place(name="Living room", names=[], pinned=[])
+    kitchen = Place(name="Kitchen", names=[], pinned=[])
+    office = Place(name="Office", names=[], pinned=[], owner_person_id=owner.id)
+    hall = Place(name="Hall", names=[], pinned=[])
+    session.add_all([living, kitchen, office, hall])
+    await session.flush()
+
+    def thing(source: str, kind: str, place: Place) -> Thing:
+        return Thing(tool_id=tool.id, source_id=source, kind=kind, place_id=place.id,
+                     names=[], can=[], pinned=[], state={"state": "off"}, state_at=NOW)  # fmt: skip
+
+    light = thing("light.living", "light", living)
+    oven = thing("switch.oven", "switch", kitchen)
+    oven.harms_or_opens = "harms"
+    door = thing("lock.front", "lock", hall)
+    desk = thing("light.desk", "light", office)
+    sensor = thing("binary_sensor.kitchen", "binary_sensor", kitchen)
+    session.add_all([light, oven, door, desk, sensor])
+    await session.flush()
+    return {
+        "owner": owner, "alex": alex, "sam": sam, "living": living, "kitchen": kitchen,
+        "office": office, "hall": hall, "light": light, "oven": oven, "door": door, "desk": desk,
+        "sensor": sensor,
+    }  # fmt: skip
+
+
+def _perceived(person: Person, house: dict, since: datetime) -> Presence:
+    """``person`` in the kitchen, as the kitchen's sensor perceived it."""
+    return Presence(
+        person_id=person.id,
+        place_id=house["kitchen"].id,
+        source="house_system",
+        detail=str(house["sensor"].id),
+        sure=0.75,
+        since=since,
+    )
+
+
+async def _decide(session, asking: Asking, judge=None, **more: object):
+    return await decide_now(
+        session,
+        asking,
+        GESTURE,
+        POLICY,
+        judge or FakeJudge(),
+        NOW,
+        **more,  # type: ignore[arg-type]
+    )
+
+
+async def test_a_new_person_holds_the_starting_role_of_their_kind(session, house):
+    held = await session.scalars(
+        select(PersonRole.role_id).where(PersonRole.person_id == house["sam"].id)
+    )
+    assert list(held) == [STARTING_ROLES["child"]]
+    owners = await session.scalars(
+        select(PersonRole.role_id).where(PersonRole.person_id == house["owner"].id)
+    )
+    assert list(owners) == []
+
+
+async def test_a_voice_in_the_living_room_lights_it_without_a_model(session, house):
+    judge = FakeJudge()
+    asking = Asking(_actor(house["alex"]), "voice", house["living"].id, things=(house["light"].id,))
+    outcome = await _decide(session, asking, judge)
+    assert isinstance(outcome, Go) and outcome.by == "natural"
+    assert outcome.model_calls == 0 and outcome.steps <= 5 and judge.asked == []
+
+
+async def test_a_written_message_reads_a_fresh_presence_of_the_house(session, house):
+    alex = house["alex"]
+    session.add(_perceived(alex, house, NOW - timedelta(minutes=5)))
+    await session.flush()
+    asking = Asking(_actor(alex), "written", things=(house["light"].id,))
+    assert isinstance(await _decide(session, asking), Go)
+
+
+async def test_an_old_presence_of_the_house_gives_nothing(session, house):
+    alex = house["alex"]
+    house["sensor"].state_at = NOW - timedelta(hours=2)
+    session.add(_perceived(alex, house, NOW - timedelta(hours=2)))
+    await session.flush()
+    judge = FakeJudge(Verdict("ask"))
+    asking = Asking(_actor(alex), "written", things=(house["light"].id,))
+    outcome = await _decide(session, asking, judge)
+    assert isinstance(outcome, Ask) and outcome.model_calls == 1
+    assert judge.asked[0][1].why == ("where they are is not known",)
+
+
+async def test_what_someone_said_never_places_a_person(session, house):
+    alex = house["alex"]
+    session.add(Presence(person_id=alex.id, place_id=house["living"].id, source="told",
+                         sure=0.9, since=NOW))  # fmt: skip
+    await session.flush()
+    judge = FakeJudge(Verdict("do_not", reason="nobody knows where he is"))
+    outcome = await _decide(session, Asking(_actor(alex), things=(house["light"].id,)), judge)
+    assert isinstance(outcome, Stop) and outcome.reason == "judge"
+
+
+async def test_the_judge_is_asked_once_and_the_code_says_whom_to_ask(session, house):
+    judge = FakeJudge(Verdict("ask", reason="the door opens the house"))
+    asking = Asking(_actor(house["alex"]), "voice", house["hall"].id, things=(house["door"].id,))
+    outcome = await _decide(session, asking, judge)
+    assert isinstance(outcome, Ask)
+    assert (outcome.ask, outcome.approver, outcome.concerned_id) == (
+        "yes", "owner", house["owner"].id,
+    )  # fmt: skip
+    assert len(judge.asked) == 1 and outcome.model_calls == 1 and outcome.steps <= 5
+
+
+async def test_a_child_asks_an_adult_for_the_house(session, house):
+    judge = FakeJudge(Verdict("ask"))
+    asking = Asking(_actor(house["sam"]), "voice", house["hall"].id, things=(house["door"].id,))
+    outcome = await _decide(session, asking, judge)
+    assert isinstance(outcome, Ask) and outcome.approver == "adult" and outcome.concerned_id is None
+
+
+async def test_an_unsure_voice_proves_who_it_is_for_the_door(session, house):
+    judge = FakeJudge(Verdict("ask", doubt="who"))
+    unsure = _actor(house["alex"], standing="unsure")
+    asking = Asking(unsure, "voice", house["hall"].id, things=(house["door"].id,))
+    outcome = await _decide(session, asking, judge)
+    assert isinstance(outcome, Ask) and outcome.ask == "proof" and outcome.approver == "self"
+
+
+async def test_someone_elses_room_asks_its_owner(session, house):
+    judge = FakeJudge(Verdict("ask"))
+    asking = Asking(_actor(house["alex"]), "voice", house["living"].id, things=(house["desk"].id,))
+    outcome = await _decide(session, asking, judge)
+    assert isinstance(outcome, Ask) and outcome.concerned_id == house["owner"].id
+
+
+async def test_a_lock_set_by_an_adult_on_a_child_wins(session, house):
+    alex, sam = house["alex"], house["sam"]
+    lock = await grants.set_lock(session, _actor(alex), On("person", sam.id), "thing",
+                                 str(house["light"].id), "bedtime")  # fmt: skip
+    judge = FakeJudge()
+    asking = Asking(_actor(sam), "voice", house["living"].id, things=(house["light"].id,))
+    outcome = await _decide(session, asking, judge)
+    assert isinstance(outcome, Stop) and outcome.rule_id == lock.id and judge.asked == []
+
+
+async def test_a_lock_yields_only_in_a_real_emergency_and_the_owner_is_told(session, house):
+    sam = house["sam"]
+    await grants.set_lock(session, _actor(house["owner"]), On("person", sam.id), "thing",
+                          str(house["door"].id), "not alone")  # fmt: skip
+    asking = Asking(_actor(sam), "voice", house["hall"].id, things=(house["door"].id,))
+    calm = await _decide(session, asking, FakeJudge(Verdict("do")))
+    assert isinstance(calm, Stop)
+    fire = await _decide(session, asking, FakeJudge(Verdict("do")), emergency=True)
+    assert isinstance(fire, Go) and fire.tell_owner and fire.model_calls == 1
+    silent = await _decide(session, asking, FakeJudge(Verdict("do", fallback=True)), emergency=True)
+    assert isinstance(silent, Stop)
+
+
+async def test_ask_me_first_asks_the_one_who_set_it(session, house):
+    alex = house["alex"]
+    await grants.set_lock(session, _actor(house["owner"]), On("everyone"), "thing",
+                          str(house["light"].id), "my lamp", ask_me_first=True)  # fmt: skip
+    asking = Asking(_actor(alex), "voice", house["living"].id, things=(house["light"].id,))
+    outcome = await _decide(session, asking)
+    assert isinstance(outcome, Ask) and outcome.concerned_id == house["owner"].id
+    assert outcome.model_calls == 0
+
+
+async def test_a_grant_from_the_owner_opens_the_door_on_site(session, house):
+    alex = house["alex"]
+    await grants.give(session, _actor(house["owner"]), On("person", alex.id), "thing",
+                      str(house["door"].id), "the keys", Bounds(on_site=True))  # fmt: skip
+    at_door = Asking(_actor(alex), "voice", house["hall"].id, things=(house["door"].id,))
+    away = Asking(_actor(alex), "written", things=(house["door"].id,))
+    assert isinstance(await _decide(session, at_door), Go)
+    assert isinstance(await _decide(session, away, FakeJudge(Verdict("ask"))), Ask)
+
+
+async def test_a_role_grant_reaches_whoever_holds_it(session, house):
+    alex = house["alex"]
+    await grants.give(session, domo_actor(), On("role", role_id=STARTING_ROLES["adult"]), "thing",
+                      str(house["door"].id), "adults open the door")  # fmt: skip
+    asking = Asking(_actor(alex), "voice", house["hall"].id, things=(house["door"].id,))
+    assert isinstance(await _decide(session, asking), Go)
+
+
+async def test_who_may_write_access(session, house):
+    owner, alex, sam = house["owner"], house["alex"], house["sam"]
+    with pytest.raises(NotAllowed):
+        await grants.give(session, _actor(alex), On("person", sam.id), "thing",
+                          str(house["door"].id), "the house is not hers")  # fmt: skip
+    with pytest.raises(NotAllowed):
+        await grants.give(session, domo_actor(), On("person", alex.id), "kind", "lock", "direct")
+    with pytest.raises(NotAllowed):
+        await grants.set_lock(session, _actor(sam), On("person", alex.id), "all", "", "no")
+    with pytest.raises(NotAllowed):
+        await grants.set_lock(session, _actor(alex), On("person", owner.id), "all", "", "no")
+    # Anyone locks what is theirs: the owner's office.
+    lock = await grants.set_lock(session, _actor(owner), On("everyone"), "place",
+                                 str(house["office"].id), "my office")  # fmt: skip
+    with pytest.raises(NotAllowed):
+        await grants.end(session, _actor(alex), lock, NOW)
+    with pytest.raises(NotAllowed):
+        await grants.end(session, domo_actor(), lock, NOW)
+    await grants.end(session, _actor(owner), lock, NOW)
+    assert lock.ended_at == NOW
+
+
+async def test_an_ended_lock_holds_no_more(session, house):
+    sam = house["sam"]
+    lock = await grants.set_lock(session, _actor(house["alex"]), On("person", sam.id), "thing",
+                                 str(house["light"].id), "bedtime")  # fmt: skip
+    await grants.end(session, _actor(house["alex"]), lock, NOW)
+    asking = Asking(_actor(sam), "voice", house["living"].id, things=(house["light"].id,))
+    assert isinstance(await _decide(session, asking), Go)
