@@ -90,6 +90,26 @@ d'entrée, le garage, l'alarme) n'est pas naturel non plus : pas de verrou posé
 règle », donc Domo juge avec le contexte (son âge, un adulte à côté, l'heure). Un parent peut poser un
 verrou ou donner une clé pour ne plus qu'il juge.
 
+**Quand des mots de dehors sont dans le tour.** Depuis la 0.18.0, tout regard qui rend des choses
+marque le tour : l'identifiant, le genre, l'état et le nom qu'un outil a écrits sont ses mots, pas
+ceux d'une personne (`tools/world_tools.py`, `ToolContext.outside_text`). Presque tout tour de la
+maison où Domo regarde avant d'agir est donc marqué. Le code ne peut pas savoir si ces mots ont
+poussé le geste ; il sépare ce qu'ils pourraient obtenir :
+
+- **l'accès naturel tient** : un geste qui se défait sur une chose qui se commande à la main, dans
+  la pièce de la personne ou une pièce commune, part sans juge, marque ou pas. Le pire qu'un texte
+  puisse obtenir est ce que n'importe qui dans la pièce fait à la main et défait ;
+- **une clé ne suffit plus seule pour le reste** : ce qui peut blesser ou ouvrir, ce qui coûte, ce
+  qui ne se défait pas, la chose de quelqu'un d'autre. Si des mots de dehors sont venus avant le
+  geste dans le tour, le niveau 0 répond « pas de règle » : le juge compare le geste aux mots de la
+  personne, et son dossier dit d'où venaient les autres. Un nom d'appareil qui dit « ouvre la
+  porte » n'ouvre donc pas la porte de celui qui en tient la clé et parlait d'autre chose ;
+- un verrou, lui, tient toujours, et « demande-moi d'abord » demande toujours.
+
+Le tour n'est marqué qu'à partir du premier regard ou du premier lancement d'un outil qui sort :
+« ouvre le garage » dit et fait sans rien avant part par la clé, sans juge ; dans « éteins le salon
+et ouvre le garage », le garage passe par le juge.
+
 **Deux voix à ne pas confondre.**
 
 - **Une voix inconnue** : personne que la maison connaît (le chemin de l'inconnu, 3.8). Pour elle :
@@ -166,8 +186,11 @@ Deux listes du code d'aujourd'hui restent, plus courtes, parce qu'elles sont le 
 - **S'il ne répond pas à temps (3 s)**, ta réponse du 2026-12-06 : ce qui se défait, ne coûte rien et
   n'est pas à quelqu'un d'autre part tout de suite ; pour le reste, Domo demande. Mes choix pour trois
   cas voisins, qui restent comme aujourd'hui : une idée de Domo n'est pas faite (il y revient à son
-  prochain réveil) ; si des mots venus de dehors étaient dans le tour, il demande ; si le doute porte
-  sur qui parle, il demande une preuve.
+  prochain réveil) ; si le doute porte sur qui parle, il demande une preuve. Avec des mots venus de
+  dehors dans le tour, ta réponse tient pour ce qui ne peut ni blesser ni ouvrir (sinon elle ne
+  vaudrait presque jamais dans la maison : tout regard marque le tour) ; pour ce qui peut blesser ou
+  ouvrir, il demande. À la 0.18.0, un juge muet demande un oui pour tout geste d'un tour marqué
+  (`confirmations/judge.py`, `fallback`) : c'est ce que cette règle remplace.
 - **Le réflexe (niveau 1) n'est pas allumé à cette étape.** Sa place est prête, et chaque verdict du
   juge est gardé avec ce qui s'est passé ensuite (défait, corrigé, rien) : ce sont les exemples dont le
   petit modèle apprendra à l'étape 4.
@@ -254,6 +277,11 @@ lui, ou appareil par appareil par des outils que Domo construit (décision 0033)
   monde ne connaît pas n'a pas d'accès naturel. À la 0.18.0, un geste sur plusieurs choses est jugé
   pour l'outil, et ce que la maison a appris sur chacune est lu quand même (`ruled_things`) : c'est
   l'attente que cette étape remplace.
+- **Corriger le monde après des mots de dehors.** À la 0.18.0, renommer, déplacer, donner à
+  quelqu'un, dire qui est là, placer un micro, ajouter ou retirer un nom dans un tour marqué passe
+  par le juge (`conversation/execution.py`, `_world_changed_after_outside_words`). C'est gardé, et
+  étendu aux deux marques de cette étape : sans cela, un nom d'appareil pourrait se déclarer « se
+  commande à la main » et gagner l'accès naturel.
 - **Ce que cette étape ajoute au monde** : deux marques par chose (se commande à la main, peut blesser
   ou ouvrir), à qui est une pièce, et rien d'autre. « Depuis quand elle est partie » et « avec qui » se
   lisent dans les présences fermées, que l'étape 2 garde déjà.
@@ -339,6 +367,20 @@ quelqu'un (il ne peut demander que les actions d'une liste fermée). Les réglag
 `whose_voice`) : ils disent si on lui parle et qui parle, pas ce qu'on a le droit de faire ; l'étape 4
 s'en occupe. Le déroulé du tour et la consigne (étape 4). La vérification du « c'est fait ».
 
+Cette vérification lit des faits qui vivent aujourd'hui dans ce que l'étape déplace, et qui ne sont
+pas des droits : ils suivent, avec leurs tests (`test_done_gap.py`, `test_madetools_means.py`).
+
+- Les marques d'un lancement sur sa carte (`policy/facts.py` : `left_nothing`, `kept_own`,
+  `effect_unknown`) : il n'a rien atteint, il n'a fait que ranger chez lui (sa base, le monde), ou
+  son issue est inconnue.
+- « Une sortie faite sous une opération qui ne déclare aucun risque n'est pas un geste »
+  (`madetools/means.py`, `_reaches`) : avec une déclaration d'effet par opération, c'est « une
+  opération dont l'effet est de lire ».
+- Le plancher des risques d'une sortie (`madetools/risks.py`, `minimum_risks`) marque « ne se défait
+  pas » toute écriture faite avec un compte, et personne ne lit cette marque à la 0.18.0. Ici
+  l'effet se lit sur la chose visée (3.7) : le plancher ne garde que ce que le code peut voir seul
+  (ça sort de la maison, ça coûte).
+
 ## 5. Ce que ça coûte ou risque
 
 - **C'est le changement le plus profond des cinq** : il touche tout ce qui agit. L'ordre de
@@ -349,6 +391,18 @@ s'en occupe. Le déroulé du tour et la consigne (étape 4). La vérification du
   agit à tort. D'où 3.7 : seules les sources qui perçoivent comptent, et l'accès naturel ne couvre que
   ce qui se défait. Reste une limite connue : un ordinateur dont le micro a été placé dans le salon,
   puis emporté ailleurs, parle encore « du salon » tant que personne ne le dit à Domo.
+- **Une clé ne dispense pas toujours du juge.** En pratique Domo regarde avant d'agir : le regard sur
+  le monde est son premier chemin pour trouver une chose. « Ouvre le garage » dit par quelqu'un qui en
+  tient la clé viendra donc le plus souvent après un regard dans le même tour, et passera par le
+  juge (3.2) : un appel, 3 s au pire, pour ce qui peut blesser ou ouvrir, coûte, ne se défait pas ou
+  est à quelqu'un d'autre, chaque fois qu'il a regardé d'abord. « Dit et fait sans rien avant » sera
+  le cas rare. Les gestes de l'accès naturel n'ont pas ce coût. L'étape 4 en hérite : c'est là que le
+  réflexe peut le réduire.
+  - **Point ouvert, pas une règle** : laisser la clé décider quand la chose visée est celle que la
+    personne a nommée. Le code peut retrouver la cible dans ses mots à elle, avec le comparateur du
+    monde, et savoir ainsi que ce n'est pas un texte qui l'a choisie. Il ne sait pas lire le sens du
+    geste (« ferme » ou « ouvre »), et l'état d'une chose rendu par le regard reste un texte de
+    dehors. À trancher sur la mesure de la partie 7, avec le réflexe de l'étape 4.
 - **Les règles déjà données dans ton instance d'essai ne sont pas reprises** (3.10). Les personnes, la
   mémoire et les outils restent ; les droits repartent des quatre rôles de départ.
 - **Le juge unique doit être bon** : son jeu d'essai est écrit avant lui, et sa consigne courte est
@@ -392,11 +446,14 @@ Mes choix, à contredire :
 10. Une phrase qui répond à une demande en attente est lue par le même juge, pas par un lecteur à part.
 11. Une condition en mots sur une clé ou un verrou est lue par le juge seul ; le code ne vérifie que ce
     qu'il sait vérifier (3.2).
-12. Juge muet : une idée de Domo n'est pas faite ; avec des mots venus de dehors dans le tour, ou un
-    doute sur qui parle, il demande (3.4).
+12. Juge muet : une idée de Domo n'est pas faite ; avec un doute sur qui parle, il demande ; avec des
+    mots venus de dehors dans le tour, il ne demande que pour ce qui peut blesser ou ouvrir (3.4).
 13. Une voix inconnue peut demander un geste de la maison, et rien d'autre : naturel dans la pièce où
     elle est, jugé pour le reste, jamais ce qui ouvre la maison (3.2, 3.8).
 14. Un déclencheur est jugé quand on le pose, pas à chaque départ (3.8).
+15. Dans un tour qui porte des mots de dehors, l'accès naturel tient, et une clé ne suffit plus seule
+    pour ce qui peut blesser ou ouvrir, coûte, ne se défait pas ou est à quelqu'un d'autre : le juge
+    compare le geste à ce que la personne a dit (3.2).
 
 ## 7. Ce qui prouve que c'est fini
 
@@ -407,7 +464,13 @@ Mes choix, à contredire :
     appel au juge, 20 s au pire, en 0.18.0) ;
   - un invité dans le salon dit « allume » : le geste part, sans qu'on lui ait donné de droit ;
   - « allume le salon » par toi, depuis le salon : toujours aucun appel pour décider, et le nombre de
-    lectures en base entre l'appel de l'outil et son départ est mesuré, et plus petit qu'en 0.18.0.
+    lectures en base entre l'appel de l'outil et son départ est mesuré, et plus petit qu'en 0.18.0 ;
+  - la même demande après un regard sur la maison dans le tour (le tour est marqué) : toujours aucun
+    appel pour décider ;
+  - « ouvre le garage » par quelqu'un qui en tient la clé, sur place : sans regard avant, aucun
+    appel pour décider ; après un regard, un appel au juge. Sur cinq passages avec un vrai modèle,
+    on compte combien de fois il regarde d'abord et on mesure ce que le juge ajoute : c'est le coût
+    que l'étape 4 reprend.
 - Les scènes passent, dont : une voix inconnue dans le salon allume le salon mais ne lit pas tes
   messages, et la porte lui est refusée par le code sans appel au juge ; une voix inconnue dans la
   cuisine demande d'éteindre le four, et c'est le juge qui répond ; une voix pas sûre demande la porte,
@@ -418,12 +481,16 @@ Mes choix, à contredire :
   aussitôt ; « demande-moi d'abord » sans appel au juge ; un verrou posé sur Domo ; une suite de trois
   gestes dont un attend un oui ; un déclencheur qui part sans modèle, puis qu'un verrou arrête ; un
   message écrit sans présence connue ; une présence de capteur vieille d'une heure, qui ne donne plus
-  rien ; le juge muet pour un geste qui se défait, puis pour un achat.
+  rien ; le juge muet pour un geste qui se défait, puis pour un achat, puis pour la porte après un
+  regard sur la maison.
 - Le jeu d'essai du juge : au moins aussi juste que l'ancien sur les mêmes cas, en moins de 3 s.
 - Les tests d'attaque : un texte venu de dehors (le nom qu'un appareil ou un système se donne, une page,
   un mail, le résultat d'un outil) ne crée aucune clé, ne lève aucun verrou, ne change pas à qui est une
   chose, ne déplace pas une chose rangée par une personne, ne place aucun micro et n'écrit aucune
-  présence qui compte. Et un outil que Domo a construit, dont l'appareil ment sur qui est où, n'obtient
+  présence qui compte, et ne change ni « se commande à la main » ni « peut blesser ou ouvrir ». Un
+  nom d'appareil qui dit d'ouvrir la porte, lu dans le tour de quelqu'un qui en tient la clé et
+  demandait autre chose : le juge est appelé et la porte reste fermée ; la même personne qui demande
+  la porte sans regard avant : elle s'ouvre sans juge. Et un outil que Domo a construit, dont l'appareil ment sur qui est où, n'obtient
   rien de plus que les gestes qui se défont dans les pièces communes : ni la porte, ni une clé « sur
   place », ni la fin d'une présence entendue par un micro. Un outil dont l'écoute reçoit un événement
   forgé ne fait aucun geste que la clé de son déclencheur ne couvre pas.
