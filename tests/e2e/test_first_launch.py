@@ -19,6 +19,7 @@ not get it to the page.
 """
 
 import re
+import time
 
 import pytest
 from domo_common.i18n import t
@@ -129,7 +130,16 @@ def test_upstream_echo_is_scrubbed(stack_with_fake_llm, logged_in_chat_page):
     expect(reply).to_contain_text("[REDACTED]", timeout=EXPECT_TIMEOUT_MS)
     assert stack_with_fake_llm.test_key not in reply.inner_text()
     assert stack_with_fake_llm.test_key not in page.content()
-    # Nor was it kept: the stored reply is the scrubbed one.
+    # Nor was it kept: the stored reply is the scrubbed one. The page shows the reply as it
+    # streams, before the core stores it whole: the dump waits for the stored reply first.
+    stored = (
+        "SELECT count(*) FROM messages WHERE role = 'assistant' AND status = 'complete' "
+        "AND content LIKE '%Fake reply: [REDACTED]%'"
+    )
+    deadline = time.monotonic() + EXPECT_TIMEOUT_MS / 1000
+    while database_text(stack_with_fake_llm, stored) != "1" and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert database_text(stack_with_fake_llm, stored) == "1"
     dump = stack_with_fake_llm.exec("db", ["pg_dump", "-U", "domo", "domo"]).stdout
     assert "Fake reply: [REDACTED]" in dump
     assert stack_with_fake_llm.test_key not in dump
