@@ -140,11 +140,31 @@ def effect_of(action: DescribedAction, policy: PolicyTables) -> Effect:
 
 # The types with no subject that are the person's own (``actions.subjects.NO_SUBJECT``): their name,
 # their language, their texts, leaving. Every other type with no subject is the house's.
-_THEIR_OWN: Final = frozenset(
-    kind
-    for kind, why in NO_SUBJECT.items()
-    if why.startswith(("a person's own", "the person acts on themselves"))
+# Changing someone else's texts names them (its fact ``person``): theirs, never the asker's; the
+# version of a language is what visitors read: the house's. Both have no subject and their reason
+# says "a person's own texts", which is the person changed, not the one who asks.
+_SOMEONE_NAMED: Final = frozenset({"texts.for_someone"})
+_THE_HOUSES: Final = frozenset({"texts.language_version"})
+_THEIR_OWN: Final = (
+    frozenset(
+        kind
+        for kind, why in NO_SUBJECT.items()
+        if why.startswith(("a person's own", "the person acts on themselves"))
+    )
+    - _SOMEONE_NAMED
+    - _THE_HOUSES
 )
+
+
+def _named(action: DescribedAction) -> UUID | None:
+    """The person the fact ``person`` of ``action`` names (``person:<id>``), or ``None``."""
+    said = action.facts.get("person")
+    if not isinstance(said, str) or not said.startswith("person:"):
+        return None
+    try:
+        return UUID(said.removeprefix("person:"))
+    except ValueError:
+        return None
 
 
 def whose_of(action: DescribedAction, actor: Actor) -> tuple[Whose, UUID | None]:
@@ -154,6 +174,9 @@ def whose_of(action: DescribedAction, actor: Actor) -> tuple[Whose, UUID | None]
     turn = DOMO_SUBJECT_ID if actor.subject == "domo" else actor.person_id
     kind = action.action_type
     if kind not in SUBJECT_RULES and not is_made(kind):
+        named = _named(action) if kind in _SOMEONE_NAMED else None
+        if named is not None and named != turn:
+            return "other", named
         if kind in _THEIR_OWN:
             return ("assistant" if actor.subject == "domo" else "person"), turn
         return "house", None
