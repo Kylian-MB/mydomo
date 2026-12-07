@@ -446,8 +446,9 @@ async def test_a_review_cannot_bring_back_what_the_owner_withdrew(owner_chat: Ch
         await writer.commit()
     await owner_chat.say("Dana would like to come back.")
     [refused] = await reviewed(owner_chat, his("household_bring_back", person="Dana", role="adult"))
-    # The tool keeps a withdrawn person out itself.
-    assert (refused["status"], refused["reason"]) == ("invalid", "not_possible"), refused
+    # The owner's directive binds the assistant too: access refuses it before the tool is reached
+    # (it would keep a withdrawn person out itself).
+    assert (refused["status"], refused["reason"]) == ("refused", "owner_directive"), refused
     assert (await person(server, dana.id)).state == "withdrawn"
 
 

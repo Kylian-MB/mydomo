@@ -19,7 +19,6 @@ import uuid
 from datetime import timedelta
 from typing import Any
 
-import pytest
 from chat_support import dump
 from domo_core.access.actor import Actor
 from domo_core.access.decide import Approver
@@ -680,11 +679,6 @@ async def test_an_adults_request_that_waits_for_the_owner_is_seen_nudged_and_cha
     assert await display_name_of(adult_chat.person) == "Alex"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ledger B19: the child's changed chain, judged 'ask' again, is stored for the child's "
-    "own yes (approver self), where its first version waited for an adult's",
-)
 async def test_a_change_of_a_childs_chain_by_the_child_is_a_new_request_for_an_adult(
     child_chat,
     owner_member,

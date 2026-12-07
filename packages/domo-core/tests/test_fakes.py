@@ -318,14 +318,15 @@ JUDGE_SYSTEM = fakes.JUDGE_FIRST_LINE + "\n\nThe rest of the judge's prompt."
 
 
 async def test_the_fake_model_answers_the_judge_apart_from_the_script():
+    # A test's old word is said as the judge of access answers ("proof" is a doubt on who).
     model = FakeChatModel(tool_script=[CALL, "text"], judge="proof: x")
     assert await collect(model, system=JUDGE_SYSTEM, limit=80) == [
-        ChatChunk("proof: x"),
+        ChatChunk("ask who: x"),
         ChatUsage(3, 2),
     ]
     # The script is untouched: the classifier, then the main model, take their entries.
     assert await collect(model, tools=TOOLS) == [CALL, ChatUsage(3, 2)]
-    assert await collect(model, system=JUDGE_SYSTEM) == [ChatChunk("proof: x"), ChatUsage(3, 2)]
+    assert await collect(model, system=JUDGE_SYSTEM) == [ChatChunk("ask who: x"), ChatUsage(3, 2)]
     assert await collect(model) == [ChatChunk("text"), ChatUsage(3, 2)]
     # The judge's calls are recorded apart.
     assert model.judge_calls() == [
@@ -345,14 +346,15 @@ async def test_the_fake_model_answers_the_judge_apart_from_the_script():
         await collect(FakeChatModel(fail_after=0, judge=None), system=JUDGE_SYSTEM)
 
 
-async def test_the_fake_judge_says_yes_unless_told_otherwise_and_follows_a_list():
+async def test_the_fake_judge_asks_unless_told_otherwise_and_follows_a_list():
+    # In the judge of access's words: a yes asked is "ask", with a reason when none was said.
     assert await collect(FakeChatModel(["hello"]), system=JUDGE_SYSTEM) == [
-        ChatChunk("yes"),
+        ChatChunk("ask: ok"),
         ChatUsage(3, 2),
     ]
     listed = FakeChatModel(["hello"], judge=["do", "do_not: rude"])
     answers = [(await collect(listed, system=JUDGE_SYSTEM))[0] for _ in range(3)]
-    assert answers == [ChatChunk("do"), ChatChunk("do_not: rude"), ChatChunk("yes")]
+    assert answers == [ChatChunk("do: ok"), ChatChunk("do_not: rude"), ChatChunk("ask: ok")]
     # Any other call streams the chunks, as before.
     assert await collect(listed) == [ChatChunk("hello"), ChatUsage(3, 2)]
     # Only a prompt that starts with the judge's first line is the judge's.

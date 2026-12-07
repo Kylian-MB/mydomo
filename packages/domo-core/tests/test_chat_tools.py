@@ -26,14 +26,14 @@ from chat_support import (
 )
 from domo_common.i18n import t
 from domo_core.accounts.models import Person
-from domo_core.actions.catalog import DEFAULT_POLICY, PolicyTables
+from domo_core.actions.catalog import DEFAULT_POLICY, OWNER_ONLY_ACTIONS
 from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import verify_audit_chain
 from domo_core.channels.page import render as page_render
 from domo_core.channels.page.abilities import PAGE
 from domo_core.chat.models import MessageAction
 from domo_core.confirmations.store import (
-    ANSWER_BY_AN_ADULT,
+    ANSWER_BY_THE_OWNER,
     ANSWER_EXPLICITLY,
     ANSWER_IN_WORDS,
 )
@@ -59,9 +59,11 @@ from domo_core.tools.context import NothingDoneInTime, ToolOutcome
 from domo_core.tools.families import CORE
 from domo_core.tools.registry import TOOLS, InvalidArguments, tools_for
 from domo_core.trust.service import Trust
-from domo_core.web.deps import get_policy, get_tool_registry
+from domo_core.web.deps import get_tool_registry
 from fakes import JUDGE_DEFAULT, FakeChatModel
 from sqlalchemy import select, text
+from support_batch1 import judged_for
+from support_batch2 import ask_before
 from web_support import audit_entries, in_language, reads_in
 
 # The key and the model the pilots talk on, as Domo is told them: the medium model of the
@@ -99,112 +101,20 @@ async def test_free_tool_runs_and_its_result_goes_back_to_the_model(owner_chat):
 async def test_the_model_only_sees_tools_allowed_for_the_role(guest_chat):
     model = guest_chat.use_model(FakeChatModel(["ok"]))
     await guest_chat.say("salut")
-    # A guest may rename themselves, leave early (spec 5.9), hear the notes left for them (spec
-    # 4.8), say that the next action is Domo's own idea (it is judged as his, never as theirs),
-    # bring a key of their own (add it, give it again, remove it, limit it), ask what they
-    # cost, have Domo take a stronger model for the rest of a request, and change their own
-    # texts, writing note and language (spec 4.7). They see and take back their own devices
-    # (spec 6.5); entrusting one needs the owner's right.
+    # A guest is offered every tool but those of the base (the owner's alone): whether a call
+    # goes is access's to decide when it is made, never the list's (design of step 3, part 3.1).
     theirs = [tool.name for tool in tools_for(an_actor("guest"), TOOLS, DEFAULT_POLICY)]
     # A plain turn declares the core of it; the rest comes by family, and stays theirs to call.
     assert [t.name for t in model.calls[0].tools] == [name for name in theirs if name in CORE]
     assert theirs == [
-        "profile_rename",
-        "household_leave",
-        "note_told",
-        "note_show",
-        "act_on_my_own",
-        "emergency",
-        "asking_agreed",
-        # The link of an invitation that waits for them (one they made with a right to invite),
-        # asked for in words: the tool shows only theirs.
-        "invitation_link_show",
-        # What the assistant knows of them, which anyone may ask, and being forgotten, which a
-        # guest obtains without the owner's yes (spec 6.8).
-        "record_look",
-        "forget_me",
-        "model_rekey",
-        "key_add",
-        "key_remove",
-        "key_limit",
-        "spending_show",
-        "models_step_up",
-        "think_more",
-        "texts_find",
-        "texts_rewrite",
-        "texts_restore",
-        "texts_language",
-        "texts_note",
-        "device_list",
-        "device_remove",
-        # Domo's memory is in everyone's turn (0.9.0, spec 6.2).
-        "memory_keep",
-        "memory_change",
-        "memory_forget",
-        "memory_search",
-        # And his plans (0.9.0, spec 6.9).
-        "plan_set",
-        "plan_change",
-        "plan_cancel",
-        # And the name they call him by (0.9.0, spec 6.7).
-        "domo_name",
-        # And the names they use for the others (0.9.0, spec 6.7).
-        "nickname_keep",
-        "nickname_forget",
-        # And his look at what reached someone of his replies (0.9.0, spec 6.10).
-        "delivery_look",
-        # And what he notes of a person's word (0.9.1, trust per person).
-        "trust_note",
-        "trust_look",
-        "trust_correct",
-        # And his noting of a complaint and his marking that he asked what was wrong.
-        "went_wrong_note",
-        "went_wrong_asked",
-        # And the tools of his own that he makes, looks at and times (0.10.0, spec 5.5).
-        "tool_build",
-        "tool_change",
-        "tool_remove",
-        "tool_look",
-        "tool_find",
-        "tool_launch_when",
-        # And the bounds of his tools, his settings (2026-11-21, spec 12.1).
-        "tools_settings",
-        "tool_set",
-        # And keeping them up on his own (2026-11-21, spec 12.3).
-        "tool_back",
-        "tool_check",
-        "tool_take_starter",
-        # And what he runs by hand at once (2026-11-18, spec 5.4).
-        "program_run",
-        # And what was kept aside of a result too big to read whole.
-        "shelf_look",
-        # And the families of tools opened by need.
-        "tools_open",
-        # And the agreements that last, for themselves (2026-11-18).
-        "agreement_keep",
-        "agreement_drop",
-        # And the addresses his programs reach, and the accounts they have (step 2, spec 13).
-        "address_open",
-        "address_close",
-        "addresses_look",
-        "accounts_look",
-        # And the voice (spec 6.2, 6.5, 6.9): the spoken phrase, the listening, "that was not me".
-        "spoken_phrase_agree",
-        "spoken_phrase_change",
-        "spoken_phrase_remove",
-        "voice_stop_listening",
-        "voice_unlearn",
-        # And his own reading of how someone speaks (Task 23).
-        "speaker_manner_note",
-        # And what he looks for and corrects in the world of the house (step 2, spec 3.5).
-        "world_look",
-        "world_set",
-        # And a sheet of his library (step 2, spec 3.1).
-        "library_look",
+        name for name, tool in TOOLS.items() if tool.action_type not in OWNER_ONLY_ACTIONS
     ]
+    assert "profile_rename" in theirs and "household_list" in theirs
 
 
-async def test_a_refused_tool_is_explained_not_executed(guest_chat):
+async def test_a_refused_tool_is_explained_not_executed(guest_chat, lock_access):
+    # The owner's lock keeps the household's list from the guest.
+    await lock_access("household.list", person=guest_chat.person)
     guest_chat.use_model(
         FakeChatModel(tool_script=[ToolCall("c1", "household_list", "{}"), "Je ne peux pas."])
     )
@@ -292,11 +202,6 @@ async def stored_actions(session_factory) -> list[tuple[str, str, str, dict]]:
             ).order_by(MessageAction.created_at)
         )
         return [tuple(row) for row in result.all()]
-
-
-async def decisions(session_factory) -> list[dict]:
-    async with session_factory() as reader:
-        return [e.details for e in await audit_entries(reader) if e.action == "policy.decision"]
 
 
 def cards_in(page: str) -> list[tuple[str, str]]:
@@ -446,50 +351,58 @@ async def test_a_tool_name_the_model_made_up_is_stored_short_and_shown_escaped(o
 
 
 async def test_a_waiting_action_says_it_has_not_happened(adult_chat):
+    # The owner's lock in words sends Alex's renaming to the judge, who asks a yes.
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "profile.rename")
     adult_chat.use_model(one_call_then(call("profile_rename", {"name": "Alex B"})))
     reply = await adult_chat.say("appelle-moi Alex B")
     assert reply.actions == [{"tool": "profile_rename", "status": "waiting"}]
     # R64: the result says plainly that nothing was done, who must say yes, how (the judge asked
-    # a yes, which the person's own words give) and who asked it.
+    # a yes, which the person's own words give), who asked it and why.
     assert json.loads(reply.model_result_text) == {
         "status": "waiting_for_confirmation",
         "by": "you",
         "answer_with": ANSWER_IN_WORDS,
         "asked_by": "judge",
+        "why": "ok",
     }
     assert await display_name_of(adult_chat.server.session_factory, adult_chat.person) == "Alex"
     assert cards_in(reply.cards_html) == [("waiting", t("action.card.waiting.self", "en"))]
 
 
 async def test_a_waiting_action_says_when_it_needs_the_button_or_i_confirm(adult_chat):
-    # The judge asks an explicit yes, and says why.
+    # The assistant asks an explicit yes before acting, and says why (the judge no longer asks
+    # one: design of step 3, part 3.4).
     adult_chat.use_model(
         FakeChatModel(
-            tool_script=[call("profile_rename", {"name": "Alex B"}), "ok"],
-            judge="explicit_yes: a name unlike the others",
+            tool_script=[
+                ask_before("explicit_yes", "a name unlike the others"),
+                call("profile_rename", {"name": "Alex B"}),
+                "ok",
+            ]
         )
     )
     reply = await adult_chat.say("appelle-moi Alex B")
-    assert json.loads(reply.model_result_text) == {
+    assert reply.model_results[-1] == {
         "status": "waiting_for_confirmation",
         "by": "you",
         "answer_with": ANSWER_EXPLICITLY,
-        "asked_by": "judge",
+        "asked_by": "domo",
         "why": "a name unlike the others",
     }
 
 
-async def test_a_childs_action_waits_for_an_adult(child_chat, an_adult_agrees_to_a_childs_rename):
+async def test_a_childs_action_waits_for_an_adult(child_chat, a_childs_rename_asks_the_adult_first):
     child_chat.use_model(one_call_then(call("profile_rename", {"name": "Sam B"})))
     reply = await child_chat.say("appelle-moi Sam B")
-    # The child cannot say yes: an adult does, with the button on their own page.
+    # The child cannot say yes: the adult whose "ask me first" holds it does, in their own
+    # conversation (the rule asked it, never the judge).
     assert json.loads(reply.model_result_text) == {
         "status": "waiting_for_confirmation",
-        "by": "an adult",
-        "answer_with": ANSWER_BY_AN_ADULT,
-        "asked_by": "judge",
+        "by": "the person it concerns",
+        "who": "Alex",
+        "asked_by": "rule",
     }
-    assert cards_in(reply.cards_html) == [("waiting", t("action.card.waiting.adult", "en"))]
+    assert [status for status, _ in cards_in(reply.cards_html)] == ["waiting"]
 
 
 # --- the person, read again before each call (final review Minor 1) -------------------------------
@@ -526,7 +439,7 @@ async def test_someone_removed_while_their_reply_streams_can_do_nothing_more(
 @pytest.mark.parametrize(
     "role,actions,result",
     [
-        # A guest may not rename themselves under the owner's right: refused.
+        # A guest the owner's lock keeps from renaming themselves: refused.
         (
             "guest",
             [{"tool": "profile_rename", "status": "refused", "reason": "not_allowed"}],
@@ -536,23 +449,25 @@ async def test_someone_removed_while_their_reply_streams_can_do_nothing_more(
                 "detail": execution.NOT_ALLOWED_DETAIL,
             },
         ),
-        # A child's request waits for an adult's yes.
+        # A child whose renaming the owner asks to hear of first: it waits for his yes.
         (
             "child",
             [{"tool": "profile_rename", "status": "waiting"}],
             {
                 "status": "waiting_for_confirmation",
-                "by": "an adult",
-                "answer_with": ANSWER_BY_AN_ADULT,
-                "asked_by": "judge",
+                "by": "the owner",
+                "answer_with": ANSWER_BY_THE_OWNER,
+                "asked_by": "rule",
             },
         ),
     ],
 )
 async def test_someone_given_another_role_while_their_reply_streams_acts_in_it(
-    adult_chat, an_adult_agrees_to_a_childs_rename, grant, set_role, role, actions, result
+    adult_chat, lock_access, set_role, role, actions, result
 ):
-    await grant("profile.rename", role="guest", access="deny")
+    # The locks are on the roles, read again before the call: the adult's own has none.
+    await lock_access("profile.rename", role="guest")
+    await lock_access("profile.rename", role="child", ask_me_first=True)
 
     async def demoted() -> None:
         await set_role(adult_chat.person, role)
@@ -623,11 +538,11 @@ async def test_the_prompt_says_domo_can_act_when_it_has_tools(
         assert model.calls[0].tools and model.calls[0].tool_choice == "auto"
 
 
-async def test_without_any_tool_domo_is_told_it_cannot_act(guest_chat, chat_server):
-    # Nothing for anyone, and nothing for Domo either: making his tools is his own act, offered
-    # by his own rights (Task 9).
-    nothing = PolicyTables(known=DEFAULT_POLICY.known, allowed={}, domo=frozenset())
-    chat_server.app.dependency_overrides[get_policy] = lambda: nothing
+async def test_without_any_tool_domo_is_told_it_cannot_act(guest_chat, lock_access):
+    # The owner's locks keep everything from the guest, and from the assistant too: making his
+    # tools is his own act, offered by his own rights (Task 9).
+    await lock_access("", scope_kind="all", person=guest_chat.person)
+    await lock_access("", scope_kind="all", subject="assistant")
     model = guest_chat.use_model(FakeChatModel(["ok"]))
     await guest_chat.say("salut")
     assert model.calls[0].tools == ()
@@ -699,7 +614,11 @@ async def test_domo_is_told_the_day_in_the_households_time_zone(adult_chat, set_
 # --- the barrier and the audit -------------------------------------------------------------------
 
 
-async def test_every_decision_of_the_barrier_is_audited(guest_chat):  # R19, R56
+async def test_every_call_leaves_the_audit_whole_and_without_its_arguments(
+    guest_chat, lock_access
+):  # R19, R56
+    # The owner's lock keeps the household's list from the guest; renaming themselves is theirs.
+    await lock_access("household.list", person=guest_chat.person)
     guest_chat.use_model(
         FakeChatModel(
             tool_script=[
@@ -715,44 +634,28 @@ async def test_every_decision_of_the_barrier_is_audited(guest_chat):  # R19, R56
     reply = await guest_chat.say("x")
     assert [a["status"] for a in reply.actions] == ["done", "refused", "invalid", "invalid"]
     factory = guest_chat.server.session_factory
-    person = f"person:{guest_chat.person.id}"
-    # Only where the barrier decided: an unknown tool (or bad JSON) and arguments the tool
-    # rejected never reach it.
-    assert await decisions(factory) == [
-        {
-            "tool": "profile_rename",
-            "action_type": "profile.rename",
-            "target": person,
-            "decision": "allow",
-            "reason": None,
-            "facts": {},
-        },
-        {
-            "tool": "household_list",
-            "action_type": "household.list",
-            "target": None,
-            "decision": "refuse",
-            "reason": "not_allowed",
-            "facts": {},
-        },
-    ]
     async with factory() as reader:
         assert (await verify_audit_chain(reader)).ok
         entries = await audit_entries(reader)
-    assert all(e.actor == person for e in entries if e.action == "policy.decision")
+    # What the code decided alone is no longer written one by one (only the judge's verdicts
+    # are, design of step 3): none was asked here.
+    assert [e for e in entries if e.action in {"policy.decision", "judge.verdict"}] == []
     # The arguments are not in the audit log.
     assert "Robin B" not in json.dumps([e.details for e in entries])
 
 
 async def test_a_waiting_decision_is_audited_with_the_judges_verdict(adult_chat):
+    # The owner's lock in words sends Alex's renaming to the judge, who asks a yes first.
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "profile.rename")
     adult_chat.use_model(one_call_then(call("profile_rename", {"name": "Alex B"})))
     await adult_chat.say("x")
-    # The barrier allows it; the judge asks a yes first.
-    (entry,) = await decisions(adult_chat.server.session_factory)
-    assert (entry["decision"], entry["reason"]) == ("allow", None)
     async with adult_chat.server.session_factory() as reader:
         (verdict,) = [e for e in await audit_entries(reader) if e.action == "judge.verdict"]
-    assert (verdict.details["tool"], verdict.details["verdict"]) == ("profile_rename", "yes")
+    assert verdict.actor == f"person:{adult_chat.person.id}"
+    assert (verdict.details["action_type"], verdict.details["verdict"]) == (
+        "profile.rename",
+        "ask",
+    )
 
 
 async def test_arguments_a_tool_rejects_when_it_runs_are_invalid(owner_chat, use_tool):  # R14
@@ -768,8 +671,6 @@ async def test_arguments_a_tool_rejects_when_it_runs_are_invalid(owner_chat, use
         "reason": "not_found",
         "detail": "nobody has that name",
     }
-    # The barrier allowed it: that decision is audited.
-    assert [d["decision"] for d in await decisions(owner_chat.server.session_factory)] == ["allow"]
 
 
 async def test_a_tool_that_breaks_fails_cleanly(owner_chat, use_tool, caplog):
@@ -889,7 +790,10 @@ async def test_the_cards_show_under_the_reply_in_the_stream_and_on_the_page(adul
     assert bubble is not None and 'class="message-actions"' in bubble.group(0)
 
 
-async def test_the_cards_are_in_the_language_of_the_reader(guest_chat, session_factory):
+async def test_the_cards_are_in_the_language_of_the_reader(
+    guest_chat, session_factory, lock_access
+):
+    await lock_access("household.list", person=guest_chat.person)
     async with session_factory() as writer:
         await reads_in(writer, guest_chat.person, "fr")
         await writer.commit()
@@ -1002,7 +906,6 @@ async def test_a_tool_that_runs_when_the_reader_leaves_is_still_recorded(
         await wait_for_status(reader, msg_id, {"partial", "complete"})
     actions = await stored_actions(chat_server.session_factory)
     assert [(a[0], a[2]) for a in actions] == [("spy", "done")]
-    assert [d["decision"] for d in await decisions(chat_server.session_factory)] == ["allow"]
 
 
 # --- the pilot itself ----------------------------------------------------------------------------
@@ -1095,11 +998,10 @@ async def test_a_tool_that_takes_too_long_is_recorded_with_an_unknown_outcome(
         "unknown",
     )
     assert "may have happened" in result["detail"] and "again" in result["detail"]
-    # Stored and audited like any other action, and still there after a reload.
+    # Stored like any other action, and still there after a reload.
     assert [(a[0], a[2]) for a in await stored_actions(chat_server.session_factory)] == [
         ("spy", "failed")
     ]
-    assert [d["decision"] for d in await decisions(chat_server.session_factory)] == ["allow"]
     expected = [("failed", t("action.card.failed.timeout", "en"))]
     assert cards_in(reply.cards_html) == expected
     assert cards_in((await owner_chat.get("/chat")).text) == expected
@@ -1188,7 +1090,8 @@ async def test_an_action_that_ran_but_could_not_be_recorded_is_logged(
     async def hang(*args, **kwargs):
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(execution, "record_decision", hang)
+    # The record of the action hangs (the decisions are no longer written one by one).
+    monkeypatch.setattr(execution.ConversationStore, "add_action", hang)
     monkeypatch.setattr(execution, "_STORE_SECONDS", 0.3)
     adult_chat.use_model(
         one_call_then(call("profile_rename", {"name": "Alex Z"}), "C'est fait.", judge="do")
@@ -1230,6 +1133,4 @@ async def test_too_many_calls_in_one_answer_are_not_run(owner_chat, chat_server)
     results = [json.loads(line) for line in reply.model_result_text.splitlines()]
     assert [r["status"] for r in results] == ["done"] * 8 + ["invalid"] * 2
     assert results[-1]["reason"] == "too_many"
-    # Only the calls that ran went through the barrier.
-    assert len(await decisions(chat_server.session_factory)) == 8
     assert cards_in(reply.cards_html)[-1] == ("invalid", t("action.card.invalid.too_many", "en"))

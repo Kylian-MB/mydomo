@@ -282,19 +282,22 @@ async def test_opening_a_family_gives_its_tools_and_keeps_it_open(
 
 
 async def test_a_family_with_nothing_for_this_person_says_so(
-    tool_context: ToolContext, add_member, grant, chat_server
+    tool_context: ToolContext, add_member, lock_access, chat_server
 ):
-    """The rights decide what the person may use, never the table: a family none of whose
-    tools is theirs gives nothing, and is not opened."""
+    """What keeps a type from the person decides what they may use, never the table (the base
+    and the locks, design of step 3): a family none of whose tools is theirs gives nothing, and is
+    not opened."""
     sam = await add_member("Sam", "guest")
     recent = Shelves(minutes=10).recent(tool_context.conversation_id)
     ctx = replace(tool_context, person=sam, actor=Actor(sam.id, as_role(sam.role)), recent=recent)
-    # A guest has some of the notes, by the catalog: only those are told.
+    # A lock on one of the notes keeps it from the guest: the others are told.
+    await lock_access("note.withdraw", person=sam)
     some = await TOOLS["tools_open"].execute({"family": "notes"}, ctx)
     assert some.model_result["tools"] and set(some.model_result["tools"]) < FAMILIES["notes"].tools
+    assert "note_withdraw" not in some.model_result["tools"]
 
     for name in FAMILIES["plans"].tools:
-        await grant(TOOLS[name].action_type, person=sam, access="deny")
+        await lock_access(TOOLS[name].action_type, person=sam)
     outcome = await TOOLS["tools_open"].execute({"family": "plans"}, ctx)
 
     assert outcome.status == "failed"
