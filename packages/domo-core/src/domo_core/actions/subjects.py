@@ -304,6 +304,11 @@ SUBJECT_RULES: Final[Mapping[str, SubjectRule]] = MappingProxyType(
         "people.merge": SubjectRule(_merge, "house"),
         "people.split": SubjectRule(_merge, "house"),
         "role.create": SubjectRule(_result_of("role"), "house"),
+        # A grant or a lock is its own row, named by the id its tool gives back (``access_look``).
+        "access.give": SubjectRule(_result_of("grant"), "house"),
+        "access.withdraw": SubjectRule(_result_of("grant"), "house"),
+        "access.lock": SubjectRule(_result_of("lock"), "house"),
+        "access.unlock": SubjectRule(_result_of("lock"), "house"),
         "access.promise": SubjectRule(_result_of("promise"), "house"),
         "access.promise_keep": SubjectRule(_promise_kept, "house"),
         **{
@@ -342,6 +347,7 @@ NO_SUBJECT: Final[Mapping[str, str]] = MappingProxyType(
         "account.share": "opens or closes a house account to guests or Domo; no second action",
         "agreement.keep": "an agreement is about the program's own bounds, not a thing to reach",
         "agreement.drop": "an agreement is about the program's own bounds, not a thing to reach",
+        "access.look": "reads the grants and locks; nothing is changed, nothing to reach",
         "chain.run": "carries steps that are judged inside, each with its own subject",
         "keys.house": "the house's rules on keys as a whole; one thing, no key to share",
         "models.set_level": "the level of a model, owner only; no second action reaches it",

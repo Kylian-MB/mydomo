@@ -202,9 +202,10 @@ async def test_what_the_owner_removes_is_a_directive(session_factory, judged):
         mark("Sam is back in town"),
         _call("household_bring_back", person="Sam", role="guest", reason="Sam is back in town"),
     )
-    # The tool itself says only the owner gives it back (``not_possible``).
-    assert back.status == "invalid", back.model_result
-    assert back.model_result["reason"] == "not_possible"
+    # The owner's withdrawal holds for the assistant too: refused by the directive before the
+    # tool would say only the owner gives it back.
+    assert back.status == "refused", back.model_result
+    assert back.model_result["reason"] == "owner_directive"
     assert (await _person(session_factory, sam)).state == "withdrawn"
 
 
@@ -350,7 +351,7 @@ async def test_no_tool_acts_on_a_refused_merged_or_forgotten_record(session_fact
         mark("Tom asked to come"),
         _call("household_change_role", person="Tom", role="guest", reason="Tom asked to come"),
     )
-    assert refused.status == "invalid" and refused.model_result["reason"] == "not_possible"
+    assert refused.status == "refused" and refused.model_result["reason"] == "owner_directive"
     for name in ("Paul", "Dana"):
         for tool, arguments in (
             ("household_change_role", {"role": "adult"}),

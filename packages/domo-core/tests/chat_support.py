@@ -694,8 +694,9 @@ class Card:
 # characters, the one way to a tool's sheet; its words could not lose that many and still say
 # when to call a tool directly and when to write one program). Raised by 300 for the emergency
 # (step 3: ``emergency``, 243 characters: a lock yields only when he says a danger, and in a danger
-# no family is opened first).
-CORE_WEIGHT_BUDGET = 43_800
+# no family is opened first). Raised by 300 again at the end of step 3: the emergency tool weighs
+# 354 characters whole, not the 243 of its words, and the family list names access and locks.
+CORE_WEIGHT_BUDGET = 44_100
 
 
 def dump(item: HistoryItem) -> dict[str, Any]:
