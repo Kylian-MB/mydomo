@@ -175,9 +175,12 @@ async def test_a_one_step_chain_may_wait_on_an_invitation_that_already_waits(
     paul = await invite_for_test("Paul", "adult")
     reply = await owner_chat.say_with_tool(TOOL, chain(HAND_OVER_TO_PAUL))
     cid = reply.pending_confirmation_id
-    # Nobody is asked a yes, but a chain that waits for an arrival keeps a request, which the
-    # pass resumes: it pauses at once.
+    # Handing the house over cannot be undone: the judge silent, the chain asks the owner's yes
+    # first (its strictest step, ledger R76); given, it keeps its request, which the pass
+    # resumes when Paul arrives: it pauses at once.
     assert cid is not None
+    assert await confirmation_status(cid) == "pending"
+    await owner_chat.say("je confirme")
     assert await confirmation_status(cid) == "waiting_arrival"
     # No step is described yet (Paul is not there): the chain's effect comes from its types.
     assert (await request_row(session_factory, cid)).action["effect"] == "permissions"
@@ -717,8 +720,9 @@ async def test_a_paused_chain_is_neither_shown_again_nor_asked_an_explicit_yes(
     assert "asks for no yes" in refused["detail"]
     assert await confirmation_status(cid) == "waiting_arrival"
     c = await request_row(session_factory, cid)
-    # It asked for no yes (a wait asks for none by itself), and it asks none now.
-    assert (c.reminder_count, c.ask, c.asked_by) == (0, None, None)
+    # The yes it asked once (the hand-over cannot be undone) was given; a wait asks none by
+    # itself, and nothing is reminded.
+    assert (c.reminder_count, c.ask, c.asked_by) == (0, "yes", "judge")
 
 
 async def test_the_pass_resumes_a_chain_after_a_restart(

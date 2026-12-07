@@ -837,18 +837,15 @@ def test_a_step_checked_in_its_turn_that_is_now_the_last_key_is_warned():
     assert not newly_warned(calm, unknown)
 
 
-async def test_a_silent_judge_under_the_owners_conditions_still_asks_a_yes(
-    owner_chat, lock_access, confirmation_ask
-):
+async def test_a_silent_judge_keeps_the_owners_lock_with_words(owner_chat, lock_access):
     # Review point 4: a condition in words the owner set on his own removals is the judge's to
-    # read, and no "never ask" outright: a silent judge on the last key asks a plain yes.
+    # read; a silent judge leaves the lock holding (part 3.2): the last key is not removed.
     await lock_access(
         "key.remove", person=owner_chat.person, bounds=Bounds(words="only for guests")
     )
     general = owner_chat.server.provider_id
     reply = await owner_chat.say_with_tool("key_remove", {"key": general}, judge="maybe")
-    assert reply.actions == [{"tool": "key_remove", "status": "waiting"}]
-    assert await confirmation_ask(reply.pending_confirmation_id) == ("yes", "judge", None)
+    assert reply.actions == [{"tool": "key_remove", "status": "refused", "reason": "judge"}]
     assert [key.id for key in await all_keys(owner_chat)] == [general]
 
 
