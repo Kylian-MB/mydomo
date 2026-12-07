@@ -15,6 +15,7 @@ from typing import Any, Final, Literal, cast
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.marks import Danger
 from domo_core.accounts.models import Person
 from domo_core.madetools.models import MadeTool
 from domo_core.world.match import folded, matches, words_of
@@ -818,13 +819,17 @@ async def set_thing(
     drop_names: list[str] | None = None,
     place: str | None = None,
     owner: uuid.UUID | Literal["house"] | None = None,
+    by_hand: bool | Literal["kind"] | None = None,
+    danger: Danger | Literal["kind"] | None = None,
     by: str,
     now: datetime,
 ) -> ThingSeen:
     """Corrects a thing, given by its ``ref``: what is set is pinned, so a later sync keeps it.
     ``place`` is a place by name (made, as a place of no tool, when it does not exist); ``owner``
-    a person's id, or ``"house"``. ``by`` is who corrects (the caller's record: the world keeps
-    the correction, not the author)."""
+    a person's id, or ``"house"``; ``by_hand`` and ``danger`` its two marks (``access.marks``;
+    ``"kind"``: back to its kind's). ``by`` is who corrects (the caller's record: the world keeps
+    the correction, not the author). A tool never calls this: only a person or the assistant
+    corrects the world (``tools.world_tools``)."""
     tool_name, _, source_id = ref.partition(":")
     thing = (
         await session.execute(
@@ -853,6 +858,10 @@ async def set_thing(
     if owner is not None:
         thing.owner_person_id = None if owner == "house" else owner
         _lock(thing, "owner")
+    if by_hand is not None:
+        thing.by_hand = None if by_hand == "kind" else by_hand
+    if danger is not None:
+        thing.harms_or_opens = None if danger == "kind" else danger
     thing.changed_at = now
     await session.flush()
     [shown] = [
@@ -871,10 +880,12 @@ async def set_place(
     names: list[str] | None = None,
     drop_names: list[str] | None = None,
     parent: str | None = None,
+    owner: uuid.UUID | Literal["house"] | None = None,
     by: str,
     now: datetime,
 ) -> Place:
-    """Corrects a place, given by its name or identifier: what is set is pinned."""
+    """Corrects a place, given by its name or identifier: what is set is pinned. ``owner``: whose
+    room it is, a person's id, or ``"house"`` (a common room)."""
     row = await _place_named(session, name_or_id, make=False, now=now)
     if row is None:
         raise NoSuchPlace(name_or_id)
@@ -889,6 +900,8 @@ async def set_place(
         assert above is not None
         row.parent_id = above.id if above.id != row.id else None
         _lock(row, "parent")
+    if owner is not None:
+        row.owner_person_id = None if owner == "house" else owner
     row.changed_at = now
     await session.flush()
     return row

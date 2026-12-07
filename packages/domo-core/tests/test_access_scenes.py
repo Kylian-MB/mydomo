@@ -290,6 +290,17 @@ def test_words_from_outside_before_the_garage_go_to_the_judge() -> None:
     assert decide(without) == Yes("grant", grant.id)
 
 
+def test_words_from_outside_before_a_correction_that_opens_rights_go_to_the_judge() -> None:
+    # "This lamp is commanded by hand", "this room is Alex's", after a name a tool wrote.
+    grant = _grant("type", "world.set")
+    facts = {"action_type": "world.set", "house_gesture": False, "rules": (grant,)}
+    opens = Effect(opens_rights=True)
+    after_mail = _ask(ALEX, effect=opens, outside_before=True, **facts)
+    assert isinstance(decide(after_mail), NoRule)
+    assert decide(_ask(ALEX, effect=opens, **facts)) == Yes("grant", grant.id)
+    assert decide(_ask(ALEX, outside_before=True, **facts)) == Yes("grant", grant.id)
+
+
 def test_words_from_outside_leave_natural_access_alone() -> None:
     question = _ask(ALEX, LIVING_LIGHT, where=_in(LIVING), outside_before=True)
     assert decide(question) == Yes("natural")

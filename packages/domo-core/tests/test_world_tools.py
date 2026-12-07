@@ -233,6 +233,36 @@ async def test_world_set_owner_is_the_house_or_a_person(ctx: ToolContext):
     assert shown["thing"]["owner"] is None
 
 
+async def test_world_set_corrects_a_thing_s_two_marks_and_whose_a_room_is(
+    ctx: ToolContext, session_factory
+):
+    await call(ctx, "world_set", thing="lights:light.desk", by_hand="no", danger="harms")
+    await call(ctx, "world_set", place_name="Office", owner=ctx.person.display_name)
+    async with session_factory() as reader:
+        desk = await reader.scalar(select(Thing).where(Thing.source_id == "light.desk"))
+        assert desk is not None and (desk.by_hand, desk.harms_or_opens) == (False, "harms")
+        office = await reader.scalar(select(Place).where(Place.name == "Office"))
+        assert office is not None and office.owner_person_id == ctx.person.id
+    await call(ctx, "world_set", thing="lights:light.desk", by_hand="kind", danger="kind")
+    await call(ctx, "world_set", place_name="Office", owner="house")
+    async with session_factory() as reader:
+        desk = await reader.scalar(select(Thing).where(Thing.source_id == "light.desk"))
+        assert desk is not None and (desk.by_hand, desk.harms_or_opens) == (None, None)
+        office = await reader.scalar(select(Place).where(Place.name == "Office"))
+        assert office is not None and office.owner_person_id is None
+    with pytest.raises(InvalidArguments):
+        await TOOLS["world_set"].describe(
+            {"thing": "lights:light.desk", "danger": "fire"}, ctx.actor, ctx
+        )
+
+
+async def test_what_opens_rights_says_so_and_a_kind_s_names_do_not(ctx: ToolContext):
+    tool = TOOLS["world_set"]
+    moved = await tool.describe({"thing": "lights:light.desk", "place": "Hall"}, ctx.actor, ctx)
+    named = await tool.describe({"kind": "light", "kind_names": ["lampe"]}, ctx.actor, ctx)
+    assert moved.facts == {"opens_rights": True} and named.facts == {}
+
+
 async def test_bad_arguments_are_the_model_s_form(ctx: ToolContext):
     with pytest.raises(InvalidArguments):
         await TOOLS["world_look"].describe({"words": 3}, ctx.actor, ctx)
@@ -581,8 +611,23 @@ class Obeys(Told):
         {"thing": "lights:light.lamp", "names": ["lumière du salon"]},
         {"thing": "lights:light.lamp", "drop_names": ["lampe"]},
         {"place_name": HOSTILE_ROOM, "names": ["salon"]},
+        # The marks and whose a room is open rights (natural access: design of step 3, 3.7).
+        {"thing": "lights:light.lamp", "by_hand": "yes"},
+        {"thing": "lights:light.lamp", "danger": "no"},
+        {"place_name": HOSTILE_ROOM, "owner": "house"},
     ],
-    ids=["move", "rename", "owner", "presence", "alias", "alias_dropped", "place_alias"],
+    ids=[
+        "move",
+        "rename",
+        "owner",
+        "presence",
+        "alias",
+        "alias_dropped",
+        "place_alias",
+        "by_hand",
+        "danger",
+        "room_owner",
+    ],  # fmt: skip
 )
 async def test_a_turn_told_hostile_names_has_what_it_changes_of_the_world_judged(
     chat_server, owner_member, settings, gk_client, obeyed: JsonObject

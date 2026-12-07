@@ -26,6 +26,8 @@ from typing import Final, Literal, cast
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
+from domo_core.access.marks import DANGERS, Danger
+from domo_core.access.question import OPENS_RIGHTS
 from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.household.service import resolve_person
@@ -54,13 +56,16 @@ _LOOK_ARGUMENTS: Final = ("words", "place", "kind", "state", "can")
 _TARGETS: Final = ("thing", "place_name", "microphone", "kind", "here")
 # What each target may change besides itself.
 _CHANGES: Final[dict[str, frozenset[str]]] = {
-    "thing": frozenset({"name", "names", "drop_names", "place", "owner"}),
-    "place_name": frozenset({"name", "names", "drop_names", "place"}),
+    "thing": frozenset({"name", "names", "drop_names", "place", "owner", "by_hand", "danger"}),
+    "place_name": frozenset({"name", "names", "drop_names", "place", "owner"}),
     "microphone": frozenset({"place"}),
     "kind": frozenset({"kind_names", "drop_names"}),
     "here": frozenset[str](),
 }
 _SET_ARGUMENTS: Final[frozenset[str]] = frozenset(_TARGETS).union(*_CHANGES.values())
+# A thing's two marks (``access.marks``), as the model says them: "kind" puts back its kind's.
+_BY_HAND: Final[dict[str, bool | Literal["kind"]]] = {"yes": True, "no": False, "kind": "kind"}
+_DANGERS: Final[tuple[str, ...]] = (*DANGERS, "kind")
 
 
 def _text_property(description: str | None = None) -> JsonObject:
@@ -228,6 +233,10 @@ def _form(arguments: JsonObject) -> None:
         _text(arguments, name)
     for name in ("names", "kind_names", "drop_names"):
         _names(arguments, name)
+    if arguments.get("by_hand") is not None and arguments["by_hand"] not in _BY_HAND:
+        raise InvalidArguments("invalid", f"by_hand is one of {', '.join(_BY_HAND)}")
+    if arguments.get("danger") is not None and arguments["danger"] not in _DANGERS:
+        raise InvalidArguments("invalid", f"danger is one of {', '.join(_DANGERS)}")
     here: object = arguments.get("here")
     if here is not None:
         if not isinstance(here, dict) or set(cast(dict[str, object], here)) - {"person", "place"}:
@@ -275,7 +284,17 @@ class WorldSet:
                 "names": _names_property("Other names to add; those it has stay"),
                 "drop_names": _names_property("Names to take away"),
                 "place": _text_property("Its room"),
-                "owner": _text_property('"house" or a person'),
+                "owner": _text_property('"house" or a person: whose the thing or room is'),
+                "by_hand": {
+                    "type": "string",
+                    "enum": list(_BY_HAND),
+                    "description": "Commanded by hand, like a wall switch (kind: as its kind)",
+                },
+                "danger": {
+                    "type": "string",
+                    "enum": list(_DANGERS),
+                    "description": "Whether it can harm (heats) or opens the house",
+                },
                 "kind": _text_property(),
                 "kind_names": _names_property(),
                 "here": {
@@ -298,12 +317,16 @@ class WorldSet:
         self, arguments: JsonObject, actor: Actor, ctx: ToolContext
     ) -> DescribedAction:
         _form(arguments)
+        # What it corrects opens rights (natural access, whose a thing is: part 3.7), but the
+        # house's words for a kind.
+        opens = any(arguments.get(name) is not None for name in _TARGETS if name != "kind")
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
             target=None,
             effect="self_profile",
             destination="household",
+            facts={OPENS_RIGHTS: True} if opens else {},
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
@@ -325,6 +348,16 @@ class WorldSet:
                 status="failed", model_result={"reason": not_done.reason}, card=_SILENT_CARD
             )
         return ToolOutcome(status="done", model_result=result, card=_SILENT_CARD)
+
+    async def _owner(
+        self, session: AsyncSession, arguments: JsonObject, ctx: ToolContext
+    ) -> uuid.UUID | Literal["house"] | None:
+        """Whose the thing or the room is, as ``owner`` says: ``"house"``, a person, or nothing
+        said."""
+        name = _text(arguments, "owner")
+        if name is None:
+            return None
+        return "house" if name.casefold() == HOUSE else await self._person(session, name, ctx)
 
     async def _person(self, session: AsyncSession, name: str, ctx: ToolContext) -> uuid.UUID:
         """The one person of the household ``name`` means, as the person of the turn names them;
@@ -350,20 +383,17 @@ class WorldSet:
         match target:
             case "thing":
                 ref = cast(str, _text(arguments, "thing"))
-                owner_name = _text(arguments, "owner")
-                owner: uuid.UUID | Literal["house"] | None = None
-                if owner_name is not None:
-                    owner = (
-                        "house"
-                        if owner_name.casefold() == HOUSE
-                        else await self._person(session, owner_name, ctx)
-                    )
+                owner = await self._owner(session, arguments, ctx)
+                hand = arguments.get("by_hand")
+                danger = arguments.get("danger")
                 try:
                     shown = await service.set_thing(
                         session, ref, name=_text(arguments, "name"),
                         names=_names(arguments, "names"),
                         drop_names=_names(arguments, "drop_names"), place=place,
                         owner=owner, by=by, now=now,
+                        by_hand=None if hand is None else _BY_HAND[cast(str, hand)],
+                        danger=cast("Danger | Literal['kind'] | None", danger),
                     )  # fmt: skip
                 except NoSuchThing:
                     raise _NotDone(
@@ -376,6 +406,7 @@ class WorldSet:
                         session, cast(str, _text(arguments, "place_name")),
                         name=_text(arguments, "name"), names=_names(arguments, "names"),
                         drop_names=_names(arguments, "drop_names"), parent=place, by=by, now=now,
+                        owner=await self._owner(session, arguments, ctx),
                     )  # fmt: skip
                 except NoSuchPlace:
                     raise _NotDone(

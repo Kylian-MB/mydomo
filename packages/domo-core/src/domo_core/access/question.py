@@ -103,6 +103,10 @@ def who_of(actor: Actor, roles: Iterable[UUID] = ()) -> Who:
     )
 
 
+# The fact a tool sets on a call that writes a fact opening rights (``tools.world_tools``).
+OPENS_RIGHTS: Final = "opens_rights"
+
+
 def effect_of(action: DescribedAction, policy: PolicyTables) -> Effect:
     """The effect of ``action`` as level 0 reads it: its four risks (the catalog's, or its open
     kind's), with what the tool says of it (it reads, it leaves the household)."""
@@ -110,7 +114,12 @@ def effect_of(action: DescribedAction, policy: PolicyTables) -> Effect:
     outward = risks.outward or action.destination == "external"
     if action.effect == "read" and not (risks.physical or risks.costs or outward):
         return READS
-    return Effect(undoable=not risks.irreversible, costs=risks.costs, outward=outward)
+    return Effect(
+        undoable=not risks.irreversible,
+        costs=risks.costs,
+        outward=outward,
+        opens_rights=action.facts.get(OPENS_RIGHTS) is True,
+    )
 
 
 # The types with no subject that are the person's own (``actions.subjects.NO_SUBJECT``): their name,

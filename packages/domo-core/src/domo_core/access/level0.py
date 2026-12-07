@@ -58,6 +58,9 @@ class Effect:
     undoable: bool = True
     costs: bool = False
     outward: bool = False
+    # It writes a fact that opens rights (part 3.7): a thing's marks, whose a thing or a room is,
+    # where a thing, a microphone or someone is, a name.
+    opens_rights: bool = False
 
     @property
     def irreversible(self) -> bool:
@@ -382,7 +385,7 @@ def _natural(question: Question) -> bool:
 def _sensitive(question: Question, thing: ThingFacts | None) -> bool:
     """What a grant alone no longer passes after words from outside (part 3.2)."""
     effect = question.effect
-    if effect.costs or effect.irreversible or question.whose == "other":
+    if effect.costs or effect.irreversible or effect.opens_rights or question.whose == "other":
         return True
     if thing is not None:
         theirs = thing.whose()
