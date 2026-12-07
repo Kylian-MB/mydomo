@@ -8,7 +8,8 @@ spec 6.10). Until then no record is opened: the voice has its reference alone.
 The voice session comes here once the proof windows weighed the sentence by code and the quick
 judgement said it is for him (``channels.voice.session``). ``answer_a_stranger`` makes ONE call of
 a model (task ``conversation``, on the key the page's person may use and counted for them, ruling
-R11), with no tool and nothing of anybody of the house: no discussion, memory, note, plan, request
+R11), with no tool offered and nothing of anybody of the house: no discussion, memory, note,
+plan, request
 or name, but the assistant's own name in the house (``house.domo_name``, else the default). It
 is given, as data, what the
 voice just said, the last ``EXCHANGES_KEPT`` exchanges with this same reference that are not
@@ -51,6 +52,10 @@ voice's words never count as the page's person's own, nor as an order. A word a 
 is tried again every ``NOTE_EVERY`` for ``HELD_WORD_LASTS``, then dropped with one line in the
 journal (never its words).
 
+One gesture of the house is all he may do for the voice (design of step 3, 3.2): he writes it in
+his answer (``gesture``), and ``stranger_gesture`` makes it in the microphone's room when access
+lets it go, his ``say_if_not`` said instead when it does not.
+
 Nothing else is kept: the exchanges, the counts and the word waiting live in this process's memory
 only, are never logged nor written, and no ``repr`` shows a word of them.
 """
@@ -80,6 +85,7 @@ from domo_core.channels.voice.deps import VoiceDeps
 from domo_core.channels.voice.hearing import HeardUtterance
 from domo_core.channels.voice.listener import VoiceListener
 from domo_core.channels.voice.prints import warned_at
+from domo_core.channels.voice.stranger_gesture import Gesture, make_the_gesture, read_gesture
 from domo_core.conversation.channel import ListenerGone
 from domo_core.conversation.events import Ended, Words
 from domo_core.conversation.execution import execute_allowed
@@ -464,6 +470,10 @@ async def _answer(
     if answer is None:
         return False
     say, word = answer.say, answer.word
+    if answer.gesture is not None:
+        done = await make_the_gesture(deps, page_person, heard.microphone, answer.gesture)
+        if done != "done":
+            say = answer.say_if_not or say
     STRANGERS.add(reference, Exchange(heard.text, say, now))
     if not answer.go_on:
         # His own judgement: no model for this voice until the pause he chose ends; on a
@@ -508,6 +518,10 @@ class Answer:
     word: str = field(repr=False)
     go_on: bool = True
     pause: timedelta = EXCHANGE_LASTS
+    # The one gesture of the house the voice asked (``stranger_gesture``), and what he says
+    # instead of ``say`` when it is not done.
+    gesture: Gesture | None = None
+    say_if_not: str = field(default="", repr=False)
 
 
 async def _ask(model: ChatModel, asked: str, name: str) -> Answer | None:
@@ -535,7 +549,8 @@ async def _ask(model: ChatModel, asked: str, name: str) -> Answer | None:
 
 
 def read_answer(answer: str) -> Answer | None:
-    """``{"say", "note", "go_on", "pause_minutes"}`` in ``answer`` (the first object in it);
+    """``{"say", "note", "go_on", "pause_minutes"}`` in ``answer`` (the first object in it), and
+    the gesture asked with what to say if it is not done (``gesture``, ``say_if_not``);
     ``None`` when there is none. ``go_on`` is false only when it is ``false``: missing or anything
     else, he goes on. ``pause_minutes`` is a number kept within ``PAUSE_LEAST`` and
     ``PAUSE_MOST``; missing or not a number, ``EXCHANGE_LASTS``."""
@@ -552,11 +567,14 @@ def read_answer(answer: str) -> Answer | None:
     pause = EXCHANGE_LASTS
     if isinstance(minutes, (int, float)) and not isinstance(minutes, bool) and minutes == minutes:
         pause = timedelta(minutes=int(min(PAUSE_MOST, max(PAUSE_LEAST, minutes))))
+    instead = read.get("say_if_not")
     return Answer(
         say.strip() if isinstance(say, str) else "",
         word.strip() if isinstance(word, str) else "",
         go_on=read.get("go_on") is not False,
         pause=pause,
+        gesture=read_gesture(read.get("gesture")),
+        say_if_not=instead.strip() if isinstance(instead, str) else "",
     )
 
 
