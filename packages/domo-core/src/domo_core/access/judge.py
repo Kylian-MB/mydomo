@@ -15,8 +15,9 @@ one line per request), ``weigh`` (an adult's yes for someone else, decision 0017
 
 When it does not answer in ``JUDGE_SECONDS`` (or fails, or says no verdict), the rule of 3.4
 decides (``fallback``, the owner's answer of 2026-12-06): what is undone, free and nobody else's
-goes; the rest asks; an idea of the assistant's is not done (he comes back to it at his next
-wake); a doubt on who speaks asks a proof; after words from outside, what harms or opens asks.
+goes; a lock with words holds; the rest asks; an idea of the assistant's is not done (he comes
+back to it at his next wake); a doubt on who speaks asks a proof; after words from outside, what
+harms or opens asks.
 Each verdict is audited (``judge.verdict``) and kept in ``access_verdicts`` (the reflex's
 examples, part 3.4).
 """
@@ -122,6 +123,10 @@ def fallback(question: Question, why: NoRule, case: Case, *, idea: bool) -> Verd
     if case == "emergency":
         return Verdict("do_not", reason="", fallback=True)
     if idea or question.who.kind == "assistant":
+        return Verdict("do_not", reason="", fallback=True)
+    # A lock with words holds unless the judge says its exception is met (part 3.2): silent, it
+    # holds. A grant with words is no key when he is silent: the rest of the rule decides.
+    if why.lock_ids:
         return Verdict("do_not", reason="", fallback=True)
     if why.doubt == "who":
         return Verdict("ask", "who", fallback=True)

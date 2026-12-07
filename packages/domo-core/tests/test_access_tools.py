@@ -101,7 +101,8 @@ async def test_nobody_lifts_a_lock_they_did_not_set_but_the_owner(
     )  # fmt: skip
     assert record.status == "done", record.model_result
     [lock] = await _rows(session_factory, AccessLock)
-    assert (lock.hours_from, lock.hours_to) == (20, 24)
+    # Told in hours, kept in minutes of the day: the lock holds from 20:00 to midnight.
+    assert (lock.hours_from, lock.hours_to) == (20 * 60, 24 * 60)
     paul_ctx, paul_reply, _ = await _turn(session_factory, people["Paul"])
     judged.answers(Verdict("do", reason="fine"))
     record = await handle_tool_call(

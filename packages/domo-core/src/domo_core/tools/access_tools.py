@@ -91,6 +91,7 @@ def _bounds(arguments: JsonObject) -> Bounds:
         isinstance(hours, list)
         and len(cast(list[object], hours)) == 2
         and all(isinstance(h, int) and 0 <= h <= 24 for h in cast(list[object], hours))
+        and cast(list[int], hours)[0] < 24
     ):
         raise InvalidArguments("invalid", "hours is [from, to], 0 to 24")
     if days is not None and not (
@@ -102,7 +103,10 @@ def _bounds(arguments: JsonObject) -> Bounds:
         raise InvalidArguments("invalid", "times is at least 1")
     if amount is not None and (not isinstance(amount, int) or amount < 0):
         raise InvalidArguments("invalid", "amount_cents is a whole number")
-    span = None if hours is None else cast(tuple[int, int], tuple(cast(list[int], hours)))
+    # Told in hours, kept in minutes of the day (``access_grants.hours_from``, level 0).
+    span = (
+        None if hours is None else (cast(list[int], hours)[0] * 60, cast(list[int], hours)[1] * 60)
+    )
     return Bounds(
         until=until,
         hours=span,
@@ -377,7 +381,7 @@ def _shown(row: AccessGrant | AccessLock) -> JsonObject:
     if row.until is not None:
         shown["until"] = row.until.isoformat()
     if row.hours_from is not None:
-        shown["hours"] = [row.hours_from, row.hours_to]
+        shown["hours"] = [row.hours_from // 60, (row.hours_to or 0) // 60]
     if row.weekdays:
         shown["days"] = list(row.weekdays)
     if isinstance(row, AccessLock) and row.ask_first_of is not None:

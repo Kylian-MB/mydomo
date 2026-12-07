@@ -93,6 +93,15 @@ def test_silent_a_doubt_on_who_asks_a_proof_and_an_emergency_holds_the_lock():
     assert fallback(_question(DOOR), WHY, "emergency", idea=False).verdict == "do_not"
 
 
+def test_silent_a_lock_with_words_holds_and_a_grant_with_words_is_no_key():
+    """« Pas de console après 20 h, sauf si sa mère est là »: the judge silent, the lock holds
+    even on a light; a grant with words alone leaves the rest of the rule to decide."""
+    locked = NoRule(words=("unless his mother is there",), lock_ids=(uuid4(),))
+    assert fallback(_question(LIGHT), locked, "act", idea=False).verdict == "do_not"
+    granted = NoRule(words=("while I am away",))
+    assert fallback(_question(DOOR), granted, "act", idea=False).verdict == "ask"
+
+
 def test_silent_after_outside_words_what_opens_asks_what_does_not_goes():
     assert fallback(_question(DOOR, outside_before=True), WHY, "act", idea=False).verdict == "ask"
     marked = fallback(_question(LIGHT, outside_before=True), WHY, "act", idea=False)

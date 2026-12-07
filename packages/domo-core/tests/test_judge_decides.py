@@ -220,15 +220,17 @@ async def test_domo_asks_again_after_the_person_argues_and_the_judge_changes_its
 # --- a silent judge (the rule of 3.4) -------------------------------------------------------------
 
 
-async def test_a_silent_judge_lets_go_what_is_undone_free_and_theirs(
+async def test_a_silent_judge_keeps_a_lock_with_words_even_on_what_is_undone_free_and_theirs(
     adult_chat, owner_member, session_factory, display_name_of, last_audit_entry
 ):
+    # Part 3.2: a lock with words holds unless the judge says its exception is met; silent, it
+    # holds. (What is undone, free and theirs with no lock goes: test_access_judge.)
     await judged_for(session_factory, adult_chat.person, "profile.rename")
     reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge="maybe")
-    assert reply.actions == [{"tool": "profile_rename", "status": "done"}]
-    assert await display_name_of(adult_chat.person) == "Alex B"
+    assert reply.actions == [{"tool": "profile_rename", "status": "refused", "reason": "judge"}]
+    assert await display_name_of(adult_chat.person) != "Alex B"
     entry = await last_audit_entry("judge.verdict")
-    assert (entry.details["verdict"], entry.details["source"]) == ("do", "fallback")
+    assert (entry.details["verdict"], entry.details["source"]) == ("do_not", "fallback")
 
 
 async def test_a_silent_judge_asks_of_what_cannot_be_undone(
