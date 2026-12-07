@@ -62,13 +62,13 @@ from sqlalchemy import cast as cast_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
+from domo_core.access.models import AccessGrant
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import MOST_THINGS, Risks
 from domo_core.actions.described import DescribedAction, FactValue
 from domo_core.conversation.access_step import program_judge
 from domo_core.db import SessionFactory
-from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import ToolDefinition
 from domo_core.madetools.handover import AskingTool, launch_in_a_turn, stop_of
 from domo_core.madetools.launch import (
@@ -83,7 +83,6 @@ from domo_core.madetools.models import (
     OFFERED_PREFIX,
     LaunchStop,
     MadeTool,
-    StandingAgreement,
     ToolBuild,
 )
 from domo_core.madetools.risks import operations_of, reaches_told
@@ -91,11 +90,11 @@ from domo_core.madetools.schema import schema_problem, unsupported
 from domo_core.madetools.service import IN_PROGRESS, ready_tools
 from domo_core.madetools.settings import DIRECT_AT_MOST
 from domo_core.madetools.yes import (
-    agreements_of,
+    operation_grants,
     spent_like,
     stop_named,
     take_yes,
-    used_in_its_period,
+    weekdays_told,
 )
 from domo_core.memory.models import Memory
 from domo_core.plans.models import Plan
@@ -500,7 +499,7 @@ async def cost_of(stop: LaunchStop, ctx: ToolContext, tool: str | None) -> JsonO
     if person_id is None:
         raise ValueError("a cost of the house's is never weighed by the judge")
     spent: list[tuple[date, int]] = []
-    agreements: list[tuple[StandingAgreement, int]] = []
+    agreements: list[tuple[AccessGrant, str, int]] = []
     if stop.tool_id is not None:
         # A program run by hand has no habit (ruling R63): another program may have named its
         # operation the same, and a new one could borrow that name; its cost passes only on the
@@ -509,29 +508,24 @@ async def cost_of(stop: LaunchStop, ctx: ToolContext, tool: str | None) -> JsonO
             spent = await spent_like(
                 session, person_id=person_id, tool_id=stop.tool_id, operation=stop.operation or ""
             )
-            zone = (await load_policy_settings(session)).time_zone
-            now = ctx.clock()
-            agreements = [
-                (agreement, await used_in_its_period(session, agreement, now, zone))
-                for agreement in await agreements_of(
-                    session, person_id=person_id, tool_id=stop.tool_id
-                )
-            ]
+            agreements = await operation_grants(
+                session, person_id=person_id, tool_id=stop.tool_id, now=ctx.clock()
+            )
     return {
         "amount_cents": stop.amount_cents,
         "tool": tool,
         "operation": stop.operation,
         "agreements": [
             {
-                "operation": agreement.operation,
-                "amount_cents_at_most": agreement.amount_cents_at_most,
-                "times": agreement.times,
-                "per": agreement.per,
-                "weekdays": None if agreement.weekdays is None else list(agreement.weekdays),
+                "operation": operation,
+                "amount_cents_at_most": grant.amount_cents_at_most,
+                "times": grant.times,
+                "per": grant.per,
+                "weekdays": None if (days := weekdays_told(grant)) is None else list(days),
                 # How many of its times were used in its period of now.
                 "used": used,
             }
-            for agreement, used in agreements
+            for grant, operation, used in agreements
         ],
         "spent_before": [{"day": day.isoformat(), "amount_cents": amount} for day, amount in spent],
     }

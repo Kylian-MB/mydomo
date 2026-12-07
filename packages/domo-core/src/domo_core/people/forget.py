@@ -157,12 +157,10 @@ WHAT_FORGETTING_DOES: Final[Mapping[str, Fate]] = {
     "record_merges.absorbed_id": "kept",
     "service_accounts.person_id": "deleted",
     "service_accounts.given_by": "emptied",
-    "standing_agreements.for_person_id": "deleted",
-    "standing_agreements.given_by": "emptied",
     "successors.person_id": "deleted",
     "tools_spaces.person_id": "emptied",
     "written_texts.person_id": "deleted",
-    # Numbers only: what an agreement of the house counted stays right.
+    # Numbers only: what a grant of the house's on an operation counted stays right.
     "declared_spending.for_person_id": "kept",
     "key_newcomers.person_id": "deleted",
     "launch_stops.for_person_id": "deleted",

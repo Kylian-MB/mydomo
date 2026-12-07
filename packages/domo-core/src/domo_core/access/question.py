@@ -22,11 +22,11 @@ Reads only.
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import Final, Literal
 from uuid import UUID
 
-from sqlalchemy import Text, cast, or_, select
+from sqlalchemy import Text, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import DOMO_SUBJECT_ID, Actor
@@ -55,6 +55,7 @@ from domo_core.actions.catalog import (
 )
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.subjects import HOUSE, NO_SUBJECT, SUBJECT_RULES, subject_of
+from domo_core.madetools.models import DeclaredSpending
 from domo_core.memory.models import Memory
 from domo_core.people.directives import refusal_for
 from domo_core.people.models import MadeRole
@@ -78,7 +79,11 @@ class Asking:
     A step of a chain is decided with the facts of the moment it was asked (``access.chain``):
     ``where``, where the person was then (in place of where they are now), and ``grant_ids``, the
     grants given to them themselves that were in force then: one of theirs given since is left
-    out (``None``: every grant in force counts)."""
+    out (``None``: every grant in force counts).
+
+    ``operation``: the operation of a tool of the assistant's a program begins (``<tool id>:
+    <operation>``), for the grants on it (``level0.covering_grant``); ``not_counting``: a
+    declaration of spending a relaunch replaces, never counted as one more use of a grant."""
 
     actor: Actor
     channel: Channel = "written"
@@ -90,6 +95,8 @@ class Asking:
     unknown_things: bool = False
     where: Where | None = None
     grant_ids: frozenset[UUID] | None = None
+    operation: str | None = None
+    not_counting: UUID | None = None
 
 
 def who_of(actor: Actor, roles: Iterable[UUID] = ()) -> Who:
@@ -257,7 +264,39 @@ async def roles_of(session: AsyncSession, person_id: UUID) -> frozenset[UUID]:
     return frozenset(held)
 
 
-def _as_rule(row: AccessGrant | AccessLock) -> Rule:
+def period_start(per: str, local_now: datetime) -> datetime:
+    """When the calendar ``per`` (day, ISO week from Monday, month) that holds ``local_now`` began,
+    in the zone of ``local_now`` (the household's; UTC for a time without one)."""
+    zone = local_now.tzinfo or UTC
+    day = local_now.astimezone(zone).date()
+    if per == "week":
+        day -= timedelta(days=day.isoweekday() - 1)
+    elif per == "month":
+        day = day.replace(day=1)
+    return datetime.combine(day, time(), tzinfo=zone)
+
+
+async def times_used(
+    session: AsyncSession, row: AccessGrant, local_now: datetime, not_counting: UUID | None
+) -> int:
+    """How many of ``row``'s times are used: in its calendar period of now, the spendings declared
+    under it (``not_counting`` aside); a grant counted in all keeps its own count. The code counts,
+    never a model."""
+    if row.per is None:
+        return row.used
+    found = await session.scalar(
+        select(func.count())
+        .select_from(DeclaredSpending)
+        .where(
+            DeclaredSpending.grant_id == row.id,
+            DeclaredSpending.at >= period_start(row.per, local_now),
+            *([] if not_counting is None else [DeclaredSpending.id != not_counting]),
+        )
+    )
+    return found or 0
+
+
+def _as_rule(row: AccessGrant | AccessLock, used: int = 0) -> Rule:
     hours = (
         None if row.hours_from is None or row.hours_to is None else (row.hours_from, row.hours_to)
     )
@@ -280,7 +319,7 @@ def _as_rule(row: AccessGrant | AccessLock) -> Rule:
             kind="grant",
             amount_cents_at_most=row.amount_cents_at_most,
             times=row.times,
-            used=row.used,
+            used=used,
             on_site=row.on_site,
             **common,  # type: ignore[arg-type]
         )
@@ -301,14 +340,20 @@ def _counts(row: AccessGrant | AccessLock, grant_ids: frozenset[UUID] | None) ->
 
 
 async def rules_of(
-    session: AsyncSession, who: Who, grant_ids: frozenset[UUID] | None = None
+    session: AsyncSession,
+    who: Who,
+    grant_ids: frozenset[UUID] | None = None,
+    *,
+    local_now: datetime | None = None,
+    not_counting: UUID | None = None,
 ) -> tuple[Rule, ...]:
     """The grants and locks in force on who asks: on them, their roles and everyone (a person);
     on "someone" and everyone (a voice nobody knows); on the assistant, and everyone's locks
     ("nobody touches the heating" binds his ideas too). Nobody locks the owner: only the locks he
     set himself bind him. ``grant_ids``: the grants given to them themselves that count (a
     chain's, at its ask; a trigger's, at its launch); one of theirs not among them is left out. A
-    grant a trigger keeps counts only when named."""
+    grant a trigger keeps counts only when named. A grant's times in a period are counted at
+    ``local_now`` (the household's time; UTC now when not given), ``not_counting`` aside."""
     rules: list[Rule] = []
     for table in (AccessLock, AccessGrant):
         if who.kind == "assistant":
@@ -326,8 +371,15 @@ async def rules_of(
         query = select(table).where(on, table.ended_at.is_(None))
         if who.owner and table is AccessLock:
             query = query.where(table.set_by == f"person:{who.person_id}")
-        rows = await session.scalars(query)
-        rules.extend(_as_rule(row) for row in rows if _counts(row, grant_ids))
+        rows = (await session.scalars(query)).all()
+        for row in rows:
+            if not _counts(row, grant_ids):
+                continue
+            used = 0
+            if isinstance(row, AccessGrant):
+                at = local_now or datetime.now(UTC)
+                used = await times_used(session, row, at, not_counting)
+            rules.append(_as_rule(row, used))
     return tuple(rules)
 
 
@@ -370,7 +422,13 @@ async def gather(
     unknown = asking.unknown_things or len({thing.id for thing in things}) < len(set(asking.things))
     risks = risks_of(action.action_type, policy)
     house_gesture = risks.physical or bool(things)
-    rules = await rules_of(session, who, asking.grant_ids)
+    rules = await rules_of(
+        session,
+        who,
+        asking.grant_ids,
+        local_now=local_now or now,
+        not_counting=asking.not_counting,
+    )
     present: tuple[tuple[UUID, UUID | None], ...] = ()
     if any(rule.present_person is not None for rule in rules):
         named = [rule.present_person for rule in rules if rule.present_person is not None]
@@ -404,4 +462,5 @@ async def gather(
         # The household's local time; unknown, a timed lock holds and a timed grant does not.
         now=local_now,
         unknown_things=unknown,
+        operation=asking.operation,
     )

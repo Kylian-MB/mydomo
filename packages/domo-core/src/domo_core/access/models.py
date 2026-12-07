@@ -1,10 +1,12 @@
 """The tables of access (design of step 3, part 3.5).
 
 * ``access_grants``: what a person, a role, everyone, a voice nobody knows ("someone") or the
-  assistant may do beyond natural access: on a type, a thing, a place, a kind or everything, with
-  an end, hours, days, an amount, a number of times, a presence, words the judge alone reads, or
-  "on site" (only while surely at home). The design calls it a key; ``key`` already names a
-  model's key in the code.
+  assistant may do beyond natural access: on a type, a thing, a place, a kind, an operation of a
+  tool of the assistant's or everything, with an end, hours, days, an amount, a number of times
+  (in all, or per calendar day, week or month: ``per``), a presence, words the judge alone reads,
+  or "on site" (only while surely at home). The design calls it a key; ``key`` already names a
+  model's key in the code. A grant on an operation (``<tool id>:<operation>``) is what was a
+  standing agreement (design of step 3, part 3.8): that operation's cost passes without a yes.
 * ``access_locks``: what they may not do, with the same bounds; "ask me first" (``ask_first_of``)
   is a lock the setter's yes opens.
 * ``person_roles``: the roles a person holds, several at once. A role is a named bundle of grants
@@ -30,7 +32,8 @@ from domo_core.db import Base
 from domo_core.people.models import author_rule
 
 SubjectKind = Literal["person", "role", "everyone", "someone", "assistant"]
-ScopeKind = Literal["type", "thing", "place", "kind", "all"]
+ScopeKind = Literal["type", "thing", "place", "kind", "operation", "all"]
+Per = Literal["day", "week", "month"]
 Verdict = Literal["do", "ask", "do_not"]
 
 # The three starting roles, by the kind of record they start from (``persons.role``). Their ids are
@@ -63,7 +66,8 @@ def _rule_checks() -> tuple[CheckConstraint, ...]:
         ),
         CheckConstraint(_SUBJECT_RULE, name="subject_matches"),
         CheckConstraint(
-            "scope_kind IN ('type', 'thing', 'place', 'kind', 'all')", name="scope_kind_values"
+            "scope_kind IN ('type', 'thing', 'place', 'kind', 'operation', 'all')",
+            name="scope_kind_values",
         ),
         CheckConstraint(_SCOPE_RULE, name="scope_matches"),
         CheckConstraint("char_length(scope) <= 100", name="scope_length"),
@@ -113,6 +117,8 @@ class AccessGrant(_Rule, Base):
         CheckConstraint("amount_cents_at_most >= 0", name="amount_positive"),
         CheckConstraint("times >= 1", name="times_positive"),
         CheckConstraint("used >= 0", name="used_positive"),
+        CheckConstraint("per IN ('day', 'week', 'month')", name="per_values"),
+        CheckConstraint("per IS NULL OR times IS NOT NULL", name="per_needs_times"),
         Index("ix_access_grants_person_id", "person_id", postgresql_where=text("ended_at IS NULL")),
         Index("ix_access_grants_role_id", "role_id", postgresql_where=text("ended_at IS NULL")),
         Index(
@@ -125,6 +131,10 @@ class AccessGrant(_Rule, Base):
     amount_cents_at_most: Mapped[int | None]
     times: Mapped[int | None]
     used: Mapped[int] = mapped_column(server_default=text("0"), default=0)
+    # ``times`` counts within the calendar day, ISO week or month of now in the household's zone,
+    # on what was declared spent under the grant (``madetools.models.DeclaredSpending``); none: in
+    # all, on ``used``.
+    per: Mapped[str | None]
     on_site: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
     # The trigger this grant is kept for (``madetools.triggers``): it counts for that trigger's
     # launches alone (``access.question.rules_of``), and goes with it.

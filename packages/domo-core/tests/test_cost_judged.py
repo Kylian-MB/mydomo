@@ -25,7 +25,7 @@ from domo_core.confirmations.models import Confirmation
 from domo_core.conversation import execution as execution_module
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.llm.types import ToolCall
-from domo_core.madetools.models import DeclaredSpending, LaunchStop, StandingAgreement
+from domo_core.madetools.models import DeclaredSpending, LaunchStop
 from domo_core.madetools.offered import offer_named
 from domo_core.madetools.yes import spent_like
 from domo_core.tools.context import ToolContext
@@ -33,7 +33,16 @@ from domo_core.tools.registry import TOOLS
 from fakes import FakeRefused, FakeSandbox, is_judge_call
 from sqlalchemy import func, select
 from test_madetools_handover import add_tool, by_program
-from test_madetools_yes import ARGUMENTS, ORDER, Shop, deps_at, launched, policy_of, stops
+from test_madetools_yes import (
+    ARGUMENTS,
+    ORDER,
+    Shop,
+    an_agreement,
+    deps_at,
+    launched,
+    policy_of,
+    stops,
+)
 from test_own_idea import Judged
 from test_program_run import by_hand, writes_after
 
@@ -135,17 +144,7 @@ async def test_a_first_cost_waits_for_their_yes(adult_chat: ChatPilot, chat_serv
     # An agreement that does not cover it (too low) is told to the judge, as data.
     async with chat_server.session_factory() as writer:
         assert stop.tool_id is not None
-        writer.add(
-            StandingAgreement(
-                tool_id=stop.tool_id,
-                operation="order",
-                for_person_id=dana.id,
-                amount_cents_at_most=1000,
-                times=1,
-                per="week",
-                given_by=dana.id,
-            )
-        )
+        writer.add(an_agreement(stop.tool_id, dana.id, amount=1000))
         await writer.commit()
     reply = await adult_chat.say_with_tool(
         "t_order", {"yes_for": str(stop.id)}, judge="yes: first time"

@@ -88,7 +88,6 @@ def test_every_table_is_declared_on_the_shared_base():
         "tool_builds",
         "tools_spaces",
         "launch_stops",
-        "standing_agreements",
         "declared_spending",
         "tool_settings",
         "made_tool_launches",

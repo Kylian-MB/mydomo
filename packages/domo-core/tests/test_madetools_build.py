@@ -64,7 +64,6 @@ from domo_core.madetools.models import (
     MadeTool,
     MadeToolTrigger,
     MadeToolVersion,
-    StandingAgreement,
     ToolBuild,
 )
 from domo_core.madetools.offered import set_aside_for
@@ -82,6 +81,7 @@ from domo_core.toolsdb.spaces import space_for
 from domo_core.toolsdb.store import BaseRows, ToolsBase
 from fakes import FakeAsk, FakeCall, FakeChatModel, FakeRefused, FakeSandbox
 from sqlalchemy import select, update
+from test_madetools_yes import agreements_by_operation, an_agreement
 
 PARAMETERS: dict[str, Any] = {
     "type": "object",
@@ -1297,17 +1297,7 @@ async def test_a_build_that_withdraws_and_lacks_addresses_keeps_the_withdrawal_w
         await writer.execute(
             update(MadeTool).where(MadeTool.id == tool.id).values(operations=before)
         )
-        writer.add(
-            StandingAgreement(
-                tool_id=tool.id,
-                operation="add",
-                for_person_id=alex.id,
-                amount_cents_at_most=4000,
-                times=1,
-                per="week",
-                given_by=alex.id,
-            )
-        )
+        writer.add(an_agreement(tool.id, alex.id, operation="add"))
         owner = (await writer.scalars(select(Person).where(Person.role == "owner"))).first()
         assert owner is not None
         # One of them the owner closed, for another tool: closed for this one too (ruling R20).
@@ -1825,17 +1815,7 @@ async def test_a_rebuild_that_changes_an_operation_takes_back_its_yeses(
             update(MadeTool).where(MadeTool.id == tool.id).values(operations=before)
         )
         for operation in ("order", "follow", "cancel"):
-            writer.add(
-                StandingAgreement(
-                    tool_id=tool.id,
-                    operation=operation,
-                    for_person_id=alex.id,
-                    amount_cents_at_most=4000,
-                    times=1,
-                    per="week",
-                    given_by=alex.id,
-                )
-            )
+            writer.add(an_agreement(tool.id, alex.id, operation=operation))
         for operation in ("order", "follow"):
             writer.add(
                 LaunchStop(
@@ -1858,13 +1838,10 @@ async def test_a_rebuild_that_changes_an_operation_takes_back_its_yeses(
     build = await build_of(chat_server, build_id)
     assert build.state == "ready"
     async with chat_server.session_factory() as reader:
-        agreements = {
-            a.operation: a.withdrawn_at
-            for a in (await reader.scalars(select(StandingAgreement))).all()
-        }
         stops = {
             s.operation: s.yes_used_at for s in (await reader.scalars(select(LaunchStop))).all()
         }
+    agreements = await agreements_by_operation(chat_server.session_factory)
     assert agreements["follow"] is None and stops == {"follow": None}
     assert agreements["order"] is not None and agreements["cancel"] is not None
     [entry] = await audit_of(chat_server, YES_WITHDRAWN)

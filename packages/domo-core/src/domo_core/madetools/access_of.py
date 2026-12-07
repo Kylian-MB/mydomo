@@ -12,6 +12,9 @@ setter's yes (the owner's when the owner set it, else an adult's). When the code
 * outside a turn (a trigger, a launch for later, a listen), nobody can be asked now: the run
   stops for the yes of whom it is for (the owner's, for the house), as a rule of the owner's
   would stop it. A launch outside a turn is never stopped: it is refused (``launch._judged``).
+
+What an operation a program begins costs passes without a yes when a grant on that very operation
+covers it (``cost_granted``: what was a standing agreement, design of step 3, part 3.8).
 """
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -23,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
 from domo_core.access.decide import Ask, Go, Stop, Verdict, asked_first, from_verdict
-from domo_core.access.level0 import AskFirst, No, NoRule, Question, Yes, decide
+from domo_core.access.level0 import AskFirst, No, NoRule, Question, Yes, covering_grant, decide
 from domo_core.access.question import Asking, gather
 from domo_core.actions.catalog import PolicyTables, is_made
 from domo_core.actions.described import DescribedAction
@@ -102,3 +105,40 @@ async def program_decision(
                     return Refuse("not_allowed")
                 case Ask():
                     return _stop_for(outcome)
+
+
+async def cost_granted(
+    session: AsyncSession,
+    actor: Actor,
+    policy: PolicyTables,
+    tool_type: str,
+    operation: str,
+    amount_cents: int,
+    now: datetime,
+    *,
+    not_counting: UUID | None = None,
+) -> UUID | None:
+    """The grant that lets ``amount_cents`` of the operation a program begins pass without a yes,
+    for whom the launch is (``actor``: the person, or the assistant for the house), or ``None``.
+    ``tool_type`` is the tool's type (``made.<name>``), whose locks hold it back; ``operation`` is
+    ``<tool id>:<operation>``. ``not_counting``: the declaration a relaunch replaces, not one more
+    use. Level 0 alone, no model (``level0.covering_grant``); the caller holds the spending's lock
+    (``means.Means._hold_spending``) until it declares under the grant found. Reads only."""
+    settings = await load_policy_settings(session)
+    local = now.astimezone(settings.time_zone) if settings.time_zone else now
+    asking = Asking(
+        actor,
+        "none" if actor.subject == "domo" else "written",
+        amount_cents=amount_cents,
+        operation=operation,
+        not_counting=not_counting,
+    )
+    action = DescribedAction(
+        connector="program",
+        action_type=tool_type,
+        target=None,
+        effect="program",
+        destination="household",
+    )
+    question = await gather(session, asking, action, policy, now, local)
+    return covering_grant(question)

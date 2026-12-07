@@ -58,6 +58,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import ROLES, domo_actor
+from domo_core.access.models import AccessGrant
 from domo_core.actions.catalog import NO_RISK, OpenKind, PolicyTables, Risks
 from domo_core.actions.open_catalog import add_kind, replace_kind
 from domo_core.audit.log import append_audit
@@ -71,7 +72,6 @@ from domo_core.madetools.models import (
     LaunchStop,
     MadeTool,
     MadeToolVersion,
-    StandingAgreement,
     ToolBuild,
 )
 from domo_core.madetools.risks import (
@@ -91,6 +91,7 @@ from domo_core.madetools.settings import (
     write_for_tool_from_build,
 )
 from domo_core.madetools.troubles import Trouble
+from domo_core.madetools.yes import operation_scope
 from domo_core.outward.service import closed_by_the_owner, open_for
 from domo_core.policy.rights import load_rights
 
@@ -671,15 +672,16 @@ async def _withdrawn(
     )
     if not changed:
         return None
+    # Its agreements are grants on its operations (``madetools.yes.operation_scope``): ended.
     agreements = await session.execute(
-        update(StandingAgreement)
+        update(AccessGrant)
         .where(
-            StandingAgreement.tool_id == tool.id,
-            StandingAgreement.operation.in_(changed),
-            StandingAgreement.withdrawn_at.is_(None),
+            AccessGrant.scope_kind == "operation",
+            AccessGrant.scope.in_([operation_scope(tool.id, name) for name in changed]),
+            AccessGrant.ended_at.is_(None),
         )
-        .values(withdrawn_at=now)
-        .returning(StandingAgreement.id)
+        .values(ended_at=now)
+        .returning(AccessGrant.id)
         .execution_options(synchronize_session=False)
     )
     # A stop's yes would run what nobody agreed to: the stop goes (a yes to it finds none).

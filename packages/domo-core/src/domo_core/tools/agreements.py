@@ -3,13 +3,17 @@
 A person may let an operation of one of Domo's tools that costs pass without being asked each
 time: "order without asking me on Fridays, up to 40 euros" is ``{"tool": "t_order", "operation":
 "order", "amount_cents_at_most": 4000, "times": 1, "per": "week", "weekdays": [5], "for": "me"}``.
-The barrier's code reads it when a launch begins that operation
-(``madetools.yes.agreement_covers``), never a model: within its amount, on its weekdays (ISO
-numbers, Monday 1, in the household's zone), and its times per calendar day, ISO week or month. It
-is kept for the one who keeps it (``me``), everyone's, a guest's too; for the house (``house``, the
-launches Domo makes on his own) at once by whom the rights allow ``house.set`` (the owner by
-default), or by Domo himself in a turn he acts in on his own (kept there by nobody, ``given_by``
-empty: it is his); anyone else's waits for the owner's yes, as Domo's request (``AsksItsYes``,
+It is a grant on that operation (design of step 3, part 3.8: "des clés avec un montant, un nombre
+de fois, des jours"; ``access_grants``, scope ``operation``, ``<tool id>:<operation>``): level 0
+reads it when a launch begins that operation (``madetools.access_of.cost_granted``), never a
+model: within its amount, on its weekdays (the tool says them Monday 1 to Sunday 7; a grant keeps
+them Monday 0 to Sunday 6, in the household's zone), and its times per calendar day, ISO week or
+month (``access_grants.per``, counted on what was declared under it). It is the person's own
+grant (``me``), everyone's, a guest's too, given by them on themselves; for the house (``house``:
+a grant on the assistant, whose launches spend for the house) at once by whom the rights allow
+``house.set`` (the owner by default), or by Domo himself in a turn he acts in on his own, and
+written as the assistant's (``set_by`` ``domo``: the house's spending is his to let pass once that
+was allowed); anyone else's waits for the owner's yes, as Domo's request (``AsksItsYes``,
 ruling R17, Task 27: ``ToolContext.may_set_for_the_house``), and is never kept without it. In such
 a turn of his own nobody asked: an agreement is the house's, and one for the person whose
 conversation it is (said so) is refused. Who may not launch a tool may not keep one on it (the
@@ -21,19 +25,22 @@ The context of a turn lists the person's agreements, and the house's to the owne
 (``agreements_of``)."""
 
 import uuid
-from typing import Final, cast
+from typing import Final, Literal, cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.access.actor import Actor
+from domo_core.access.actor import Actor, domo_actor
+from domo_core.access.grants import Bounds, NotAllowed, On, end, give
+from domo_core.access.models import AccessGrant
 from domo_core.actions.catalog import MADE_PREFIX
 from domo_core.actions.described import DescribedAction, FactValue
 from domo_core.actions.open_catalog import load_policy
 from domo_core.llm.types import JsonObject, ToolDefinition
-from domo_core.madetools.models import OFFERED_PREFIX, MadeTool, StandingAgreement
+from domo_core.madetools.models import OFFERED_PREFIX, MadeTool
 from domo_core.madetools.risks import operations_of
 from domo_core.madetools.service import tool_named
+from domo_core.madetools.yes import operation_of, operation_scope, weekdays_told
 from domo_core.policy.asks import Asked
 from domo_core.policy.rights import load_rights
 from domo_core.prompts import AgreementLine
@@ -49,7 +56,8 @@ from domo_core.tools.context import (
 # The most an agreement lets through in one operation, in cents, and the most times per period.
 MOST_CENTS: Final = 10_000_000
 MOST_TIMES: Final = 1000
-_PERIODS: Final = ("day", "week", "month")
+type Per = Literal["day", "week", "month"]
+_PERIODS: Final[tuple[Per, ...]] = ("day", "week", "month")
 _FOR: Final = ("me", "house")
 _KEEP_KEYS: Final = frozenset(
     {"tool", "operation", "amount_cents_at_most", "times", "per", "weekdays", "for"}
@@ -91,10 +99,17 @@ class _Kept:
         self.operation = operation
         self.amount = _whole(arguments["amount_cents_at_most"], MOST_CENTS, "amount_cents_at_most")
         self.times = _whole(arguments["times"], MOST_TIMES, "times")
-        per = arguments["per"]
-        if per not in _PERIODS:
-            raise InvalidArguments("invalid", "per is day, week or month")
-        self.per = cast(str, per)
+        per: Per
+        match arguments["per"]:
+            case "day":
+                per = "day"
+            case "week":
+                per = "week"
+            case "month":
+                per = "month"
+            case _:
+                raise InvalidArguments("invalid", "per is day, week or month")
+        self.per: Per = per
         self.weekdays = _weekdays(arguments.get("weekdays"))
         whose = arguments.get("for")
         if whose is not None and whose not in _FOR:
@@ -263,20 +278,25 @@ class AgreementKeep:
                     # Run without the owner's yes: nothing is kept.
                     raise InvalidArguments("not_possible", _HOUSE_NEEDS_THE_OWNER)
                 told_after = await set_on_a_yes(session, ctx)
-            row = StandingAgreement(
-                tool_id=tool.id,
-                operation=kept.operation,
-                for_person_id=None if kept.for_house else ctx.person.id,
+            bounds = Bounds(
+                # A grant counts its days from Monday 0.
+                weekdays=() if kept.weekdays is None else [day - 1 for day in kept.weekdays],
                 amount_cents_at_most=kept.amount,
                 times=kept.times,
                 per=kept.per,
-                weekdays=kept.weekdays,
-                # Domo's own, kept on his own: given by no person.
-                given_by=None if ctx.on_his_own else ctx.person.id,
-                created_at=ctx.clock(),
             )
-            session.add(row)
-            await session.flush()
+            try:
+                row = await give(
+                    session,
+                    domo_actor() if kept.for_house else ctx.turn_subject,
+                    On("assistant") if kept.for_house else On("person", person_id=ctx.person.id),
+                    "operation",
+                    operation_scope(tool.id, kept.operation),
+                    f"a standing agreement on {tool.name}, {kept.operation}",
+                    bounds,
+                )
+            except NotAllowed as refused:
+                raise InvalidArguments("not_possible", f"{refused}. Nothing was done") from None
             agreement_id = row.id
             await session.commit()
         told: JsonObject = {"agreement": str(agreement_id)}
@@ -300,24 +320,28 @@ def _drop_argument(arguments: JsonObject) -> uuid.UUID:
 
 async def _droppable(
     session: AsyncSession, agreement_id: uuid.UUID, ctx: ToolContext, *, lock: bool = False
-) -> StandingAgreement:
-    """The agreement ``agreement_id`` in force, when this turn may withdraw it: one's own, or the
-    house's (Domo on his own withdraws only the house's there); whether the house's may be
-    withdrawn at once is ``_house_needs_the_owner``'s to say."""
-    row = await session.get(StandingAgreement, agreement_id, with_for_update=lock)
-    if row is None or row.withdrawn_at is not None:
+) -> AccessGrant:
+    """The agreement ``agreement_id`` in force (a grant on an operation), when this turn may
+    withdraw it: one's own, or the house's (Domo on his own withdraws only the house's there);
+    whether the house's may be withdrawn at once is ``_house_needs_the_owner``'s to say."""
+    row = await session.get(AccessGrant, agreement_id, with_for_update=lock)
+    if row is None or row.ended_at is not None or row.scope_kind != "operation":
         raise InvalidArguments("not_found", _NOT_YOURS)
-    if row.for_person_id is not None and (row.for_person_id != ctx.person.id or ctx.on_his_own):
+    if row.subject_kind == "assistant":
+        return row
+    if row.subject_kind != "person" or row.person_id != ctx.person.id or ctx.on_his_own:
         raise InvalidArguments("not_found", _NOT_YOURS)
     return row
 
 
-async def _house_needs_the_owner(
-    session: AsyncSession, row: StandingAgreement, ctx: ToolContext
-) -> bool:
+def _for_house(row: AccessGrant) -> bool:
+    return row.subject_kind == "assistant"
+
+
+async def _house_needs_the_owner(session: AsyncSession, row: AccessGrant, ctx: ToolContext) -> bool:
     """Whether withdrawing ``row`` waits for the owner's yes: the house's, asked by someone who
     may not set it (ruling R17)."""
-    return row.for_person_id is None and not await ctx.may_set_for_the_house(session)
+    return _for_house(row) and not await ctx.may_set_for_the_house(session)
 
 
 class AgreementDrop:
@@ -352,7 +376,7 @@ class AgreementDrop:
             target=None,
             effect="own_requests",
             destination="household",
-            facts={"for_house": row.for_person_id is None},
+            facts={"for_house": _for_house(row)},
         )
 
     async def _needs_the_owner(self, arguments: JsonObject, ctx: ToolContext) -> bool:
@@ -377,7 +401,12 @@ class AgreementDrop:
             if await _house_needs_the_owner(session, row, ctx):
                 # Run without the owner's yes: nothing is withdrawn.
                 raise InvalidArguments("not_possible", _HOUSE_NEEDS_THE_OWNER)
-            row.withdrawn_at = ctx.clock()
+            # The house's was written as the assistant's: he ends it once that was allowed.
+            by = domo_actor() if _for_house(row) else ctx.turn_subject
+            try:
+                await end(session, by, row, ctx.clock())
+            except NotAllowed as refused:
+                raise InvalidArguments("not_possible", f"{refused}. Nothing was done") from None
             await session.commit()
         return ToolOutcome(
             status="done",
@@ -386,30 +415,52 @@ class AgreementDrop:
         )
 
 
+async def _in_force(
+    session: AsyncSession, person_id: uuid.UUID | None, *, house: bool
+) -> list[AccessGrant]:
+    """The grants on operations in force of ``person_id`` (``None``: nobody's), and the house's
+    when ``house``, the oldest first."""
+    whose = (AccessGrant.subject_kind == "person") & (AccessGrant.person_id == person_id)
+    if house:
+        whose = whose | (AccessGrant.subject_kind == "assistant")
+    found = await session.scalars(
+        select(AccessGrant)
+        .where(whose, AccessGrant.scope_kind == "operation", AccessGrant.ended_at.is_(None))
+        .order_by(AccessGrant.created_at, AccessGrant.id)
+    )
+    return list(found.all())
+
+
 async def agreements_of(
     session: AsyncSession, ctx_person_id: uuid.UUID, *, owner: bool
 ) -> tuple[AgreementLine, ...]:
     """The agreements in force of the person ``ctx_person_id``, and the house's when they are the
-    owner, the oldest first: each as the context gives it (``prompts.AgreementLine``, data)."""
-    whose = StandingAgreement.for_person_id == ctx_person_id
-    if owner:
-        whose = whose | StandingAgreement.for_person_id.is_(None)
-    found = await session.execute(
-        select(StandingAgreement, MadeTool.name)
-        .join(MadeTool, MadeTool.id == StandingAgreement.tool_id)
-        .where(whose, StandingAgreement.withdrawn_at.is_(None), MadeTool.state != "removed")
-        .order_by(StandingAgreement.created_at, StandingAgreement.id)
-    )
-    return tuple(
-        AgreementLine(
-            id=str(row.id),
-            tool=f"{OFFERED_PREFIX}{name}",
-            operation=row.operation,
-            amount_cents_at_most=row.amount_cents_at_most,
-            times=row.times,
-            per=row.per,
-            weekdays=None if row.weekdays is None else tuple(row.weekdays),
-            for_house=row.for_person_id is None,
+    owner, the oldest first: each as the context gives it (``prompts.AgreementLine``, data). An
+    agreement on a tool removed is left out."""
+    grants = await _in_force(session, ctx_person_id, house=owner)
+    on = {row.id: operation_of(row.scope) for row in grants}
+    tool_ids = {found[0] for found in on.values() if found is not None}
+    tools = await session.execute(
+        select(MadeTool.id, MadeTool.name).where(
+            MadeTool.id.in_(sorted(tool_ids)), MadeTool.state != "removed"
         )
-        for row, name in found.all()
     )
+    names = {tool_id: name for tool_id, name in tools.all()}
+    lines: list[AgreementLine] = []
+    for row in grants:
+        found = on[row.id]
+        if found is None or found[0] not in names or row.times is None or row.per is None:
+            continue
+        lines.append(
+            AgreementLine(
+                id=str(row.id),
+                tool=f"{OFFERED_PREFIX}{names[found[0]]}",
+                operation=found[1],
+                amount_cents_at_most=row.amount_cents_at_most or 0,
+                times=row.times,
+                per=row.per,
+                weekdays=weekdays_told(row),
+                for_house=_for_house(row),
+            )
+        )
+    return tuple(lines)

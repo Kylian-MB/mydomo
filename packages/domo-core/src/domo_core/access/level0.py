@@ -45,7 +45,7 @@ from domo_core.access.marks import Danger
 
 Whose = Literal["person", "house", "other", "assistant"]
 WhoKind = Literal["person", "someone", "assistant"]
-ScopeKind = Literal["type", "thing", "place", "kind", "all"]
+ScopeKind = Literal["type", "thing", "place", "kind", "operation", "all"]
 SubjectKind = Literal["person", "role", "everyone", "someone", "assistant"]
 
 
@@ -176,6 +176,9 @@ class Question:
     amount_cents: int | None = None
     now: datetime | None = None
     unknown_things: bool = False
+    # The operation of a tool of the assistant's a program begins (``<tool id>:<operation>``),
+    # which a grant on that operation covers (a standing agreement: ``covering_grant``).
+    operation: str | None = None
 
 
 @dataclass(frozen=True)
@@ -262,6 +265,8 @@ def _covers(rule: Rule, question: Question, thing: ThingFacts | None) -> bool:
             return thing is not None and rule.scope == str(thing.place_id)
         case "kind":
             return thing is not None and rule.scope == thing.kind
+        case "operation":
+            return question.operation is not None and rule.scope == question.operation
 
 
 def _lock_holds(rule: Rule, question: Question) -> bool:
@@ -489,6 +494,26 @@ def holds_back(question: Question) -> No | None:
         locked = _locked(question, thing)
         if isinstance(locked, No):
             return locked
+    return None
+
+
+def covering_grant(question: Question) -> UUID | None:
+    """The grant on the operation a program begins that lets its cost pass without a yes (what was
+    a standing agreement, design of step 3, part 3.8), or ``None``: the base and the locks first,
+    then a grant on that very operation (``scope_kind`` ``operation``) that holds now, within its
+    amount, its days and its times (counted beforehand: ``Rule.used``). No other grant counts: a
+    grant on the tool lets it run, never spend without asking."""
+    if _base(question) is not None or _locked(question, None) is not None:
+        return None
+    for rule in question.rules:
+        if (
+            rule.kind == "grant"
+            and rule.scope_kind == "operation"
+            and not rule.words
+            and _covers(rule, question, None)
+            and _grant_holds(rule, question)
+        ):
+            return rule.id
     return None
 
 

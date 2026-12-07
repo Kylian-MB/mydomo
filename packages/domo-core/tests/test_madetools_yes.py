@@ -5,8 +5,9 @@ A tool declares its operations and their risks; each request of its program belo
 operation it began last. When one needs a yes nothing is done: the run stops, the stop is kept
 (``launch_stops``) and Domo is woken for whom the launch is (the owner, for the house) with what
 was to be done. The yes runs it again once (``take_yes``, ``launch(..., yes=...)``). A standing
-agreement lets a costly operation through without a yes, within its bounds, counted under a row
-lock. The programs are coroutines given to a ``FakeSandbox``; the tools' base is the test's own."""
+agreement (a grant on the operation, design of step 3, part 3.8) lets a costly operation through
+without a yes, within its bounds, counted under the spending's lock. The programs are coroutines
+given to a ``FakeSandbox``; the tools' base is the test's own."""
 
 import asyncio
 import contextlib
@@ -24,6 +25,7 @@ from conftest import FakeClock
 from domo_common.i18n import t
 from domo_common.sandbox_api import JsonObject, RunRequest
 from domo_core.access.actor import Actor, domo_actor
+from domo_core.access.models import AccessGrant
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import DEFAULT_POLICY, Risks
@@ -41,7 +43,7 @@ from domo_core.madetools import means as means_module
 from domo_core.madetools.handover import AskingTool, launch_in_a_turn
 from domo_core.madetools.launch import HOUSE, ForWhom, LaunchDeps, Launched, launch
 from domo_core.madetools.means import STOPPED, Chain, LaunchScope, Means
-from domo_core.madetools.models import DeclaredSpending, LaunchStop, StandingAgreement
+from domo_core.madetools.models import DeclaredSpending, LaunchStop
 from domo_core.madetools.offered import READ_AS, STOPPED_NEXT, offer_named, outcome_of
 from domo_core.madetools.risks import OperationsNotRight, read_operations
 from domo_core.madetools.settings import set_house
@@ -138,20 +140,44 @@ async def taken(
         return row
 
 
+def an_agreement(
+    tool_id: uuid.UUID,
+    for_person_id: uuid.UUID | None,
+    *,
+    operation: str = "order",
+    amount: int = 4000,
+    times: int = 1,
+    per: str = "week",
+    weekdays: list[int] | None = None,
+) -> AccessGrant:
+    """A standing agreement: a grant on the tool's operation, for the person (or the house, for
+    ``None``: on the assistant), its days said Monday 1 to Sunday 7."""
+    return AccessGrant(
+        subject_kind="assistant" if for_person_id is None else "person",
+        person_id=for_person_id,
+        scope_kind="operation",
+        scope=f"{tool_id}:{operation}",
+        amount_cents_at_most=amount,
+        times=times,
+        per=per,
+        weekdays=[] if weekdays is None else [day - 1 for day in weekdays],
+        reason="a standing agreement",
+        set_by="domo" if for_person_id is None else f"person:{for_person_id}",
+    )
+
+
+async def agreements_by_operation(session_factory) -> dict[str, Any]:
+    """When each agreement (a grant on an operation) ended, by its operation."""
+    async with session_factory() as reader:
+        found = await reader.scalars(
+            select(AccessGrant).where(AccessGrant.scope_kind == "operation")
+        )
+        return {row.scope.split(":", 1)[1]: row.ended_at for row in found.all()}
+
+
 async def keep_agreement(session_factory, tool_id: uuid.UUID, by: Person, **given: Any) -> None:
     async with session_factory() as writer:
-        writer.add(
-            StandingAgreement(
-                tool_id=tool_id,
-                operation="order",
-                for_person_id=given.pop("for_person_id", by.id),
-                amount_cents_at_most=given.pop("amount", 4000),
-                times=given.pop("times", 1),
-                per=given.pop("per", "week"),
-                weekdays=given.pop("weekdays", None),
-                given_by=by.id,
-            )
-        )
+        writer.add(an_agreement(tool_id, given.pop("for_person_id", by.id), **given))
         await writer.commit()
 
 
@@ -258,7 +284,7 @@ async def test_the_yes_serves_once_for_these_arguments_and_amount(
     assert came == Launched("done", 1)
     [spent] = await spending(session_factory)
     assert (spent.for_person_id, spent.operation, spent.amount_cents) == (dana.id, "order", 3250)
-    assert spent.agreement_id is None
+    assert spent.grant_id is None
     assert woken == []
     # The yes was used: it is not taken again, and a launch without it stops again.
     assert await taken(session_factory, first.id, tool.id, dana) is None
@@ -323,7 +349,7 @@ async def test_friday_up_to_40_euros_once_a_week(session_factory, dana):
     assert (await launched(deps, tool.id, dana)).status == "done"
     assert woken == []
     [spent] = await spending(session_factory)
-    assert spent.agreement_id is not None and spent.amount_cents == 3250
+    assert spent.grant_id is not None and spent.amount_cents == 3250
     # Again the same week: once a week only.
     clock.advance(timedelta(hours=2))
     assert (await launched(deps, tool.id, dana)).status == "stopped"
@@ -373,7 +399,7 @@ async def test_a_house_operation_that_costs_wakes_the_owner_and_an_owners_house_
     assert woken == [] and len(await stops(session_factory)) == 1
     [spent] = await spending(session_factory)
     assert (spent.for_person_id, spent.amount_cents) == (None, 3250)
-    assert spent.agreement_id is not None
+    assert spent.grant_id is not None
 
 
 async def test_an_owners_limit_reads_the_amount_and_what_was_spent(
@@ -984,19 +1010,7 @@ async def test_a_relaunch_declares_each_operation_of_the_run_once(
     session_factory, live_clock, dana
 ):
     tool = await add_tool(session_factory, "order", TWO_COSTS)
-    async with session_factory() as writer:
-        writer.add(
-            StandingAgreement(
-                tool_id=tool.id,
-                operation="tip",
-                for_person_id=dana.id,
-                amount_cents_at_most=1000,
-                times=1,
-                per="week",
-                given_by=dana.id,
-            )
-        )
-        await writer.commit()
+    await keep_agreement(session_factory, tool.id, dana, operation="tip", amount=1000)
 
     async def program(request: RunRequest, ask: FakeAsk) -> JsonValue:
         await ask({"do": "begin", "operation": "tip", "amount_cents": 500})
@@ -1437,7 +1451,7 @@ async def test_a_settled_begin_carried_into_a_new_week_counts_in_its_agreements_
     # Week 2: another order uses the week's one time.
     clock.advance(timedelta(days=7))
     assert (await launched(deps, tool.id, dana)).status == "stopped"
-    assert [s.agreement_id is not None for s in await spending(session_factory)] == [True, True]
+    assert [s.grant_id is not None for s in await spending(session_factory)] == [True, True]
     # The first one, answered now, would be a second order this week: it asks the cost's yes.
     yes = await taken(session_factory, waiting.id, tool.id, dana)
     assert (await launched(deps, tool.id, dana, yes)).status == "stopped"
@@ -1449,7 +1463,7 @@ async def test_a_settled_begin_carried_into_a_new_week_counts_in_its_agreements_
     yes = await taken(session_factory, cost.id, tool.id, dana)
     assert (await launched(deps, tool.id, dana, yes)).status == "done"
     under_it, under_a_yes = await spending(session_factory)
-    assert under_it.agreement_id is not None and under_a_yes.agreement_id is None
+    assert under_it.grant_id is not None and under_a_yes.grant_id is None
     assert (under_a_yes.amount_cents, under_a_yes.at) == (3250, clock())
 
 
@@ -1468,7 +1482,7 @@ async def test_a_settled_begin_carried_into_a_free_week_passes_under_its_agreeme
     # Nothing else was ordered this week: it is this week's one time, and nothing is asked.
     assert (await launched(deps, tool.id, dana, yes)).status == "done"
     [spent] = await spending(session_factory)
-    assert spent.agreement_id is not None and spent.at == clock()
+    assert spent.grant_id is not None and spent.at == clock()
     # The week's time is used: the next order asks.
     assert (await launched(deps, tool.id, dana)).status == "stopped"
     assert (await stops(session_factory))[-1].why == "costs"
@@ -1584,7 +1598,7 @@ async def test_a_house_operation_that_costs_wakes_domo_alone_and_his_yes_runs_it
     assert await requests_of(session_factory) == []
     # The money is declared for the house, never for the owner.
     [spent] = await spending(session_factory)
-    assert (spent.for_person_id, spent.amount_cents, spent.agreement_id) == (None, 3250, None)
+    assert (spent.for_person_id, spent.amount_cents, spent.grant_id) == (None, 3250, None)
     decided = [
         entry
         for entry in await audit_of(session_factory, "policy.decision")

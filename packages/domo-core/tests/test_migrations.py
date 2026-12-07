@@ -67,7 +67,6 @@ ALL_TABLES = {
     "tool_builds",
     "tools_spaces",
     "launch_stops",
-    "standing_agreements",
     "declared_spending",
     "tool_settings",
     "made_tool_launches",

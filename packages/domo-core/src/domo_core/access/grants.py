@@ -9,7 +9,12 @@ Who may write what is here, in code (decision 0005: "qui a le droit"):
 * **a lock** is set by the owner on anyone; by an adult of the house on a child; by anyone on
   what is theirs ("nobody in my room"); by the assistant when he judges it needed. Each lifts
   their own; the owner lifts any; the assistant never one he did not set;
-* "ask me first" is a lock whose setter's yes opens it (``ask_first_of``: the setter).
+* "ask me first" is a lock whose setter's yes opens it (``ask_first_of``: the setter);
+* **a grant on an operation** of a tool of the assistant's (what was a standing agreement: that
+  operation's cost passes without a yes, design of step 3, part 3.8) is the spender's: a person
+  gives it on themselves, for their own spending; the house's (on the assistant, whose launches
+  spend for the house) is given by the owner, or written by the assistant once the caller let
+  the house's be set (``tools.agreements``).
 
 A grant or a lock is ended (``ended_at``), never deleted (ledger R14). Nothing here commits; the
 caller owns the transaction. Words from outside never write here: these functions run only in the
@@ -34,7 +39,7 @@ from domo_core.people.models import MadeRole
 from domo_core.world.models import Place, Thing
 
 SubjectKind = Literal["person", "role", "everyone", "someone", "assistant"]
-ScopeKind = Literal["type", "thing", "place", "kind", "all"]
+ScopeKind = Literal["type", "thing", "place", "kind", "operation", "all"]
 
 # What a role never carries (part 3.5, ``ROLE_CEILING`` shortened): the owner's own types, and
 # what the assistant never does of himself (the models' keys, the caps, the succession, giving a
@@ -67,6 +72,7 @@ class Bounds:
     words: str | None = None
     amount_cents_at_most: int | None = None
     times: int | None = None
+    per: Literal["day", "week", "month"] | None = None
     on_site: bool = False
 
 
@@ -105,6 +111,14 @@ async def _may_give(
     if on.kind == "someone":
         raise NotAllowed("a voice nobody knows holds no key")
     owner = await _owner(session)
+    if scope_kind == "operation":
+        # One's own spending is one's own to let pass; the house's is the owner's, or the
+        # assistant's once the caller let it be set.
+        if on.kind == "person" and by.subject == "person" and on.person_id == by.person_id:
+            return
+        if on.kind == "assistant" and (by.subject == "domo" or by.person_id == owner):
+            return
+        raise NotAllowed("a spending is let pass by the one who spends, or for the house")
     if by.subject == "domo":
         if on.kind != "role":
             raise NotAllowed("the assistant gives access by roles only")
@@ -140,6 +154,7 @@ async def give(
         set_by=actor_label(by),
         amount_cents_at_most=bounds.amount_cents_at_most,
         times=bounds.times,
+        per=bounds.per,
         on_site=bounds.on_site,
         **_bounds(bounds),
     )

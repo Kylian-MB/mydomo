@@ -4,6 +4,7 @@ Each test is one sentence of the design: who asks, where, what, and what the cod
 Pure: no database, no clock, no model.
 """
 
+from dataclasses import replace
 from datetime import datetime
 from uuid import UUID, uuid4
 
@@ -19,6 +20,7 @@ from domo_core.access.level0 import (
     Where,
     Who,
     Yes,
+    covering_grant,
     decide,
 )
 
@@ -423,3 +425,30 @@ def test_a_child_with_a_key_on_the_door() -> None:
 def test_a_thing_the_world_does_not_know_has_no_natural_access() -> None:
     answer = decide(_ask(ALEX, LIVING_LIGHT, where=_in(LIVING), unknown_things=True))
     assert isinstance(answer, NoRule)
+
+
+def test_an_agreement_lets_a_cost_pass_within_its_bounds_and_nothing_else_does():
+    # "Order without asking me on Fridays, up to 40 euros, once a week" is a grant on the
+    # operation (part 3.8): within its amount and its times it covers the cost; past them, or on
+    # another operation, or under a lock on the tool, it does not, and no other grant stands for it.
+    order = "6b1f0a52-0000-4000-8000-000000000001:order"
+    agreement = Rule(
+        uuid4(), "grant", "operation", order, amount_cents_at_most=4000, times=1, weekdays=None
+    )
+    on_the_tool = Rule(uuid4(), "grant", "type", "made.order")
+    asked = Question(
+        who=ALEX,
+        action_type="made.order",
+        effect=Effect(costs=True),
+        operation=order,
+        amount_cents=3250,
+        rules=(on_the_tool, agreement),
+        now=EVENING,
+    )
+    assert covering_grant(asked) == agreement.id
+    assert covering_grant(replace(asked, amount_cents=4500)) is None
+    used = replace(agreement, used=1)
+    assert covering_grant(replace(asked, rules=(on_the_tool, used))) is None
+    assert covering_grant(replace(asked, operation=order.replace("order", "tip"))) is None
+    locked = Rule(uuid4(), "lock", "type", "made.order")
+    assert covering_grant(replace(asked, rules=(agreement, locked))) is None

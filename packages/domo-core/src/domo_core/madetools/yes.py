@@ -6,18 +6,20 @@ their digest), and Domo is woken with what was to be done. He asks, in his own w
 is given runs the launch again, once (``take_yes``): the same tool, for the same one, with the same
 arguments, for that operation and up to its amount. A yes is never used twice.
 
-An operation that costs passes without a yes when a standing agreement covers it
-(``agreement_covers``): kept for that tool, that operation and the same one (a person, or the
-house), not withdrawn, within its amount, on one of its weekdays (ISO numbers, Monday 1, in the
-household's zone; any day without them), and fewer times than it allows over the current calendar
-day, ISO week or month in the household's zone, counted on what was declared under it. It is read
-under a row lock of the agreement, held until the caller commits what it declares
-(``declare``): two launches at once under "once a week" pass once.
+An operation that costs passes without a yes when a grant on that operation covers it (what was
+a standing agreement: ``access.level0.covering_grant``, read through
+``madetools.access_of.cost_granted``): kept for that tool, that operation and the same one (a
+person, or the house), not withdrawn, within its amount, on its weekdays, and fewer times than it
+allows over the current calendar day, ISO week or month in the household's zone, counted on what
+was declared under it (``access.question``). It is read under the lock a begin takes on the
+spending of the one it spends for (``means.Means._hold_spending``), held until the caller commits
+what it declares (``declare``): two launches at once under "once a week" pass once.
 
 What a program says an operation costs is declared (``declare``: ``declared_spending``), apart
 from what models cost; the owner's limits read it as ``spent`` (``spent_by``, ``policy.facts``).
-A person's own earlier spendings of the same kind (``spent_like``) and their agreements on the tool
-(``agreements_of``) are what the yes-judge weighs a cost of theirs with (``offered``)."""
+A person's own earlier spendings of the same kind (``spent_like``) and their grants on the
+tool's operations (``operation_grants``) are what the judge weighs a cost of theirs with
+(``offered``)."""
 
 import hashlib
 import json
@@ -32,13 +34,10 @@ from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
+from domo_core.access.models import AccessGrant
+from domo_core.access.question import times_used
 from domo_core.household.settings import load_policy_settings
-from domo_core.madetools.models import (
-    AgreementPer,
-    DeclaredSpending,
-    LaunchStop,
-    StandingAgreement,
-)
+from domo_core.madetools.models import DeclaredSpending, LaunchStop
 from domo_core.policy.asks import Ask
 from domo_core.policy.program import Why
 from domo_core.policy.rights import Approver
@@ -59,7 +58,7 @@ def digest_of(arguments: JsonObject) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def period_start(per: Period | AgreementPer, now: datetime, zone: ZoneInfo | None) -> datetime:
+def period_start(per: Period, now: datetime, zone: ZoneInfo | None) -> datetime:
     """When the calendar ``per`` (day, ISO week from Monday, month) that holds ``now`` began, in
     the household's zone (UTC when it is not set)."""
     local = now.astimezone(zone or UTC)
@@ -76,67 +75,6 @@ def _for(
 ) -> ColumnElement[bool]:
     """That ``column`` is ``for_person_id``'s, or the house's (``NULL``) for ``None``."""
     return column.is_(None) if for_person_id is None else column == for_person_id
-
-
-async def agreement_covers(
-    session: AsyncSession,
-    *,
-    tool_id: uuid.UUID,
-    operation: str,
-    for_person_id: uuid.UUID | None,
-    amount_cents: int,
-    now: datetime,
-    zone: ZoneInfo | None,
-    leaving_out: uuid.UUID | None = None,
-) -> uuid.UUID | None:
-    """The standing agreement that covers this operation now (see the module docstring), the
-    oldest first; ``None`` when none does. The agreements read are locked until the caller's
-    transaction ends: what it declares under the one found counts for the next one asking.
-    ``leaving_out`` is the declaration an earlier run of the same chain made for this very begin
-    (``declare_again`` replaces it): it is not another use."""
-    found = await session.scalars(
-        select(StandingAgreement)
-        .where(
-            StandingAgreement.tool_id == tool_id,
-            StandingAgreement.operation == operation,
-            _for(StandingAgreement.for_person_id, for_person_id),
-            StandingAgreement.withdrawn_at.is_(None),
-            StandingAgreement.amount_cents_at_most >= amount_cents,
-        )
-        .order_by(StandingAgreement.created_at, StandingAgreement.id)
-        .with_for_update()
-    )
-    weekday = now.astimezone(zone or UTC).isoweekday()
-    for agreement in found.all():
-        if agreement.weekdays is not None and weekday not in agreement.weekdays:
-            continue
-        used = await used_in_its_period(session, agreement, now, zone, leaving_out=leaving_out)
-        if used < agreement.times:
-            return agreement.id
-    return None
-
-
-async def used_in_its_period(
-    session: AsyncSession,
-    agreement: StandingAgreement,
-    now: datetime,
-    zone: ZoneInfo | None,
-    *,
-    leaving_out: uuid.UUID | None = None,
-) -> int:
-    """How many times ``agreement`` was used in its period of now (``period_start``): the
-    spendings declared under it since then, but ``leaving_out``. Reads only."""
-    since = period_start(agreement.per, now, zone)
-    used = await session.scalar(
-        select(func.count())
-        .select_from(DeclaredSpending)
-        .where(
-            DeclaredSpending.agreement_id == agreement.id,
-            DeclaredSpending.at >= since,
-            *([] if leaving_out is None else [DeclaredSpending.id != leaving_out]),
-        )
-    )
-    return used or 0
 
 
 async def stop(
@@ -230,12 +168,12 @@ async def declare(
     tool_id: uuid.UUID | None,
     operation: str,
     amount_cents: int,
-    agreement_id: uuid.UUID | None,
+    grant_id: uuid.UUID | None,
     at: datetime,
 ) -> uuid.UUID | None:
     """Keep what a program said an operation let through costs (``declared_spending``), of the
-    tool ``tool_id`` (``None``: a program run by hand), with the agreement it passed under
-    (``None``: a yes, or for the house); its id. Nothing for nothing spent. Flushed."""
+    tool ``tool_id`` (``None``: a program run by hand), with the grant on that operation it passed
+    under (``None``: a yes); its id. Nothing for nothing spent. Flushed."""
     if amount_cents <= 0:
         return None
     row = DeclaredSpending(
@@ -243,7 +181,7 @@ async def declare(
         tool_id=tool_id,
         operation=operation,
         amount_cents=amount_cents,
-        agreement_id=agreement_id,
+        grant_id=grant_id,
         at=at,
     )
     session.add(row)
@@ -254,13 +192,16 @@ async def declare(
 async def carried_over(
     session: AsyncSession, declaration: DeclaredSpending, now: datetime, zone: ZoneInfo | None
 ) -> bool:
-    """Whether ``declaration`` passed under a standing agreement in an earlier period of it (its
-    day, week or month) than the one that holds ``now``: let through now, it is a use of this
-    period, to be read under the agreements again like any other."""
-    if declaration.agreement_id is None:
+    """Whether ``declaration`` passed under a grant counted per period in an earlier period of it
+    (its day, week or month) than the one that holds ``now``: let through now, it is a use of this
+    period, to be read under the grants again like any other."""
+    if declaration.grant_id is None:
         return False
-    agreement = await session.get(StandingAgreement, declaration.agreement_id)
-    return agreement is not None and declaration.at < period_start(agreement.per, now, zone)
+    grant = await session.get(AccessGrant, declaration.grant_id)
+    if grant is None or grant.per not in ("day", "week", "month"):
+        return False
+    per: Period = "day" if grant.per == "day" else "week" if grant.per == "week" else "month"
+    return declaration.at < period_start(per, now, zone)
 
 
 async def declare_again(
@@ -268,7 +209,7 @@ async def declare_again(
     declaration_id: uuid.UUID,
     *,
     amount_cents: int,
-    agreement_id: uuid.UUID | None,
+    grant_id: uuid.UUID | None,
     at: datetime,
 ) -> None:
     """The declaration an earlier run made for a begin, as a relaunch lets that begin through:
@@ -278,7 +219,7 @@ async def declare_again(
     row = await session.get(DeclaredSpending, declaration_id, with_for_update=True)
     if row is not None:
         row.amount_cents = amount_cents
-        row.agreement_id = agreement_id
+        row.grant_id = grant_id
         row.at = at
         await session.flush()
 
@@ -340,18 +281,49 @@ async def spent_like(
     return [(at.astimezone(zone).date(), amount) for at, amount in found.all()]
 
 
-async def agreements_of(
-    session: AsyncSession, *, person_id: uuid.UUID, tool_id: uuid.UUID
-) -> list[StandingAgreement]:
-    """The person's own standing agreements on the tool ``tool_id`` that still count, the oldest
-    first (a program run by hand has none)."""
-    found = await session.scalars(
-        select(StandingAgreement)
+def operation_scope(tool_id: uuid.UUID, operation: str) -> str:
+    """The scope of a grant on ``operation`` of the tool ``tool_id`` (``access.level0``: what was
+    a standing agreement)."""
+    return f"{tool_id}:{operation}"
+
+
+def operation_of(scope: str) -> tuple[uuid.UUID, str] | None:
+    """The tool and the operation a grant's scope names (``operation_scope``); ``None``: not one."""
+    tool, _, operation = scope.partition(":")
+    try:
+        return uuid.UUID(tool), operation
+    except ValueError:
+        return None
+
+
+def weekdays_told(row: AccessGrant) -> tuple[int, ...] | None:
+    """A grant's days as an agreement says them, Monday 1 to Sunday 7; ``None``: any day."""
+    return tuple(day + 1 for day in row.weekdays) if row.weekdays else None
+
+
+async def operation_grants(
+    session: AsyncSession, *, person_id: uuid.UUID, tool_id: uuid.UUID, now: datetime
+) -> list[tuple[AccessGrant, str, int]]:
+    """The person's own grants on operations of the tool ``tool_id`` that still count (their
+    agreements), the oldest first: each with its operation and how many of its times were used in
+    its period of now (counted by the code, in the household's zone). What the judge weighs a cost
+    of theirs with (``offered``)."""
+    settings = await load_policy_settings(session)
+    local = now.astimezone(settings.time_zone) if settings.time_zone else now
+    rows = await session.scalars(
+        select(AccessGrant)
         .where(
-            StandingAgreement.tool_id == tool_id,
-            StandingAgreement.for_person_id == person_id,
-            StandingAgreement.withdrawn_at.is_(None),
+            AccessGrant.subject_kind == "person",
+            AccessGrant.person_id == person_id,
+            AccessGrant.scope_kind == "operation",
+            AccessGrant.scope.startswith(f"{tool_id}:"),
+            AccessGrant.ended_at.is_(None),
         )
-        .order_by(StandingAgreement.created_at, StandingAgreement.id)
+        .order_by(AccessGrant.created_at, AccessGrant.id)
     )
-    return list(found.all())
+    found: list[tuple[AccessGrant, str, int]] = []
+    for row in rows.all():
+        on = operation_of(row.scope)
+        if on is not None:
+            found.append((row, on[1], await times_used(session, row, local, None)))
+    return found

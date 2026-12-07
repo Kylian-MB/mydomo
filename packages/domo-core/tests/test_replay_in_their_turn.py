@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from chat_support import ChatPilot, ChatServer, Member
+from domo_core.access.models import AccessGrant
 from domo_core.config import CoreSettings
 from domo_core.confirmations.judge import Judgement
 from domo_core.confirmations.service import amend_confirmation
@@ -17,7 +18,6 @@ from domo_core.conversation.prepare import NoKey
 from domo_core.conversation.starts import wake_after_decision, wake_before_expiry
 from domo_core.gatekeeper_client import GatekeeperClient
 from domo_core.llm.types import ToolCall
-from domo_core.madetools.models import StandingAgreement
 from domo_core.policy.models import PolicyRight
 from fakes import FakeChatModel, FakeSandbox
 from sqlalchemy import select
@@ -154,9 +154,11 @@ _AGREEMENT = {
 }
 
 
-async def _agreements(session_factory: Any) -> list[StandingAgreement]:
+async def _agreements(session_factory: Any) -> list[AccessGrant]:
     async with session_factory() as reader:
-        return list(await reader.scalars(select(StandingAgreement)))
+        return list(
+            await reader.scalars(select(AccessGrant).where(AccessGrant.scope_kind == "operation"))
+        )
 
 
 async def test_on_his_own_an_agreement_for_the_house_is_kept_then_dropped_by_the_owner_s_yes(
@@ -175,7 +177,7 @@ async def test_on_his_own_an_agreement_for_the_house_is_kept_then_dropped_by_the
     outcome, ran = await _yes(ctx, request.id, alex)
     assert outcome == "executed", ran
     [kept] = await _agreements(session_factory)
-    assert kept.for_person_id is None and kept.withdrawn_at is None
+    assert kept.subject_kind == "assistant" and kept.ended_at is None
     drop = ToolCall("d", "agreement_drop", json.dumps({"id": str(kept.id)}))
     record = await handle_tool_call(drop, ctx=ctx, reply_id=reply_id)
     assert record.status == "waiting", record.model_result
@@ -183,7 +185,7 @@ async def test_on_his_own_an_agreement_for_the_house_is_kept_then_dropped_by_the
     outcome, ran = await _yes(ctx, dropping.id, alex)
     assert outcome == "executed", ran
     [gone] = await _agreements(session_factory)
-    assert gone.withdrawn_at is not None
+    assert gone.ended_at is not None
 
 
 async def test_a_deny_of_house_set_written_for_him_still_refuses(session_factory):

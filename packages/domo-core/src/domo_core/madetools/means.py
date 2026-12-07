@@ -17,12 +17,13 @@ launch's first request:
   refused ``unknown_operation``); an operation that costs says its amount (else ``amount_missing``).
   Every request but a read must follow one (else ``no_operation``), and belongs to the operation
   begun last: its risks are that operation's, never less than the code's minimum
-  (``risks.minimum_risks``). The yes given for this launch (``LaunchScope.yes``) and the standing
-  agreements (``yes.agreement_covers``) are read here, where the amount is declared; a begin let
-  through that costs is declared (``yes.declare``, with the agreement it passed under). In a
-  relaunch, the begin an earlier run of the chain declared is not declared again: within that
-  amount its cost is settled (unless it passed under an agreement in an earlier period of it:
-  then it is read under the agreements again, as a use of this period), beyond it the cost is
+  (``risks.minimum_risks``). The yes given for this launch (``LaunchScope.yes``) and the grants on
+  the operation (what were standing agreements: ``access_of.cost_granted``) are read here, where
+  the amount is declared; a begin let through that costs is declared (``yes.declare``, with the
+  grant it passed under). In a relaunch, the begin an earlier run of the chain declared is not
+  declared again: within that amount its cost is settled (unless it passed under a grant counted
+  per period in an earlier period of it: then it is read under the grants again, as a use of this
+  period), beyond it the cost is
   asked again, and once let through the ledger holds what it is let through for now
   (``yes.declare_again``);
 * ``read`` and ``write`` (``program.base.read``, ``program.base.write``): one statement on the
@@ -168,6 +169,7 @@ from domo_core.access.decide import Verdict
 from domo_core.access.level0 import NoRule, Question
 from domo_core.accounts.actors import is_visiting
 from domo_core.actions.catalog import (
+    MADE_PREFIX,
     NO_RISK,
     PROGRAM_ACTIONS,
     PROGRAM_BEGIN,
@@ -184,7 +186,7 @@ from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.log import append_audit
 from domo_core.gatekeeper_client import OutRefused
 from domo_core.household.settings import load_policy_settings
-from domo_core.madetools.access_of import ProgramJudge, program_decision
+from domo_core.madetools.access_of import ProgramJudge, cost_granted, program_decision
 from domo_core.madetools.asks import (
     ActAsk,
     AskNotRight,
@@ -221,7 +223,6 @@ from domo_core.madetools.schema import schema_problem
 from domo_core.madetools.service import count_wake, tool_named
 from domo_core.madetools.settings import hit, span, starts, told, wait_for
 from domo_core.madetools.yes import (
-    agreement_covers,
     carried_over,
     declare,
     declare_again,
@@ -1015,7 +1016,7 @@ class Means:
         """Hold apart, until ``session`` ends, two begins that spend for the same one (a person,
         or the house): what one declares is in what the other's limits read (``spent``). Taken
         before the decision, in the order every path keeps: the tool's row (shared), then this
-        lock, then the agreements, the declaration and the stop, and the audit last. A program run
+        lock, then the grants, the declaration and the stop, and the audit last. A program run
         by hand has no tool's row."""
         if self._scope.tool_id is not None:
             await session.execute(
@@ -1120,7 +1121,7 @@ class Means:
                 and amount <= before.amount_cents
                 and not await carried_over(session, before, now, zone)
             )
-            agreement = before.agreement_id if before is not None and settled else None
+            grant = before.grant_id if before is not None and settled else None
             cost = NeedsYes("costs", "self", "yes")
             # A cost asked again of a begin an earlier run declared is answered only by a yes
             # given for that cost: one given for another request of that begin (the approval of
@@ -1132,34 +1133,32 @@ class Means:
             )
             answered = any(answers(given, cost) for given in for_cost)
             asks_one = not settled and not answered and not isinstance(decision, Refuse)
-            tool_id = self._scope.tool_id
-            if spends and asks_one and tool_id is not None:
-                # Locked until this transaction ends: what is declared under it counts for the
-                # next launch that asks.
-                agreement = await agreement_covers(
+            tool_id, tool_name = self._scope.tool_id, self._scope.tool_name
+            if spends and asks_one and tool_id is not None and tool_name is not None:
+                # Under the spending's lock until this transaction ends: what is declared under
+                # the grant counts for the next launch that asks.
+                grant = await cost_granted(
                     session,
-                    tool_id=tool_id,
-                    operation=operation.name,
-                    for_person_id=for_person_id,
-                    amount_cents=amount,
-                    now=now,
-                    zone=zone,
-                    leaving_out=None if before is None else before.id,
+                    self._scope.actor,
+                    policy,
+                    f"{MADE_PREFIX}{tool_name}",
+                    f"{tool_id}:{operation.name}",
+                    amount,
+                    now,
+                    not_counting=None if before is None else before.id,
                 )
             judged = judge_under_yes(
                 decision,
                 risks=risks,
                 for_domo=self._for_domo,
-                covered=settled or agreement is not None or self._scope.dry_run,
+                covered=settled or grant is not None or self._scope.dry_run,
                 yes=self._under_yes,
                 for_cost=for_cost,
             )
             if isinstance(judged, Go) and spends and before is not None:
                 # Spent now: the ledger holds what this begin is really let through for (lower,
                 # or more after its own yes), under what it passes now, in the period of now.
-                await declare_again(
-                    session, before.id, amount_cents=amount, agreement_id=agreement, at=now
-                )
+                await declare_again(session, before.id, amount_cents=amount, grant_id=grant, at=now)
                 self._declared[place] = (before.id, amount)
             elif isinstance(judged, Go) and spends:
                 # A tool's, or a program run by hand's (no tool: its spending outlives it).
@@ -1169,7 +1168,7 @@ class Means:
                     tool_id=tool_id,
                     operation=operation.name,
                     amount_cents=amount,
-                    agreement_id=agreement,
+                    grant_id=grant,
                     at=now,
                 )
                 if declaration is not None:
