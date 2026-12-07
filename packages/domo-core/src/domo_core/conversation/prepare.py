@@ -118,7 +118,7 @@ from domo_core.confirmations.store import paused_chains_of, pending_for_others
 from domo_core.confirmations.weighing import owner_judge
 from domo_core.conversation.changes import changes_for
 from domo_core.conversation.channel import Abilities, Listener
-from domo_core.conversation.done_check import EARLIER_TYPES
+from domo_core.conversation.done_check import EARLIER_TYPES, EarlierReach
 from domo_core.conversation.kept import KeptMessages
 from domo_core.conversation.seen import (
     SEEN_ACTIONS,
@@ -157,6 +157,7 @@ from domo_core.llm.router import KeyChoice, Route, choose_key, key_label, text_k
 from domo_core.llm.spending import LimitNote, at_limit, limit_notes
 from domo_core.llm.types import THINKING_ROOM, ChatMessage, ErrorKind, JsonObject, effort_rank
 from domo_core.madetools.launch import LaunchDeps
+from domo_core.madetools.library_index import connected_tools, index_of
 from domo_core.madetools.models import OFFERED_PREFIX
 from domo_core.madetools.offered import being_built_for, offer_named, offers, set_aside_for
 from domo_core.madetools.risks import operations_of, reaches_told
@@ -175,8 +176,8 @@ from domo_core.people.reach import has_account, known_records
 from domo_core.plans.models import Plan
 from domo_core.plans.schedule import as_local
 from domo_core.plans.service import builds_waited_on, waiting_of
-from domo_core.policy.catalog import PolicyTables, on_his_own_tables, shown
-from domo_core.policy.facts import effect_unknown
+from domo_core.policy.catalog import MADE_PREFIX, PolicyTables, on_his_own_tables, shown
+from domo_core.policy.facts import effect_unknown, left_nothing
 from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import RightsTable, load_rights
 from domo_core.policy.roles import Actor, Role, as_role, domo_actor
@@ -185,6 +186,8 @@ from domo_core.prompts import (
     MAX_FORMER_RULES_SHOWN,
     MAX_OWED_SHOWN,
     AboutToExpire,
+    AroundLine,
+    AroundNote,
     ArrivalNote,
     DuePlan,
     HouseholdLine,
@@ -234,6 +237,7 @@ from domo_core.tools.rights_tools import writer_timeouts
 from domo_core.toolsdb.store import ToolsBase
 from domo_core.trust.service import Trust
 from domo_core.trust.shown import trust_shown
+from domo_core.world.service import around
 
 if TYPE_CHECKING:
     # Only for the types of ``TurnDeps``: the turns Domo starts are prepared here.
@@ -1338,24 +1342,39 @@ async def prepare_turn(
             and any(action.seen is not None for action in actions.get(message.id, ()))
         ]
 
+        with_seen = {reply_id for reply_id, _lengths in acted}
+
         def told_within(
             history_chars: int,
-        ) -> tuple[list[ChatMessage], bool, tuple[str, ...]]:
+        ) -> tuple[list[ChatMessage], bool, tuple[str, ...], EarlierReach]:
             """The conversation as the model is shown it, for a history of ``history_chars``
             characters: the replies whose action lines tell what each act was on and what it
             gave are the newest that kept something of an action, within a share of those
             characters (``detailed_lines``). And whether one of those detailed lines shows what
             a program gave (``ToolContext.history_shows_tool_data``). And the types of what he
-            did in those replies, the newest first (``Prepared.earlier``: types only)."""
+            did in those replies, the newest first, but a launch of his tools that acted on
+            nothing (``Prepared.earlier``: types only), and how far that reaches
+            (``Prepared.earlier_reach``: his newest replies up to the first whose acts are not
+            detailed)."""
             detailed = detailed_lines(acted, chars=history_chars // SEEN_HISTORY_SHARE)
             earlier = tuple(
                 dict.fromkeys(
                     action.action_type
                     for reply_id in detailed
                     for action in actions.get(reply_id, ())
-                    if action.status == "done"
+                    # A launch of his tools that acted on nothing did not do it.
+                    if action.status == "done" and not left_nothing(action.summary)
                 )
             )[:EARLIER_TYPES]
+            # His newest replies whose acts are all told: each detailed, or with no act kept.
+            replies, since = 0, None
+            for message in reversed(before):
+                if message.role != "assistant":
+                    continue
+                if message.id in with_seen and message.id not in detailed:
+                    break
+                replies, since = replies + 1, message.created_at
+            reach = EarlierReach(replies, since)
             tool_data = any(
                 action.seen.get("from_tool") is True and bool(action.seen.get("gave"))
                 for reply_id, last in detailed.items()
@@ -1391,10 +1410,10 @@ async def prepare_turn(
             elif expiring is not None:
                 # A request is about to lapse: the same.
                 conversation.append(ChatMessage("user", EXPIRY_MARKER))
-            return merge_consecutive_roles(conversation), tool_data, earlier
+            return merge_consecutive_roles(conversation), tool_data, earlier, reach
 
         settings = deps.settings
-        told, shows_tool_data, earlier = told_within(settings.max_history_chars)
+        told, shows_tool_data, earlier, reach = told_within(settings.max_history_chars)
         history = select_history(told, max_chars=settings.max_history_chars)
         # The key of the request, and what the person is told of the money (read again at every
         # turn: what was spent changes with each call).
@@ -1425,7 +1444,7 @@ async def prepare_turn(
             if history_chars < settings.max_history_chars:
                 # A shorter history of his choosing: the detail of his acts is weighed again
                 # against it, or one busy reply would leave the history empty.
-                told, shows_tool_data, earlier = told_within(history_chars)
+                told, shows_tool_data, earlier, reach = told_within(history_chars)
                 history = select_history(told, max_chars=history_chars)
             max_output_tokens = bounded(
                 chosen.output_tokens, least=MIN_OUTPUT_TOKENS, most=settings.max_output_tokens
@@ -1599,6 +1618,16 @@ async def prepare_turn(
             (),
         )
         plans = () if elsewhere and not trusted_here else found_plans
+        # Where the person is, its things and who else is there, when the house knows it (spec
+        # 3.5): the rest of the house is searched (``world_look``). Like the plans, never read
+        # where someone else may hear it unless the code is sure of them (spec 5, presence).
+        whereabouts = (
+            None
+            if elsewhere and not trusted_here
+            else await read_or_nothing(
+                session, "where they are", lambda: around_of(session, person.id, now), None
+            )
+        )
         page_id = request.speaker.page_person_id
         if page_id is not None:
             names = await _display_names(session, [page_id])
@@ -1635,10 +1664,15 @@ async def prepare_turn(
         ready = await read_or_nothing(session, "tools made", lambda: ready_tools(session), [])
         # What each is built to reach, as declared on its row: said with what one woke him with.
         reaches = {tool.name: tuple(reaches_told(operations_of(tool.operations))) for tool in ready}
+        # The tools that have an open address: a starter's line in the index says it.
+        connected = await read_or_nothing(
+            session, "tools connected", lambda: connected_tools(session), frozenset[str]()
+        )
         made = offers(
             ready,
             made_tool_deps(deps),
-            # How many a turn offers is Domo's setting (the others wait for ``tool_find``).
+            # How many a turn offers for a direct call is Domo's setting, eight at most (the others
+            # are in the library's index); those he chose come first.
             most=await read_or_nothing(
                 session,
                 "tools offered",
@@ -1684,6 +1718,16 @@ async def prepare_turn(
     made_tool_named: Callable[[str], Awaitable[InternalTool | None]] | None = made_tool_finder(deps)
     acting = actor_of(speaker, person)
     tools = tools_for(acting, registry, policy, rights=rights, on_his_own=on_his_own)
+    # The library's index: every ready tool the turn may launch, one line each (decision 0028).
+    launcher = domo_actor() if on_his_own else acting
+    library = index_of(
+        [
+            tool
+            for tool in ready
+            if rights.resolve(launcher, f"{MADE_PREFIX}{tool.name}", policy).allowed
+        ],
+        connected,
+    )
     # What exists in the household and the rights keep from them: Domo says whose it is, never
     # that a tool is missing (the owner's trial of 0.9.1).
     kept = tools_kept_from(acting, registry, policy, rights=rights, on_his_own=on_his_own)
@@ -1855,6 +1899,8 @@ async def prepare_turn(
             speaking=speaking,
             # What is kept aside here, with its age: he judges whether to read again.
             shelf=() if shelf is None else shelf_lines(shelf, person.id, deps.clock()),
+            around=whereabouts,
+            library=library,
         ),
         history=history,
         tools=tools,
@@ -1885,9 +1931,28 @@ async def prepare_turn(
         together_at_once=at_once,
         spoken=request.abilities.spoken,
         earlier=earlier,
+        earlier_reach=reach,
         began=began,
     )
     return Turn(deps, prepared)
+
+
+async def around_of(
+    session: AsyncSession, person_id: uuid.UUID, now: datetime
+) -> AroundNote | None:
+    """Where the person is, as the context tells it (``world.service.around``); ``None`` when the
+    house knows no place for them."""
+    found = await around(session, person_id, now)
+    if found is None:
+        return None
+    return AroundNote(
+        place=found.place,
+        things=tuple(
+            AroundLine(name=thing.name or thing.ref, kind=thing.kind, state=thing.state)
+            for thing in found.things
+        ),
+        people=tuple(found.people),
+    )
 
 
 async def _same_name(

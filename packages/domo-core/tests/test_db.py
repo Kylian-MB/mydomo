@@ -82,6 +82,7 @@ def test_every_table_is_declared_on_the_shared_base():
         "made_tool_versions",
         "hand_runs",
         "made_tool_triggers",
+        "listens",
         "made_tool_runs",
         "action_kinds",
         "tool_builds",
@@ -110,6 +111,14 @@ def test_every_table_is_declared_on_the_shared_base():
         "person_channel_refs",
         # A former owner's rule the assistant judged to keep as it is (migration 0079).
         "former_rules_kept",
+        # The world (migration 0083).
+        "places",
+        "things",
+        "world_kinds",
+        "presence",
+        "microphone_places",
+        # The ways of a request (migration 0085).
+        "request_ways",
     }
 
 

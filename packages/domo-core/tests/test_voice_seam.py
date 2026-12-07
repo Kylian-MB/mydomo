@@ -441,6 +441,10 @@ ORDINARY = frozenset(
         "models.choose",
         "models.refresh",
         "memory.keep",
+        # The house as he knows it (0.18.0): his look, and a name, a room or who is where
+        # corrected; what he knows, like a memory kept, never a gesture on a thing.
+        "world.look",
+        "world.set",
         "people.nickname_keep",
         "people.nickname_forget",
         "confirmation.own_idea",

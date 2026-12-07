@@ -1,5 +1,6 @@
-# For the measuring script only (scripts/turn_bench/run.py): a second compose file, added to the
-# compose.yaml of the checkout that is measured. Never use it to run a real instance.
+# For the measuring scripts only (scripts/turn_bench/run.py and volume.py): a second compose
+# file, added to the compose.yaml of the checkout that is measured. Never use it to run a real
+# instance.
 #
 # The product is built from the checkout as it is (its compose.yaml is the first file, and the
 # project directory): nothing of it is changed here. A result set aside is kept the ten minutes
@@ -10,7 +11,11 @@
 #   FAKE_DEVICE_PLAIN_NAMES, FAKE_DEVICE_LONG_IDS
 #                          the rooms told by the house or to be learned, and ids as long as
 #                          real ones (``--rooms learned``: 0 and 1; else 1 and 0, the house of
-#                          piece A byte for byte)
+#                          piece A byte for byte; for the tool home, always 1, and long ids
+#                          with ``--rooms learned``)
+#   FAKE_DEVICE_HA_HOUSE   which of its houses the fake shows as Home Assistant (house or relays)
+#   FAKE_DEVICE_CHATTER    how many changes a second it tells every listen besides (volume.py;
+#                          0, none, for the passes)
 #
 # One service is added: a house system (the fake device), on the egress network, the way out of
 # the gatekeeper, as a device on another machine of the house. It publishes no port.
@@ -44,6 +49,8 @@ services:
       FAKE_DEVICE_DELAY_MS: ${FAKE_DEVICE_DELAY_MS:-400}
       FAKE_DEVICE_PLAIN_NAMES: ${FAKE_DEVICE_PLAIN_NAMES:-1}
       FAKE_DEVICE_LONG_IDS: ${FAKE_DEVICE_LONG_IDS:-0}
+      FAKE_DEVICE_HA_HOUSE: ${FAKE_DEVICE_HA_HOUSE:-house}
+      FAKE_DEVICE_CHATTER: ${FAKE_DEVICE_CHATTER:-0}
       TZ: ${TZ:-UTC}
     networks:
       - egress

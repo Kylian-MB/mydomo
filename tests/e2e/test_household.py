@@ -1832,6 +1832,11 @@ def test_an_adult_s_yes_for_a_child_is_weighed_before_it_runs(household: Househo
     first = {"display_name": WEIGHING_OWNER_MARKER, "role": "guest", "guest_days": 2}
     asked = send_and_wait(sam, judged("do", tool_message("household_invite", first)))
     expect(reply_text(asked)).to_have_text("Fake tool result: waiting_for_confirmation")
+    # The owner's yes below wakes Domo in Sam's conversation; his open page finds that reply by
+    # asking every few seconds. It is waited for before Sam writes again, or it would be counted
+    # as the reply to Sam's next message.
+    decided = assistant_replies(sam).filter(has_text=DECIDED)
+    decided_before = decided.count()
     alex.reload()
     waiting = alex.locator("#approvals .confirmation-card")
     expect(waiting).to_have_count(1, timeout=T)
@@ -1852,6 +1857,7 @@ def test_an_adult_s_yes_for_a_child_is_weighed_before_it_runs(household: Househo
         "WHERE action = 'confirmation.yes_weighed'",
     )
     assert weighed.endswith("owner"), weighed
+    expect(decided).to_have_count(decided_before + 1, timeout=2 * T)
 
     # Sam invites someone the weighing declines: Alex's yes ends it refused, with the reason.
     second = {"display_name": WEIGHING_DECLINE_MARKER, "role": "guest", "guest_days": 2}

@@ -579,13 +579,17 @@ async def test_the_machine_that_hosts_me_is_closed_unless_opened_as_such(vault):
     assert len(site.seen) == 1
 
 
-async def test_an_address_opened_on_the_host_that_leads_elsewhere_is_closed(vault):
+async def test_an_address_opened_on_the_host_that_leads_elsewhere_says_it_is_not_on_the_host(
+    vault,
+):
+    # Bench round 7: it is open, but as a port of the machine that hosts Domo, and it leads to a
+    # device of the house: "closed_address" made him open the very same thing again.
     async with Site() as site:
         request = ask(
             f"http://device.test:{site.port}/",
             open=[OpenAddress(host="device.test", port=site.port, on_host=True)],
         )
-        assert await refused(make_relay(vault), request) == "closed_address"
+        assert await refused(make_relay(vault), request) == "not_on_host"
     assert site.seen == []
 
 

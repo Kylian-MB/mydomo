@@ -1,6 +1,6 @@
 # La restructuration passe avant tout le reste
 
-Décidé le 2026-12-02, lancée le 2026-12-05. État : en vigueur (étape 1 finie, étape 2 en cours).
+Décidé le 2026-12-02, lancée le 2026-12-05. État : en vigueur (étapes 1 et 2 finies).
 
 Remplace : « A, B, C puis ton essai » (2026-11-28).
 
@@ -9,6 +9,9 @@ Remplace : « A, B, C puis ton essai » (2026-11-28).
 > « À la fin des 5 étapes » (2026-12-02, sur le moment de ton essai)
 
 > « On peu lancer la restructuration […] » (2026-12-05)
+
+> « Fusionner, et l'exiger à l'étape 4 » (2026-12-07, sur la preuve du rejeu des relais, qui ne
+> tient pas à la fin de l'étape 2)
 
 ## Ce que ça veut dire
 
@@ -19,6 +22,10 @@ Aucune nouveauté n'est construite hors de ces cinq étapes, dans cet ordre :
 3. l'accès naturel, à la place des droits d'aujourd'hui ;
 4. le tour rapide, avec « seulement ce qui te sert » ;
 5. les leçons automatiques et le nettoyage.
+
+L'étape 2 est fusionnée sans sa preuve du rejeu des relais : la cause est dans l'ancien tour, que
+l'étape 4 refait, et la preuve y est exigée. Tu n'as pas retenu une 0.18.1 juste après, ni d'attendre
+qu'elle passe pour fusionner.
 
 Chaque étape est une branche, une conception courte et une fusion. Ton essai vient une seule fois, à la
 fin, sur la version entière. Android, « le premier mot plus vite » et « Domo répond pendant qu'il

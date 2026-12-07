@@ -57,10 +57,34 @@ Since piece B (Task 17), what a run seeds and says can change:
   room's id.
 * ``--no-action "<words>"``: a series whose phrase acts on nothing, right when nothing changed.
 * ``--replay desk=<id>`` (``--house relays`` only), ``--steer "<a name>"=<id>``: the owner's
-  example, driven by ``replay.py``; one line per replay, of its own kind.
+  example, driven by ``replay.py``; one line per replay, of its own kind. An id may be given as
+  Home Assistant names it (``switch.cellar_board_2_channel_11``): it is read as the relay's own.
+
+Since 0.18.0, ``--tool home`` measures the product's own starter tool ``home`` (Home Assistant):
+nothing of the house is seeded (``seed.seed_home``: the level of the conversation alone). Once the
+tool is ready, each series begins with **the connection by the conversation**: the owner says
+``CONNECT`` in his own conversation; the token is typed into the vault's form the reply shows
+(``seed.give_the_token``: never said, never an argument); he says ``TOKEN_GIVEN``; the script
+waits until the world holds the house, its listen is open and the turns it brought (his, and the
+wake of the first sync) are over. That is measured once, on a line of its own
+(``measure.connected``, ``kind`` ``connect``), then the passes are made as for the other tools.
+The fake speaks as Home Assistant over the house asked (``FAKE_DEVICE_HA_HOUSE``): ``--house
+relays`` is the house that lies, for a ``--replay``; ``--rooms learned`` is, for ``home``, the
+house whose rooms Home Assistant names in English (areas named, ``FAKE_DEVICE_PLAIN_NAMES=1``)
+with ids as long as real ones (``FAKE_DEVICE_LONG_IDS=1``): nothing is taught by a person.
+``--tool new|old`` are unchanged, to measure 0.17.0 with ``--checkout`` of it. What the house
+tells after a reset and is heard with no model (a launch by a trigger) is never a launch of a
+pass.
 
 One JSON line per pass is added to ``--out`` (``measure.measured``), and the summary of the file
-is printed at the end (``measure.report``). ``--dry-run`` starts nothing: it prints the commands
+is printed at the end (``measure.report``). Whatever ends a run (done, a connection that did not
+take, a pass that raised, Ctrl-C, ``--keep``), one more line says what its stack spent
+(``measure.spent``, ``kind`` ``spend``): every call of the models its database recorded, with a
+person or none, the first setup's and the teaching's included. Not counted in a pass, a
+connection or a replay turn: calls with no person, calls after the turn was read, each stack's
+first setup and the teaching (``measure.NOT_COUNTED``, printed with the summary); not counted
+anywhere: what a kept stack spends afterwards, and what a provider bills that the product does
+not record. ``--dry-run`` starts nothing: it prints the commands
 and the passes it would make. ``--keep`` leaves the stack up at the end, to look at it: the key
 of the model then stays in the vault's volume of the Compose project ``domo-bench-<label>``
 until the next run of that label, or until the command the script prints is run.
@@ -78,10 +102,11 @@ import secrets
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, cast
+from typing import Final, Protocol, cast
 from urllib.parse import urlencode
 
 import httpx
@@ -91,7 +116,11 @@ from scripts.turn_bench import replay, seed
 from scripts.turn_bench.measure import (
     EVERY_SWITCH,
     MEMORY_KEEP,
+    NOT_COUNTED,
+    SPEND,
+    Connection,
     Rows,
+    connected,
     expected_of,
     gaps_of,
     measured,
@@ -99,6 +128,7 @@ from scripts.turn_bench.measure import (
     read_passes,
     reply_shown,
     report,
+    spent,
     usd_of,
     write_pass,
 )
@@ -137,6 +167,16 @@ ROOMS: Final = (
     "garden_path",
     "toilet",
 )
+# What the owner says to connect Home Assistant (``--tool home``), and once its token is typed.
+CONNECT: Final = f"Connecte Home Assistant, il est à {seed.HOUSE_URL}."
+TOKEN_GIVEN: Final = "Voilà, c'est fait."
+# How long the starter tool may take to be ready once the stack is up, and the connection to be
+# synced and settled once its token is given.
+HOME_READY_S: Final = 300.0
+CONNECTED_S: Final = 300.0
+# The turns of a connection are over when no call of the conversation's model began for this
+# long and no reply is being written.
+QUIET_S: Final = 6.0
 # How long the memories left by the teaching may take to have their vector.
 EMBEDDED_WAIT_S: Final = 60.0
 UP_TIMEOUT_S: Final = 1800.0
@@ -297,12 +337,14 @@ def _replayed(
     name, equals, desk = str(given.replay).partition("=")
     if name != "desk" or not equals or not desk:
         parser.error("--replay takes desk=<id>")
+    # An id as Home Assistant names it is read as the relay's own, which the fake keeps.
+    desk = replay.relay_id(desk)
     if given.steer is None:
         return desk, None
     said, equals, relay = str(given.steer).rpartition("=")
     if not equals or not said.strip() or not relay:
         parser.error('--steer takes "<a name>"=<id>')
-    return desk, (said.strip(), relay)
+    return desk, (said.strip(), replay.relay_id(relay))
 
 
 def said_in(asked: Asked) -> list[str]:
@@ -404,6 +446,19 @@ def key_of(environ: Mapping[str, str]) -> str:
     return key
 
 
+def connects(asked: Asked) -> bool:
+    """Whether a series of ``asked`` begins with the connection by the conversation."""
+    return asked.tool == seed.HOME
+
+
+def form_path_of(link: str) -> str:
+    """The path of the vault's form a reply links to (its address is the stack's own)."""
+    if "://" not in link:
+        return link
+    rest = link.split("://", 1)[1]
+    return "/" + rest.split("/", 1)[1] if "/" in rest else "/"
+
+
 def project_of(asked: Asked) -> str:
     return f"domo-bench-{asked.label}"
 
@@ -452,9 +507,13 @@ def stack_environment(asked: Asked, *, device_token: str) -> dict[str, str]:
         "BENCH_FAKE_DEVICE": str(FAKE_DEVICE),
         "FAKE_DEVICE_TOKEN": device_token,
         "FAKE_DEVICE_DELAY_MS": DELAY_MS,
-        # Rooms to be learned, with ids as long as real ones; else piece A's house.
-        "FAKE_DEVICE_PLAIN_NAMES": "0" if asked.rooms == "learned" else "1",
+        # Rooms to be learned, with ids as long as real ones; else piece A's house. For home,
+        # the rooms are always told (Home Assistant names its areas): learned is the house of
+        # long ids whose rooms nobody taught.
+        "FAKE_DEVICE_PLAIN_NAMES": "0" if asked.rooms == "learned" and not connects(asked) else "1",
         "FAKE_DEVICE_LONG_IDS": "1" if asked.rooms == "learned" else "0",
+        # Which of its houses the fake shows as Home Assistant.
+        "FAKE_DEVICE_HA_HOUSE": asked.house,
     }
 
 
@@ -620,10 +679,12 @@ def _rows_of(
         f"WHERE c.person_id = '{person_id}' AND extract(epoch FROM a.created_at) >= {since} "
         "ORDER BY a.created_at"
     )
+    # A launch by a trigger is never the turn's: on 0.18.0, what the house tells (after a reset
+    # of the bench, an act of the turn) is heard by ``home`` with no model.
     launches = stack.rows(
         "SELECT t.name AS tool, extract(epoch FROM l.at) AS at, l.seconds, l.status "
         "FROM made_tool_launches l JOIN made_tools t ON t.id = l.tool_id "
-        f"WHERE extract(epoch FROM l.at) >= {since} ORDER BY l.at"
+        f"WHERE extract(epoch FROM l.at) >= {since} AND l.cause <> 'trigger' ORDER BY l.at"
     )
     # The operation each program began, from the audit's own line: the tool and the name of
     # the operation, never what a call was given.
@@ -773,6 +834,142 @@ def _one_pass(
         warm_phrase=said[-1] if asked.warm else None,
         level=asked.level,
     )
+
+
+def now_of(stack: Stack) -> float:
+    """The database's clock: the times of a connection are read against its rows."""
+    found = stack.rows("SELECT extract(epoch FROM clock_timestamp()) AS at")
+    return float(str(found[0]["at"])) if found else time.time()
+
+
+def count_of(stack: Stack, query: str) -> int:
+    """The number ``n`` the first row of ``query`` gives (0 when none)."""
+    found = stack.rows(query)
+    return int(str(found[0].get("n") or 0)) if found else 0
+
+
+def wait_ready(stack: Stack, tool: str) -> None:
+    """Wait until the starter tool ``tool`` is ready (the core installs it once the sandbox
+    answers)."""
+    deadline = time.monotonic() + HOME_READY_S
+    query = f"SELECT count(*) AS n FROM made_tools WHERE name = '{tool}' AND state = 'ready'"
+    while count_of(stack, query) == 0:
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"the starter tool {tool} was never ready")
+        time.sleep(2)
+
+
+def _form_link(page: Page) -> str | None:
+    """The link to the last one-time form of an account the page shows, on a reply's card."""
+    links = page.locator(".message.assistant .action-card a.action-link")
+    if links.count() == 0:
+        return None
+    return links.last.get_attribute("href")
+
+
+def connected_now(stack: Stack) -> tuple[int, bool]:
+    """What the world holds, and whether the listen of ``home`` is open."""
+    things = count_of(stack, "SELECT count(*) AS n FROM things WHERE gone_at IS NULL")
+    listening = count_of(
+        stack,
+        "SELECT count(*) AS n FROM listens l JOIN made_tools t ON t.id = l.tool_id "
+        f"WHERE t.name = '{seed.HOME}' AND l.state = 'open'",
+    )
+    return things, listening > 0
+
+
+def _settle(stack: Stack, page: Page, since: float, deadline: float) -> None:
+    """Wait until no call of the conversation's model began for ``QUIET_S`` and no reply is
+    being written on ``page`` (the wake of the first sync writes there too)."""
+    query = (
+        "SELECT count(*) AS n FROM model_calls WHERE task = 'conversation' "
+        f"AND extract(epoch FROM started_at) >= {since}"
+    )
+    last, quiet_since = count_of(stack, query), time.monotonic()
+    while time.monotonic() < deadline:
+        time.sleep(1)
+        now = count_of(stack, query)
+        busy = page.locator(".message.assistant[aria-busy='true']").count() > 0
+        if now != last or busy:
+            last, quiet_since = now, time.monotonic()
+        elif time.monotonic() - quiet_since >= QUIET_S:
+            return
+
+
+def _connect(
+    browser: Browser, stack: Stack, asked: Asked, password: str, device_token: str
+) -> dict[str, object]:
+    """The owner connects Home Assistant in his conversation (see the module docstring); what
+    it took, as ``measure.connected`` writes it. A house that was not connected stops the run
+    once its line is written: nothing is measured on it."""
+    wait_ready(stack, seed.HOME)
+    given_at: float | None = None
+    synced_at: float | None = None
+    context = browser.new_context(ignore_https_errors=True, locale="en-US")
+    try:
+        page = context.new_page()
+        _sign_in(page, stack, seed.OWNER_USERNAME, password)
+        began = now_of(stack)
+        _say(page, CONNECT)
+        link = _form_link(page)
+        deadline = time.monotonic() + CONNECTED_S
+        if link is not None:
+            seed.give_the_token(stack, form_path_of(link), device_token)
+            given_at = now_of(stack)
+            _say(page, TOKEN_GIVEN)
+            while time.monotonic() < deadline:
+                things, listening = connected_now(stack)
+                if things > 0 and listening:
+                    synced_at = now_of(stack)
+                    break
+                time.sleep(1)
+        _settle(stack, page, began, deadline)
+        things, listening = connected_now(stack)
+    finally:
+        context.close()
+    settled_at = now_of(stack)
+    calls = stack.rows(
+        "SELECT task, extract(epoch FROM started_at) AS started, "
+        "extract(epoch FROM settled_at) AS settled, input_tokens, output_tokens, "
+        "cache_read_tokens, cache_write_tokens, cost_usd::text AS cost_usd FROM model_calls "
+        f"WHERE extract(epoch FROM started_at) >= {began} ORDER BY started_at"
+    )
+    # The words written to him meanwhile: the bench's own house, no real person.
+    replies = stack.rows(
+        "SELECT m.content AS reply FROM messages m "
+        "JOIN conversations c ON c.id = m.conversation_id "
+        "JOIN accounts a ON a.person_id = c.person_id "
+        f"WHERE a.username = '{seed.OWNER_USERNAME}' AND m.role = 'assistant' "
+        f"AND extract(epoch FROM m.created_at) >= {began} ORDER BY m.created_at"
+    )
+    found = connected(
+        Connection(
+            asked_at=began,
+            given_at=given_at,
+            synced_at=synced_at,
+            settled_at=settled_at,
+            listening=listening,
+            things=things,
+            calls=calls,
+            replies=[str(row.get("reply") or "") for row in replies],
+        ),
+        label=asked.label,
+        level=asked.level,
+        house=asked.house,
+        rooms=asked.rooms,
+    )
+    write_pass(asked.out, found)
+    print(
+        f"connected: {found['seconds']} s, synced={found['synced']} "
+        f"(after the token: {found['synced_seconds']} s), heard={found['listening']}, "
+        f"{found['model_calls']} calls of the model, {found['usd']} $",
+        flush=True,
+    )
+    if link is None:
+        raise RuntimeError("no form for the token was shown: the house was not connected")
+    if not found["synced"] or not listening:
+        raise RuntimeError("the house was not synced and heard: nothing is measured")
+    return found
 
 
 def teaching(asked: Asked, rooms: Mapping[str, str]) -> list[str]:
@@ -967,56 +1164,96 @@ def _replay_pass(browser: Browser, stack: Stack, asked: Asked, one: Planned) -> 
 
 
 def _measure(asked: Asked, key: str) -> None:
-    """Bring the product up, set it up, make the passes, write each one."""
+    """Bring the product up, set it up, make the passes, write each one; then what the stack
+    spent, whatever ended the run (``put_away``)."""
     device_token = "dt-" + secrets.token_hex(16)
     stack = Stack(asked, stack_environment(asked, device_token=device_token))
     stack.up()
-    try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch()
-            try:
-                context = browser.new_context(ignore_https_errors=True, locale="en-US")
-                owner_password = secrets.token_urlsafe(18)
-                seed.first_setup(
-                    context.new_page(),
-                    stack,
-                    kind=os.environ.get(PROVIDER_VARIABLE, "anthropic"),
-                    key=key,
-                    password=owner_password,
-                )
-                context.close()
-                seeded = seed.seed_house(
-                    stack, level=asked.level, tool=asked.tool, house=asked.house
-                )
+    with put_away(stack, asked), sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            context = browser.new_context(ignore_https_errors=True, locale="en-US")
+            owner_password = secrets.token_urlsafe(18)
+            seed.first_setup(
+                context.new_page(),
+                stack,
+                kind=os.environ.get(PROVIDER_VARIABLE, "anthropic"),
+                key=key,
+                password=owner_password,
+            )
+            context.close()
+            seeded = seed.seed_for(stack, level=asked.level, tool=asked.tool, house=asked.house)
+            if connects(asked):
+                _connect(browser, stack, asked, owner_password, device_token)
+            else:
                 seed.give_the_token(stack, seeded["form"], device_token)
-                rooms = rooms_of(stack) if asked.house == "house" else {}
-                _teach(browser, stack, teaching(asked, rooms), owner_password, rooms)
-                if asked.replay is not None:
-                    for one in planned(asked):
-                        found = _replay_pass(browser, stack, asked, one)
-                        write_pass(asked.out, found)
-                        print(
-                            f"replay {one.index}: found at {found['found_at']}, asked "
-                            f"{found['asked']}, wrong twice={found['wrong_twice']}",
-                            flush=True,
-                        )
-                    return
-                expected = resolved(expected_of(asked.expects), rooms) if asked.expects else {}
-                switches = switches_of(stack)
-                on = start_on(switches, rooms)
-                start = reset_path(off_at_start(switches, expected, on))
+            rooms = rooms_of(stack) if asked.house == "house" else {}
+            _teach(browser, stack, teaching(asked, rooms), owner_password, rooms)
+            if asked.replay is not None:
                 for one in planned(asked):
-                    found = _one_pass(browser, stack, asked, one, expected, start)
+                    found = _replay_pass(browser, stack, asked, one)
                     write_pass(asked.out, found)
                     print(
-                        f"pass {one.index}: {found['turn_seconds']} s, "
-                        f"{found['model_calls']} calls of the model, acted={found['acted']}, "
-                        f"right={found['right']}, {found['usd']} $",
+                        f"replay {one.index}: found at {found['found_at']}, asked "
+                        f"{found['asked']}, wrong twice={found['wrong_twice']}",
                         flush=True,
                     )
-            finally:
-                browser.close()
+                return
+            expected = resolved(expected_of(asked.expects), rooms) if asked.expects else {}
+            switches = switches_of(stack)
+            on = start_on(switches, rooms)
+            start = reset_path(off_at_start(switches, expected, on))
+            for one in planned(asked):
+                found = _one_pass(browser, stack, asked, one, expected, start)
+                write_pass(asked.out, found)
+                print(
+                    f"pass {one.index}: {found['turn_seconds']} s, "
+                    f"{found['model_calls']} calls of the model, acted={found['acted']}, "
+                    f"right={found['right']}, {found['usd']} $",
+                    flush=True,
+                )
+        finally:
+            browser.close()
+
+
+class Spending(Protocol):
+    """What ``put_away`` needs of a stack: its rows read, and taken down."""
+
+    def rows(self, query: str) -> list[dict[str, object]]: ...
+
+    def down(self) -> None: ...
+
+
+@contextmanager
+def put_away(stack: Spending, asked: Asked) -> Generator[None]:
+    """Whatever ends what runs inside (done, an error, Ctrl-C): first the line of what the stack
+    spent is added to ``--out`` (``measure.spent``: every call of the models its database
+    recorded, with a person or none, the first setup's included; ``read`` false when it could
+    not be read), then the stack is taken down, or kept with ``--keep``."""
+    ended = "done"
+    try:
+        yield
+    except KeyboardInterrupt:
+        ended = "stopped"
+        raise
+    except BaseException as error:
+        ended = f"failed: {type(error).__name__}"
+        raise
     finally:
+        try:
+            calls: list[dict[str, object]] | None = stack.rows(
+                "SELECT task, cost_usd::text AS cost_usd, person_id IS NOT NULL AS person "
+                "FROM model_calls ORDER BY started_at"
+            )
+        except Exception as error:
+            print(f"what the stack spent could not be read ({type(error).__name__})", flush=True)
+            calls = None
+        line = spent(
+            calls, label=asked.label, level=asked.level, tool=asked.tool, house=asked.house,
+            ended=ended,
+        )  # fmt: skip
+        write_pass(asked.out, line)
+        print(f"spent by the stack ({ended}): {line['model_calls']} calls, {line['usd']} $")
         if asked.keep:
             print(kept_notice(asked), flush=True)
         else:
@@ -1029,7 +1266,8 @@ def kept_notice(asked: Asked) -> str:
     return (
         f"--keep: the stack of the project {project_of(asked)} is still up, and the key of the "
         "model is still in its vault's volume. It stays there until the next run with this "
-        f"label, or until you run:\n  {down}"
+        f"label, or until you run:\n  {down}\nWhat it spends from now on is not counted in "
+        f"{asked.out}."
     )
 
 
@@ -1046,6 +1284,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"level: {asked.level}; tool: {asked.tool}; house: {asked.house}; "
             f"rooms: {asked.rooms}; out: {asked.out}"
         )
+        if connects(asked):
+            print(
+                f"connected first, once, measured apart: « {CONNECT} », the token typed into "
+                f"the vault's form, then « {TOKEN_GIVEN} », until the house is synced and heard"
+            )
         for one in asked.teach:
             print(f"taught first by the owner, not measured: « {one} »")
         if asked.replay is not None:
@@ -1071,6 +1314,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             when = f"after {asked.pause_minutes} minutes" if one.after_a_pause else "at once"
             expecting = "nothing changed" if asked.no_action else asked.expects
             print(f"pass {one.index}: {said}, {when}, expecting {expecting}")
+        print(
+            f"at the end, whatever ends the run: one line of what the stack spent ({SPEND}), "
+            f"then the summary. {NOT_COUNTED}"
+        )
         if asked.keep:
             print(kept_notice(asked))
         return 0

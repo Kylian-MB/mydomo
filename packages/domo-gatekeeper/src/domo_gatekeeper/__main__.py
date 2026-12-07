@@ -34,6 +34,7 @@ from domo_gatekeeper.errors import (
     ServerStartupError,
 )
 from domo_gatekeeper.internal_api import create_internal_app
+from domo_gatekeeper.listen import Listens
 from domo_gatekeeper.master_key import load_or_create_master_key
 from domo_gatekeeper.out import ProgramRelay, create_out_ssl_context
 from domo_gatekeeper.phrases import PhraseStore
@@ -46,9 +47,10 @@ from domo_gatekeeper.vault import Vault
 
 logger = logging.getLogger("domo_gatekeeper")
 
-# httpcore logs the response headers of every call at DEBUG, before they are scrubbed, and
-# httpx logs every URL at INFO: neither belongs in the logs of the one component that holds keys.
-HTTP_LOGGERS = ("httpcore", "httpx")
+# httpcore logs the response headers of every call at DEBUG, before they are scrubbed, httpx
+# logs every URL at INFO, and websockets every frame at DEBUG: none belongs in the logs of the one
+# component that holds keys.
+HTTP_LOGGERS = ("httpcore", "httpx", "websockets")
 # uvicorn waits for open connections when it stops; Docker kills the container after 10 s anyway.
 _GRACEFUL_SHUTDOWN_SECONDS = 8
 
@@ -227,9 +229,9 @@ async def serve(settings: GatekeeperSettings) -> None:
     vault, requests, providers, phrases = open_stores(settings)
     reach = reach_from(settings)
     logger.info("%s", describe(reach))
-    out_relay = ProgramRelay(
-        vault=vault, sessions=Sessions(), reach=reach, ssl_context=create_out_ssl_context()
-    )
+    out_ssl = create_out_ssl_context()
+    out_relay = ProgramRelay(vault=vault, sessions=Sessions(), reach=reach, ssl_context=out_ssl)
+    listens = Listens(vault=vault, relay=out_relay, ssl_context=out_ssl)
     async with create_http_client() as http_client:
         servers = build_servers(
             create_internal_app(
@@ -241,6 +243,7 @@ async def serve(settings: GatekeeperSettings) -> None:
                 phrases=phrases,
                 out_relay=out_relay,
                 reach=reach,
+                listens=listens,
             ),
             create_public_app(requests, vault),
             host=settings.gatekeeper_host,
@@ -252,8 +255,12 @@ async def serve(settings: GatekeeperSettings) -> None:
             for server in servers:
                 server.should_exit = True
 
-        with stop_on_signals(stop):
-            await run_servers(servers)
+        try:
+            with stop_on_signals(stop):
+                await run_servers(servers)
+        finally:
+            # Every listen's connection is closed before the process ends.
+            await listens.close_all()
 
 
 def main() -> None:

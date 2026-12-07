@@ -172,6 +172,7 @@ async def test_the_model_only_sees_tools_allowed_for_the_role(guest_chat):
         # And keeping them up on his own (2026-11-21, spec 12.3).
         "tool_back",
         "tool_check",
+        "tool_take_starter",
         # And what he runs by hand at once (2026-11-18, spec 5.4).
         "program_run",
         # And what was kept aside of a result too big to read whole.
@@ -194,6 +195,11 @@ async def test_the_model_only_sees_tools_allowed_for_the_role(guest_chat):
         "voice_unlearn",
         # And his own reading of how someone speaks (Task 23).
         "speaker_manner_note",
+        # And what he looks for and corrects in the world of the house (step 2, spec 3.5).
+        "world_look",
+        "world_set",
+        # And a sheet of his library (step 2, spec 3.1).
+        "library_look",
     ]
 
 

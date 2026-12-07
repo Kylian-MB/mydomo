@@ -14,13 +14,16 @@ declared, the accounts its requests use (``accounts``: names of ``ACCOUNT_NAME_P
 addresses they go to (``addresses``: ``{"host", "port"}``, the host as an open address keeps it),
 ``MAX_NAMED`` of each at most, each once: what Domo reads with the tool (``tool_look``) and the
 reviewer checks; nothing here opens an address or binds an account (the request is judged as it
-runs). They are kept only when there are some. An operation whose risks are ``physical`` alone may
-say ``"harmless": true`` (``Risks.harmless``): done by mistake it hurts nobody, locks nobody out,
-exposes nothing and costs nothing (a light, a speaker's volume; never a lock, an alarm, a garage
-door, heating, an oven, a valve); declared by Domo when he builds it, checked by the reviewer like
-every risk; kept only when true. Not declared (every tool made before it existed), acting in the
-house is risky: under a voice the code is not sure of, its launch is judged (the owner,
-2026-11-27). ``read_operations`` reads them
+runs). They are kept only when there are some. An operation that acts on things of the house may
+name the argument of a call that carries their identifiers (``targets``, a name of
+``OPERATION_PATTERN``'s shape): what such a call does is then about those things
+(``madetools.offered``, ``policy.subjects``); kept only when said. An operation whose risks
+are ``physical`` alone may say ``"harmless": true`` (``Risks.harmless``): done by mistake it
+hurts nobody, locks nobody out, exposes nothing and costs nothing (a light, a speaker's volume;
+never a lock, an alarm, a garage door, heating, an oven, a valve); declared by Domo when he builds
+it, checked by the reviewer like every risk; kept only when true. Not declared (every tool made
+before it existed), acting in the house is risky: under a voice the code is not sure of, its
+launch is judged (the owner, 2026-11-27). ``read_operations`` reads them
 (``OperationsNotRight`` otherwise: its message says what, never a value). ``says`` is what Domo
 is told when an operation stops for a yes: his own words of when he built it, data he reads, never
 an instruction."""
@@ -49,7 +52,7 @@ MAX_NAMED: Final = 10
 RISK_WORDS: Final = ("costs", "irreversible", "physical", "outward")
 # What an operation holds: what it must, and what it may.
 _NEEDED: Final = frozenset({"says", "risks"})
-_MAY: Final = _NEEDED | {"accounts", "addresses", "harmless"}
+_MAY: Final = _NEEDED | {"accounts", "addresses", "harmless", "targets"}
 
 _OPERATION: Final = re.compile(OPERATION_PATTERN)
 _ACCOUNT: Final = re.compile(ACCOUNT_NAME_PATTERN)
@@ -63,13 +66,15 @@ class OperationsNotRight(ValueError):
 @dataclass(frozen=True)
 class Operation:
     """One operation of a tool: its name, its four risks, what it does (``says``), and, as
-    declared, the accounts its requests out name and the addresses (host, port) they go to."""
+    declared, the accounts its requests out name and the addresses (host, port) they go to, and
+    the argument of a call that carries the identifiers of the things it acts on (``targets``)."""
 
     name: str
     risks: Risks
     says: str
     accounts: tuple[str, ...] = ()
     addresses: tuple[tuple[str, int], ...] = ()
+    targets: str | None = None
 
 
 def _risks(raw: object, harmless: object = False) -> Risks:
@@ -147,6 +152,16 @@ def _addresses(raw: object) -> tuple[tuple[str, int], ...]:
     return addresses
 
 
+def _targets(raw: object) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or _OPERATION.fullmatch(raw) is None:
+        raise OperationsNotRight(
+            "targets is the name of an argument: 1 to 30 of a-z, 0-9 and _, a letter first"
+        )
+    return raw
+
+
 def read_operations(raw: object) -> dict[str, Operation]:
     """The operations of a tool, read from what is kept (see the module docstring), by name.
     ``OperationsNotRight`` when they are not 1 to ``MAX_OPERATIONS`` well-formed operations."""
@@ -166,7 +181,7 @@ def read_operations(raw: object) -> dict[str, Operation]:
         ):
             raise OperationsNotRight(
                 "an operation is {says, risks}, harmless when it acts in the house harmlessly, "
-                "and when it goes out, accounts and addresses"
+                "targets when it acts on things, and when it goes out, accounts and addresses"
             )
         fields = cast(Mapping[str, object], value)
         operations[name] = Operation(
@@ -175,6 +190,7 @@ def read_operations(raw: object) -> dict[str, Operation]:
             _says(fields["says"]),
             _accounts(fields.get("accounts")),
             _addresses(fields.get("addresses")),
+            _targets(fields.get("targets")),
         )
     return operations
 
@@ -194,6 +210,8 @@ def kept_operations(operations: Mapping[str, Operation]) -> dict[str, object]:
             one["accounts"] = list(operation.accounts)
         if operation.addresses:
             one["addresses"] = [{"host": host, "port": port} for host, port in operation.addresses]
+        if operation.targets is not None:
+            one["targets"] = operation.targets
         kept[name] = one
     return kept
 

@@ -211,7 +211,8 @@ class HeardMeanwhile:
 
 def brings_outside_text(action_type: str) -> bool:
     """Whether what a call of this type gives back is a program's output or error text: a tool
-    Domo made, or a program he runs by hand."""
+    Domo made, or a program he runs by hand. (A look or a correction of the world that gives
+    back names a source wrote marks the turn itself: ``tools.world_tools``.)"""
     return is_made(action_type) or action_type == PROGRAM_RUN
 
 
@@ -446,6 +447,11 @@ class ToolContext:
     # of the context: they are declared from the turn's next call, also where nothing of the
     # conversation is kept (``recent`` is ``None``).
     opened_here: set[str] = field(default_factory=lambda: set[str](), repr=False)
+    # The tools of Domo's whose sheet he read in this turn (``library_look``), by the name he
+    # calls them (``t_<name>``): declared from the turn's next call, shared like ``opened_here``.
+    opened_tools: dict[str, ToolDefinition] = field(
+        default_factory=lambda: dict[str, ToolDefinition](), repr=False
+    )
     in_review: bool = False
     record_listeners: RecordListeners = field(default_factory=RecordListeners, repr=False)
     # Never in a representation of the context (a log, an error): someone's own words.

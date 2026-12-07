@@ -205,6 +205,11 @@ WHAT_FORGETTING_DOES: Final[Mapping[str, Fate]] = {
     # them) and a moment reserved for them. A forgotten person leaves no voice print behind.
     "voice_refs.person_id": "deleted",
     "voice_moments.person_id": "deleted",
+    # A thing they owned stays in the house and becomes the house's (a null owner is the
+    # house's): the lamp is still there, it is no longer said to be theirs.
+    "things.owner_person_id": "emptied",
+    # Where they were seen is about them: it goes, as their identity clues do.
+    "presence.person_id": "deleted",
 }
 
 _PERSON: Final = "person:"

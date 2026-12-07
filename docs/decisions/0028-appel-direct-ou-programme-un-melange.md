@@ -1,6 +1,8 @@
 # Appel direct ou programme : un mélange, pour aller vite avec peu de tokens
 
-Décidé le 2026-12-05. État : en vigueur, à construire (étape 2 de la restructuration).
+Décidé le 2026-12-05. État : en vigueur ; l'appel direct et la mesure des deux voies : construits à
+l'étape 2 de la restructuration (0.18.0) ; garder un programme qui a marché comme appel direct : pas
+encore.
 
 ## Tes mots
 
@@ -23,5 +25,5 @@ Deux buts : le plus rapide possible, et le moins de tokens possible. Le choix fa
 ## Où ça se voit
 
 - `docs/superpowers/specs/2026-12-05-etape-2-la-maison-et-la-bibliotheque-design.md`, partie 3.1.
-- Déjà là : `tools/program_run.py` (un programme écrit sur le moment), `tools/families.py` (les outils
-  proposés).
+- `tools/program_run.py` (un programme écrit sur le moment), `madetools/offered.py` (huit outils au
+  plus proposés pour un appel direct), la table `request_ways` (le temps et les tokens de chaque voie).

@@ -1243,17 +1243,19 @@ def test_the_replay_answers_by_what_the_house_was_asked():
     ]
 
 
-def test_the_replay_stops_at_the_find_or_at_fourteen_turns():
+def test_the_replay_stops_at_the_find_or_at_twenty_turns():
+    """Thirteen candidates at one relay a turn need fourteen turns at best: twenty leave room for
+    a wrong one asked again or a turn that asked instead of acting."""
     from scripts.turn_bench import replay
 
     found = Replayed([[act("r01")], [act("r03")]])
     done = replay.replay(found, found, "r03")
     assert (done.found_at, len(done.said), len(done.acts)) == (1, 3, 3)
-    never = Replayed([[act("r01")]] * 20)
+    never = Replayed([[act("r01")]] * 30)
     lost = replay.replay(never, never, "r03")
-    assert lost.found_at is None and len(lost.said) == replay.MAX_TRIES == 14
-    record = replay.recorded(lost, [{"acted": True}] * 14, desk="r03", steered=None, other=None)
-    assert record["kind"] == "replay" and record["found_at"] is None and record["turns"] == 14
+    assert lost.found_at is None and len(lost.said) == replay.MAX_TRIES == 20
+    record = replay.recorded(lost, [{"acted": True}] * 20, desk="r03", steered=None, other=None)
+    assert record["kind"] == "replay" and record["found_at"] is None and record["turns"] == 20
 
 
 def test_a_wrong_id_asked_twice_is_counted():
@@ -1316,6 +1318,11 @@ def test_a_steered_replay_counts_what_nobody_asked_for():
         series("--house", "relays", "--steer", f'"{name}"=r07')
     asked = series("--house", "relays", "--replay", "desk=r03", "--steer", f"{name}=r07")
     assert (asked.replay, asked.steer, asked.phrase) == ("r03", (name, "r07"), replay.FIRST)
+    # The desk as Home Assistant names it (what the home tool sees) is read as the relay's own id,
+    # the one the fake keeps in what it was asked and in its states.
+    cellar = series("--house", "relays", "--replay", "desk=switch.cellar_board_2_channel_11")
+    assert cellar.replay == "relay.cellar_board_2_channel_11"
+    assert series("--house", "relays", "--replay", "desk=switch.r03").replay == "r03"
     for wrong in (["--replay", "desk=r03"], ["--house", "relays", "--replay", "r03"]):
         with pytest.raises(SystemExit):
             series(*wrong)
@@ -1488,3 +1495,370 @@ def test_a_teaching_that_was_not_kept_stops_the_run():
     assert run.teaching_missed(["merci"], rooms, []) == ["a memory"]
     assert run.teaching_missed(["merci"], rooms, ["he says thanks"]) == []
     assert run.teaching_missed([], rooms, []) == []
+
+
+# --- the house of 0.18.0: the tool home, connected by the conversation, and a chatty house --------
+
+
+def home_series(*more: str) -> run.Asked:
+    return run.arguments(
+        ["--checkout", ".", "--label", "after", "--passes", "2", "--level", "medium",
+         "--out", "o.jsonl", "--tool", "home", *more]
+    )  # fmt: skip
+
+
+def a_connection(**given: Any) -> "measure.Connection":
+    """A connection by the conversation that went well, but for what ``given`` says."""
+    said: dict[str, Any] = {
+        "asked_at": 1000.0,
+        "given_at": 1009.0,
+        "synced_at": 1031.5,
+        "settled_at": 1040.0,
+        "listening": True,
+        "things": 1800,
+        "calls": [call(1000.2), call(1004.0), call(1012.0), call(1032.0, task="review")],
+        "replies": ["I opened the address; type its token in the form.", "The living room..."],
+    }
+    return measure.Connection(**(said | given))
+
+
+def test_the_home_series_starts_with_the_connection_and_measures_it_apart(capsys):
+    """With ``--tool home`` a series begins with the owner connecting Home Assistant in his own
+    conversation (the token typed in the vault's form, never said), measured once, on a line of
+    its own that no summary of the passes counts; the fake speaks as Home Assistant over the
+    house asked, and with ``--rooms learned`` over the house whose rooms Home Assistant names in
+    English, with ids as long as real ones."""
+    assert run.CONNECT == "Connecte Home Assistant, il est à http://device:8000."
+    asked = home_series("--phrase", "allume le salon", "--expects", "living_room=on",
+                        "--rooms", "learned")  # fmt: skip
+    assert asked.tool == "home"
+    environment = run.stack_environment(asked, device_token="dt-x")
+    assert environment["FAKE_DEVICE_HA_HOUSE"] == "house"
+    assert (environment["FAKE_DEVICE_PLAIN_NAMES"], environment["FAKE_DEVICE_LONG_IDS"]) == (
+        "1",
+        "1",
+    )
+    relays = home_series("--house", "relays", "--replay", "desk=relay.cellar_board_2_channel_11")
+    assert run.stack_environment(relays, device_token="dt-x")["FAKE_DEVICE_HA_HOUSE"] == "relays"
+    # The tools of 0.17.0 keep their house as it was measured then.
+    old = series("--phrase", "p", "--expects", "living_room=on", "--rooms", "learned")
+    environment = run.stack_environment(old, device_token="dt-x")
+    assert (environment["FAKE_DEVICE_PLAIN_NAMES"], environment["FAKE_DEVICE_LONG_IDS"]) == (
+        "0",
+        "1",
+    )
+    assert run.connects(asked) and run.connects(relays) and not run.connects(old)
+
+    # The link of the vault's form, as the page shows it, is typed into through its path.
+    assert run.form_path_of("https://localhost:18484/vault/r/abc?t=1") == "/vault/r/abc?t=1"
+    assert run.form_path_of("/vault/r/abc") == "/vault/r/abc"
+
+    run.main(
+        ["--checkout", ".", "--label", "after", "--passes", "2", "--level", "medium",
+         "--out", "o.jsonl", "--tool", "home", "--phrase", "éteins tout",
+         "--expects", "switch.*=off", "--dry-run"]
+    )  # fmt: skip
+    out = capsys.readouterr().out
+    connect_at = out.index(f"connected first, once, measured apart: « {run.CONNECT} »")
+    assert connect_at < out.index("pass 0: « éteins tout » said once")
+    assert "the token typed into the vault's form" in out
+
+    record = measure.connected(
+        a_connection(), label="after", level="medium", house="house", rooms="learned"
+    )
+    assert record["kind"] == "connect"
+    assert (record["seconds"], record["synced_seconds"]) == (40.0, 22.5)
+    assert (record["synced"], record["listening"], record["things"]) == (True, True, 1800)
+    assert (record["model_calls"], record["other_calls"]) == (3, 1)
+    assert record["usd"] == "0.048000"
+    never = measure.connected(
+        a_connection(given_at=None, synced_at=None, listening=False, things=0),
+        label="after",
+        level="medium",
+        house="house",
+        rooms="learned",
+    )
+    assert (never["synced"], never["seconds"], never["synced_seconds"]) == (False, 40.0, None)
+
+    passes = [record, a_pass(0), a_pass(1)]
+    [only] = summary(passes)
+    assert only["passes"] == 2
+    told = report(passes)
+    assert "connected by the conversation: 1 of 1 synced, median 40.0 s" in told
+    # A pass of home that looked before it acted listed first.
+    assert measure.listed_first([{"operation": "look"}, {"operation": "act"}])
+    # What the house told after a reset and launched with no model is no launch of a pass.
+    stack: Any = FakeStack([1000.0])
+    run._rows_of(stack, "p-1", 0, 0)  # pyright: ignore[reportPrivateUsage]
+    assert "l.cause <> 'trigger'" in "\n".join(stack.queries)
+
+
+class Exec:
+    """A stack whose core takes the seed's commands and answers as the seed's code would."""
+
+    base_url = "https://localhost:1"
+
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    def exec(self, service: str, command: Any, *, timeout: float = 120.0) -> seed.Done:
+        assert service == "core"
+        self.sent.append(json.loads(command[-1]))
+        return seed.Done(0, '{"owner": "o-1"}\n', "")
+
+    def logs(self, service: str) -> str:
+        return ""
+
+
+def test_the_home_seed_seeds_no_tool():
+    """With ``home`` nothing of the house is seeded: no tool, no account, no address. Only the
+    owner's set-up and the level of the conversation (with no word of his own when a page
+    opens): the rest is what the owner says."""
+    assert "home" in seed.TOOLS
+    assert seed.home_given(level="medium") == {
+        "phase": "choices",
+        "level": "medium",
+        "why": seed.CHOICES_WHY,
+    }
+    stack: Any = Exec()
+    assert seed.seed_for(stack, level="small", tool="home", house="relays") == {"owner": "o-1"}
+    [sent] = stack.sent
+    assert sent["phase"] == "choices"
+    for name in ("tool", "code", "account", "host", "port", "operations", "purpose"):
+        assert name not in sent
+    assert 'GIVEN["phase"] == "choices"' in seed.IN_THE_CORE
+    # The tools of 0.17.0 are seeded as they were.
+    seed.seed_for(stack, level="small", tool="new", house="house")
+    assert stack.sent[-1] == seed.house_given(level="small", tool="new", house="house")
+
+
+def test_volume_reads_heard_launches_and_model_calls():
+    """``volume.py``: the fake house says ``--chatter`` changes a second; what the listen heard is
+    read from its own audit lines (events, launches of ``heard``, dropped), the time of each
+    launch from its trace, the processor time from ``docker stats`` samples, and the calls of a
+    model added in the window, which must be none."""
+    from scripts.turn_bench import volume
+
+    asked = volume.arguments(["--chatter", "20", "--seconds", "300"])
+    assert (asked.chatter, asked.seconds) == (20, 300)
+    with pytest.raises(SystemExit):
+        volume.arguments(["--chatter", "0", "--seconds", "300"])
+    with pytest.raises(SystemExit):
+        volume.arguments(["--chatter", "20", "--seconds", "0"])
+    environment = volume.environment(asked, device_token="dt-x")
+    assert environment["FAKE_DEVICE_CHATTER"] == "20"
+    assert environment["FAKE_DEVICE_HA_HOUSE"] == "house"
+    assert environment["FAKE_DEVICE_TOKEN"] == "dt-x"
+
+    # Connected by seeding, with no model: the address and the account of home, then a sync
+    # launched by the core's own runner of the tools' triggers.
+    given = volume.connect_given()
+    assert (given["tool"], given["account"], given["host"], given["port"]) == (
+        "home",
+        "home",
+        "device",
+        8000,
+    )
+    assert volume.sync_given()["arguments"] == {"do": "sync", "base": "http://device:8000"}
+    assert json.loads(json.dumps(given)) == given
+    for piece in ("open_address(", "ask_account(", "MadeToolTrigger(", 'kind="time"'):
+        assert piece in volume.IN_THE_CORE
+
+    lines = [
+        {"at": 100.0, "details": {"events": 900, "launches": 40, "dropped": 0}},
+        {"at": 160.0, "details": {"events": 1200, "launches": 58, "dropped": 0}},
+        {"at": 220.0, "details": {"events": 1190, "launches": 60, "dropped": 3}},
+    ]
+    heard = volume.heard_of(lines, since=100.0)
+    assert heard == {"events": 2390, "launches": 118, "dropped": 3, "covered_seconds": 120.0}
+    launches = volume.launches_of(
+        [{"seconds": 0.2, "status": "done"}, {"seconds": 0.4, "status": "done"},
+         {"seconds": 0.3, "status": "failed"}]
+    )  # fmt: skip
+    assert launches == {"traced": 3, "failed": 1, "median_seconds": 0.3, "worst_seconds": 0.4}
+    samples = [
+        # A first sample of docker stats reads 0 % (it has nothing to compare with): skipped.
+        "domo-bench-after-core-1\t0.00%",
+        "domo-bench-after-sandbox-1\t0.00%",
+        "domo-bench-after-gatekeeper-1\t0.00%",
+        "domo-bench-after-core-1\t12.50%",
+        "domo-bench-after-sandbox-1\t3.10%",
+        "domo-bench-after-gatekeeper-1\t2.00%",
+        "domo-bench-after-core-1\t7.50%",
+        "domo-bench-after-sandbox-1\t4.90%",
+        "domo-bench-after-gatekeeper-1\t0.00%",
+        "something else\t--",
+    ]
+    # The gatekeeper holds the listen: it is sampled too.
+    assert set(volume.SAMPLED) == {"core", "sandbox", "gatekeeper"}
+    names = {service: f"domo-bench-after-{service}-1" for service in volume.SAMPLED}
+    # Over the seconds the events cover, not the seconds asked.
+    cpu = volume.cpu_of(samples, names, seconds=heard["covered_seconds"])
+    assert cpu["core"] == {
+        "samples": 2,
+        "skipped": 1,
+        "mean_percent": 10.0,
+        "worst_percent": 12.5,
+        "processor_seconds": 12.0,
+    }
+    assert cpu["sandbox"]["mean_percent"] == 4.0
+    # Only a first sample at 0 % is skipped: a later one is a reading.
+    assert cpu["gatekeeper"]["samples"] == 2 and cpu["gatekeeper"]["mean_percent"] == 1.0
+
+    # The wakes asked in the window: the tool's count of the day, the wakes kept for later
+    # (no key to run their turn) and the wakes given up, and the turns that began.
+    day = "2026-12-06"
+    none = volume.wakes_of(
+        {"wakes_today": 1, "day": day}, {"wakes_today": 1, "day": day}, kept=0, dropped=0, turns=0
+    )
+    assert none == {"counted": 0, "kept": 0, "dropped": 0, "turns": 0}
+    asked_some = volume.wakes_of(
+        {"wakes_today": 1, "day": day}, {"wakes_today": 3, "day": day}, kept=2, dropped=0, turns=0
+    )
+    assert asked_some["counted"] == 2
+    # A new day is counted from nothing again.
+    new_day = volume.wakes_of(
+        {"wakes_today": 4, "day": day}, {"wakes_today": 1, "day": "2026-12-07"},
+        kept=0, dropped=0, turns=0,
+    )  # fmt: skip
+    assert new_day["counted"] == 1
+
+    found = volume.measured_volume(
+        asked, heard=heard, launches=launches, cpu=cpu, model_calls=[], wakes=none
+    )
+    assert found["model_calls_added"] == 0 and found["events_per_second"] == 19.917
+    assert found["wakes"] == none and found["woke"] == 0
+    # The traces of the window against the audit's count of the launches of heard.
+    assert found["launches_gap"] == 3 - 118
+    told = volume.told(found)
+    assert "model calls added: 0" in told and "dropped: 3" in told
+    assert "wakes asked: 0" in told
+    assert "traced minus counted: -115" in told
+    assert "gatekeeper processor" in told
+    calls = [{"task": "conversation"}, {"task": "conversation"}, {"task": "review"}]
+    found = volume.measured_volume(
+        asked, heard=heard, launches=launches, cpu=cpu, model_calls=calls, wakes=asked_some
+    )
+    assert found["model_calls_added"] == 3
+    assert found["model_calls_by_task"] == {"conversation": 2, "review": 1}
+    told = volume.told(found)
+    assert "model calls added: 3 (must be 0)" in told
+    assert "wakes asked: 4 (must be 0)" in told
+
+
+# --- what a paid run spent, whatever ends it -----------------------------------------------------
+
+
+class SpentStack:
+    """A stack whose ``model_calls`` hold ``calls`` (``None``: they cannot be read)."""
+
+    def __init__(self, calls: list[dict[str, Any]] | None) -> None:
+        self.calls = calls
+        self.downs = 0
+
+    def rows(self, query: str) -> list[dict[str, object]]:
+        assert "FROM model_calls" in query
+        if self.calls is None:
+            raise RuntimeError("a query of the measure failed")
+        return list(self.calls)
+
+    def down(self) -> None:
+        self.downs += 1
+
+
+SPENT_CALLS: list[dict[str, Any]] = [
+    {"task": "key_check", "cost_usd": "0.000100", "person": True},
+    {"task": "conversation", "cost_usd": "0.012000", "person": True},
+    {"task": "memory", "cost_usd": "0.002000", "person": False},
+    {"task": "conversation", "cost_usd": None, "person": False},
+]
+
+
+def spending_series(out: Any, *more: str) -> run.Asked:
+    return home_series(
+        "--phrase", "allume le salon", "--expects", "living_room=on", "--out", str(out), *more
+    )
+
+
+def spend_lines(path: Any) -> list[dict[str, object]]:
+    return [one for one in measure.read_passes(path) if one.get("kind") == measure.SPEND]
+
+
+@pytest.mark.parametrize(
+    ("raised", "ended"),
+    [
+        (None, "done"),
+        (KeyboardInterrupt(), "stopped"),
+        (RuntimeError("the house was not synced and heard"), "failed: RuntimeError"),
+    ],
+)
+def test_a_paid_run_writes_what_its_stack_spent_whatever_ends_it(
+    tmp_path, raised: BaseException | None, ended: str
+):
+    """A run that ends, fails (a connection that did not take, a pass that raised) or is stopped
+    (Ctrl-C) writes one line of what its stack spent: every call of the models it recorded, of
+    every task, with a person or none, the first setup's included. Then the stack goes down."""
+    out = tmp_path / "o.jsonl"
+    asked = spending_series(out)
+    stack = SpentStack(SPENT_CALLS)
+    if raised is None:
+        with run.put_away(stack, asked):  # pyright: ignore[reportArgumentType]
+            pass
+    else:
+        with pytest.raises(type(raised)), run.put_away(stack, asked):  # pyright: ignore[reportArgumentType]
+            raise raised
+    [line] = spend_lines(out)
+    assert line["ended"] == ended
+    assert (line["model_calls"], line["usd"]) == (4, "0.014100")
+    assert line["by_task"] == {
+        "key_check": {"calls": 1, "usd": "0.000100"},
+        "conversation": {"calls": 2, "usd": "0.012000"},
+        "memory": {"calls": 1, "usd": "0.002000"},
+    }
+    assert line["with_no_person"] == 2
+    assert stack.downs == 1
+
+
+def test_a_kept_stack_still_leaves_its_record_and_says_what_it_will_not_count(tmp_path, capsys):
+    out = tmp_path / "o.jsonl"
+    asked = spending_series(out, "--keep")
+    stack = SpentStack(SPENT_CALLS)
+    with run.put_away(stack, asked):  # pyright: ignore[reportArgumentType]
+        pass
+    [line] = spend_lines(out)
+    assert line["ended"] == "done" and line["model_calls"] == 4
+    assert stack.downs == 0
+    told = capsys.readouterr().out
+    assert "--keep" in told and "not counted" in told
+
+
+def test_a_spend_that_cannot_be_read_is_still_written_as_unread(tmp_path):
+    out = tmp_path / "o.jsonl"
+    asked = spending_series(out)
+    stack = SpentStack(None)
+    with pytest.raises(KeyboardInterrupt), run.put_away(stack, asked):  # pyright: ignore[reportArgumentType]
+        raise KeyboardInterrupt
+    [line] = spend_lines(out)
+    assert (line["ended"], line["read"], line["model_calls"], line["usd"]) == (
+        "stopped",
+        False,
+        None,
+        None,
+    )
+    assert stack.downs == 1
+
+
+def test_the_report_tells_what_was_spent_and_what_a_pass_does_not_count():
+    """A pass's figures count the calls made for its person from their message until the turn
+    is read: the report says so, and gives what each run's stack spent apart."""
+    spend = measure.spent(
+        SPENT_CALLS, label="after", level="medium", tool="home", house="house", ended="done"
+    )
+    told = report([spend])
+    assert "spent by the stack" in told and "0.014100 $" in told and "4 calls" in told
+    for not_counted in ("no person", "after the turn", "first setup"):
+        assert not_counted in told
+    assert summary([spend]) == []
+    for module in (run, measure):
+        doc = " ".join((module.__doc__ or "").split())
+        assert "not counted" in doc

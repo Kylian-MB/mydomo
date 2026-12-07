@@ -121,6 +121,7 @@ from tests.fakes.fake_llm.app import (
     TROUBLE_PREFIX,
     UPKEEP_FIRST_SENTENCE,
     UPKEEP_REPLY,
+    WAKE_PATH,
     WEIGHING_DECLINE_MARKER,
     WEIGHING_DECLINE_REASON,
     WEIGHING_FIRST_LINE,
@@ -2290,6 +2291,39 @@ def test_the_calls_of_one_step_are_streamed_as_calls_of_one_answer(fake):
     ]
     assert len({call["id"] for call in calls}) == 3
     assert finish_reasons(chunks) == ["tool_calls"]
+
+
+def test_a_script_may_come_after_the_judge_s_word_and_the_person_s_own(fake):
+    payload = steps_turn(0)
+    messages = payload["messages"]
+    assert isinstance(messages, list)
+    messages[-1]["content"] = "branche la maison\n/judge do " + steps_message()
+    [call] = post(fake, payload).json()["choices"][0]["message"]["tool_calls"]
+    assert call["function"]["name"] == "t_house"
+
+
+def test_a_wake_plays_the_script_a_test_set_until_it_is_taken_away(fake):
+    script = [
+        {
+            "calls": [
+                {"name": "world_set", "arguments": {"place_name": "Hall", "names": ["entrée"]}}
+            ]
+        },
+        {"say": "Noted."},
+    ]
+    put = httpx.put(fake.base_url + WAKE_PATH, json=script, timeout=10)
+    assert put.status_code == 200 and put.json() == {"steps": 2}
+    payload = woken_for({"first_sync": "home"}, stream=False, tools=KEY_ADD_OFFERED)
+    assert made_call(fake, payload) == ("world_set", {"place_name": "Hall", "names": ["entrée"]})
+    then_called(payload, "world_set", {}, {"status": "done"})
+    assert answered(fake, payload) == ("Noted.", [])
+    # A tool in trouble is still looked at; taken away, a wake is answered as before.
+    trouble = woken_for(SET_ASIDE, stream=False, tools=KEY_ADD_OFFERED)
+    assert made_call(fake, trouble)[0] == LOOK_TOOL
+    assert httpx.put(fake.base_url + WAKE_PATH, json=[], timeout=10).json() == {"steps": 0}
+    plain = woken_for({"first_sync": "home"}, stream=False, tools=KEY_ADD_OFFERED)
+    assert answered(fake, plain) == (f"Fake reply: {TOOL_MARKER}", [])
+    assert httpx.put(fake.base_url + WAKE_PATH, json=[1], timeout=10).status_code == 400
 
 
 def test_a_step_of_calls_without_a_tool_to_call_says_so(fake):

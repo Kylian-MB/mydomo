@@ -2,7 +2,9 @@
 
 When a tool is set aside, whatever the reason (``madetools.launch``, ``madetools.means``), or a
 build is abandoned (``madetools.build``), or a launch its trigger made is refused by the rules
-(``launch_refused``, once for each reason: ``madetools.launch``), Domo is woken on his own
+(``launch_refused``, once for each reason: ``madetools.launch``), or a listen of a tool is
+closed for good (``listen_closed``: the device refused it, its address or its account is gone,
+``madetools.listening``), Domo is woken on his own
 (``wake_for_trouble``), with the existing wake of the house (``madetools.handover``: the owner's
 conversation, every call judged with his own rights, ``conversation.tool_wakes.tool_wake_turn``),
 and the facts: the tool's name, what happened (``trouble``), the reason and the setting that
@@ -47,7 +49,9 @@ from domo_core.policy.settings import load_policy_settings
 
 logger = logging.getLogger(__name__)
 
-type TroubleKind = Literal["set_aside", "build_abandoned", "launch_refused", "build_refused"]
+type TroubleKind = Literal[
+    "set_aside", "build_abandoned", "launch_refused", "build_refused", "listen_closed"
+]
 
 # The setting that paces the wakes.
 PACED_BY: Final = "trouble_wakes_per_day"
@@ -204,6 +208,14 @@ def _content(trouble: Trouble, error: str | None) -> JsonObject:
         told["says"] = (
             f"the rules refused a launch of your tool {trouble.name} by its trigger; the trigger "
             "still stands: ask in a turn for what it needs, or retire the trigger"
+        )
+        return told
+    if trouble.kind == "listen_closed":
+        # Written by the code from the reason code alone, never from what the device said.
+        told["says"] = (
+            f"your tool {trouble.name} no longer hears the device it listened to; nothing of it "
+            "reaches the house until the tool asks to listen again: look at why, correct "
+            "what it needs (its address, its account), then run the operation that listens"
         )
         return told
     if trouble.kind == "build_refused":

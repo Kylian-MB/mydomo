@@ -93,6 +93,27 @@ def test_a_made_tool_is_the_house_s_when_the_facts_say_so():
     assert own == Subject("tool:lights", turn_person)
 
 
+def test_a_made_tool_act_on_one_thing_is_about_it_and_on_several_about_the_tool():
+    turn_person = uuid4()
+    one = str(uuid4())
+    acted = action("made.home", things=one)
+    assert keys_of(acted, None, turn_person) == (f"thing:{one}",)
+    assert subject_of(acted, None, turn_person) == Subject(f"thing:{one}", turn_person)
+    # Several: never the first thing's alone (a lamp and a lock are not judged with the lamp's
+    # history); about the tool, each thing's rules read besides (``DescribedAction.ruled_things``).
+    things = [str(uuid4()) for _ in range(5)]
+    several = action("made.home", things=" ".join(things))
+    assert keys_of(several, None, turn_person) == ("tool:home",)
+    assert subject_of(several, None, turn_person) == Subject("tool:home", turn_person)
+
+
+def test_a_made_tool_without_targets_is_still_about_the_tool():
+    turn_person = uuid4()
+    assert keys_of(action("made.home"), None, turn_person) == ("tool:home",)
+    assert keys_of(action("made.home", things=""), None, turn_person) == ("tool:home",)
+    assert keys_of(action("made.home", things=None), None, turn_person) == ("tool:home",)
+
+
 def test_a_missing_fact_gives_no_key():
     assert subject_of(action("net.open"), None, uuid4()).key is None
     assert subject_of(action("household.invite"), None, uuid4()).key is None

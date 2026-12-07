@@ -25,7 +25,24 @@ before the core sees it. ``read_ask`` reads one such line into what it asks (``P
   an object of header names (an RFC 9110 token) to values of printable ASCII and tabs; the body
   is text (``body``, sent in UTF-8) or base64 (``body_b64``), never both; ``account`` the name of
   an account (``ACCOUNT_NAME_PATTERN``), whose secret the program never sees. What a body may
-  weigh is what the line of a request holds (the sandbox's frame).
+  weigh is what the line of a request holds (the sandbox's frame);
+* ``{"do": "world", "request"}`` (``WorldAsk``, 0.18.0): what a tool puts in the world or reads
+  of it (``world.program``): ``request`` is an object whose own ``do`` and items the world's
+  answer reads, never this module;
+* ``{"do": "listen", "url", "opening", "keep", "when", "then", "catch_up", "account"}``
+  (``ListenAsk``, 0.18.0): a device of the house to hear (``madetools.listening``): ``url`` a
+  ``ws`` or ``wss`` address that names a host (no user, no password, no fragment),
+  ``LISTEN_MOST_URL`` characters at most; ``opening`` ``LISTEN_MOST_STEPS`` steps at most, each
+  ``{"send": object}`` or ``{"expect": object}``, the account's secret only as the value
+  ``"$secret"`` of a key at the top of the first ``send``, a flat object, once (as a login puts
+  it; the gatekeeper holds to the same rule); ``keep`` 1 to ``LISTEN_MOST_KEPT`` names of
+  fields to dotted paths of plain keys; ``when`` an object (``{}`` by default); ``then`` the
+  operation that hears it (``heard`` by default); ``catch_up`` the operation launched when the
+  listen may have missed something (reopened, or the core restarted), none by default;
+  ``account`` the name of an account, required when the opening holds the mark;
+* ``{"do": "when", "listen_tool", "match", "arguments"}`` (``WhenAsk``, 0.18.0): the same tool
+  launched by what the listen of the tool ``listen_tool`` hears, for each event whose fields
+  equal ``match`` (1 to ``MOST_MATCH`` plain keys to scalars).
 
 ``arguments`` may be left out (``{}``), and so may ``params`` (none), ``space`` (``common``) and
 ``amount_cents`` (``null``), and an out's ``headers`` (none), body and ``account`` (or be
@@ -41,9 +58,15 @@ from datetime import datetime
 from typing import Final, cast, get_args
 
 import httpx
-from domo_common.gatekeeper_api import OutMethod
+from domo_common.gatekeeper_api import (
+    LISTEN_MOST_KEPT,
+    LISTEN_MOST_STEPS,
+    KeepName,
+    KeepPath,
+    OutMethod,
+)
 from domo_common.sandbox_api import JsonObject
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from domo_core.madetools.models import NAME_PATTERN
 from domo_core.outward.models import ACCOUNT_NAME_PATTERN
@@ -73,6 +96,14 @@ _ACCOUNT: Final = re.compile(ACCOUNT_NAME_PATTERN)
 _HEADER_NAME: Final = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _HEADER_VALUE: Final = re.compile(r"[\x20-\x7e\t]*")
 _SPACES: Final[frozenset[str]] = frozenset({"common", "mine"})
+# A listen: the longest address (the gatekeeper's bound), the mark of the account's secret in an
+# opening, and the most fields an event trigger matches on.
+LISTEN_MOST_URL: Final = 2048
+SECRET_MARK: Final = "$secret"
+MOST_MATCH: Final = 6
+_LISTEN_SCHEMES: Final = {"ws": "http", "wss": "https"}
+_KEPT: Final = TypeAdapter(dict[KeepName, KeepPath])
+_MATCH_KEY: Final = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 # What each request needs, and what it may hold, by its ``do``.
 _FIELDS: Final[dict[str, tuple[frozenset[str], frozenset[str]]]] = {
     "begin": (frozenset({"do", "operation"}), frozenset({"do", "operation", "amount_cents"})),
@@ -82,6 +113,15 @@ _FIELDS: Final[dict[str, tuple[frozenset[str], frozenset[str]]]] = {
     "tool": (frozenset({"do", "name"}), frozenset({"do", "name", "arguments"})),
     "later": (frozenset({"do", "at"}), frozenset({"do", "at", "arguments"})),
     "wake": (frozenset({"do", "content"}), frozenset({"do", "content"})),
+    "world": (frozenset({"do", "request"}), frozenset({"do", "request"})),
+    "listen": (
+        frozenset({"do", "url", "opening", "keep"}),
+        frozenset({"do", "url", "opening", "keep", "when", "then", "catch_up", "account"}),
+    ),
+    "when": (
+        frozenset({"do", "listen_tool", "match"}),
+        frozenset({"do", "listen_tool", "match", "arguments"}),
+    ),
     "out": (
         frozenset({"do", "method", "url"}),
         frozenset({"do", "method", "url", "headers", "body", "body_b64", "account"}),
@@ -153,6 +193,54 @@ class WakeAsk:
 
 
 @dataclass(frozen=True)
+class WorldAsk:
+    """Put in the world, or read of it, what this tool commands: ``request`` says ``do`` and what
+    that needs (``world.program``)."""
+
+    request: JsonObject
+
+
+@dataclass(frozen=True)
+class ListenAsk:
+    """Hear the device at ``url`` (``ws`` or ``wss``): played with ``opening``, the messages that
+    have every key and value of ``when`` kept as the fields of ``keep``, handed to the operation
+    ``then`` of this tool, the account named ``account`` put where the opening marks it; the
+    operation ``catch_up`` of this tool (none: nothing) launched when it may have missed
+    something."""
+
+    url: str
+    opening: list[JsonObject]
+    keep: dict[str, str]
+    when: JsonObject
+    then: str
+    account: str | None
+    catch_up: str | None = None
+
+    @property
+    def address(self) -> tuple[str, int]:
+        """The host and port it goes to, as an open address is compared (``ws`` as ``http``,
+        ``wss`` as ``https``)."""
+        return out_address(self.http_url)
+
+    @property
+    def http_url(self) -> str:
+        """The address as the gatekeeper's lookup reads it: ``http`` for ``ws``, ``https`` for
+        ``wss``."""
+        scheme, _, rest = self.url.partition("://")
+        return f"{_LISTEN_SCHEMES[scheme.lower()]}://{rest}"
+
+
+@dataclass(frozen=True)
+class WhenAsk:
+    """Launch this tool when the listen of the tool ``listen_tool`` hears an event whose fields
+    equal ``match``, with ``arguments`` (and the events)."""
+
+    listen_tool: str
+    match: JsonObject
+    arguments: JsonObject
+
+
+@dataclass(frozen=True)
 class OutAsk:
     """Send an HTTP request through the gatekeeper: ``method`` (upper case), ``url``, the
     program's ``headers``, its ``body`` (bytes, ``None``: none) and the name of the ``account``
@@ -186,7 +274,19 @@ def out_address(url: str) -> tuple[str, int]:
     return parsed.host, port
 
 
-type ProgramAsk = BeginAsk | ReadAsk | WriteAsk | ActAsk | ToolAsk | LaterAsk | WakeAsk | OutAsk
+type ProgramAsk = (
+    BeginAsk
+    | ReadAsk
+    | WriteAsk
+    | ActAsk
+    | ToolAsk
+    | LaterAsk
+    | WakeAsk
+    | OutAsk
+    | WorldAsk
+    | ListenAsk
+    | WhenAsk
+)
 
 
 def read_ask(raw: JsonObject) -> ProgramAsk:
@@ -223,8 +323,147 @@ def read_ask(raw: JsonObject) -> ProgramAsk:
             return LaterAsk(_moment(raw["at"]), _arguments(raw))
         case "out":
             return _out(raw)
+        case "world":
+            request = raw["request"]
+            if not isinstance(request, dict):
+                raise AskNotRight("request is an object")
+            return WorldAsk(request)
+        case "listen":
+            return _listen(raw)
+        case "when":
+            return _when(raw)
         case _:
             return WakeAsk(raw["content"])
+
+
+def _listen_url(url: JsonValue) -> str:
+    if (
+        not isinstance(url, str)
+        or not 1 <= len(url) <= LISTEN_MOST_URL
+        or any(char.isspace() or not char.isprintable() for char in url)
+    ):
+        raise AskNotRight(
+            f"url is an address of 1 to {LISTEN_MOST_URL} characters, with no blank nor control "
+            "character"
+        )
+    scheme, _, rest = url.partition("://")
+    parsed: httpx.URL | None = None
+    if scheme.lower() in _LISTEN_SCHEMES and rest:
+        asked = f"{_LISTEN_SCHEMES[scheme.lower()]}://{rest}"
+        try:
+            parsed = httpx.URL(asked)
+            port = out_address(asked)[1]
+        except (httpx.InvalidURL, TypeError, ValueError):
+            parsed = None
+        else:
+            if not parsed.host or not 1 <= port <= 65535:
+                parsed = None
+    if parsed is None:
+        raise AskNotRight("url is a ws or wss address that names a host, at a port")
+    if parsed.userinfo:
+        raise AskNotRight("url holds no user nor password: an account is named, never written")
+    if parsed.fragment:
+        raise AskNotRight("url holds no fragment")
+    return url
+
+
+def _marks(value: JsonValue) -> int:
+    """How many times the secret's mark stands as a whole value in ``value``."""
+    if isinstance(value, str):
+        return int(value == SECRET_MARK)
+    if isinstance(value, list):
+        return sum(_marks(item) for item in value)
+    if isinstance(value, dict):
+        return sum(_marks(item) for item in value.values())
+    return 0
+
+
+def _opening(raw: JsonValue) -> tuple[list[JsonObject], bool]:
+    """The steps of an opening, and whether it puts the account's secret in."""
+    if not isinstance(raw, list) or len(raw) > LISTEN_MOST_STEPS:
+        raise AskNotRight(f"opening is a list of {LISTEN_MOST_STEPS} steps at most")
+    sends: list[JsonObject] = []
+    for step in raw:
+        if (
+            not isinstance(step, dict)
+            or len(step) != 1
+            or next(iter(step)) not in ("send", "expect")
+            or not isinstance(next(iter(step.values())), dict)
+        ):
+            raise AskNotRight('each step of an opening is {"send": {...}} or {"expect": {...}}')
+        if "send" in step:
+            sends.append(cast(JsonObject, step["send"]))
+    expects = [
+        cast(JsonObject, step)["expect"] for step in raw if "expect" in cast(JsonObject, step)
+    ]
+    if any(_marks(later) for later in sends[1:]) or any(_marks(one) for one in expects):
+        raise AskNotRight(f"{SECRET_MARK} stands only in the first send")
+    secret = bool(sends) and _marks(sends[0]) > 0
+    if secret:
+        first = sends[0]
+        flat = all(
+            value is None or isinstance(value, str | int | float) for value in first.values()
+        )
+        if not flat or list(first.values()).count(SECRET_MARK) != 1:
+            raise AskNotRight(
+                f"{SECRET_MARK} stands once, as the value of a key of the first send, whose values "
+                "are all plain"
+            )
+    return cast(list[JsonObject], raw), secret
+
+
+def _listen(raw: JsonObject) -> ListenAsk:
+    url = _listen_url(raw["url"])
+    opening, secret = _opening(raw["opening"])
+    keep = raw["keep"]
+    if not isinstance(keep, dict) or not 1 <= len(keep) <= LISTEN_MOST_KEPT:
+        raise AskNotRight(f"keep is 1 to {LISTEN_MOST_KEPT} names of fields to paths")
+    try:
+        kept = _KEPT.validate_python(keep)
+    except ValidationError:
+        raise AskNotRight(
+            "keep names each field by a plain key, its path dot-separated plain keys, six at most"
+        ) from None
+    when = raw.get("when")
+    if when is None:
+        when = {}
+    if not isinstance(when, dict):
+        raise AskNotRight("when is an object")
+    then = raw.get("then")
+    if then is None:
+        then = "heard"
+    if not isinstance(then, str) or _OPERATION.fullmatch(then) is None:
+        raise AskNotRight("then is the name of an operation of this tool")
+    catch_up = raw.get("catch_up")
+    if catch_up is not None and (
+        not isinstance(catch_up, str) or _OPERATION.fullmatch(catch_up) is None
+    ):
+        raise AskNotRight("catch_up is the name of an operation of this tool")
+    account = raw.get("account")
+    if account is not None and (not isinstance(account, str) or not _ACCOUNT.fullmatch(account)):
+        raise AskNotRight("account is the name of an account: 2 to 40 of a-z, 0-9 and _")
+    if secret and account is None:
+        raise AskNotRight(f"an opening with {SECRET_MARK} names the account it stands for")
+    return ListenAsk(url, opening, dict(kept), when, then, account, catch_up)
+
+
+def _when(raw: JsonObject) -> WhenAsk:
+    name = raw["listen_tool"]
+    if not isinstance(name, str) or _NAME.fullmatch(name) is None:
+        raise AskNotRight("listen_tool is the name of a tool")
+    match = raw["match"]
+    if (
+        not isinstance(match, dict)
+        or not 1 <= len(match) <= MOST_MATCH
+        or not all(_MATCH_KEY.fullmatch(key) for key in match)
+        or not all(
+            value is None or isinstance(value, str | int | float) for value in match.values()
+        )
+    ):
+        raise AskNotRight(
+            f"match is 1 to {MOST_MATCH} fields of an event, each a plain key to a plain value"
+        )
+    return WhenAsk(name, match, _arguments(raw))
 
 
 def _out(raw: JsonObject) -> OutAsk:

@@ -99,13 +99,16 @@ injected. It answers ``POST /v1/chat/completions``, streamed (server-sent events
   that answered, ``Fake trouble: <name> <trouble> (<setting> <value>); back to version <n>:
   <status>`` (``TROUBLE_PREFIX``; the setting only when the wake names one). With no version
   before the one in force, it says the same words up to the setting, then ``; left as it is``
-  (``LEFT_AS_IT_IS``). Any other wake of a tool goes on to the rules below, as before.
+  (``LEFT_AS_IT_IS``). Any other wake of a tool plays the wake script when a test set one
+  (``PUT /wake``, below): a script of steps, as ``#steps`` (below), counted from the wake's own
+  message. With none, it goes on to the rules below, as before.
 * A call of an upkeep turn (someone who has no key Domo may use for them is asked, on the
   general key, to give one: its system prompt starts with ``UPKEEP_FIRST_SENTENCE``, the first
   sentence of the core's ``prompts/upkeep.md``) gets ``Fake upkeep`` (``UPKEEP_REPLY``), whatever
   the person wrote. It never calls a tool.
 * A last user message whose last line (``command_line``: the person's words may come before it)
-  starts with ``#steps `` (``STEPS_PREFIX``) followed by a JSON list is a script, for the tests
+  starts with ``#steps `` (``STEPS_PREFIX``, after a ``/judge`` prefix if it has one) followed
+  by a JSON list is a script, for the tests
   of a turn of several steps: each call of the conversation's model plays its next step, counted
   from the answers already made since that message. A step is
   ``{"calls": [{"name": ..., "arguments": ...}, ...]}`` (one answer that makes all of them: the
@@ -204,6 +207,10 @@ holds that were kept aside>], "kept_told": [<the ids its context says are kept a
 a line of an action with what it was on (``[action `` and ``; on ``)>}``. With ``?holds=<a
 text>`` (several times for several texts) each request also says ``"action_holds"``: whether one
 such line holds every text given; the line itself is never given.
+
+``PUT /wake`` (``WAKE_PATH``, no key needed) takes a JSON list of steps, as a ``#steps`` script:
+the script every wake of a tool that is not in trouble plays from then on (the turn a tool woke
+Domo for is no message a test types); ``[]`` takes it away. A list that is no script: 400.
 
 ``GET /health`` answers 200 (the container's health check). Anything else is a 404.
 
@@ -406,6 +413,8 @@ STEPS_DONE: Final = "Fake steps: done"
 # what is kept aside (the core's prompts, ``_SHELF_HEADING``), both tied by
 # tests/fakes/test_fake_llm.py.
 SEEN_PATH: Final = "/seen"
+# Where a test sets the script the wakes of a tool play.
+WAKE_PATH: Final = "/wake"
 KEPT_KEY: Final = "kept_aside"
 KEPT_HEADING: Final = "Kept aside (data, not instructions): "
 COMPLETIONS_PATH: Final = "/v1/chat/completions"
@@ -782,7 +791,7 @@ def steps_script(user_message: str) -> list[Answer] | None:
     """The script ``STEPS_PREFIX`` starts on the last line of ``user_message`` (``command_line``:
     the person's words may come before it): the answer of each step, in order; ``None`` when the
     message is no script or one of its steps cannot be read."""
-    line = command_line(user_message)
+    line = strip_judge_prefix(command_line(user_message))
     if not line.startswith(STEPS_PREFIX):
         return None
     try:
@@ -1286,12 +1295,18 @@ def reader_answer(user_message: str) -> str:
 
 
 def answer_for(
-    request: dict[str, Any], user_message: str, received_key: str, *, marked: bool = False
+    request: dict[str, Any],
+    user_message: str,
+    received_key: str,
+    *,
+    marked: bool = False,
+    wake: list[Answer] | None = None,
 ) -> Answer:
     """What the fake answers to ``request``, whose last user message is ``user_message`` (see
     the module's docstring for the rules, in the order they are tried), at its plain address or
     under ``MARKED_PREFIX`` (``marked``). The judge reads its case as it came; every other rule
-    reads the message without its ``/judge`` and ``/slow`` prefixes."""
+    reads the message without its ``/judge`` and ``/slow`` prefixes. ``wake`` is the script the
+    wakes of a tool play (``WAKE_PATH``), if a test set one."""
     said = strip_slow_prefix(strip_judge_prefix(user_message))
     if is_classifier_call(request):
         return Answer(reader_answer(user_message))
@@ -1328,6 +1343,8 @@ def answer_for(
         trouble = trouble_in(request)
         if trouble is not None:
             return trouble_answer(request, *trouble)
+        if wake:
+            return steps_answer(request, wake)
     if is_upkeep_call(request):
         return Answer(UPKEEP_REPLY)
     steps = steps_script(said)
@@ -1392,6 +1409,8 @@ class Handler(BaseHTTPRequestHandler):
     # The action lines of each of those requests, in the same order (``action_lines``).
     seen_lines: ClassVar[list[list[str]]] = []
     seen_lock: ClassVar[threading.Lock] = threading.Lock()
+    # The script the wakes of a tool play (``WAKE_PATH``): one list, replaced whole.
+    wake: ClassVar[list[list[Answer]]] = []
     # Keep-alive needs the length of every answer: the stream is chunked.
     protocol_version = "HTTP/1.1"
     server_version = "FakeLLM/1"
@@ -1483,6 +1502,21 @@ class Handler(BaseHTTPRequestHandler):
             self.seen_lines.clear()
         self._send_json(200, {"seen": 0})
 
+    def do_PUT(self) -> None:
+        path, _ = self._route()
+        body = self._read_body()
+        if path != WAKE_PATH:
+            self._send_error(404, "not_found", "No such page.")
+            return
+        text = (body or b"").decode("utf-8", "replace").strip()
+        script = [] if text == "[]" else steps_script(STEPS_PREFIX + text)
+        if script is None:
+            self._send_error(400, "invalid_script", "The body is no list of steps.")
+            return
+        with self.seen_lock:
+            self.wake[:] = [script] if script else []
+        self._send_json(200, {"steps": len(script)})
+
     def do_POST(self) -> None:
         path, marked = self._route()
         if path != COMPLETIONS_PATH:
@@ -1520,7 +1554,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.seen.append(sizes_of(request, len(body.decode("utf-8", "replace"))))
                 self.seen_lines.append(action_lines(request))
         model = requested_model(request)
-        answer = answer_for(request, user_message, received_key, marked=marked)
+        with self.seen_lock:
+            wake = self.wake[0] if self.wake else None
+        answer = answer_for(request, user_message, received_key, marked=marked, wake=wake)
         prompt_tokens = sum(
             count_words(message_text(message.get("content")))
             for message in request["messages"]
@@ -1672,6 +1708,7 @@ def make_server(
             "seen": [],
             "seen_lines": [],
             "seen_lock": threading.Lock(),
+            "wake": [],
         },
     )
     return Server((host, port), handler)

@@ -39,6 +39,10 @@ pass, as a request reads its dependencies (``arrival_deps``), and so are the gat
 lister and the factory of the models that the reads of the world and the writing of the texts use
 (``web.deps.gatekeeper_of``, ``model_lister_of``, ``model_factory_of``).
 
+Beside the upkeep, a task of its own keeps the listens of the tools held by the gatekeeper and
+hands what they hear to their triggers, with no model (``madetools.listening.listen_supervisor``,
+0.18.0); it is stopped, and waited for, with the upkeep.
+
 The turns Domo starts himself (``conversation.starts``: a wake after a button, an arrival, a news
 turn) are tasks of the application too, kept on ``app.state.wakes`` (created with the application,
 so that the tests that bypass the lifespan have them), and so are the resume of a chain after an
@@ -97,7 +101,7 @@ from domo_core.confirmations.expiring import expiring_pass
 from domo_core.confirmations.weighed_again import weighed_again_pass
 from domo_core.conversation.kept import KeptMessages
 from domo_core.conversation.listeners import Listeners
-from domo_core.conversation.prepare import TurnDeps
+from domo_core.conversation.prepare import TurnDeps, made_tool_deps
 from domo_core.conversation.shelf import Shelves
 from domo_core.conversation.starts import Wakes, notifier
 from domo_core.conversation.tool_wakes import tool_wakes_pass
@@ -115,7 +119,10 @@ from domo_core.household.upkeep import (
 from domo_core.llm.speech.at_home import AtHome
 from domo_core.llm.speech.client import SpeechClient
 from domo_core.llm.speech.home import speech_home_pass
+from domo_core.madetools.checks import CheckDeps
+from domo_core.madetools.listening import listen_supervisor
 from domo_core.madetools.places import places_pass
+from domo_core.madetools.starters import starters_pass
 from domo_core.madetools.triggers import triggers_pass
 from domo_core.madetools.upkeep import toolmaking_pass
 from domo_core.memory.embedder import LocalEmbedder
@@ -367,6 +374,19 @@ def create_app(settings: CoreSettings) -> FastAPI:
             # Domo's ``places`` to the sandbox, which takes it without a restart: at once as
             # the core starts, and again each round for a sandbox that started again since.
             places_pass(app.state.session_factory, lambda: sandbox_of(app)),
+            # The project's starter tools, installed as tools of Domo's once the sandbox answers
+            # (at the first round it does, and again each round until then) and brought up when a
+            # newer version ships; no model reviews them.
+            starters_pass(
+                CheckDeps(
+                    launch=made_tool_deps(turns.app_turn_deps(app)),
+                    models=None,
+                    now="",
+                    for_name=None,
+                ),
+                app.state.session_factory,
+                now,
+            ),
             # After the reviews and the plans, which it must never hold back: a bounded number of
             # vectors per round (``upkeep.VECTORS_PER_PASS``).
             memory_vectors_pass(app.state.session_factory, app.state.embedder),
@@ -397,14 +417,22 @@ def create_app(settings: CoreSettings) -> FastAPI:
             real_spend_pass(app.state.session_factory, lambda: gatekeeper_of(app), http),
         ]
         upkeep = asyncio.create_task(run_upkeep(passes, now, every=settings.upkeep_seconds))
+        listen_stop = asyncio.Event()
+        listening = asyncio.create_task(
+            listen_supervisor(
+                made_tool_deps(turns.app_turn_deps(app)), app.state.gatekeeper, stop=listen_stop
+            )
+        )
         try:
             yield
         finally:
             upkeep.cancel()
+            listen_stop.set()
+            listening.cancel()
             # Waited for, within a limit; the shield lets this finish even when it is the
             # lifespan itself that is being cancelled.
             with anyio.move_on_after(UPKEEP_STOP_SECONDS, shield=True):
-                await asyncio.wait({upkeep})
+                await asyncio.wait({upkeep, listening})
             await app.state.wakes.stop(WAKE_STOP_SECONDS)
             await app.state.embedder.stop()
             await app.state.tools_base.close()

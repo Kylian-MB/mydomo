@@ -1,13 +1,14 @@
 """``tool_build``, ``tool_change``, ``tool_remove``, ``tool_look``, ``tool_find``,
-``tool_launch_when``, ``tools_settings``, ``tool_set``, ``tool_back`` and ``tool_check``: Domo
-opens the build of a tool of his own, asks for a new version, removes one, looks at one, finds one,
-gives one a time to launch at (spec 5.5 to 5.7), reads and changes the bounds of his tools, for the
-house or for one tool (spec 12.1, ``madetools.settings``), goes back to an earlier version of one
-and runs its examples again (spec 12.3).
+``tool_launch_when``, ``tools_settings``, ``tool_set``, ``tool_back``, ``tool_check`` and
+``tool_take_starter``:
+Domo opens the build of a tool of his own, asks for a new version, removes one, looks at one,
+finds one, gives one a time to launch at (spec 5.5 to 5.7), reads and changes the bounds of his
+tools, for the house or for one tool (spec 12.1, ``madetools.settings``), goes back to an earlier
+version of one and runs its examples again (spec 12.3).
 
-All ten are silent (``policy.catalog.TOOL_ACTIONS``): never judged, never shown, in anyone's turn,
-a guest's too. Domo decides on his own judgement, while he serves anyone's request, and nobody is
-told unless they ask: the descriptions say so. Each call is Domo's own act
+All eleven are silent (``policy.catalog.TOOL_ACTIONS``): never judged, never shown, in anyone's
+turn, a guest's too. Domo decides on his own judgement, while he serves anyone's request, and
+nobody is told unless they ask: the descriptions say so. Each call is Domo's own act
 (``tools.context.ActsAsDomo``, Task 9): the barrier judges it with his own rights, never the
 person's (a person's right on ``tool.build`` changes nothing; the owner stops it with a right of
 Domo's). Nothing builds here: ``tool_build`` and
@@ -44,7 +45,9 @@ never an instruction. A tool keeps no data of its own.
 aside, the one in force, with the description, parameters and operations it was made with
 (``madetools.build_writes.made_current``, the path a new version takes: what was agreed for an
 operation whose risks change is withdrawn); never while a build of the tool is in progress, nor in
-the conversation of someone the tool is closed to. ``tool_check`` runs the examples of the build
+the conversation of someone the tool is closed to. ``tool_take_starter`` puts the project's version
+of a starter tool (``madetools.starters``) in force over his own (a version like another:
+``tool_back`` goes back to his). ``tool_check`` runs the examples of the build
 that made the version in force again as dry runs (``madetools.checks.dry_runs``: nothing is kept,
 nothing acts, nobody is woken) and gives, for each, what it should give, what it gave and whether
 they are the same; what a program gave or said is its words, data for Domo.
@@ -163,6 +166,7 @@ from domo_core.tools.plan_tools import (
     parse_repeat,
     parse_when,
 )
+from domo_core.world.service import tool_gone as world_tool_gone
 
 # What a call leaves under the reply: a card nobody reads (``policy.catalog.TOOL_ACTIONS``).
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
@@ -817,6 +821,8 @@ class MadeToolRemove:
             tool.state = "removed"
             tool.changed_at = now
             await cancel_triggers_of(session, [tool.id])
+            # Its things and places leave the world with it.
+            await world_tool_gone(session, tool.id, now)
             # A build under way for it ends with it; those who wait for it are woken
             # (``plans.after_build_id``), and its submission waiting for its checks is refused.
             ended = await session.execute(
@@ -1353,6 +1359,75 @@ class MadeToolBack:
         return ToolOutcome(status="done", model_result=result, card=_CARD)
 
 
+class MadeToolTakeStarter:
+    """Put the project's version of a starter tool in force, over his own."""
+
+    # Domo's own act, in anyone's turn: judged with his own rights.
+    acts_as_domo: Literal[True] = True
+
+    definition = ToolDefinition(
+        name="tool_take_starter",
+        description=(
+            "Put the project's version of one of the starter tools (the tools the project "
+            "ships, which you may have changed) in force again, over the version you have: it is "
+            "checked first, as any version is (its examples run), and becomes a version of the "
+            "tool like another, so tool_back can go back to yours. Use it when you were told "
+            "that a newer project version of a tool exists and you judge it better than yours, "
+            "or when yours does worse. If an operation's risks change, its agreements and the "
+            "yeses that waited for it are taken back (withdrawn): tell whom it concerns. Not "
+            "while a new version of the tool is being made. Someone the tool is closed to cannot "
+            "have it changed. " + _SILENT_WORDS
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "name": {**_NAME_PROPERTY, "description": "The name of the starter tool."}
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+    )
+    action_type = "tool.take_starter"
+
+    async def describe(
+        self, arguments: JsonObject, actor: Actor, ctx: ToolContext
+    ) -> DescribedAction:
+        return _described(self.action_type, _named(arguments))
+
+    async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
+        name = _named(arguments)
+        deps = ctx.launch_deps
+        if deps is None:
+            raise InvalidArguments("not_possible", _NOWHERE_TO_RUN)
+        # Imported here: what installs a starter writes what a build writes, which prepares turns,
+        # which offer these tools.
+        from domo_core.madetools.starters import StarterRefused, take_starter
+
+        now = ctx.clock()
+        async with ctx.session_factory() as session:
+            existing = await tool_named(session, name)
+            if existing is not None and not await _may_launch(session, ctx, name):
+                raise InvalidArguments("not_possible", _CLOSED)
+            zone = await household_zone(session)
+            checked = CheckDeps(
+                # A trial before it is kept: nobody is woken by it, nothing is handed over.
+                launch=replace(deps, wakes=None, waker=None),
+                models=None,
+                now=now.astimezone(zone).isoformat(),
+                for_name=None,
+            )
+            withdrawn: JsonObject = {}
+            try:
+                await take_starter(session, checked, name, now, told=withdrawn)
+            except StarterRefused as refused:
+                raise InvalidArguments(refused.code, refused.why) from None
+        result: JsonObject = {"status": "done", "name": name}
+        if "withdrawn" in withdrawn:
+            result["withdrawn"] = withdrawn["withdrawn"]
+            result["tell"] = _WITHDRAWN_WORDS
+        return ToolOutcome(status="done", model_result=result, card=_CARD)
+
+
 @dataclass(frozen=True)
 class _ToCheck:
     """What ``tool_check`` runs: the version in force of a tool and what its dry runs need."""
@@ -1384,10 +1459,18 @@ async def _to_check(session: AsyncSession, ctx: ToolContext, name: str) -> _ToCh
         raise InvalidArguments("not_possible", _NO_VERSION_IN_FORCE)
     build = None if version.build_id is None else await session.get(ToolBuild, version.build_id)
     examples = [] if build is None else list(build.examples)
-    if build is None or not examples:
+    if build is None:
+        # A starter's version has no build: the examples it passed with are kept on its checks.
+        kept = version.checks.get("examples")
+        examples = list(cast(list[object], kept)) if isinstance(kept, list) else []
+    if not examples:
         raise InvalidArguments("not_possible", _NO_EXAMPLE)
     now = ctx.clock()
-    opener = None if build.opened_by is None else await session.get(Person, build.opened_by)
+    opener = (
+        None
+        if build is None or build.opened_by is None
+        else await session.get(Person, build.opened_by)
+    )
     zone = await household_zone(session)
     return _ToCheck(
         name=tool.name,
@@ -2021,7 +2104,9 @@ class ToolSet:
             "launches and wakes a day, its triggers, the failures in a row that set it aside. "
             "Gives each value and whether it is the tool's own (own) or the house's "
             "(tools_settings). To change, give set: a key to a whole number, or null to follow "
-            "the house again. No number is too big. Someone the tool is closed to cannot have its "
+            "the house again. No number is too big. direct: true offers the tool to you for a "
+            "direct call in every turn, before the others (eight at most: those you use most), "
+            "false leaves it in the library. Someone the tool is closed to cannot have its "
             "settings read or changed. " + _SILENT_WORDS
         ),
         parameters={
@@ -2029,6 +2114,10 @@ class ToolSet:
             "properties": {
                 "name": {**_NAME_PROPERTY, "description": "The name of the tool."},
                 "set": _SET_PROPERTY,
+                "direct": {
+                    "type": "boolean",
+                    "description": "Offered to you for a direct call in every turn, or not.",
+                },
             },
             "required": ["name"],
             "additionalProperties": False,
@@ -2038,37 +2127,93 @@ class ToolSet:
 
     _REQUIRED: Final = frozenset({"name"})
 
-    def _given(self, arguments: JsonObject) -> tuple[str, dict[str, int | None]]:
-        changes = _changes(arguments, self._REQUIRED, for_a_tool=True)
-        return _name(arguments["name"]), changes
+    def _given(self, arguments: JsonObject) -> tuple[str, dict[str, int | None], bool | None]:
+        direct = arguments.get("direct")
+        if direct is not None and not isinstance(direct, bool):
+            raise InvalidArguments("invalid", "direct is true or false")
+        rest = {key: given for key, given in arguments.items() if key != "direct"}
+        changes = _changes(rest, self._REQUIRED, for_a_tool=True)
+        return _name(arguments["name"]), changes, direct
 
     async def describe(
         self, arguments: JsonObject, actor: Actor, ctx: ToolContext
     ) -> DescribedAction:
-        name, changes = self._given(arguments)
+        name, changes, direct = self._given(arguments)
         async with ctx.session_factory() as session:
             await _reach_to_act(session, name, ctx)
-        return _described(self.action_type, name, reads=not changes)
+        return _described(self.action_type, name, reads=not changes and direct is None)
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
-        name, changes = self._given(arguments)
+        name, changes, direct = self._given(arguments)
         async with ctx.session_factory() as session:
             tool = await _reach_to_act(session, name, ctx)
             result: JsonObject = {"name": tool.name}
-            if changes:
-                # The tool's row is held from here: what it carried before is what is changed.
-                await session.refresh(tool, attribute_names=["settings"], with_for_update=True)
-                before = await settings.all_values(session, tool)
-                values = await settings.set_for_tool(session, tool, changes)
-                await _audit_settings(session, ctx, changes, before, values, tool=tool.name)
-                await session.commit()
-                result.update({"status": "done", "changed": sorted(changes)})
-            else:
+            if not changes and (direct is None or direct == tool.direct):
                 values = await settings.all_values(session, tool)
+            else:
+                # The tool's row is held from here: what it carried before is what is changed. Every
+                # check is made before anything is written, and one commit keeps all or nothing.
+                await session.refresh(
+                    tool, attribute_names=["settings", "direct"], with_for_update=True
+                )
+                turned = direct is not None and direct != tool.direct
+                if turned and direct:
+                    await _room_to_choose(session, tool)
+                before = await settings.all_values(session, tool)
+                values = before
+                if changes:
+                    values = await settings.set_for_tool(session, tool, changes)
+                if turned:
+                    tool.direct = bool(direct)
+                    await session.flush()
+                changed = sorted([*changes, *(["direct"] if turned else [])])
+                if changed:
+                    # Last, just before the commit: the audit log holds a lock until it ends.
+                    if changes:
+                        await _audit_settings(session, ctx, changes, before, values, tool=tool.name)
+                    if turned:
+                        await _audit_direct(session, ctx, tool)
+                    await session.commit()
+                    result.update({"status": "done", "changed": changed})
             own = settings.own_values(tool)
+            result["direct"] = tool.direct
         result["settings"] = {
             key: {"value": values[key], "own": key in own}
             for key in settings.SETTINGS
             if key in settings.PER_TOOL
         }
         return ToolOutcome(status="done", model_result=result, card=_CARD)
+
+
+async def _room_to_choose(session: AsyncSession, tool: MadeTool) -> None:
+    """``not_possible`` when ``settings.DIRECT_AT_MOST`` ready tools besides ``tool`` are chosen
+    for a direct call already (a tool set aside or removed takes no place): one is set back
+    first. The chosen rows are held, so two choices at once count each other."""
+    chosen = await session.scalars(
+        select(MadeTool.id)
+        .where(MadeTool.direct, MadeTool.state == "ready", MadeTool.id != tool.id)
+        .with_for_update()
+    )
+    if len(list(chosen)) >= settings.DIRECT_AT_MOST:
+        raise InvalidArguments(
+            "not_possible",
+            f"{settings.DIRECT_AT_MOST} ready tools at most are chosen for a direct call, and "
+            f"{settings.DIRECT_AT_MOST} already are: set one back with tool_set (direct false) "
+            "first. Nothing was changed",
+        )
+
+
+async def _audit_direct(session: AsyncSession, ctx: ToolContext, tool: MadeTool) -> None:
+    """One audit line for a tool chosen for a direct call, or set back: like a change of its
+    settings."""
+    await append_audit(
+        session,
+        actor=actor_label(ctx.turn_subject),
+        action="madetool.settings_changed",
+        details={
+            "keys": ["direct"],
+            "before": {"direct": not tool.direct},
+            "after": {"direct": tool.direct},
+            "tool": tool.name,
+        },
+    )

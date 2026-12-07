@@ -26,6 +26,10 @@ by the same rule as for a program's request: the core resolves no name itself.
 
 A program's request goes through the gatekeeper's relay for programs (``out``): what comes back
 is its answer, scrubbed by the gatekeeper, or ``OutRefused`` with the relay's code alone.
+
+A listen (``open_listen``, ``listen_next``, ``close_listen``) is a WebSocket the gatekeeper holds
+for a tool: it is refused as a program's request is (``OutRefused``, its code), and one the
+gatekeeper no longer holds (it restarted) is ``ListenLost``: the core opens it again.
 """
 
 import logging
@@ -38,6 +42,9 @@ import httpx
 from domo_common.core_token import CoreTokenError
 from domo_common.core_token import load_core_token as common_load_core_token
 from domo_common.gatekeeper_api import (
+    ListenBatch,
+    ListenNext,
+    ListenOpen,
     OutRefusalCode,
     OutRequest,
     OutResponse,
@@ -111,6 +118,20 @@ class PhraseHeldBack(GatekeeperError):
     def __init__(self, wait: float) -> None:
         super().__init__(PHRASE_COMPARE_OPERATION, status=429, code="held_back")
         self.wait = wait
+
+
+# The routes of a listen, named without the id they carry.
+LISTEN_OPEN_OPERATION: Final = "PUT /internal/listens/{id}"
+LISTEN_NEXT_OPERATION: Final = "POST /internal/listens/{id}/next"
+LISTEN_CLOSE_OPERATION: Final = "DELETE /internal/listens/{id}"
+
+
+class ListenLost(GatekeeperError):
+    """The gatekeeper holds no listen of that id (it restarted, or closed it when asked): the
+    core opens it again."""
+
+    def __init__(self) -> None:
+        super().__init__(LISTEN_NEXT_OPERATION, status=404, code="not_found")
 
 
 # The route of a program's request, and the codes its refusals carry (``{"code": ...}``).
@@ -305,6 +326,49 @@ class GatekeeperClient:
             refused = OutRefused(_out_code(response), status=response.status_code)
             _logged(refused)
         raise refused
+
+    @staticmethod
+    def _listen_path(listen_id: str) -> str:
+        return f"/internal/listens/{quote(listen_id, safe='')}"
+
+    async def open_listen(self, ask: ListenOpen) -> None:
+        """Have the gatekeeper hold the listen ``ask`` (in place of one of its id). Raises
+        ``OutRefused`` with its code when it is refused (``unreachable`` when the gatekeeper does
+        not answer, ``failed`` for any other answer): nothing is connected then."""
+        operation = LISTEN_OPEN_OPERATION
+        try:
+            response = await self._send(operation, "PUT", self._listen_path(ask.id), body=ask)
+        except GatekeeperError:
+            # Logged where it was raised: the gatekeeper gave no answer.
+            refused = OutRefused("unreachable")
+        else:
+            if response.status_code == 204:
+                return
+            refused = OutRefused(_out_code(response), status=response.status_code)
+            _logged(refused)
+        raise refused
+
+    async def listen_next(self, listen_id: str, after: int) -> ListenBatch:
+        """What the listen ``listen_id`` heard after the event numbered ``after`` (the gatekeeper
+        waits up to a second for a first one). Raises ``ListenLost`` when it holds no such
+        listen, ``GatekeeperError`` when it cannot be asked."""
+        operation = LISTEN_NEXT_OPERATION
+        path = f"{self._listen_path(listen_id)}/next"
+        response = await self._send(operation, "POST", path, body=ListenNext(after=after))
+        if response.status_code == 404 and _error_code(response) == "not_found":
+            # Not logged: a gatekeeper that restarted is expected, and the core opens it again.
+            raise ListenLost
+        self._check(response, operation, expected=200)
+        return self._parse(response, operation, ListenBatch)
+
+    async def close_listen(self, listen_id: str) -> bool:
+        """Have the gatekeeper close the listen ``listen_id``; whether it held one."""
+        operation = LISTEN_CLOSE_OPERATION
+        response = await self._send(operation, "DELETE", self._listen_path(listen_id))
+        if response.status_code == 404 and _error_code(response) == "not_found":
+            return False
+        self._check(response, operation, expected=204)
+        return True
 
     @staticmethod
     def _said(operation: str, heard: str) -> PhraseSaid:

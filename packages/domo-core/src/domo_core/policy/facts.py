@@ -106,6 +106,27 @@ _JUDGE_REFUSAL: Final = "judge"
 _NO_ANSWER: Final = ("refused", "expired")
 
 
+# The marks of the card of a launch done that acted on nothing (``madetools.offered.outcome_of``):
+# nothing it asked may have acted (``LEFT_NOTHING``), or it only kept something of Domo's own, a
+# write of the tools' base or a put in the world (``LEFT_OWN``).
+LEFT_NOTHING: Final = "nothing"
+LEFT_OWN: Final = "own"
+_NO_ACT: Final = frozenset({LEFT_NOTHING, LEFT_OWN})
+
+
+def left_nothing(card: Mapping[str, object] | None) -> bool:
+    """Whether a stored card is that of a launch done whose requests acted on nothing (it only
+    began, read, was refused before anything left, or kept something of Domo's own): it is
+    never an act."""
+    return card is not None and card.get("left") in _NO_ACT
+
+
+def kept_own(card: Mapping[str, object] | None) -> bool:
+    """Whether a stored card is that of a launch done that acted on nothing and kept something
+    of Domo's own (``LEFT_OWN``): a write of the tools' base, a put in the world."""
+    return card is not None and card.get("left") == LEFT_OWN
+
+
 def effect_unknown(card: Mapping[str, object] | None) -> bool:
     """Whether a stored card is that of an action that failed with an effect nobody knows: given
     up on because it took too long, or a launch whose requests may already have left. Whether it

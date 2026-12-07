@@ -12,7 +12,9 @@ with no model.
   many joined since;
 * a ``return`` trigger is fired when its returner (``returner_id``) comes back after an absence
   (``conversation.starts.came_back``, where their plans due at their return are given:
-  ``returns_seen``).
+  ``returns_seen``);
+* an ``event`` trigger (0.18.0) is never due by time, nor claimed here: what a listen hears fires
+  it (``madetools.listening``), with the events its ``match`` fits.
 
 Each trigger launches its tool for someone (``for_person_id``): a person, or the house. An event
 trigger stays: it fires at every arrival, or every return, until it is cancelled. Only the

@@ -1110,6 +1110,32 @@ def _answers_with_outside_words(ctx: ToolContext) -> bool:
     return ctx.reply_message_id is not None and ctx.outside_text
 
 
+# What a correction of the world carries that changes what the house holds true of a thing, a
+# place or someone: a name, a place (a move), an owner, a presence, a microphone's room; and, on a
+# thing or a place, the names it is found by (``_ALIASES``: an alias given or dropped points a
+# person's words at another thing). The house's words for a kind give nothing to anyone.
+_WORLD_CHANGES: Final = ("name", "place", "owner", "here", "microphone")
+_ALIASES: Final = ("names", "drop_names")
+_NAMED_BY_ALIASES: Final = ("thing", "place_name")
+
+
+def _world_changed_after_outside_words(
+    action_type: str, arguments: JsonObject, ctx: ToolContext
+) -> bool:
+    """Whether a correction of the world (``world.set``, of what changes nothing) renames, moves,
+    gives an owner, sets a presence, or gives or drops a thing's or a place's names in a turn
+    that carries outside words
+    (``ToolContext.outside_text``: a name a tool wrote may read as an order): then it is judged
+    like any change, told those words came before (``after_outside_words``)."""
+    if action_type != "world.set" or not ctx.outside_text:
+        return False
+    if any(arguments.get(name) is not None for name in _WORLD_CHANGES):
+        return True
+    return any(arguments.get(name) is not None for name in _NAMED_BY_ALIASES) and any(
+        arguments.get(name) is not None for name in _ALIASES
+    )
+
+
 def _words_of_plans(ctx: ToolContext) -> tuple[str, ...] | None:
     """What the judge reads as the person's words in a turn a plan woke Domo for
     (``ToolContext.due_plans``): the exact words the plans due keep, checked when they were set
@@ -2462,7 +2488,11 @@ async def _handled(
     judgement: Judgement | None = None
     asked: Asked | None = None
     owners_rule_on_him = False
-    if needs_the_judge(action.action_type) or decision.judge_identity:
+    if (
+        needs_the_judge(action.action_type)
+        or decision.judge_identity
+        or _world_changed_after_outside_words(action.action_type, arguments, ctx)
+    ):
         # The code not sure of who asks (``judge_identity``): the judge weighs it whatever the
         # type's usual judging, and its silence asks a proof.
         never_ask = decision.never_ask if plan is None else plan.never_ask

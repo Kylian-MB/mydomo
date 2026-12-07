@@ -60,6 +60,11 @@ CORE: Final[frozenset[str]] = frozenset(
         "models_choose",
         "think_more",
         "shelf_look",
+        # The house's things and places: a plain act on the house starts by finding them.
+        "world_look",
+        "world_set",
+        # The library: the turn carries its index, a sheet is read when needed (decision 0028).
+        "library_look",
         TOOLS_OPEN,
     }
 )
@@ -240,6 +245,7 @@ _FAMILIES: Final[tuple[Family, ...]] = (
                 "tool_set",
                 "tool_back",
                 "tool_check",
+                "tool_take_starter",
             }
         ),
     ),

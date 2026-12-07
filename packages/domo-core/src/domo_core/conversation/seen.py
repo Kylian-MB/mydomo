@@ -284,6 +284,16 @@ def acts_on_the_world(action_type: str) -> bool:
     return action_type not in CHANGES_NOTHING
 
 
+# The looks and corrections of the world: what they give may hold names a source wrote, which
+# their answer says (``tools.world_tools.READ_AS_SOURCE``, under ``read_as``).
+_THE_WORLD: Final = frozenset({"world.look", "world.set"})
+
+
+def _names_a_source_wrote(action_type: str, result: JsonObject) -> bool:
+    """Whether what a look or a correction of the world gave holds names a source wrote."""
+    return action_type in _THE_WORLD and "read_as" in result
+
+
 def _from_a_program(action_type: str) -> bool:
     """Whether what a call of this type gives back is a program's output: a tool he made, or a
     program run by hand (``tools.context.brings_outside_text``, said here from the catalog)."""
@@ -455,7 +465,8 @@ def seen_of(
     one reduction (``short_scalars``) and bounded (``fitted``: ``SEEN_ON_CHARS``,
     ``SEEN_GAVE_CHARS``), a part with nothing in it left empty; and whether what it gave is a
     program's (``from_tool``: the line of the history labels it as the tool's data; a launch the
-    code refused, or found invalid, gave the code's own words and is not labelled).
+    code refused, or found invalid, gave the code's own words and is not labelled), or a look or
+    a correction of the world that gave names a source wrote.
 
     The types that carry other calls or quote a program keep nothing of them
     (``given_to_the_code``, ``told_by_the_code``): a chain, a change of a request, a check and a
@@ -472,6 +483,8 @@ def seen_of(
         return None
     # The label is for what a program gave: a launch the code refused gave the code's words.
     from_tool = _from_a_program(action_type) and "launch" in result
+    # Names a source wrote that the world gave back are the tool's data as well.
+    sourced = _names_a_source_wrote(action_type, result)
     given: JsonValue = given_to_the_code(action_type, arguments or {})
     gave = told_by_the_code(action_type, result)
     if from_tool:
@@ -481,5 +494,5 @@ def seen_of(
     return {
         "on": fitted(short_scalars(given), SEEN_ON_CHARS) if given else "",
         "gave": "" if _nothing(gave) else fitted(short_scalars(gave), SEEN_GAVE_CHARS),
-        "from_tool": from_tool,
+        "from_tool": from_tool or sourced,
     }

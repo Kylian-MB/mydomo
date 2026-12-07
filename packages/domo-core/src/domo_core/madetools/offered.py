@@ -4,12 +4,14 @@ model in anyone's turn as any tool of the core, under the name ``t_<name>``, and
 own, ``ToolContext.on_his_own``).
 
 ``offers`` makes them for a turn (``conversation.prepare.prepare_turn`` lays them over the registry
-of the code): ``tools_offered`` at most (a setting of Domo's), the tool a plan due in the turn is
-told is ready first, then the most recently launched or made. Who may use one is the barrier's to
-say, as for any tool (``tools_for``: the kind's default roles, every role for a tool Domo made,
-and the owner's rights, who may close a tool to someone); ``madetools.service.ready_tools`` gives
-every ready tool. A tool past the ones offered (``tool_find`` names it) is found when the model
-calls it (``offer_named``, ``ToolContext.made_tool_named``) and goes the same way as an offered one.
+of the code): ``tools_offered`` at most (a setting of Domo's, ``DIRECT_AT_MOST`` at most), the
+tool a plan due in the turn is told is ready first, then those Domo chose for a direct call
+(``tool_set``), then the most recently launched or made; the others are in the library's index.
+Who may use one is the barrier's to say, as for any tool (``tools_for``: the kind's default
+roles, every role for a tool Domo made, and the owner's rights, who may close a tool to someone);
+``madetools.service.ready_tools`` gives every ready tool. A tool past the ones offered
+(``tool_find`` or the index names it) is found when the model calls it (``offer_named``,
+``ToolContext.made_tool_named``) and goes the same way as an offered one.
 
 A call goes through the barrier as any call (``conversation.execution.handle_tool_call``), but is
 never shown and never judged (``made.*``: ``policy.catalog.is_silent``, ``needs_the_judge``); it
@@ -55,7 +57,8 @@ from typing import Final, Literal, cast
 from zoneinfo import ZoneInfo
 
 from domo_common.sandbox_api import JsonObject
-from sqlalchemy import func, or_, select
+from sqlalchemy import Select, String, func, literal, or_, select
+from sqlalchemy import cast as cast_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.actors import actor_of
@@ -81,6 +84,7 @@ from domo_core.madetools.models import (
 from domo_core.madetools.risks import operations_of, reaches_told
 from domo_core.madetools.schema import schema_problem, unsupported
 from domo_core.madetools.service import IN_PROGRESS, ready_tools
+from domo_core.madetools.settings import DIRECT_AT_MOST
 from domo_core.madetools.yes import (
     agreements_of,
     spent_like,
@@ -88,16 +92,17 @@ from domo_core.madetools.yes import (
     take_yes,
     used_in_its_period,
 )
+from domo_core.memory.models import Memory
 from domo_core.plans.models import Plan
 from domo_core.plans.schedule import as_local
 from domo_core.policy.actions import DescribedAction, FactValue
 from domo_core.policy.asks import Asked, AskedBy
-from domo_core.policy.catalog import Risks
-from domo_core.policy.facts import OUTCOME_UNKNOWN, STOPPED_FOR_A_YES
+from domo_core.policy.catalog import MOST_THINGS, Risks
+from domo_core.policy.facts import LEFT_NOTHING, LEFT_OWN, OUTCOME_UNKNOWN, STOPPED_FOR_A_YES
 from domo_core.policy.rights import Approver, load_rights
 from domo_core.policy.roles import Actor
 from domo_core.policy.settings import load_policy_settings
-from domo_core.prompts import BeingBuilt, ToolAside
+from domo_core.prompts import WORLD_FILLED_NAMING, BeingBuilt, ToolAside
 from domo_core.tools.context import (
     InternalTool,
     InvalidArguments,
@@ -106,6 +111,18 @@ from domo_core.tools.context import (
     ToolOutcome,
     WaitsForAYes,
 )
+from domo_core.world import service as world
+from domo_core.world.models import Thing
+
+# The argument by which a call of a tool of several operations names the one it calls.
+CALLED_BY: Final = "do"
+# The argument by which a call of a tool that acts on things names a place instead of the things
+# it acts on (a convention of a tool's form, as ``do`` is): the things there are what it is about
+# (``_things``).
+PLACE_ARGUMENT: Final = "place"
+# How many things of a room are read to find those an act there is about (the program's own look
+# by place reads as many, and acts on some of them at most).
+ROOM_MOST: Final = 300
 
 # How many tools set aside the context of a turn names at most, the latest first (and as many
 # builds abandoned).
@@ -153,15 +170,45 @@ _SILENT_CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 # (``policy.facts``): one request counts once, when a launch of it ends, however many stops it
 # went through.
 _STOPPED_CARD: Final[JsonObject] = {**_SILENT_CARD, "launch": STOPPED_FOR_A_YES}
+# The card of a launch done that reached nothing (``Launched.reached``): never an act of the turn
+# (``policy.facts.left_nothing``).
+_NOTHING_LEFT_CARD: Final[JsonObject] = {**_SILENT_CARD, "left": LEFT_NOTHING}
+# The card of one whose only effect was something of Domo's own (``Launched.kept_own``): a write
+# of the tools' base, a put in the world. No act either (``policy.facts.kept_own``).
+_OWN_KEPT_CARD: Final[JsonObject] = {**_SILENT_CARD, "left": LEFT_OWN}
 _FAILED_CARD: Final[JsonObject] = {"key": "action.card.failed", "params": {}}
 # A launch that failed once its requests may already have left: what it did is unknown.
 _UNKNOWN_CARD: Final[JsonObject] = {**_FAILED_CARD, "reason": OUTCOME_UNKNOWN}
 _LONG_AGO: Final = datetime.min.replace(tzinfo=UTC)
 
 
+async def _ruled(session: AsyncSession, touched: Select[uuid.UUID]) -> tuple[str, ...]:
+    """The ids of the things ``touched`` selects that a lesson is kept on (``thing:<id>``,
+    ``Memory.lesson_subject_key``), whoever it is for: the judge's case reads them as its rules
+    say when the launch is put to the judge (``confirmations.case``; a launch by someone the code
+    is sure of is not, and its program's requests pass checks that read no lesson). One query,
+    whatever the number of things: the things are never listed in Python, the rules are few."""
+    keys = select(literal("thing:") + cast_(touched.subquery().c.id, String))
+    rows = await session.scalars(
+        select(Memory.lesson_subject_key)
+        .where(Memory.kind == "lesson", Memory.lesson_subject_key.in_(keys))
+        .distinct()
+        .order_by(Memory.lesson_subject_key)
+    )
+    return tuple(str(key).removeprefix("thing:") for key in rows.all())
+
+
 def offered_name(name: str) -> str:
     """The name the tool ``name`` is offered to the model under (``t_<name>``)."""
     return f"{OFFERED_PREFIX}{name}"
+
+
+def definition_of(tool: MadeTool) -> ToolDefinition:
+    """What the model is told of ``tool`` as a tool it calls (``t_<name>``): its description and
+    its parameters, as Domo made it."""
+    return ToolDefinition(
+        name=offered_name(tool.name), description=tool.description, parameters=dict(tool.parameters)
+    )
 
 
 class MadeToolOffer:
@@ -175,11 +222,7 @@ class MadeToolOffer:
         self._asking = AskingTool.of(tool)
         self._parameters: dict[str, object] = dict(tool.parameters)
         self._deps = deps
-        self._definition = ToolDefinition(
-            name=offered_name(tool.name),
-            description=tool.description,
-            parameters=dict(tool.parameters),
-        )
+        self._definition = definition_of(tool)
         self._action_type = action_type_of(tool.name)
         self._name = tool.name
         # What each operation says (Domo's own words when he built it): why a yes is asked.
@@ -194,6 +237,13 @@ class MadeToolOffer:
         self._risky_acts: tuple[str, ...] = tuple(
             operation.says for operation in declared.values() if operation.risks.risky_physical
         )
+        # The argument that carries the identifiers of the things each operation acts on, by
+        # operation (``_called``).
+        self._targets: dict[str, str] = {
+            name: operation.targets
+            for name, operation in declared.items()
+            if operation.targets is not None
+        }
 
     def risky_acts(self) -> tuple[str, ...]:
         """What each operation of the tool that acts in the house and was not declared harmless
@@ -243,8 +293,72 @@ class MadeToolOffer:
         if found is None:
             self._checked(arguments)
             # For the house in a turn Domo acts in on his own (``execute``).
-            return described(self._name, for_house=ctx.on_his_own)
+            things, ruled = await self._things(arguments, ctx)
+            return described(self._name, for_house=ctx.on_his_own, things=things, ruled=ruled)
         return described(self._name, yes_facts(found), for_house=found.for_person_id is None)
+
+    def _called(self, arguments: JsonObject) -> str | None:
+        """The operation a call names: its only one when the tool has one, else the one its
+        ``do`` names (how the tools of the house name it); ``None`` when it names none."""
+        if len(self._operations) == 1:
+            return next(iter(self._operations))
+        named = arguments.get(CALLED_BY)
+        return named if isinstance(named, str) and named in self._operations else None
+
+    async def _things(
+        self, arguments: JsonObject, ctx: ToolContext
+    ) -> tuple[str | None, tuple[str, ...]]:
+        """What the call is about among the things of this tool: the fact that names them
+        (``catalog.THINGS_FACT``: their ids separated by single spaces, in the order named, when
+        there are 1 to ``MOST_THINGS`` known ones; ``None`` otherwise), and, however many it
+        touches, those the household's rules name (``_ruled``, ``DescribedAction.ruled_things``).
+
+        The things it touches are those it names in the argument that carries them for the
+        operation it calls (``_called``, ``Operation.targets``; unknown identifiers are skipped);
+        when it names none but a room (``PLACE_ARGUMENT``), the things of that room something can
+        be done to, as the program's look by room finds them (the program acts on some of them at
+        most); when it names neither, every thing of the tool something can be done to (the
+        program acts on some of them at most: an act on the whole house). An operation that names
+        no such argument is about the tool."""
+        called = self._called(arguments)
+        argument = None if called is None else self._targets.get(called)
+        if argument is None:
+            return None, ()
+        named: list[str] = []
+        given: object = arguments.get(argument)
+        if isinstance(given, str):
+            named.append(given)
+        elif isinstance(given, list):
+            named.extend(item for item in cast(list[object], given) if isinstance(item, str))
+        room = arguments.get(PLACE_ARGUMENT)
+        async with ctx.session_factory() as session:
+            touched = select(Thing.id).where(Thing.tool_id == self._id, Thing.gone_at.is_(None))
+            if named:
+                touched = touched.where(Thing.source_id.in_(set(named)))
+            elif isinstance(room, str) and room.strip():
+                # A room and no ids: what the world holds there (as the program's look by room
+                # finds it: the place of that very name, ``world.look``, and as many) that
+                # something can be done to; the program acts on some of these at most.
+                looked = await world.look(session, room=room, tool_id=self._id, most=ROOM_MOST)
+                held = (
+                    [] if looked.widened else [one.ref.partition(":")[2] for one in looked.things]
+                )
+                named = held
+                touched = touched.where(
+                    Thing.source_id.in_(set(held)), func.jsonb_array_length(Thing.can) > 0
+                )
+            else:
+                # Neither: the whole house, every thing something can be done to.
+                touched = touched.where(func.jsonb_array_length(Thing.can) > 0)
+            rows = await session.execute(touched.add_columns(Thing.source_id))
+            ids = {source_id: str(thing_id) for thing_id, source_id in rows.all()}
+            ruled = await _ruled(session, touched)
+        if named:
+            known = list(dict.fromkeys(ids[source] for source in named if source in ids))
+        else:
+            known = list(ids.values())
+        fact = " ".join(known) if 1 <= len(known) <= MOST_THINGS else None
+        return fact, ruled
 
     async def waits_for(self, arguments: JsonObject, ctx: ToolContext) -> WaitsForAYes | None:
         """What the call waits for (``AsksItsYes``, ``waits_for_its_yes``)."""
@@ -501,10 +615,20 @@ def outcome_of(launched: Launched) -> ToolOutcome:
     "stopped"``, and what it waits for in its result) and no use of the tool either: its card says
     so (``_STOPPED_CARD``). One that stopped with nothing to ask is a failure. A failure whose
     requests may already have left (``Launched.may_have_acted``) says so on its card
-    (``OUTCOME_UNKNOWN``): it may have acted."""
+    (``OUTCOME_UNKNOWN``): it may have acted. A launch done that reached nothing
+    (``Launched.reached``) says so on its card (``LEFT_NOTHING``, or ``LEFT_OWN`` when it kept
+    something of Domo's own: ``Launched.kept_own``): it is no act. One that first
+    put its tool's things in the world is followed by the core's sentence on names
+    (``WORLD_FILLED_NAMING``)."""
     told: JsonObject = {"launch": launched.status, "result": launched.result}
+    if launched.status == "done" and launched.filled_world:
+        # The core's sentence, beside the result: never the tool's words.
+        told["world"] = WORLD_FILLED_NAMING
     if launched.status == "running":
         told["detail"] = RUNNING_DETAIL
+    if launched.status == "done" and not launched.reached:
+        card = _OWN_KEPT_CARD if launched.kept_own else _NOTHING_LEFT_CARD
+        return ToolOutcome(status="done", model_result=told, card=card)
     if launched.status in ("done", "running"):
         return ToolOutcome(status="done", model_result=told, card=_SILENT_CARD)
     if launched.status == "stopped" and stop_of(launched.result) is not None:
@@ -547,23 +671,29 @@ def said_by(
 def offers(
     tools: Sequence[MadeTool], deps: LaunchDeps, *, most: int, first: Iterable[str] = ()
 ) -> dict[str, InternalTool]:
-    """The tools of a turn among ``tools`` (every ready one), by the name the model calls them:
-    ``most`` at most (the ``tools_offered`` setting; the others wait for ``tool_find``); the
-    tools named ``first`` (by their name of the household: the tool a
-    plan due in the turn is told is ready), then the most recently launched or made (a new tool,
-    or one just changed, is at the top), then the newest."""
+    """The tools a turn offers for a direct call among ``tools`` (every ready one), by the name
+    the model calls them: ``most`` at most (the ``tools_offered`` setting), and never more than
+    ``DIRECT_AT_MOST`` (decision 0028: the others are in the library's index, ``library_look``
+    opens one, and any is called by its name). The tools named ``first`` come first (by their
+    name of the household: the tool a plan due in the turn is told is ready), then those Domo
+    chose (``MadeTool.direct``), then the most recently launched or made (a new tool, or one
+    just changed, is at the top), then the newest."""
     wanted = frozenset(first)
     ordered = sorted(
         tools,
         key=lambda tool: (
             tool.name in wanted,
+            bool(tool.direct),
             max(tool.last_launched_at or _LONG_AGO, tool.changed_at or _LONG_AGO),
             tool.created_at or _LONG_AGO,
             tool.name,
         ),
         reverse=True,
     )
-    return {offered_name(tool.name): MadeToolOffer(tool, deps) for tool in ordered[:most]}
+    return {
+        offered_name(tool.name): MadeToolOffer(tool, deps)
+        for tool in ordered[: min(most, DIRECT_AT_MOST)]
+    }
 
 
 async def offer_named(

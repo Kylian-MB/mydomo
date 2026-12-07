@@ -349,6 +349,15 @@ class ProgramRelay:
 
     # --- Rules 1 and 2 ----------------------------------------------------------------------------
 
+    async def where(
+        self, url: httpx.URL, open: list[OpenAddress]
+    ) -> tuple[str, int, IPAddress, Zone]:
+        """Rules 1 and 2 alone, for a connection that is not a program's request (a listen, see
+        ``listen``): the host and port of ``url``, the one address it leads to (the connection
+        goes there and nowhere else) and its zone; ``OutRefused`` as for a request."""
+        target = await self._judge(url, open)
+        return target.host, target.port, target.address, target.zone
+
     async def _judge(self, url: httpx.URL, open: list[OpenAddress]) -> _Target:
         host, port, matching = _opened(url, open)
         try:
@@ -363,7 +372,9 @@ class ProgramRelay:
         if zone == "host" and not any(o.on_host for o in matching):
             raise OutRefused("host_not_opened")
         if zone != "host" and all(o.on_host for o in matching):
-            raise OutRefused("closed_address")
+            # Open, but only as a port of the machine that hosts Domo: said as such, so that it
+            # is opened again as what it is (never the same opening once more).
+            raise OutRefused("not_on_host")
         return _Target(url=url, host=host, port=port, address=address, zone=zone)
 
     async def _judge_hop(self, current: _Target, location: str, open: list[OpenAddress]) -> _Target:

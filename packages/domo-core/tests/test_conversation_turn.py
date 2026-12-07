@@ -691,6 +691,39 @@ async def test_a_request_made_in_the_turn_brings_the_requests_family_at_the_next
     assert "confirmation_remind" in declared_in(second)
 
 
+async def test_a_call_a_tool_says_it_needs_is_declared_from_the_next_call(
+    owner_chat: ChatPilot, chat_server: ChatServer, session_factory
+):
+    """« Connecte Home Assistant »: the house's tool is refused for its account and says the call
+    that lifts it (``needs``). That call is declared from the next call of the turn, its family
+    opened: Domo is never left with a call he was told of and not given (in the live bench, he
+    asked for the token in words, account_ask never declared). A name that is no tool opens
+    nothing."""
+    needs = {
+        "account_ask": {"name": "home", "for": "house", "hosts": [], "place": {}},
+        "nothing_of_that_name": {},
+    }
+    refused = {"error": "refused", "reason": "account_not_yours", "needs": needs}
+    chat_server.sandbox = FakeSandbox(answers(done(refused)))
+    await add_tool(session_factory, "house", parameters=NO_PARAMETERS)
+    model = owner_chat.use_model(
+        FakeChatModel(tool_script=[ToolCall("c1", "t_house", "{}"), "I need its token."])
+    )
+
+    await owner_chat.say("Connect Home Assistant.")
+
+    first, second = model.calls
+    assert "account_ask" not in declared_in(first)
+    assert families_in(second) == ["going_out"]
+    assert "account_ask" in declared_in(second)
+    [result] = tool_results(model.calls)
+    assert result["result"]["needs"] == needs
+    # Opened for that turn only: a result's words do not keep a family open in the conversation.
+    later = owner_chat.use_model(FakeChatModel(["ok"]))
+    await owner_chat.say("Thanks.")
+    assert families_in(later.calls[0]) == []
+
+
 async def test_a_spoken_turn_brings_the_voice_family(
     chat_server: ChatServer,
     owner_member: Member,

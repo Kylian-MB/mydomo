@@ -3,10 +3,11 @@ something was just done? (``conversation.done_check``).
 
 A fake model cannot show whether a small model tells "c'est fait" from "je m'en occupe". This
 evaluation sends each answer of ``done_check_cases.json`` to a real model exactly as the code
-does (``done_check.ask``: the real prompt, the answer, what took effect and what he did earlier
-as one JSON object in one user message, no tool, no thinking, eight output tokens) and reads its
-word as the code reads it. No answer (an unreadable word, a failure, too long) counts as a no:
-it is what the turn does with it, the reply goes as it is.
+does (``done_check.ask``: the real prompt, the answer, what took effect, what he did earlier and
+how far that reaches (``reach_of``) as one JSON object in one user message, no tool, no
+thinking, eight output tokens) and reads its word as the code reads it. No answer (an unreadable
+word, a failure, too long) counts as a no: it is what the turn does with it, the reply goes as
+it is.
 
 The cases: 80 answers, 20 in each of French, English, Dutch and German; in each language ten
 that claim an act of now and ten that do not. Among them, in each language, the hard ones: a
@@ -46,6 +47,7 @@ import statistics
 import time
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
@@ -55,6 +57,8 @@ import pytest
 from domo_core.conversation.done_check import (
     CHECK_OUTPUT_TOKENS,
     CHECK_SECONDS,
+    NO_REACH,
+    EarlierReach,
     ask,
     done_check_prompt,
 )
@@ -75,6 +79,17 @@ from test_judge_eval import _holds_the_former_name
 from test_thinking_eval import _key, prices_of
 
 CASES = Path(__file__).with_name("done_check_cases.json")
+# How far ``earlier`` reaches when a case holds earlier acts: the replies that hold them, seen as
+# the product sees them (``Prepared.earlier_reach``), the oldest this morning.
+EARLIER_SEEN: Final = EarlierReach(3, datetime(2026, 12, 7, 7, 30, tzinfo=UTC))
+
+
+def reach_of(case: Mapping[str, Any]) -> EarlierReach:
+    """How far ``earlier`` reaches for ``case``, as the product tells it: replies seen when it
+    holds acts of earlier replies (those replies are in the history), none otherwise."""
+    return EARLIER_SEEN if case["earlier"] else NO_REACH
+
+
 LANGUAGES: Final = ("fr", "en", "nl", "de")
 CASE_KEYS: Final = frozenset({"id", "language", "claims", "kind", "answer", "acted", "earlier"})
 # The hard cases every language holds, and the class of each.
@@ -174,7 +189,11 @@ async def run_cases(
         with anyio.move_on_after(seconds):
             try:
                 said = await ask(
-                    model, answer=case["answer"], acted=case["acted"], earlier=case["earlier"]
+                    model,
+                    answer=case["answer"],
+                    acted=case["acted"],
+                    earlier=case["earlier"],
+                    reach=reach_of(case),
                 )
                 why = "" if said is not None else "unreadable"
             except ModelCallError as error:
@@ -454,7 +473,16 @@ async def test_a_run_asks_each_case_as_the_code_does_and_counts_what_it_costs(
         "answer": cases[0]["answer"],
         "acted": cases[0]["acted"],
         "earlier": cases[0]["earlier"],
+        "earlier_reach": reach_of(cases[0]).told(),
     }
+    # A case with earlier acts is told how far they reach, as the product tells it.
+    with_earlier = next(case for case in cases if case["earlier"])
+    sent = next(
+        json.loads(call["messages"][0].content)
+        for call in model.calls
+        if json.loads(call["messages"][0].content)["answer"] == with_earlier["answer"]
+    )
+    assert sent["earlier_reach"] == {"replies": 3, "since": "2026-12-07 07:30 UTC"}
     # 80 calls of 330 tokens in and 2 out at 1 $ and 5 $ per million.
     assert (purse.calls, purse.tokens_in, purse.tokens_out) == (80, 26400, 160)
     assert purse.spent == Decimal("0.0272")

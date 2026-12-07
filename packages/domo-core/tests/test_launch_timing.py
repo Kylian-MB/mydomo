@@ -143,7 +143,7 @@ def test_every_kind_of_request_of_a_program_has_a_name_a_timing_line_takes():
     for name in ASK_KINDS.values():
         steps.add(f"ask_{name}", 0.0)
     assert sorted(ASK_KINDS.values()) == sorted(
-        ["begin", "read", "write", "act", "tool", "later", "wake", "out"]
+        ["begin", "read", "write", "act", "tool", "later", "wake", "out", "world", "listen", "when"]
     )
     # A kind the table does not know is told as ``other``, never an error.
     assert ask_kind(object()) == "other"  # pyright: ignore[reportArgumentType]

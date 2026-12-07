@@ -1,6 +1,6 @@
 # Pas de serveur MCP : les outils sont une bibliothèque appelée en « mode code »
 
-Décidé le 2026-12-02. État : en vigueur, à construire (étape 2 de la restructuration).
+Décidé le 2026-12-02. État : en vigueur, construit à l'étape 2 de la restructuration (0.18.0).
 
 Précisée par : la décision 0033 (Home Assistant n'est plus le passage prévu, c'est un choix).
 
@@ -30,6 +30,7 @@ Remplace : le client MCP dans le gardien, proposé le même jour.
 
 - Déjà là : `tools/program_run.py`, `madetools/asks.py`, `madetools/means.py`,
   `packages/domo-sandbox/src/domo_sandbox/program_module.py`.
-- À construire : `docs/superpowers/specs/2026-12-05-etape-2-la-maison-et-la-bibliotheque-design.md`,
-  parties 3.1 à 3.4.
+- Construit à la 0.18.0 : `starter_tools/home/`, `madetools/library_index.py`, `tools/library.py`,
+  `domo_gatekeeper/listen.py`. La conception :
+  `docs/superpowers/specs/2026-12-05-etape-2-la-maison-et-la-bibliotheque-design.md`, parties 3.1 à 3.4.
 - Raisons : `docs/superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, partie 5.2.

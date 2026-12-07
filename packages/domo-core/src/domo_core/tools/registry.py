@@ -46,6 +46,7 @@ from domo_core.tools.invitation_send import InvitationSend
 from domo_core.tools.key_tools import KeyAdd, KeyLimit, KeyRemove, KeyShare
 from domo_core.tools.keys_house import KeysHouse
 from domo_core.tools.learning_tools import WentWrongAsked, WentWrongNote
+from domo_core.tools.library import LibraryLook
 from domo_core.tools.link_tools import LinkDrop, LinkNote
 from domo_core.tools.made_tools import (
     MadeToolBack,
@@ -56,6 +57,7 @@ from domo_core.tools.made_tools import (
     MadeToolLaunchWhen,
     MadeToolLook,
     MadeToolRemove,
+    MadeToolTakeStarter,
     ToolSet,
     ToolsSettings,
 )
@@ -136,6 +138,7 @@ from domo_core.tools.voice_tools import (
     VoiceStopListening,
     VoiceUnlearn,
 )
+from domo_core.tools.world_tools import WorldLook, WorldSet
 
 __all__ = ["TOOLS", "InternalTool", "InvalidArguments", "tools_for"]
 
@@ -249,6 +252,7 @@ _TOOLS: tuple[InternalTool, ...] = (
     ToolSet(),
     MadeToolBack(),
     MadeToolCheck(),
+    MadeToolTakeStarter(),
     ProgramRun(),
     # What a tool of his or a program gave back that was too big to read whole.
     ShelfLook(),
@@ -273,6 +277,11 @@ _TOOLS: tuple[InternalTool, ...] = (
     VoiceUnlearn(),
     # The assistant's own reading of how someone speaks (Task 23): a weak clue of his, never shown.
     SpeakerMannerNote(),
+    # The world of the house (step 2, spec 3.5): what he looks for in it and corrects.
+    WorldLook(),
+    WorldSet(),
+    # The library (step 2, spec 3.1): one tool's sheet, read when he needs it.
+    LibraryLook(),
 )
 
 TOOLS: Mapping[str, InternalTool] = MappingProxyType(

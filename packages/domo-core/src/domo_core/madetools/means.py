@@ -170,19 +170,24 @@ from domo_core.madetools.asks import (
     AskNotRight,
     BeginAsk,
     LaterAsk,
+    ListenAsk,
     OutAsk,
     ProgramAsk,
     ReadAsk,
     ToolAsk,
     WakeAsk,
+    WhenAsk,
+    WorldAsk,
     WriteAsk,
     read_ask,
 )
 from domo_core.madetools.launch import ForWhom, LaunchDeps, launch, set_aside_audited
+from domo_core.madetools.listening import DRY_ID, event_trigger, keep_listen, zone_of
 from domo_core.madetools.models import (
     OFFERED_PREFIX,
     DeclaredSpending,
     LaunchStop,
+    Listen,
     MadeTool,
 )
 from domo_core.madetools.program_actions import (
@@ -192,6 +197,7 @@ from domo_core.madetools.program_actions import (
     trigger_arguments,
 )
 from domo_core.madetools.risks import Operation, minimum_risks
+from domo_core.madetools.schema import schema_problem
 from domo_core.madetools.service import count_wake, tool_named
 from domo_core.madetools.settings import hit, span, starts, told, wait_for
 from domo_core.madetools.yes import (
@@ -232,6 +238,11 @@ from domo_core.policy.settings import load_policy_settings
 from domo_core.tools.context import InvalidArguments
 from domo_core.toolsdb.spaces import SpaceLogin, space_for
 from domo_core.toolsdb.store import BaseBounds, BaseBusy, BaseRefused, ToolsBase, Trial
+from domo_core.world.models import Thing
+from domo_core.world.program import Put as WorldPut
+from domo_core.world.program import WorldNotRight
+from domo_core.world.program import do as do_world
+from domo_core.world.program import read as read_world
 
 logger = logging.getLogger(__name__)
 # The times of the steps (``domo_common.timing``): ids, names of steps and milliseconds.
@@ -275,6 +286,9 @@ class Chain:
     tool_ids: dict[str, uuid.UUID] = field(default_factory=lambda: dict[str, uuid.UUID]())
     launches: int = 1
     turn_waits: bool = False
+    # The tools of the chain whose launch put their things in the world when it held none of
+    # them (``Means.filled_world``): their wakes are followed by the core's sentence on names.
+    filled_world: set[str] = field(default_factory=lambda: set[str]())
 
 
 @dataclass(frozen=True)
@@ -526,7 +540,65 @@ ASK_KINDS: Final[Mapping[type, str]] = {
     LaterAsk: "later",
     WakeAsk: "wake",
     OutAsk: "out",
+    WorldAsk: "world",
+    ListenAsk: "listen",
+    WhenAsk: "when",
 }
+
+
+# The methods of a request out that only read: such a request acts on nothing.
+_READ_METHODS: Final = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+# What the gatekeeper refuses once it may have sent the request: its answer came too late, too
+# big, cut, or by too many redirects. The house may have carried it out: its outcome is unknown.
+_MAY_HAVE_LEFT: Final = frozenset({"too_slow", "too_big", "unreachable", "bad_redirect"})
+
+
+def _reaches(ask: ProgramAsk, begun: Operation | None) -> bool:
+    """Whether ``ask``, once carried out, may have acted on anything: every request but a begin,
+    a read or a write of the tools' base, anything asked of the world (a look, or a put: Domo's
+    own picture of the house, ``_keeps``), and a request out that only reads or goes under an
+    operation ``begun`` that declares no risk (a sync, a search sent as a POST)."""
+    match ask:
+        case BeginAsk() | ReadAsk() | WriteAsk() | WorldAsk():
+            return False
+        case OutAsk(method=method):
+            if begun is not None and begun.risks == Risks():
+                return False
+            return method.upper() not in _READ_METHODS
+        case _:
+            return True
+
+
+def _keeps(ask: ProgramAsk) -> bool:
+    """Whether ``ask``, once carried out, kept something of Domo's own: a write of the tools'
+    base, or a put in the world (what a sync or the house's news say). No act on the house: a
+    launch that did nothing more is told apart (``Launched.kept_own``)."""
+    match ask:
+        case WriteAsk():
+            return True
+        case WorldAsk(request=request):
+            return request.get("do") != "look"
+        case _:
+            return False
+
+
+def _carried_out(answer: JsonObject, ask: ProgramAsk, handed: bool) -> bool:
+    """Whether what ``answer`` answers was carried out, or may have been: anything but a
+    refusal; a refusal of an answer too big to read for what was done all the same
+    (``Means._framed``); and a refusal whose outcome is unknown, never told as nothing done: a
+    request out the gatekeeper was ``handed`` and refused once it may have left
+    (``_MAY_HAVE_LEFT``), any other request whose time ran out."""
+    refused = answer.get("refused")
+    if refused is None:
+        return True
+    detail = answer.get("detail")
+    if isinstance(detail, str) and detail.startswith("done:"):
+        return True
+    if isinstance(ask, OutAsk):
+        return handed and refused in _MAY_HAVE_LEFT
+    return refused == "too_slow"
 
 
 def ask_kind(ask: ProgramAsk) -> str:
@@ -547,6 +619,22 @@ class Means:
         self._bound_bytes = 0
         self.requests = 0
         self.reads = 0
+        # Whether a request of this run that may act was carried out (``_reaches``): anything
+        # but a begin, a read or a write of the tools' base, what is asked of the world, a
+        # request out that only reads
+        # or goes under an operation that declares no risk, and what was refused before it could
+        # act (``_carried_out``: an outcome unknown counts; a dry run carries out nothing). A
+        # launch done that reached nothing is never counted as an act (``launch.Launched.reached``).
+        self.reached = False
+        # Whether a request of this run kept something of Domo's own once carried out
+        # (``_keeps``): a write of the tools' base, a put in the world.
+        self.kept_own = False
+        # Whether the request answered now was handed to the gatekeeper to be sent.
+        self._handed = False
+        # Whether this run put the tool's things in the world when it held none of them (a first
+        # sync, whatever the tool): checked once, at its first put of things.
+        self.filled_world = False
+        self._fill_checked = False
         # How many requests out this launch asked (``out_per_launch``).
         self.outs = 0
         self.too_many = False
@@ -605,8 +693,17 @@ class Means:
         except AskNotRight as wrong:
             return _refused("not_valid", str(wrong))
         began = time.perf_counter()
+        self._handed = False
         try:
-            return await self._answer_to(ask)
+            answer = await self._answer_to(ask)
+            if (
+                answer is not None
+                and not self._scope.dry_run
+                and _carried_out(answer, ask, self._handed)
+            ):
+                self.reached = self.reached or _reaches(ask, self._begun)
+                self.kept_own = self.kept_own or _keeps(ask)
+            return answer
         finally:
             kind = ask_kind(ask)
             self.timed[kind] = self.timed.get(kind, 0.0) + time.perf_counter() - began
@@ -663,6 +760,12 @@ class Means:
                 return await self._tool(ask)
             case OutAsk():
                 return await self._out(ask)
+            case WorldAsk():
+                return await self._world(ask)
+            case ListenAsk():
+                return await self._listen(ask)
+            case WhenAsk():
+                return await self._when(ask)
 
     async def _tried(self, ask: ProgramAsk) -> JsonObject:
         """A request of a dry run (see the module docstring): refused for its form as for real,
@@ -708,6 +811,19 @@ class Means:
                 return await self._tool(ask)
             case OutAsk():
                 return await self._out(ask)
+            case WorldAsk():
+                # Refused for its form as for real; nothing is written nor read.
+                try:
+                    read_world(ask.request)
+                except WorldNotRight as wrong:
+                    return _refused(wrong.reason, wrong.detail)
+                return {"ok": {"dry_run": True}}
+            case ListenAsk():
+                # Its operation and its form as for real; nothing is kept nor opened.
+                refused = self._then_refused(ask)
+                return refused if refused is not None else {"ok": {"listen": DRY_ID}}
+            case WhenAsk():
+                return {"ok": {"trigger": DRY_ID}}
 
     # --- judging ---------------------------------------------------------------------------------
 
@@ -1297,6 +1413,155 @@ class Means:
         chain.tool_ids.setdefault(name, tool_id)
         return {"ok": None}
 
+    async def _world(self, ask: WorldAsk) -> JsonObject:
+        """What a tool puts in the world or reads of it: only its own things, whatever the
+        request says (``world.program``). Nothing here judges it: it is the tool's own data."""
+        tool_id = self._scope.tool_id
+        if tool_id is None:
+            return _refused("no_tool", "a program that is no tool's has no things in the world")
+        try:
+            asked = read_world(ask.request)
+            async with self._deps.session_factory() as session:
+                first = await self._first_fill(session, tool_id, asked)
+                answer = await do_world(session, tool_id, asked, self._deps.clock())
+                await session.commit()
+        except WorldNotRight as wrong:
+            return _refused(wrong.reason, wrong.detail)
+        if first and self._scope.tool_name is not None:
+            self.filled_world = True
+            self._scope.chain.filled_world.add(self._scope.tool_name)
+        return {"ok": answer}
+
+    async def _first_fill(self, session: AsyncSession, tool_id: uuid.UUID, asked: object) -> bool:
+        """Whether ``asked`` is this run's first put of things and the world holds no thing of
+        the tool yet (one read, once a run)."""
+        if self._fill_checked or not isinstance(asked, WorldPut) or not asked.things:
+            return False
+        self._fill_checked = True
+        held = await session.scalar(
+            select(Thing.id).where(Thing.tool_id == tool_id, Thing.gone_at.is_(None)).limit(1)
+        )
+        return held is None
+
+    # --- hearing ---------------------------------------------------------------------------------
+
+    def _then_refused(self, ask: ListenAsk) -> JsonObject | None:
+        """Why a listen is refused for its form: no operation begun, or a ``then`` or a
+        ``catch_up`` that is no operation of the tool, or one with a risk (what it hears, or a
+        reconnection, launches it with nobody's word, as often as the device speaks)."""
+        if self._begun is None:
+            return _refused("no_operation", NO_OPERATION)
+        for name in (ask.then, ask.catch_up):
+            if name is None:
+                continue
+            launched = self._scope.operations.get(name)
+            if launched is None:
+                return _refused("unknown_operation", UNKNOWN_OPERATION)
+            if launched.risks != NO_RISK:
+                return _refused(
+                    "not_riskless", "what a listen hears launches an operation with no risk only"
+                )
+        return None
+
+    async def _listen(self, ask: ListenAsk) -> JsonObject:
+        """A listen (``madetools.listening``): its form, its address open for the tool, the zone
+        it leads to, judged as a request out that writes nothing, its account one this launch
+        may use; then kept, in place of the tool's listen at that address, for the supervisor to
+        have the gatekeeper hold it."""
+        if self._doubted:
+            # What it hears launches the tool again, as a launch for later would.
+            return _refused("needs_agreement", NOT_LATER_WHEN_UNSURE)
+        refused = self._then_refused(ask)
+        if refused is not None:
+            return refused
+        tool_id = self._scope.tool_id
+        if tool_id is None:
+            return _refused("no_tool", "a program that is no tool's hears nothing")
+        host, port = ask.address
+        async with self._deps.session_factory() as session:
+            open_now = await open_for(session, self._scope.tool_name)
+        if not any(o.host.strip("[]") == host and o.port == port for o in open_now):
+            return _refused("closed_address")
+        gatekeeper = self._deps.gatekeeper
+        if gatekeeper is None:
+            return _refused("unreachable")
+        try:
+            zone = await zone_of(gatekeeper, open_now, host, port, ask.http_url)
+        except OutRefused as refusal:
+            return _refused(refusal.refusal)
+        internet = zone != "host" and (literal_zone(host) == "internet" or zone == "internet")
+        if internet and not self._declares_outward:
+            return _refused("risk_not_declared", OUTWARD_NOT_DECLARED)
+        facts: dict[str, FactValue] = {
+            "zone": "internet" if internet else "house",
+            "writes": False,
+            "with_account": ask.account is not None,
+        }
+        refused = await self._judged(_program_action(PROGRAM_OUT, facts), ask, audited=True)
+        if refused is not None:
+            return refused
+        if ask.account is not None:
+            found = await self._account_ref(ask.account, _OutTrace(host, port, "GET", 0))
+            if not isinstance(found, str):
+                return found
+        begun = self._begun
+        assert begun is not None
+        async with self._deps.session_factory() as session:
+            row = await session.get(MadeTool, tool_id, with_for_update=True)
+            if row is None or row.state != "ready":
+                return _refused("no_such_tool", "the tool is no longer ready")
+            problem = schema_problem(row.parameters, {"do": ask.then, "events": []})
+            if problem is not None:
+                return _refused("invalid", f"the tool cannot be given what it hears: {problem}")
+            if ask.catch_up is not None:
+                problem = schema_problem(row.parameters, {"do": ask.catch_up})
+                if problem is not None:
+                    return _refused(
+                        "invalid", f"the tool cannot be launched to catch up: {problem}"
+                    )
+            listen_id = await keep_listen(session, row, ask, begun.name, self._deps.clock())
+            await session.commit()
+        return {"ok": {"listen": str(listen_id)}}
+
+    async def _when(self, ask: WhenAsk) -> JsonObject:
+        """An ``event`` trigger of this tool on the listen of ``listen_tool``, judged as a launch
+        for later is, for whom this launch runs."""
+        if self._doubted:
+            return _refused("needs_agreement", NOT_LATER_WHEN_UNSURE)
+        refused = await self._judged(_program_action(PROGRAM_LATER), ask, audited=True)
+        if refused is not None:
+            return refused
+        tool_id = self._scope.tool_id
+        if tool_id is None:
+            return _refused("no_tool", "a program that is no tool's is not launched again")
+        person = self._scope.for_whom.person
+        async with self._deps.session_factory() as session:
+            listen_id = await session.scalar(
+                select(Listen.id)
+                .join(MadeTool, MadeTool.id == Listen.tool_id)
+                .where(MadeTool.name == ask.listen_tool, Listen.state == "open")
+                .order_by(Listen.opened_at.desc(), Listen.id)
+                .limit(1)
+            )
+            if listen_id is None:
+                return _refused("no_listen", "that tool hears nothing now")
+            row = await session.get(MadeTool, tool_id, with_for_update=True)
+            if row is None or row.state != "ready":
+                return _refused("no_such_tool", "the tool is no longer ready")
+            try:
+                trigger = await event_trigger(
+                    session,
+                    row,
+                    listen_id=listen_id,
+                    match=ask.match,
+                    for_person_id=None if person is None else person.id,
+                    arguments=ask.arguments,
+                )
+            except InvalidArguments as wrong:
+                return _refused(wrong.code, wrong.detail, wrong.setting)
+            await session.commit()
+        return {"ok": {"trigger": str(trigger.id)}}
+
     async def _tool_refused(self, reason: str) -> None:
         """The audit entry of a tool asked and refused before any launch: the asking tool's name
         and why (``TOOL_REFUSED``); never the name it asked, which is the program's."""
@@ -1536,6 +1801,7 @@ class Means:
             expect_zone=judged,
         )
         steps.skip()
+        self._handed = True
         try:
             response = await gatekeeper.out(sent)
         except OutRefused as refusal:

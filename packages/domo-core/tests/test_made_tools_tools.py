@@ -65,6 +65,9 @@ from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import ActsAsDomo, InvalidArguments, NamesPeople, ToolContext
 from domo_core.tools.made_tools import _IN_PROGRESS_HOW
 from domo_core.tools.registry import TOOLS
+from domo_core.world import service as world_service
+from domo_core.world.models import Place, Thing
+from domo_core.world.service import Seen, SeenPlace
 from fakes import FakeChatModel
 from sqlalchemy import select
 from test_concerned_person import _judge, _people, _requests, _turn
@@ -83,6 +86,7 @@ MADE_TOOLS = (
     "tool_set",
     "tool_back",
     "tool_check",
+    "tool_take_starter",
 )
 CODE = "def run(entry):\n    return {'result': None}\n"
 TALLY_PARAMETERS: dict[str, Any] = {
@@ -470,6 +474,41 @@ async def test_removing_a_tool_frees_its_name_and_clears_what_hangs_on_it(
     assert (await refusal("tool_remove", ctx, name="tally")).code == "not_found"
     again = await run("tool_build", ctx, **build_arguments())
     assert again["status"] == "done"
+
+
+async def test_a_removed_tool_s_things_leave_the_world_and_a_namesake_s_are_set_alone(
+    session_factory: SessionFactory,
+):
+    """A tool removed takes its things and places out of the world (marked gone); a tool made
+    again under its name (a starter taken again) has its own, corrected alone."""
+    _, sam, _, _ = await household(session_factory)
+    tool_id = await add_tool(session_factory, "lamps")
+    lamp = Seen("light.desk", "Desk", "light", "room", {"state": "off"}, ["turn_on"], None)
+    async with session_factory() as writer:
+        await world_service.apply(
+            writer, tool_id, places=[SeenPlace("room", "Room", None)], things=[lamp], now=NOW
+        )
+        await writer.commit()
+    await run("tool_remove", context(sam, session_factory), name="lamps")
+    async with session_factory() as reader:
+        assert (await world_service.look(reader, words="desk")).things == []
+        gone = await reader.scalars(select(Thing.gone_at).where(Thing.tool_id == tool_id))
+        assert None not in gone.all()
+        places = await reader.scalars(select(Place.gone_at).where(Place.tool_id == tool_id))
+        assert None not in places.all()
+    async with session_factory() as writer:
+        again = MadeTool(name="lamps", description="Lamps.", parameters=TALLY_PARAMETERS)
+        writer.add(again)
+        await writer.flush()
+        await world_service.apply(writer, again.id, things=[lamp], now=NOW)
+        shown = await world_service.set_thing(
+            writer, "lamps:light.desk", name="Lampe du bureau", by="domo", now=NOW
+        )
+        await writer.commit()
+    assert shown.name == "Lampe du bureau"
+    async with session_factory() as reader:
+        [found] = (await world_service.look(reader, words="lampe")).things
+    assert found.ref == "lamps:light.desk"
 
 
 async def test_any_tool_is_removed_in_anyone_s_turn(session_factory: SessionFactory):

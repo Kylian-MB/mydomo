@@ -38,7 +38,7 @@ tries); never a content."""
 import asyncio
 import logging
 import uuid
-from collections.abc import Coroutine, Sequence
+from collections.abc import Coroutine, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, cast
@@ -121,16 +121,41 @@ class AskingTool:
 
 type Said = Sequence[tuple[str, list[JsonValue]]]
 
+# The mark, in what a row keeps for later (``also``), of a tool whose launch first put its things
+# in the world (``Chain.filled_world``): an item ``{"tool": <name>, FILLED: true}`` with no
+# content, so that a wake given later still carries the core's sentence on names.
+FILLED: Final = "filled_world"
+
+
+def _filled_marks(names: Iterable[str], filled: frozenset[str]) -> list[JsonValue]:
+    """The marks of the tools of ``names`` that filled the world (``FILLED``), once each."""
+    return [{"tool": name, FILLED: True} for name in sorted(filled & set(names))]
+
+
+def _is_mark(item: object) -> bool:
+    """Whether an item of ``also`` is a mark (``FILLED``) rather than what a tool said."""
+    return isinstance(item, dict) and "content" not in item and FILLED in item
+
+
+def _filled_in(also: Sequence[object]) -> frozenset[str]:
+    """The tools ``also`` marks as having filled the world (``_filled_marks``)."""
+    return frozenset(
+        str(cast(JsonObject, item).get("tool"))
+        for item in also
+        if _is_mark(item) and cast(JsonObject, item).get(FILLED) is True
+    )
+
 
 async def wake_chain(deps: LaunchDeps, chain: Chain) -> None:
     """Wake Domo once for each person the chain asked to wake (``None``: the owner, for the
     house), with what each tool said (two things a tool said: a list): each in a task of
     ``deps.wakes`` (``_start``). The chain's wakes are given once, then emptied."""
     gathered, chain.wakes = chain.wakes, {}
+    filled = frozenset(chain.filled_world)
     for person_id, said in gathered.items():
         name = next(iter(said))
         first = AskingTool(chain.tool_ids[name], name)
-        await _start(deps, _told_or_kept(deps, person_id, first, list(said.items())))
+        await _start(deps, _told_or_kept(deps, person_id, first, list(said.items()), filled))
 
 
 async def wake_for(
@@ -177,12 +202,14 @@ async def _tell(
     *,
     by_hand: bool = False,
     hand_run: uuid.UUID | None = None,
+    filled: frozenset[str] = frozenset(),
 ) -> bool:
     """Wake Domo for ``person_id`` (``None``: the owner of now, for the house, in a turn where
     he acts on his own) with what each tool of ``said`` says (``by_hand``: what ``BY_HAND`` says
     is a program run by hand's, by its id ``hand_run`` when it is known; never told by the name
     alone, which a tool may have too): whether the turn ran (``launch.Waker``; nobody to wake is
-    nothing to try again). Never raises but for its cancellation."""
+    nothing to try again). ``filled``: the tools whose launch first put their things in the
+    world (``Chain.filled_world``). Never raises but for its cancellation."""
     if deps.waker is None or not said:
         return True
     wakes = [
@@ -191,6 +218,7 @@ async def _tell(
             content=contents[0] if len(contents) == 1 else contents,
             run=str(hand_run) if by_hand and hand_run is not None and name == BY_HAND else None,
             given_by="program" if by_hand and name == BY_HAND else "tool",
+            filled_world=name in filled and not (by_hand and name == BY_HAND),
         )
         for name, contents in said
     ]
@@ -217,7 +245,11 @@ async def _dropped(deps: LaunchDeps, said: Said) -> None:
 
 
 async def _told_or_kept(
-    deps: LaunchDeps, person_id: WakeFor, source: AskingTool, said: Said
+    deps: LaunchDeps,
+    person_id: WakeFor,
+    source: AskingTool,
+    said: Said,
+    filled: frozenset[str] = frozenset(),
 ) -> None:
     """Wake Domo for ``person_id`` (``None``: the owner, for the house) with ``said``; when the
     turn could not run, what it would have told is kept (a ``wake`` row of ``made_tool_runs`` of
@@ -229,11 +261,13 @@ async def _told_or_kept(
         said,
         by_hand=source.by_hand,
         hand_run=source.id if source.by_hand else None,
+        filled=filled,
     ):
         return
     also: list[JsonValue] = [
         {"tool": name, "content": content} for name, contents in said for content in contents
     ]
+    also.extend(_filled_marks((name for name, _ in said), filled))
     try:
         now = deps.clock()
         async with deps.session_factory() as session:
@@ -422,10 +456,13 @@ async def _finish(
         for name, contents in said.items()
         for content in contents
     ]
+    filled = frozenset(chain.filled_world)
     told = _wakes_of(tool.name, status, launched.result, also)
     if run_id is None:
-        await _told_or_kept(deps, whom, tool, told)
+        await _told_or_kept(deps, whom, tool, told, filled)
         return
+    # Told later from its row: which tools filled the world is kept with it.
+    also.extend(_filled_marks([tool.name, *said], filled))
     try:
         async with deps.session_factory() as session:
             await session.execute(
@@ -442,7 +479,7 @@ async def _finish(
             await session.commit()
     except Exception as error:
         logger.error("What a run handed over gave could not be kept (%s)", type(error).__name__)
-        await _told_or_kept(deps, whom, tool, told)
+        await _told_or_kept(deps, whom, tool, told, filled)
         return
     _RUNNING.discard(run_id)
     await deliver_run(deps, run_id)
@@ -464,7 +501,9 @@ def _wakes_of(
     contents = [
         cast(JsonObject, item).get("content")
         for item in also
-        if isinstance(item, dict) and cast(JsonObject, item).get("tool") == name
+        if not _is_mark(item)
+        and isinstance(item, dict)
+        and cast(JsonObject, item).get("tool") == name
     ]
     if run:
         stop = stop_of(result)
@@ -476,7 +515,7 @@ def _wakes_of(
         if stop is None or told not in contents:
             by_tool[name] = [told]
     for item in also:
-        if isinstance(item, dict):
+        if not _is_mark(item) and isinstance(item, dict):
             said = cast(JsonObject, item)
             by_tool.setdefault(str(said.get("tool")), []).append(said.get("content"))
     return list(by_tool.items())
@@ -556,7 +595,14 @@ async def _delivered(deps: LaunchDeps, run_id: uuid.UUID) -> None:
             # A row of the house's is told to the owner of now.
             status, result, also = told
             wakes = _wakes_of(known, status, result, also, run=kind == "run")
-            settled = await _tell(deps, person_id, wakes, by_hand=tool is None, hand_run=hand_run)
+            settled = await _tell(
+                deps,
+                person_id,
+                wakes,
+                by_hand=tool is None,
+                hand_run=hand_run,
+                filled=_filled_in(also),
+            )
         async with deps.session_factory() as session:
             run = await session.get(
                 MadeToolRun, run_id, with_for_update=True, populate_existing=True

@@ -1,7 +1,7 @@
-"""The hook at the end of an answer (``run_turn``'s ``before_done``): asked once, with the
-answer that would end the turn; when it gives a message, the turn is handed back to the model
-with it, and the first answer stands until something of the second gets out (no database, no
-web)."""
+"""The hook at the end of an answer (``run_turn``'s ``before_done``): asked with the answer
+that would end the turn; when it gives a message (twice in a turn at most), the turn is handed
+back to the model with it, and the answer handed back stands until something of the next gets
+out (no database, no web)."""
 
 from collections.abc import AsyncGenerator, Sequence
 
@@ -89,6 +89,18 @@ class Hook:
         return self._says
 
 
+class Sequenced(Hook):
+    """``before_done`` giving each of ``says`` in turn (``None`` once they are used up)."""
+
+    def __init__(self, *says: str | None) -> None:
+        super().__init__()
+        self._next = list(says)
+
+    async def __call__(self, answer: str, may_act: bool) -> str | None:
+        await super().__call__(answer, may_act)
+        return self._next.pop(0) if self._next else None
+
+
 class OnceOnly(FixedModels):
     """The models of a turn whose key reaches its limit after the first call."""
 
@@ -125,7 +137,7 @@ async def collect(model, **overrides):
 
 
 async def test_before_done_is_asked_with_the_answer_and_its_message_is_sent_back_after_it():
-    model, hook = Answers(["It is ", "on."], ["I had not done it."]), Hook()
+    model, hook = Answers(["It is ", "on."], ["I had not done it."]), Sequenced(GAP)
     events = await collect(model, before_done=hook)
     assert events == [
         TextDelta("It is "),
@@ -134,7 +146,8 @@ async def test_before_done_is_asked_with_the_answer_and_its_message_is_sent_back
         TextDelta("I had not done it."),
         TurnDone(TWICE),
     ]
-    assert hook.asked == ["It is on."]
+    # The answer that replaced it is asked about in its turn.
+    assert hook.asked == ["It is on.", "I had not done it."]
     # The second call reads the first answer, then the message, after the conversation.
     assert model.calls[1] == [
         ChatMessage("user", "switch the desk on"),
@@ -143,22 +156,61 @@ async def test_before_done_is_asked_with_the_answer_and_its_message_is_sent_back
     ]
 
 
-async def test_it_is_asked_once_per_turn():
-    model, hook = Answers(["It is on."], ["It is on, really."], ["Never asked for."]), Hook()
+async def test_it_hands_back_twice_per_turn_at_most():
+    model = Answers(["It is on."], ["It is on, really."], ["I had not."], ["Never asked for."])
+    hook = Hook()
     events = await collect(model, before_done=hook)
-    assert hook.asked == ["It is on."]
+    # The answer that replaced the first is asked about too, and handed back once more; the
+    # third stands, as he wrote it.
+    assert hook.asked == ["It is on.", "It is on, really."]
+    assert [type(event) for event in events] == [
+        TextDelta,
+        AskedAgain,
+        TextDelta,
+        AskedAgain,
+        TextDelta,
+        TurnDone,
+    ]
+    assert events[-2] == TextDelta("I had not.")
+    assert len(model.calls) == 3
+    # The third call reads both answers and both messages, in their order.
+    assert model.calls[2][1:] == [
+        ChatMessage("assistant", "It is on."),
+        ChatMessage("user", GAP),
+        ChatMessage("assistant", "It is on, really."),
+        ChatMessage("user", GAP),
+    ]
+
+
+async def test_a_second_answer_the_hook_lets_go_ends_the_turn():
+    model = Answers(["It is on."], ["I had not done it."], ["Never asked for."])
+    hook = Sequenced(GAP, None)
+    events = await collect(model, before_done=hook)
+    assert hook.asked == ["It is on.", "I had not done it."]
     assert [type(event) for event in events] == [TextDelta, AskedAgain, TextDelta, TurnDone]
     assert len(model.calls) == 2
+
+
+async def test_an_empty_third_answer_leaves_the_second():
+    model, hook = Answers(["It is on."], ["It is on, really."], []), Hook()
+    events = await collect(model, before_done=hook)
+    assert events == [
+        TextDelta("It is on."),
+        AskedAgain(),
+        TextDelta("It is on, really."),
+        AskedAgain(),
+        TurnDone(ChatUsage(DEFAULT_USAGE.input_tokens * 3, DEFAULT_USAGE.output_tokens * 3)),
+    ]
 
 
 async def test_it_is_asked_when_the_last_answer_made_calls_that_could_not_be_handled():
     # No round left: the calls of the answer are dropped, the purest done with nothing done.
     call = ToolCall("c1", "switch", "{}")
-    model, hook = Answers(["Done.", call], ["I could not."]), Hook()
+    model, hook = Answers(["Done.", call], ["I could not."]), Sequenced(GAP)
     events = await collect(
         model, before_done=hook, tools=TOOLS, handle_tool_call=done, max_tool_rounds=0
     )
-    assert hook.asked == ["Done."]
+    assert hook.asked == ["Done.", "I could not."]
     assert events == [
         TextDelta("Done."),
         AskedAgain(),
@@ -178,7 +230,7 @@ async def test_it_is_asked_when_the_turn_fell_back_to_no_tools():
 
 async def test_he_may_act_in_the_answer_that_follows():
     call = ToolCall("c1", "switch", "{}")
-    model, hook = Answers(["It is on."], [call], ["Now it is on."]), Hook()
+    model, hook = Answers(["It is on."], [call], ["Now it is on."]), Sequenced(GAP)
     events = await collect(model, before_done=hook, tools=TOOLS, handle_tool_call=done)
     assert [type(event) for event in events] == [
         TextDelta,
@@ -190,11 +242,11 @@ async def test_he_may_act_in_the_answer_that_follows():
     assert events[-2] == TextDelta("Now it is on.")
     # The same tools, the same rounds left: the call after the gap could act.
     assert model.tools[1] == TOOLS and model.choices[1] == "auto"
-    assert hook.asked == ["It is on."]
+    assert hook.asked == ["It is on.", "Now it is on."]
 
 
 async def test_the_second_answer_does_not_begin_with_the_separator_of_a_round():
-    model, hook = Answers(["It is on."], ["I had not done it."]), Hook()
+    model, hook = Answers(["It is on."], ["I had not done it."]), Sequenced(GAP)
     events = await collect(model, before_done=hook)
     assert events[1:3] == [AskedAgain(), TextDelta("I had not done it.")]
 
@@ -212,7 +264,7 @@ async def test_a_second_answer_of_spaces_alone_leaves_the_first():
 
 
 async def test_the_spaces_a_second_answer_begins_with_are_not_given():
-    model, hook = Answers(["It is on."], ["\n\n", "I had ", " not."]), Hook()
+    model, hook = Answers(["It is on."], ["\n\n", "I had ", " not."]), Sequenced(GAP)
     events = await collect(model, before_done=hook)
     assert events[2:] == [TextDelta("I had "), TextDelta(" not."), TurnDone(TWICE)]
 

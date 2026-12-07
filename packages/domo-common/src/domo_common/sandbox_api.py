@@ -61,7 +61,19 @@ IDLE_SECONDS: Final = 60
 ALIVE_EVERY_SECONDS: Final = 20
 # The module a program imports, and its functions: each one is a request to the core.
 PROGRAM_MODULE: Final = "domo"
-PROGRAM_FUNCTIONS: Final = ("begin", "read", "write", "act", "tool", "later", "wake", "out")
+PROGRAM_FUNCTIONS: Final = (
+    "begin",
+    "read",
+    "write",
+    "act",
+    "tool",
+    "later",
+    "wake",
+    "out",
+    "world",
+    "listen",
+    "when",
+)
 
 # How a run ended: ``killed`` only when the sandbox tried to end it and could not;
 # ``ended_by_machine`` when the program died of a signal the sandbox did not send (the kernel's

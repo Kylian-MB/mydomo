@@ -24,6 +24,10 @@ here.
   the whole listing: both of its bounds are raised (``output_bytes``, which the sandbox
   weighs, and ``result_bytes``, which the core weighs). The key the first set-up recorded is
   already the house's general key: the person of each pass talks on it.
+* ``seed_home`` (``--tool home``, 0.18.0): nothing of the house. The starter tool ``home`` is the
+  product's own, and the owner connects it in his conversation (``run``): only the level of the
+  conversation is chosen here, as for the other tools, and no word of his own when a page opens.
+  ``seed_for`` picks one of the two seeds by the tool of the run.
 * ``new_person``: a new person (``PASS_ROLE``) with an account of their own, for one pass: a new
   conversation, with nothing said before.
 
@@ -278,6 +282,8 @@ async def main():
     try:
         if GIVEN["phase"] == "house":
             found = await house(factory, gatekeeper)
+        elif GIVEN["phase"] == "choices":
+            found = await choices_only(factory)
         else:
             found = await person(factory)
     finally:
@@ -349,18 +355,32 @@ async def house(factory, gatekeeper):
             by=str(owner.id),
             now=now(),
         )
-        # No word of his own when a page opens: a pass is the turn that answers the phrase,
-        # and nothing else is asked of the model for its person.
-        choices = Choices(
-            tasks={"conversation": TaskChoice(level=GIVEN["level"])}, arrival="never"
-        )
-        await save_choices(
-            session, "household", choices, by=owner.id, why=GIVEN["why"], now=now()
-        )
+        await chosen(session, owner)
         await session.commit()
     if view.form_path is None:
         raise SystemExit("the vault gave no form for the token of the house system")
     return {"owner": str(owner.id), "form": view.form_path}
+
+
+async def chosen(session, owner):
+    # No word of his own when a page opens: a pass is the turn that answers the phrase,
+    # and nothing else is asked of the model for its person.
+    choices = Choices(
+        tasks={"conversation": TaskChoice(level=GIVEN["level"])}, arrival="never"
+    )
+    await save_choices(
+        session, "household", choices, by=owner.id, why=GIVEN["why"], now=now()
+    )
+
+
+async def choices_only(factory):
+    async with factory() as session:
+        owner = (await session.scalars(select(Person).order_by(Person.created_at))).first()
+        if owner is None:
+            raise SystemExit("the house has no owner yet")
+        await chosen(session, owner)
+        await session.commit()
+    return {"owner": str(owner.id)}
 
 
 async def person(factory):
@@ -460,10 +480,12 @@ def first_setup(page: Page, stack: Stack, *, kind: str, key: str, password: str)
     page.wait_for_url("**/chat", timeout=PAGE_TIMEOUT_MS)
 
 
-def in_the_core(stack: Stack, given: Mapping[str, object]) -> dict[str, str]:
-    """Run ``IN_THE_CORE`` in the core's container with ``given``; what it printed last, as
-    JSON."""
-    done = stack.exec("core", ["python", "-c", IN_THE_CORE, json.dumps(given)], timeout=300.0)
+def in_the_core(
+    stack: Stack, given: Mapping[str, object], code: str = IN_THE_CORE
+) -> dict[str, str]:
+    """Run ``code`` (``IN_THE_CORE`` unless another is given) in the core's container with
+    ``given``; what it printed last, as JSON."""
+    done = stack.exec("core", ["python", "-c", code, json.dumps(given)], timeout=300.0)
     if done.returncode != 0:
         raise RuntimeError(f"the seed failed in the core: {done.stderr[-3000:]}")
     loaded = json.loads(done.stdout.strip().splitlines()[-1])
@@ -474,13 +496,15 @@ def in_the_core(stack: Stack, given: Mapping[str, object]) -> dict[str, str]:
 
 # The paths of the fake's two houses (``--house``).
 HOUSES: Final = ("house", "relays")
-TOOLS: Final = ("new", "old")
+# The tools a run measures: the two seeded shapes of 0.17.0, and the starter tool of 0.18.0.
+HOME: Final = "home"
+TOOLS: Final = ("new", "old", HOME)
 
 
 def tool_code(tool: str, house: str) -> str:
     """The program of the seeded tool of shape ``tool`` for the fake's house ``house``: the old
     one is piece A's byte for byte on ``house``."""
-    if house not in HOUSES or tool not in TOOLS:
+    if house not in HOUSES or tool not in TOOLS or tool == HOME:
         raise ValueError(f"no tool {tool!r} for the house {house!r}")
     if tool == "new":
         return NEW_CODE.replace("{base}", "/" + house)
@@ -518,6 +542,26 @@ def seed_house(
     """The house of the measure, written through the core's own services: the address, the
     account (its one-time form is ``form``), the ready tool and the level of the conversation."""
     return in_the_core(stack, house_given(level=level, tool=tool, house=house))
+
+
+def home_given(*, level: str) -> dict[str, Any]:
+    """What ``IN_THE_CORE`` writes for ``--tool home``: the level of the conversation and no
+    arrival, nothing of the house."""
+    return {"phase": "choices", "level": level, "why": CHOICES_WHY}
+
+
+def seed_home(stack: Stack, *, level: str) -> dict[str, str]:
+    """The seed of ``--tool home``: the level of the conversation alone (``home_given``)."""
+    return in_the_core(stack, home_given(level=level))
+
+
+def seed_for(stack: Stack, *, level: str, tool: str, house: str) -> dict[str, str]:
+    """The seed of a run by its tool: nothing of the house for ``home`` (the owner connects it
+    in his conversation), else the house, its account and the seeded tool (``seed_house``,
+    whose answer holds the path of the token's ``form``)."""
+    if tool == HOME:
+        return seed_home(stack, level=level)
+    return seed_house(stack, level=level, tool=tool, house=house)
 
 
 def give_the_token(stack: Stack, form_path: str, token: str) -> None:

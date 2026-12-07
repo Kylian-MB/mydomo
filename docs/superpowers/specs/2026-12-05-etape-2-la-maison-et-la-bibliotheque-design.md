@@ -101,7 +101,8 @@ Le cœur n'a pas de réseau et le bac à sable non plus : seule une pièce du ga
   injecté par le gardien). Il ne sait rien de Home Assistant.
 - Les événements reçus sont nettoyés des secrets, bornés en taille et en nombre par seconde, et
   attendus par le cœur (même forme que `/runs/{id}/next` du bac à sable). Le gardien rouvre seul une
-  connexion tombée ; le cœur relance alors `sync`.
+  connexion tombée ; le cœur relance alors l'opération que l'outil a nommée pour se remettre à
+  jour en demandant l'écoute (`catch_up` : `sync` pour `home`), aucune s'il n'en a nommé aucune.
 - Dans le cœur, un nouveau genre de déclencheur, `event` : les événements sont remis par lots (une
   seconde au plus) à l'opération de l'outil qui écoute (`heard`), **sans appel à un modèle**. Les outils
   de Domo peuvent s'abonner de la même façon (« quand l'alarme est mise »).

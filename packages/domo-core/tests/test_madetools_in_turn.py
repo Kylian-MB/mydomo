@@ -377,7 +377,7 @@ async def test_a_tool_set_aside_is_no_longer_offered_and_who_asked_for_it_is_tol
 # --- what is offered -----------------------------------------------------------------------------
 
 
-def test_thirty_tools_at_most_are_offered_the_most_recently_used_first():
+def test_eight_tools_at_most_are_offered_the_most_recently_used_first():
     now = datetime(2026, 11, 17, 10, 0, tzinfo=UTC)
     tools = [
         MadeTool(
@@ -397,9 +397,9 @@ def test_thirty_tools_at_most_are_offered_the_most_recently_used_first():
         policy_base=DEFAULT_POLICY,
     )
     offered = offers(list(reversed(tools)), deps, most=MAX_OFFERED)
-    assert len(offered) == MAX_OFFERED == 30
-    # The 31st, launched longest ago, is not offered.
-    assert "t_tool_30" not in offered
+    assert len(offered) == MAX_OFFERED == 8
+    # The ninth, launched longest ago, is not offered.
+    assert "t_tool_08" not in offered
     assert list(offered)[:2] == ["t_tool_00", "t_tool_01"]
     split = offered["t_tool_00"]
     assert split.action_type == "made.tool_00"
@@ -460,7 +460,7 @@ def test_a_tool_new_or_just_changed_and_the_one_a_plan_is_told_ready_are_offered
     offered = offers([*used, fresh, old], deps, most=MAX_OFFERED)
     # A tool just made, never launched, is at the top; the least used is no longer offered.
     assert list(offered)[0] == "t_fresh"
-    assert "t_old" not in offered and "t_used_29" not in offered
+    assert "t_old" not in offered and "t_used_07" not in offered
     # The tool a plan due in the turn is told is ready is always offered.
     offered = offers([*used, fresh, old], deps, most=MAX_OFFERED, first=["old"])
     assert list(offered)[:2] == ["t_old", "t_fresh"]
@@ -477,7 +477,7 @@ async def changed_long_ago(session_factory, *tool_ids: uuid.UUID) -> None:
         await writer.commit()
 
 
-async def test_past_thirty_tools_one_not_offered_still_runs_when_called(
+async def test_past_eight_tools_one_not_offered_still_runs_when_called(
     adult_chat: ChatPilot, chat_server: ChatServer, session_factory
 ):
     now = chat_server.clock()

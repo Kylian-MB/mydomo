@@ -55,4 +55,9 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM"]
 [tool.pyright]
 pythonVersion = "3.12"
 include = ["packages/*/src/**", "scripts"]
+# The programs of the starter tools are not modules of the core: they are shipped as text, run in
+# the sandbox against its module ``domo`` (which only the sandbox has, as any program of Domo's),
+# and checked as programs are: their imports by ``madetools.imports`` (``domo`` read on
+# ``program_stub``), their behaviour by their tests (``test_starter_home``).
+exclude = ["packages/domo-core/src/domo_core/starter_tools/*/tool.py"]
 strict = ["packages/*/src/**", "scripts"]

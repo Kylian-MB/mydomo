@@ -37,6 +37,8 @@ RECEIVED_NOTE_ACTIONS = {"note.told", "note.show"}
 OWN_DEVICE_ACTIONS = {"device.list", "device.remove"}
 # What Domo does with his memory, in everyone's turn, a guest's too (0.9.0, spec 6.2).
 MEMORY_ACTIONS = {"memory.keep", "memory.change", "memory.forget", "memory.search"}
+# What Domo looks for in the world of the house and corrects, in everyone's turn (spec 3.5).
+WORLD_ACTIONS = {"world.look", "world.set"}
 # The plans Domo sets for himself, in everyone's turn, a guest's too (0.9.0, spec 6.9).
 PLAN_ACTIONS = {"plan.set", "plan.change", "plan.cancel"}
 # The name a person calls Domo by, theirs alone, a guest's too (0.9.0, spec 6.7).
@@ -62,6 +64,10 @@ TOOL_ACTIONS = {
     # He keeps them up on his own (2026-11-21, spec 12.3).
     "tool.back",
     "tool.check",
+    # He takes a starter tool in as his own (step 2, spec 3.2).
+    "tool.take_starter",
+    # He reads a sheet of his library (step 2, spec 3.1).
+    "library.look",
 }
 # What a running program asks the core, in anyone's launch, a guest's too (2026-11-18): never
 # judged nor shown.
@@ -191,6 +197,7 @@ MEMBER_ACTIONS = {
     *OWN_DEVICE_ACTIONS,
     # Domo's memory (spec 6.2).
     *MEMORY_ACTIONS,
+    *WORLD_ACTIONS,
     *PLAN_ACTIONS,
     *NAME_ACTIONS,
     *DELIVERY_ACTIONS,
@@ -256,8 +263,9 @@ def test_catalog_matches_the_plan_table():
     assert KNOWN_ACTIONS == MEMBER_ACTIONS | ADULT_ACTIONS | OWNER_ACTIONS | NOBODYS_ACTIONS
     # The people of the house (a child's mark lifted by the assistant too); voice, judge, manner,
     # house name; the rules a former owner wrote (look, keep, remove); more thinking, the shelf,
-    # the families of tools.
-    assert len(KNOWN_ACTIONS) == 139
+    # the families of tools; taking a starter tool in, looking in the world and correcting it;
+    # reading a sheet of the library.
+    assert len(KNOWN_ACTIONS) == 143
 
 
 def test_handing_the_owners_role_over_is_the_owners_alone_and_judged():
@@ -369,6 +377,7 @@ def test_who_may_use_what_matches_the_plan_table():
             *RECEIVED_NOTE_ACTIONS,
             *OWN_DEVICE_ACTIONS,
             *MEMORY_ACTIONS,
+            *WORLD_ACTIONS,
             *PLAN_ACTIONS,
             *NAME_ACTIONS,
             *DELIVERY_ACTIONS,
@@ -616,6 +625,7 @@ def test_what_changes_nothing_passes_without_the_judge():
         "device.list",
         # Domo's memory is his judgement (spec 6.2).
         *MEMORY_ACTIONS,
+        *WORLD_ACTIONS,
         *PLAN_ACTIONS,
         *NAME_ACTIONS,
         *DELIVERY_ACTIONS,
@@ -627,6 +637,8 @@ def test_what_changes_nothing_passes_without_the_judge():
         "tool.find",
         # Checking one runs its examples as dry runs, which keep nothing.
         "tool.check",
+        # Reading a sheet of the library changes nothing either.
+        "library.look",
         # Looking at the open addresses and at the accounts.
         "net.look",
         "account.look",
@@ -657,6 +669,7 @@ def test_domo_memory_and_plans_are_never_shown_whatever_came_of_them():  # spec 
 
     assert (
         MEMORY_ACTIONS
+        | WORLD_ACTIONS
         | PLAN_ACTIONS
         | NAME_ACTIONS
         | DELIVERY_ACTIONS

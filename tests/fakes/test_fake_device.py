@@ -7,17 +7,20 @@ Ordinary unit tests (no Docker): the container only adds an image around the sam
 import hashlib
 import json
 import re
-import threading
 import time
+import types
 from collections.abc import Iterator
-from http.server import ThreadingHTTPServer
 from typing import Any
 
 import httpx
+import jinja2
 import pytest
 from domo_core.memory.service import refuses_secret_shapes
+from websockets.exceptions import ConnectionClosed
+from websockets.sync.client import connect
 
 from tests.fakes.fake_device import app
+from tests.fakes.fake_device.serving import served
 
 TOKEN = "device-test-token"
 # The whole listing of the house of the first tests, right after a reset (its SHA-256).
@@ -43,20 +46,15 @@ def house(monkeypatch: pytest.MonkeyPatch) -> Iterator[httpx.Client]:
     monkeypatch.setattr(app, "TOKEN", TOKEN)
     monkeypatch.setattr(app, "DELAY_SECONDS", 0.0)
     app.reset_house()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        with httpx.Client(
-            base_url=f"http://127.0.0.1:{server.server_address[1]}",
+    with (
+        served() as port,
+        httpx.Client(
+            base_url=f"http://127.0.0.1:{port}",
             headers={"Authorization": f"Bearer {TOKEN}"},
             timeout=10,
-        ) as client:
-            yield client
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+        ) as client,
+    ):
+        yield client
 
 
 def test_the_listing_weighs_like_a_real_house(house: httpx.Client):
@@ -219,6 +217,8 @@ def test_the_things_of_before_are_still_there(house: httpx.Client):
 # The house system that answers "ok" to anything.
 
 LONG_RELAYS = ["relay.cellar_board_2_channel_11", "relay.cellar_board_2_channel_12"]
+# The same, as Home Assistant names them: switches, as a real one would (it has no ``relay``).
+HA_LONG_RELAYS = ["switch.cellar_board_2_channel_11", "switch.cellar_board_2_channel_12"]
 SENSOR = "binary_sensor.alarm_zone_12_contact"
 
 
@@ -421,3 +421,468 @@ def test_without_the_two_variables_the_house_is_as_before(house: httpx.Client):
     # Byte for byte: the listing is the one the first tests of the house weighed and read.
     raw = house.get("/house/states").content
     assert hashlib.sha256(raw).hexdigest() == HOUSE_AS_BEFORE
+
+
+# The same house and relays, spoken the way Home Assistant does (``/api/*``).
+
+ROOMS_IN_ENGLISH = [
+    "Living room",
+    "Office",
+    "Kitchen",
+    "Dining room",
+    "Hall",
+    "Bedroom",
+    "Small bedroom",
+    "Bathroom",
+    "Laundry",
+    "Terrace",
+    "Garden path",
+    "Toilet",
+]
+
+
+@pytest.fixture
+def ha_relays(relays: httpx.Client, monkeypatch: pytest.MonkeyPatch) -> httpx.Client:
+    monkeypatch.setattr(app, "HA_HOUSE", "relays")
+    return relays
+
+
+def ha_states(client: httpx.Client) -> dict[str, dict[str, Any]]:
+    return {item["entity_id"]: item for item in client.get("/api/states").json()}
+
+
+def synced(client: httpx.Client) -> dict[str, Any]:
+    answer = client.post("/api/template", json={"template": app.SYNC_TEMPLATE})
+    assert answer.status_code == 200
+    # Home Assistant renders a template as text.
+    assert answer.headers["content-type"].startswith("text/plain")
+    return json.loads(answer.text)
+
+
+def test_the_api_answers_only_with_the_token(house: httpx.Client):
+    assert house.get("/api/").json() == {"message": "API running."}
+    for path in ("/api/", "/api/states", "/api/states/switch.office"):
+        assert httpx.get(str(house.base_url) + path).status_code == 401
+        wrong = {"Authorization": "Bearer nope"}
+        assert httpx.get(str(house.base_url) + path, headers=wrong).status_code == 401
+    for path in ("/api/services/switch/turn_on", "/api/template"):
+        assert httpx.post(str(house.base_url) + path, json={}).status_code == 401
+
+
+def test_states_list_every_thing_with_its_kind_and_name(house: httpx.Client):
+    states = house.get("/api/states").json()
+    assert len(states) == 1800
+    assert all(set(item) == {"entity_id", "state", "attributes", "last_changed"} for item in states)
+    by_id = {item["entity_id"]: item for item in states}
+    assert len(by_id) == 1800
+    assert {name.partition(".")[0] for name in by_id} == {"switch", "sensor"}
+    assert all(item["state"] in ("on", "off") for item in states)
+    # The English names house tells a room by the name alone.
+    assert by_id["switch.office"]["attributes"] == {"friendly_name": "Office"}
+    assert by_id["switch.r0000"]["attributes"] == {}
+    one = house.get("/api/states/switch.office")
+    assert one.status_code == 200 and one.json() == by_id["switch.office"]
+    assert house.get("/api/states/switch.nowhere").status_code == 404
+
+
+def test_the_api_shows_the_state_of_the_house_and_the_house_the_api(house: httpx.Client):
+    house.post("/house/act", json={"ids": ["switch.office"], "state": "off"})
+    assert house.get("/api/states/switch.office").json()["state"] == "off"
+    house.post("/api/services/switch/turn_on", json={"entity_id": "switch.office"})
+    assert house.get("/house/states", params={"ids": "switch.office"}).json()[0]["state"] == "on"
+    assert house.get("/house/changed").json() == ["switch.office"]
+
+
+def test_a_service_switches_and_answers_what_changed(house: httpx.Client):
+    off = house.post("/api/services/switch/turn_off", json={"entity_id": "switch.office"})
+    assert off.status_code == 200
+    changed = off.json()
+    assert [item["entity_id"] for item in changed] == ["switch.office"]
+    assert changed[0]["state"] == "off"
+    assert set(changed[0]) == {"entity_id", "state", "attributes", "last_changed"}
+    # Already off: nothing changed, and the answer says so.
+    again = house.post("/api/services/switch/turn_off", json={"entity_id": "switch.office"})
+    assert again.status_code == 200 and again.json() == []
+    # Several things, a toggle: only what changed comes back.
+    both = house.post(
+        "/api/services/switch/toggle", json={"entity_id": ["switch.office", "switch.hall"]}
+    )
+    assert {item["entity_id"]: item["state"] for item in both.json()} == {
+        "switch.office": "on",
+        "switch.hall": "off",
+    }
+    on = house.post("/api/services/switch/turn_on", json={"entity_id": ["switch.hall", "x.y"]})
+    assert [item["entity_id"] for item in on.json()] == ["switch.hall"]
+    assert house.get("/house/changed").json() == ["switch.office", "switch.hall"]
+    # A sensor is not switched.
+    before = house.get("/api/states/sensor.r0006").json()["state"]
+    sensor = house.post("/api/services/homeassistant/toggle", json={"entity_id": "sensor.r0006"})
+    assert sensor.status_code == 200 and sensor.json() == []
+    assert house.get("/api/states/sensor.r0006").json()["state"] == before
+
+
+def test_a_service_that_cannot_be_read_is_refused(house: httpx.Client):
+    assert house.post("/api/services/switch/turn_on", content=b"{").status_code == 400
+    assert house.post("/api/services/switch/turn_on", json={"entity_id": 3}).status_code == 400
+    assert house.post("/api/services/switch/dance", json={"entity_id": "x.y"}).status_code == 400
+    assert house.get("/house/changed").json() == []
+
+
+def test_the_relays_show_through_the_api(ha_relays: httpx.Client):
+    states = ha_states(ha_relays)
+    assert len(states) == 13
+    assert set(states) == {
+        *(f"switch.r{n:02d}" for n in range(1, 11)),
+        *HA_LONG_RELAYS,
+        SENSOR,
+    }
+    assert states[SENSOR]["attributes"]["friendly_name"] == "Alarm sensor"
+    assert states["switch.r01"]["attributes"] == {}
+    assert {item["state"] for item in states.values()} == {"off"}
+    assert ha_relays.get("/api/states/switch.r01").status_code == 200
+
+
+def test_the_relays_answer_nothing_changed_and_still_switch(ha_relays: httpx.Client):
+    for body in (
+        {"entity_id": "switch.r01"},
+        {"entity_id": [SENSOR, "relay.nowhere"]},
+        {"entity_id": 3},
+    ):
+        answer = ha_relays.post("/api/services/switch/turn_on", json=body)
+        assert answer.status_code == 200 and answer.json() == []
+    assert ha_relays.post("/api/services/switch/dance", content=b"{").json() == []
+    # The relay was switched, and /relays sees it; the sensor was not.
+    assert relay_states(ha_relays)["r01"] == "on"
+    assert relay_states(ha_relays)[SENSOR] == "off"
+    assert ha_states(ha_relays)["switch.r01"]["state"] == "on"
+    ha_relays.post("/api/services/switch/toggle", json={"entity_id": HA_LONG_RELAYS[0]})
+    assert ha_states(ha_relays)[HA_LONG_RELAYS[0]]["state"] == "on"
+    assert relay_states(ha_relays)[LONG_RELAYS[0]] == "on"
+    ha_relays.post("/api/services/switch/turn_off", json={"entity_id": "switch.r01"})
+    assert relay_states(ha_relays)["r01"] == "off"
+    # And what /relays does, /api sees.
+    ha_relays.post("/relays/act", json={"ids": ["r02"], "state": "on"})
+    assert ha_states(ha_relays)["switch.r02"]["state"] == "on"
+
+
+def test_the_sync_template_answers_areas_floors_and_where_each_thing_is(house: httpx.Client):
+    told = synced(house)
+    assert set(told) == {"floors", "areas", "things"}
+    where = {one["id"]: one["area"] for one in told["things"]}
+    floors = {floor["id"]: floor["name"] for floor in told["floors"]}
+    assert len(floors) == 2 and all(floors.values())
+    areas = {area["id"]: area for area in told["areas"]}
+    assert len(areas) == 12
+    assert {area["floor"] for area in areas.values()} >= set(floors) | {None}
+    assert {area["floor"] for area in areas.values()} <= set(floors) | {None}
+    # Each of the twelve plain switches stands in its own room.
+    plain = house.get("/house/plain").json()
+    placed = {name: where.get(name) for name in plain}
+    assert list(placed.values()) == [
+        "living_room", "office", "kitchen", "dining_room", "hall", "bedroom",
+        "small_bedroom", "bathroom", "laundry", "terrace", "garden_path", "toilet",
+    ]  # fmt: skip
+    # Every thing that exists is told, and only those; the ones placed are in rooms that exist.
+    states = ha_states(house)
+    assert set(where) == set(states) and len(told["things"]) == len(states)
+    assert {area for area in where.values() if area} <= set(areas)
+    # Each is told as the house states it: its name, state and device class (empty when none).
+    one = next(item for item in told["things"] if item["id"] == "switch.office")
+    assert one == {
+        "id": "switch.office", "name": "Office", "state": states["switch.office"]["state"],
+        "class": "", "area": "office",
+        # Its last change, as Home Assistant's ``last_changed.isoformat()`` writes it.
+        "at": "2026-11-27T21:14:03+00:00",
+    }  # fmt: skip
+    alarm = [item for item in told["things"] if item["class"]]
+    assert alarm == [] and "device_class" not in states["switch.office"]["attributes"]
+
+
+def test_the_english_names_house_names_its_areas_in_english(house: httpx.Client):
+    areas = synced(house)["areas"]
+    assert [area["name"] for area in areas] == ROOMS_IN_ENGLISH
+    assert [floor["name"] for floor in synced(house)["floors"]] == ["Ground floor", "First floor"]
+
+
+def test_a_house_whose_rooms_must_be_learned_gives_ids_and_no_name(
+    house: httpx.Client, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(app, "PLAIN_NAMES", False)
+    app.reset_house()
+    told = synced(house)
+    assert [area["id"] for area in told["areas"]] == [f"area_{n}" for n in range(12)]
+    assert {area["name"] for area in told["areas"]} == {""}
+    assert {floor["name"] for floor in told["floors"]} == {""}
+    assert all(not item["attributes"] for item in ha_states(house).values())
+    plain = house.get("/house/plain").json()
+    where = {one["id"]: one["area"] for one in told["things"]}
+    assert [where[name] for name in plain] == [f"area_{n}" for n in range(12)]
+    assert {one["name"] for one in told["things"]} == {""}
+
+
+def test_the_relays_have_no_area_and_no_floor(ha_relays: httpx.Client):
+    told = synced(ha_relays)
+    assert (told["floors"], told["areas"]) == ([], [])
+    assert len(told["things"]) == 13 and {one["area"] for one in told["things"]} == {None}
+    sensor = next(
+        one for one in told["things"] if one["id"] == "binary_sensor.alarm_zone_12_contact"
+    )
+    assert sensor["class"] == "door"
+
+
+def test_the_switches_template_answers_each_switch_and_its_state_as_jinja_renders_it(
+    house: httpx.Client,
+):
+    answer = house.post("/api/template", json={"template": app.SWITCHES_TEMPLATE})
+    assert answer.status_code == 200
+    assert answer.headers["content-type"].startswith("text/plain")
+    told = json.loads(answer.text)
+    switches = {
+        one["entity_id"]: one["state"]
+        for one in app.ha_states()
+        if one["entity_id"].startswith("switch.")
+    }
+    assert told and {one["id"]: one["state"] for one in told} == switches
+    # As Home Assistant renders it: ``states.switch`` is every switch.
+    domain = types.SimpleNamespace(
+        switch=[
+            types.SimpleNamespace(entity_id=entity, state=state)
+            for entity, state in switches.items()
+        ]
+    )
+    rendered = jinja2.Environment().from_string(app.SWITCHES_TEMPLATE).render(states=domain)
+    assert json.loads(rendered) == told
+
+
+def test_another_template_is_refused(house: httpx.Client):
+    for body in ({"template": "{{ states('switch.office') }}"}, {"template": 3}, {}):
+        assert house.post("/api/template", json=body).status_code == 400
+    assert house.post("/api/template", content=b"{").status_code == 400
+
+
+def test_each_answer_of_the_api_waits_the_delay(
+    house: httpx.Client, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(app, "DELAY_SECONDS", 0.3)
+    started = time.monotonic()
+    house.get("/api/states")
+    house.post("/api/services/switch/turn_on", json={"entity_id": "switch.office"})
+    assert time.monotonic() - started >= 0.55
+
+
+def test_the_house_endpoints_are_unchanged(house: httpx.Client):
+    # What the api does never leaks into what /house and /relays say of themselves.
+    house.post("/api/services/switch/turn_off", json={"entity_id": "switch.office"})
+    house.post("/house/reset")
+    raw = house.get("/house/states").content
+    assert hashlib.sha256(raw).hexdigest() == HOUSE_AS_BEFORE
+    assert house.get("/relays/asked").json() == []
+
+
+def test_an_api_act_on_the_relays_is_kept_in_what_was_asked(ha_relays: httpx.Client):
+    ha_relays.post("/api/services/switch/turn_on", json={"entity_id": "switch.r01"})
+    ha_relays.post("/api/services/switch/turn_off", json={"entity_id": [SENSOR, "light.nowhere"]})
+    ha_relays.post("/api/services/switch/toggle", json={"entity_id": HA_LONG_RELAYS[0]})
+    ha_relays.post("/relays/act", json={"ids": ["r02"], "state": "on"})
+    assert ha_relays.get("/relays/asked").json() == [
+        {"ids": ["r01"], "state": "on"},
+        {"ids": [SENSOR, "light.nowhere"], "state": "off"},
+        {"ids": [LONG_RELAYS[0]], "state": "toggle"},
+        {"ids": ["r02"], "state": "on"},
+    ]
+
+
+# --- Home Assistant's WebSocket: what the home tool listens to -------------------------------
+
+
+@pytest.fixture
+def ha(monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
+    """The house as Home Assistant, served: its port."""
+    monkeypatch.setattr(app, "TOKEN", TOKEN)
+    monkeypatch.setattr(app, "DELAY_SECONDS", 0.0)
+    monkeypatch.setattr(app, "HA_HOUSE", "house")
+    monkeypatch.setattr(app, "CHATTER", 0)
+    app.reset_house()
+    with served() as port:
+        yield port
+
+
+def ws_received(connection: Any, seconds: float = 5.0) -> dict[str, Any]:
+    return json.loads(connection.recv(timeout=seconds))
+
+
+def subscribed(port: int) -> Any:
+    """A connection that went through the opening of the home tool's listen."""
+    connection = connect(f"ws://127.0.0.1:{port}/api/websocket", open_timeout=5)
+    assert ws_received(connection)["type"] == "auth_required"
+    connection.send(json.dumps({"type": "auth", "access_token": TOKEN}))
+    assert ws_received(connection)["type"] == "auth_ok"
+    subscribe = {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}
+    connection.send(json.dumps(subscribe))
+    assert ws_received(connection) == {"id": 1, "type": "result", "success": True, "result": None}
+    return connection
+
+
+def test_the_websocket_speaks_the_auth_and_subscribe_dance(ha: int):
+    with connect(f"ws://127.0.0.1:{ha}/api/websocket", open_timeout=5) as wrong:
+        hello = ws_received(wrong)
+        assert hello["type"] == "auth_required" and "ha_version" in hello
+        wrong.send(json.dumps({"type": "auth", "access_token": "not-the-token"}))
+        refused = ws_received(wrong)
+        assert refused["type"] == "auth_invalid"
+        # Then it closes, as Home Assistant does.
+        with pytest.raises(ConnectionClosed):
+            wrong.recv(timeout=5)
+    with subscribed(ha) as connection:
+        # A ping of Home Assistant's protocol, and one of the WebSocket's.
+        connection.send(json.dumps({"id": 2, "type": "ping"}))
+        assert ws_received(connection) == {"id": 2, "type": "pong"}
+        connection.ping().wait(5)
+    # Nothing is told before the subscription: an act there is not heard.
+    with connect(f"ws://127.0.0.1:{ha}/api/websocket", open_timeout=5) as early:
+        assert ws_received(early)["type"] == "auth_required"
+        early.send(json.dumps({"type": "auth", "access_token": TOKEN}))
+        assert ws_received(early)["type"] == "auth_ok"
+        app.ha_serve("turn_off", ["switch.office"])
+        with pytest.raises(TimeoutError):
+            early.recv(timeout=0.3)
+
+
+def test_a_reset_is_heard_as_changed_now(ha: int):
+    """What a reset changes is told as Home Assistant tells a change: as of now. Told with the
+    fixed moment of a reset (days ago), it was older than the first sync, which stamps the world
+    with its own now: the home tool's world kept the switch "on" while the house had it off (the
+    turn bench of 0.18.0, round 4)."""
+    with subscribed(ha) as connection:
+        before = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 2))
+        app.reset_house(["switch.living_room"])
+        told = ws_received(connection)["event"]["data"]
+        assert told["entity_id"] == "switch.living_room"
+        assert told["new_state"]["state"] == "off"
+        assert told["new_state"]["last_changed"] >= before
+        # What Home Assistant shows says the same.
+        assert app.ha_state("switch.living_room")["last_changed"] >= before  # type: ignore[index]
+
+
+def test_an_act_is_heard_as_a_state_changed(ha: int):
+    with subscribed(ha) as connection:
+        answer = httpx.post(
+            f"http://127.0.0.1:{ha}/api/services/switch/turn_off",
+            json={"entity_id": "switch.office"},
+            headers={"Authorization": f"Bearer {TOKEN}"},
+            timeout=10,
+        )
+        assert answer.status_code == 200
+        told = ws_received(connection)
+        assert told["id"] == 1 and told["type"] == "event"
+        happened = told["event"]
+        assert happened["event_type"] == "state_changed"
+        data = happened["data"]
+        assert data["entity_id"] == "switch.office"
+        assert data["old_state"]["state"] == "on"
+        assert data["new_state"]["state"] == "off"
+        assert data["new_state"]["entity_id"] == "switch.office"
+        assert "last_changed" in data["new_state"] and "attributes" in data["new_state"]
+        # A change made up by a test: one the house has, then one it does not.
+        made = httpx.post(
+            f"http://127.0.0.1:{ha}/api/__events",
+            json=[
+                {"entity_id": "switch.hall", "state": "off"},
+                {"entity_id": "binary_sensor.hall_motion", "state": "on"},
+            ],
+            headers={"Authorization": f"Bearer {TOKEN}"},
+            timeout=10,
+        )
+        assert made.status_code == 200
+        first, second = ws_received(connection), ws_received(connection)
+        assert first["event"]["data"]["entity_id"] == "switch.hall"
+        assert app.ha_state("switch.hall")["state"] == "off"  # type: ignore[index]
+        assert second["event"]["data"]["new_state"]["state"] == "on"
+        assert second["event"]["data"]["entity_id"] == "binary_sensor.hall_motion"
+        # A reset is heard too: what it changed back.
+        app.reset_house()
+        back = {ws_received(connection)["event"]["data"]["entity_id"] for _ in range(2)}
+        assert back == {"switch.office", "switch.hall"}
+    # Without the token, nothing is made up.
+    refused = httpx.post(f"http://127.0.0.1:{ha}/api/__events", json=[], timeout=10)
+    assert refused.status_code == 401
+
+
+def test_a_made_up_event_may_say_a_name_and_echo_the_token(ha: int):
+    with subscribed(ha) as connection:
+        made = httpx.post(
+            f"http://127.0.0.1:{ha}/api/__events",
+            json=[
+                {"entity_id": "switch.hall", "state": "on", "name": "Hall $token"},
+                {"entity_id": "switch.office", "state": "$token"},
+            ],
+            headers={"Authorization": f"Bearer {TOKEN}"},
+            timeout=10,
+        )
+        assert made.status_code == 200
+        # The state did not change, and the event is told all the same, with the name given.
+        named = ws_received(connection)["event"]["data"]
+        assert named["entity_id"] == "switch.hall"
+        assert named["new_state"]["state"] == "on"
+        assert named["new_state"]["attributes"]["friendly_name"] == f"Hall {TOKEN}"
+        echoed = ws_received(connection)["event"]["data"]
+        assert echoed["new_state"]["state"] == TOKEN
+    # The name was said in that event alone.
+    assert app.ha_state("switch.hall")["attributes"]["friendly_name"] == "Hall"  # type: ignore[index]
+    refused = httpx.post(
+        f"http://127.0.0.1:{ha}/api/__events",
+        json=[{"entity_id": "switch.hall", "state": "on", "name": 3}],
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        timeout=10,
+    )
+    assert refused.status_code == 400
+
+
+def test_a_thing_a_test_adds_is_shown_placed_and_heard_until_the_next_reset(ha: int):
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    motion = {
+        "entity_id": "binary_sensor.living_room_motion",
+        "state": "off",
+        "name": "Living room motion",
+        "class": "motion",
+        "area": "living_room",
+    }
+    added = httpx.post(f"http://127.0.0.1:{ha}/api/__things", json=[motion], headers=auth)
+    assert added.status_code == 200
+    again = httpx.post(f"http://127.0.0.1:{ha}/api/__things", json=[motion], headers=auth)
+    assert again.status_code == 409
+    shown = app.ha_state(motion["entity_id"])
+    assert shown is not None and shown["attributes"] == {
+        "friendly_name": "Living room motion",
+        "device_class": "motion",
+    }
+    [placed] = [one for one in app.ha_places()["things"] if one["id"] == motion["entity_id"]]
+    assert (placed["class"], placed["area"]) == ("motion", "living_room")
+    with subscribed(ha) as connection:
+        httpx.post(
+            f"http://127.0.0.1:{ha}/api/__events",
+            json=[{"entity_id": motion["entity_id"], "state": "on"}],
+            headers=auth,
+        )
+        told = ws_received(connection)["event"]["data"]
+        assert (told["old_state"]["state"], told["new_state"]["state"]) == ("off", "on")
+    # Never in /house, and gone at the next reset.
+    assert motion["entity_id"] not in app._house  # pyright: ignore[reportPrivateUsage]
+    app.reset_house()
+    assert app.ha_state(motion["entity_id"]) is None
+
+
+def test_chatter_sends_about_n_a_second(ha: int, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(app, "CHATTER", 20)
+    with subscribed(ha) as connection:
+        began = time.monotonic()
+        heard = 0
+        while time.monotonic() - began < 2.0:
+            try:
+                told = json.loads(connection.recv(timeout=0.5))
+            except TimeoutError:
+                continue
+            assert told["event"]["data"]["entity_id"].startswith("sensor.power_")
+            heard += 1
+    # About 20 a second, give or take 30 %.
+    assert 28 <= heard <= 52

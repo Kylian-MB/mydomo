@@ -61,6 +61,7 @@ ALL_TABLES = {
     "made_tool_versions",
     "hand_runs",
     "made_tool_triggers",
+    "listens",
     "made_tool_runs",
     "action_kinds",
     "tool_builds",
@@ -87,6 +88,14 @@ ALL_TABLES = {
     "voice_moments",
     # A former owner's rule the assistant judged to keep as it is (0079).
     "former_rules_kept",
+    # The world (0083).
+    "places",
+    "things",
+    "world_kinds",
+    "presence",
+    "microphone_places",
+    # The ways of a request (0085).
+    "request_ways",
 }
 # The tables of iteration 1a: what the database holds one revision before the household.
 TABLES_OF_1A = {

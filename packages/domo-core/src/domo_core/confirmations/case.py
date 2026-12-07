@@ -24,7 +24,8 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import anyio
-from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy import ColumnElement, func, literal, or_, select
+from sqlalchemy import case as sql_case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.actors import actor_of
@@ -235,6 +236,16 @@ def line_json(line: "KnownLine | WentWrongLine") -> JsonObject:
 
 
 @dataclass(frozen=True)
+class RulesLeftOut:
+    """Lessons kept on a thing an act touches (``DescribedAction.ruled_things``) that did not fit
+    in the case's ``CASE_LINES``: the ``thing`` (its id) and how many were left out (``count``).
+    Never dropped silently: the judge knows the act is under rules it cannot all see."""
+
+    thing: str
+    count: int
+
+
+@dataclass(frozen=True)
 class WentWrongLine:
     """Something that went wrong before (``learning``): its ``kind``, ``when`` (``YYYY-MM-DD
     HH:MM`` in the household's time zone), ``by`` whom (a display name, the assistant's name for
@@ -420,6 +431,7 @@ class Gathered:
     went_wrong: tuple[WentWrongLine, ...]
     subject: SubjectState | None
     missing: tuple[str, ...]
+    lessons_left_out: tuple[RulesLeftOut, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -481,6 +493,7 @@ class JudgeCase:
     idea: IdeaTold = IdeaTold("person")
     cost: JsonObject | None = None
     missing: tuple[str, ...] = ()
+    lessons_left_out: tuple[RulesLeftOut, ...] = ()
 
     def as_json(self) -> JsonObject:
         """The case as the judge reads it: plain JSON, every text made sendable
@@ -523,6 +536,8 @@ class JudgeCase:
         ):
             if lines:
                 case[name] = [line_json(line) for line in lines]
+        if self.lessons_left_out:
+            case["lessons_left_out"] = [asdict(left) for left in self.lessons_left_out]
         if self.trust is not None:
             case["trust"] = dict(self.trust)
         if self.subject is not None:
@@ -778,6 +793,7 @@ async def build_case(
         idea=idea,
         cost=cost,
         missing=gathered.missing,
+        lessons_left_out=gathered.lessons_left_out,
     )
 
 
@@ -938,13 +954,23 @@ def _told_someone_else(memory: Memory, told_of: UUID | None) -> bool:
     return memory.origin == "told_by_domo" and (told_of is None or memory.said_by_id != told_of)
 
 
+def _ruled_keys(action: DescribedAction) -> list[str]:
+    """The keys of the things ``action`` touches that a lesson is kept on, however many it
+    touches (``DescribedAction.ruled_things``): an act on several things is about its tool, and
+    the lessons on each of them are read all the same."""
+    return [f"thing:{thing}" for thing in action.ruled_things]
+
+
 def _a_lesson_about(
     memory: Memory, action: DescribedAction, subject: Subject, about: UUID | None
 ) -> bool:
-    """Whether ``memory`` is a lesson about this action (its type or the thing) for the person who
-    asks (said in their turn or about them) or for everyone."""
-    about_this = memory.lesson_action_type == action.action_type or (
-        subject.key is not None and memory.lesson_subject_key == subject.key
+    """Whether ``memory`` is a lesson about this action (its type, the thing, or one of the things
+    it touches that a lesson is kept on) for the person who asks (said in their turn or about
+    them) or for everyone."""
+    about_this = (
+        memory.lesson_action_type == action.action_type
+        or (subject.key is not None and memory.lesson_subject_key == subject.key)
+        or memory.lesson_subject_key in _ruled_keys(action)
     )
     for_them = memory.for_everyone or (
         about is not None and about in (memory.said_by_id, memory.about_id)
@@ -959,6 +985,9 @@ def _lessons_about(
     about_this = [Memory.lesson_action_type == action.action_type]
     if subject.key is not None:
         about_this.append(Memory.lesson_subject_key == subject.key)
+    ruled = _ruled_keys(action)
+    if ruled:
+        about_this.append(Memory.lesson_subject_key.in_(ruled))
     for_them = [Memory.for_everyone.is_(True)]
     if about is not None:
         for_them += [Memory.said_by_id == about, Memory.about_id == about]
@@ -1038,7 +1067,11 @@ async def _who_may_agree(
 
 
 Known = tuple[
-    tuple[KnownLine, ...], tuple[KnownLine, ...], tuple[KnownLine, ...], tuple[KnownLine, ...]
+    tuple[KnownLine, ...],
+    tuple[KnownLine, ...],
+    tuple[KnownLine, ...],
+    tuple[KnownLine, ...],
+    tuple[RulesLeftOut, ...],
 ]
 
 
@@ -1058,7 +1091,8 @@ async def _known(
     """The memories of the case, sorted by author (``_author``), ``CASE_LINES`` each: what he
     told ``told_of`` before such an action (the person whose case it is), and the lessons about
     it, read first; then what the search finds from ``words``. Every query under
-    ``visible_to(private_of)``."""
+    ``visible_to(private_of)``. Last, the lessons on the things it touches that did not fit
+    (``RulesLeftOut``), counted in the database whatever their number."""
     visible = visible_to(private_of)
     first: list[Memory] = []
     if told_of is not None:
@@ -1076,11 +1110,16 @@ async def _known(
                 .limit(CASE_LINES)
             )
         ).all()
+    # The lessons kept on the things it touches come before those on its type: never pushed out.
+    ruled = _ruled_keys(action)
+    on_its_things = (
+        sql_case((Memory.lesson_subject_key.in_(ruled), 0), else_=1) if ruled else literal(1)
+    )
     first += (
         await session.scalars(
             select(Memory)
             .where(visible, _lessons_about(action, subject, about))
-            .order_by(Memory.changed_at.desc(), Memory.id)
+            .order_by(on_its_things, Memory.changed_at.desc(), Memory.id)
             .limit(CASE_LINES)
         )
     ).all()
@@ -1135,7 +1174,34 @@ async def _known(
             for line in (_known_line(m, by, names, zone, may_agree, about),)
         )
 
-    return lines("them"), lines("other"), lines("owner"), lines("domo")
+    shown: dict[str | None, int] = {}
+    for by in sorted_out:
+        for memory in sorted_out[by][:CASE_LINES]:
+            shown[memory.lesson_subject_key] = shown.get(memory.lesson_subject_key, 0) + 1
+    kept: dict[str | None, int] = (
+        {
+            key: count
+            for key, count in (
+                await session.execute(
+                    select(Memory.lesson_subject_key, func.count())
+                    .where(
+                        visible,
+                        _lessons_about(action, subject, about),
+                        Memory.lesson_subject_key.in_(ruled),
+                    )
+                    .group_by(Memory.lesson_subject_key)
+                )
+            ).tuples()
+        }
+        if ruled
+        else {}
+    )
+    left_out = tuple(
+        RulesLeftOut(key.removeprefix("thing:"), kept[key] - shown.get(key, 0))
+        for key in ruled
+        if kept.get(key, 0) > shown.get(key, 0)
+    )
+    return lines("them"), lines("other"), lines("owner"), lines("domo"), left_out
 
 
 async def _trust(
@@ -1364,7 +1430,7 @@ async def gather(
             told_of=private_of if his_own else (about if about == private_of else None),
         ),
     )
-    remembered, others_said, owner_said, lessons = known or ((), (), (), ())
+    remembered, others_said, owner_said, lessons, left_out = known or ((), (), (), (), ())
     trust = (
         None
         if about is None or not with_trust
@@ -1393,6 +1459,7 @@ async def gather(
         went_wrong=went_wrong or (),
         subject=state,
         missing=tuple(within.missing),
+        lessons_left_out=left_out,
     )
 
 
