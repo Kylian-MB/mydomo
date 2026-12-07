@@ -148,6 +148,14 @@ def key_new_button_url(fragment: str) -> str | None:
     return unescape(found.group(1)) if found else None
 
 
+async def open_page(chat: ChatPilot) -> str:
+    """The person opens their page (as ``test_arrival`` does); their browser waits for the
+    arrival turn it starts."""
+    page = await chat.get("/chat")
+    assert page.status_code == 200, page.text
+    return page.text
+
+
 def error_of(reply: Any) -> str:
     """The ``error`` event of a reply (exactly one)."""
     (error,) = [event.data for event in reply.events if event.event == "error"]
