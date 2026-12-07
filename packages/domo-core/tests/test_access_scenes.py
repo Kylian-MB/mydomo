@@ -405,3 +405,8 @@ def test_an_unsure_voice_on_its_own_thing_doubts_who_speaks() -> None:
 def test_a_child_with_a_key_on_the_door() -> None:
     grant = _grant("thing", str(FRONT_DOOR.id))
     assert decide(_ask(SAM, FRONT_DOOR, where=_in(HALL), rules=(grant,))) == Yes("grant", grant.id)
+
+
+def test_a_thing_the_world_does_not_know_has_no_natural_access() -> None:
+    answer = decide(_ask(ALEX, LIVING_LIGHT, where=_in(LIVING), unknown_things=True))
+    assert isinstance(answer, NoRule)

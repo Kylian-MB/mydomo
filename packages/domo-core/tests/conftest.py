@@ -107,6 +107,7 @@ from chat_support import (
     live_server,
 )
 from domo_common.meanings import all_keys, group_of, meaning, meaning_hash, written_groups
+from domo_core.access.bundles import STARTING_GRANTS
 from domo_core.access.models import STARTING_ROLES
 from domo_core.accounts import passwords
 from domo_core.accounts.actors import actor_of
@@ -304,6 +305,14 @@ async def _reset_database(database_url: str) -> None:
                 "VALUES ($1, $2::text, $2::text, $2::text, 'domo', 'a starting role', true)",
                 role_id,
                 kind,
+            )
+        # The starting bundles migration 0088 writes (``access.bundles.STARTING_GRANTS``).
+        for holder, types in STARTING_GRANTS.items():
+            subject = "assistant" if holder == "assistant" else "role"
+            await connection.executemany(
+                "INSERT INTO access_grants (subject_kind, role_id, scope_kind, scope, reason, "
+                "set_by) VALUES ($1, $2, 'type', $3, 'a starting grant', 'domo')",
+                [(subject, STARTING_ROLES.get(holder), kind) for kind in types],
             )
     finally:
         await connection.close()

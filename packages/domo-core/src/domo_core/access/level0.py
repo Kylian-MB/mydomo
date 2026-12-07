@@ -172,6 +172,7 @@ class Question:
     told_irreversible: bool = False
     amount_cents: int | None = None
     now: datetime | None = None
+    unknown_things: bool = False
 
 
 @dataclass(frozen=True)
@@ -375,8 +376,6 @@ def _natural(question: Question) -> bool:
     if question.whose != "person":
         # What is the assistant's (his tools, memory, models) he judges (3.3).
         return False
-    if question.quiet:
-        return True
     return not (effect.costs or effect.irreversible or effect.outward)
 
 
@@ -421,9 +420,7 @@ def _one(question: Question, thing: ThingFacts | None) -> Answer:
         return NoRule(("a voice the house does not know",), doubt="who")
     if who.kind == "assistant" and question.whose == "assistant":
         return Yes("assistant")
-    if who.kind == "assistant" and question.quiet and question.whose != "other":
-        return Yes("assistant")
-    if question.effect.irreversible and not question.told_irreversible:
+    if question.effect.irreversible and not question.told_irreversible and not question.quiet:
         return NoRule(("it cannot be undone and they were not told",))
     sensitive = _sensitive(question, thing)
     if question.outside_before and sensitive:
@@ -480,5 +477,10 @@ def decide(question: Question) -> Answer:
     if refused is not None:
         return refused
     if not question.things:
-        return _one(question, None)
-    return _together((thing, _one(question, thing)) for thing in question.things)
+        answer = _one(question, None)
+    else:
+        answer = _together((thing, _one(question, thing)) for thing in question.things)
+    if question.unknown_things and isinstance(answer, Yes):
+        # A thing the world does not know has no natural access (part 3.7).
+        return NoRule(("a thing the world does not know",))
+    return answer

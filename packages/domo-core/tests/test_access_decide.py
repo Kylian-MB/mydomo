@@ -4,6 +4,7 @@ at most), whom to ask (design of step 3, parts 3.1, 3.4, 3.5 and 3.7)."""
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
+from uuid import uuid4
 
 import pytest
 from domo_core.access import grants
@@ -12,7 +13,7 @@ from domo_core.access.decide import Ask, Go, Stop, Verdict, decide_now
 from domo_core.access.grants import Bounds, NotAllowed, On
 from domo_core.access.level0 import NoRule, Question
 from domo_core.access.models import STARTING_ROLES, PersonRole
-from domo_core.access.question import Asking
+from domo_core.access.question import Asking, whose_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import DEFAULT_POLICY, OpenKind
 from domo_core.actions.described import DescribedAction
@@ -282,3 +283,42 @@ async def test_an_ended_lock_holds_no_more(session, house):
     await grants.end(session, _actor(house["alex"]), lock, NOW)
     asking = Asking(_actor(sam), "voice", house["living"].id, things=(house["light"].id,))
     assert isinstance(await _decide(session, asking), Go)
+
+
+def test_a_type_the_subjects_do_not_declare_is_the_houses():
+    alex = Actor(uuid4(), "adult")
+    house_set = DescribedAction("core", "house.set", None, "permissions", "household")
+    rename = DescribedAction("core", "texts.rewrite", None, "self_profile", "household")
+    assert whose_of(house_set, alex) == ("house", None)
+    assert whose_of(rename, alex) == ("person", alex.person_id)
+
+
+async def test_a_microphone_heard_earlier_meets_no_condition(session, house):
+    alex, sam = house["alex"], house["sam"]
+    session.add(Presence(person_id=alex.id, place_id=house["kitchen"].id, source="microphone",
+                         sure=0.9, since=NOW - timedelta(minutes=5)))  # fmt: skip
+    await session.flush()
+    await grants.give(session, _actor(house["owner"]), On("person", sam.id), "thing",
+                      str(house["oven"].id), "with a parent",
+                      Bounds(present_person_id=alex.id, present_where="room"))  # fmt: skip
+    asking = Asking(_actor(sam), "voice", house["kitchen"].id, things=(house["oven"].id,))
+    assert isinstance(await _decide(session, asking, FakeJudge(Verdict("ask"))), Ask)
+
+
+async def test_nobody_locks_the_owner(session, house):
+    owner, alex = house["owner"], house["alex"]
+    await grants.set_lock(session, domo_actor(), On("everyone"), "thing",
+                          str(house["light"].id), "quiet hours")  # fmt: skip
+    with pytest.raises(NotAllowed):
+        await grants.set_lock(session, domo_actor(), On("person", owner.id), "all", "", "no")
+    asking = Asking(_actor(owner), "voice", house["living"].id, things=(house["light"].id,))
+    assert isinstance(await _decide(session, asking), Go)
+    theirs = Asking(_actor(alex), "voice", house["living"].id, things=(house["light"].id,))
+    assert isinstance(await _decide(session, theirs), Stop)
+
+
+async def test_the_starting_bundles_let_a_child_keep_a_memory_without_the_judge(session, house):
+    judge = FakeJudge(Verdict("do_not"))
+    keep = DescribedAction("core", "memory.keep", None, "self_profile", "household")
+    outcome = await decide_now(session, Asking(_actor(house["sam"])), keep, POLICY, judge, NOW)
+    assert isinstance(outcome, Go) and judge.asked == []

@@ -163,14 +163,16 @@ def _bounds(bounds: Bounds) -> dict[str, object]:
 async def _may_lock(
     session: AsyncSession, by: Actor, on: On, scope_kind: ScopeKind, scope: str
 ) -> None:
-    if by.subject == "domo":
-        return
     owner = await _owner(session)
+    on_the_owner = on.kind == "person" and on.person_id is not None and on.person_id == owner
+    if on_the_owner and (by.subject != "person" or by.person_id != owner):
+        raise NotAllowed("nobody locks the owner")
+    if by.subject == "domo":
+        # Locks on everyone or a role never bind the owner (``access.question.rules_of``).
+        return
     if by.person_id == owner:
         return
     if on.kind == "person" and on.person_id is not None:
-        if on.person_id == owner:
-            raise NotAllowed("nobody locks the owner")
         target = await session.get(Person, on.person_id)
         if target is not None and target.is_child and by.role in ("owner", "adult"):
             return
@@ -216,9 +218,6 @@ async def _may_end(session: AsyncSession, by: Actor, row: AccessGrant | AccessLo
     if row.set_by == actor_label(by):
         return
     if by.subject == "person" and by.person_id == await _owner(session):
-        return
-    if isinstance(row, AccessGrant) and row.role_id is not None and by.subject == "domo":
-        # The assistant keeps the roles: he takes back what a role gives.
         return
     raise NotAllowed("each lifts their own; the owner lifts any")
 

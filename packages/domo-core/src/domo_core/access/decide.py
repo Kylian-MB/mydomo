@@ -103,7 +103,10 @@ def _sensitive(question: Question) -> bool:
     effect = question.effect
     if effect.costs or effect.irreversible or effect.outward or question.whose == "other":
         return True
-    return any(thing.danger != "no" for thing in question.things)
+    return any(
+        thing.danger != "no" or thing.whose() not in (None, question.who.person_id)
+        for thing in question.things
+    )
 
 
 async def _whom(
@@ -126,7 +129,8 @@ async def _whom(
         return "yes", ("owner" if other == owner else "adult"), other
     house = question.whose == "house" or any(thing.whose() is None for thing in question.things)
     if who.kind == "assistant":
-        return "yes", "owner", (owner if house else question.belongs_to)
+        theirs = question.whose == "person" and question.belongs_to is not None
+        return "yes", "owner", (question.belongs_to if theirs else owner)
     if house and not who.owner:
         return "yes", ("adult" if who.child else "owner"), (None if who.child else owner)
     return "yes", "self", None

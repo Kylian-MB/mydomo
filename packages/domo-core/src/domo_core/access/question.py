@@ -48,11 +48,12 @@ from domo_core.actions.catalog import (
     NOT_ON_HIS_OWN,
     OWNER_ONLY_ACTIONS,
     PolicyTables,
+    is_made,
     needs_the_judge,
     risks_of,
 )
 from domo_core.actions.described import DescribedAction
-from domo_core.actions.subjects import HOUSE, subject_of
+from domo_core.actions.subjects import HOUSE, NO_SUBJECT, SUBJECT_RULES, subject_of
 from domo_core.memory.models import Memory
 from domo_core.people.directives import refusal_for
 from domo_core.world.models import Place, Presence, Thing
@@ -111,10 +112,25 @@ def effect_of(action: DescribedAction, policy: PolicyTables) -> Effect:
     return Effect(undoable=not risks.irreversible, costs=risks.costs, outward=outward)
 
 
+# The types with no subject that are the person's own (``actions.subjects.NO_SUBJECT``): their name,
+# their language, their texts, leaving. Every other type with no subject is the house's.
+_THEIR_OWN: Final = frozenset(
+    kind
+    for kind, why in NO_SUBJECT.items()
+    if why.startswith(("a person's own", "the person acts on themselves"))
+)
+
+
 def whose_of(action: DescribedAction, actor: Actor) -> tuple[Whose, UUID | None]:
     """Whose the thing the action is about is (``actions.subjects``): the one who asks, the
-    house, someone else (with their id), or the assistant's own."""
+    house, someone else (with their id), or the assistant's own. A type the subjects do not
+    declare is the house's (part 3.3: never the person's by default)."""
     turn = DOMO_SUBJECT_ID if actor.subject == "domo" else actor.person_id
+    kind = action.action_type
+    if kind not in SUBJECT_RULES and not is_made(kind):
+        if kind in _THEIR_OWN:
+            return ("assistant" if actor.subject == "domo" else "person"), turn
+        return "house", None
     belongs_to = subject_of(action, None, turn).belongs_to
     if belongs_to == HOUSE:
         return "house", None
@@ -123,11 +139,15 @@ def whose_of(action: DescribedAction, actor: Actor) -> tuple[Whose, UUID | None]
     return "other", belongs_to
 
 
+# Below this, a presence a thing perceived gives nothing (part 3.7: "en dessous, pas de règle").
+PERCEIVED_AT_LEAST: Final = 0.5
+
+
 def _fresh(presence: Presence, thing: Thing | None, now: datetime) -> bool:
-    if presence.source == "told":
+    """A presence of the house system that is fresh enough (ledger R7). A microphone's counts
+    only for the sentence it heard (``Asking.heard_at``), and what someone said never (R8)."""
+    if presence.source != "house_system" or round(presence.sure, 3) < PERCEIVED_AT_LEAST:
         return False
-    if presence.source == "microphone":
-        return now - presence.since < FRESH
     if thing is None or thing.gone_at is not None:
         return False
     if (thing.state or {}).get("state") == "unavailable":
@@ -163,10 +183,8 @@ async def where_of(session: AsyncSession, asking: Asking, who: Who, now: datetim
         return Where(asking.heard_at, at_home=True, sure=sure)
     if who.person_id is None:
         return NOWHERE
-    for _, place, source in await _presences(session, [who.person_id], now):
-        # A microphone's presence counts only in the voice turn that heard it (ledger R8).
-        if source == "house_system":
-            return Where(place, at_home=True, sure=False)
+    for _, place, _source in await _presences(session, [who.person_id], now):
+        return Where(place, at_home=True, sure=False)
     return NOWHERE
 
 
@@ -236,11 +254,15 @@ def _as_rule(row: AccessGrant | AccessLock) -> Rule:
 
 async def rules_of(session: AsyncSession, who: Who) -> tuple[Rule, ...]:
     """The grants and locks in force on who asks: on them, their roles and everyone (a person);
-    on "someone" and everyone (a voice nobody knows); on the assistant."""
+    on "someone" and everyone (a voice nobody knows); on the assistant, and everyone's locks
+    ("nobody touches the heating" binds his ideas too). Nobody locks the owner: only the locks he
+    set himself bind him."""
     rules: list[Rule] = []
     for table in (AccessLock, AccessGrant):
         if who.kind == "assistant":
             on = table.subject_kind == "assistant"
+            if table is AccessLock:
+                on = or_(on, table.subject_kind == "everyone")
         elif who.kind == "someone":
             on = table.subject_kind.in_(("someone", "everyone"))
         else:
@@ -249,7 +271,10 @@ async def rules_of(session: AsyncSession, who: Who) -> tuple[Rule, ...]:
                 table.role_id.in_(who.roles),
                 table.subject_kind == "everyone",
             )
-        rows = await session.scalars(select(table).where(on, table.ended_at.is_(None)))
+        query = select(table).where(on, table.ended_at.is_(None))
+        if who.owner and table is AccessLock:
+            query = query.where(table.set_by == f"person:{who.person_id}")
+        rows = await session.scalars(query)
         rules.extend(_as_rule(row) for row in rows)
     return tuple(rules)
 
@@ -280,7 +305,8 @@ async def gather(
     local_now: datetime | None = None,
 ) -> Question:
     """The facts of ``action`` asked as ``asking`` says, at ``now`` (``local_now``: the
-    household's local time, for a rule's hours and days; ``now`` when not given)."""
+    household's local time, aware, for a rule's hours, days and end; not given, a timed lock holds
+    and a timed grant does not)."""
     actor = asking.actor
     roles: frozenset[UUID] = frozenset()
     if actor.subject == "person":
@@ -289,6 +315,7 @@ async def gather(
     effect = effect_of(action, policy)
     whose, belongs_to = whose_of(action, actor)
     things = await things_of(session, asking.things)
+    unknown = len({thing.id for thing in things}) < len(set(asking.things))
     risks = risks_of(action.action_type, policy)
     house_gesture = risks.physical or bool(things)
     rules = await rules_of(session, who)
@@ -320,5 +347,7 @@ async def gather(
         told_irreversible=effect.irreversible
         and await told_irreversible(session, who, action.action_type),
         amount_cents=asking.amount_cents,
-        now=local_now or now,
+        # The household's local time; unknown, a timed lock holds and a timed grant does not.
+        now=local_now,
+        unknown_things=unknown,
     )
