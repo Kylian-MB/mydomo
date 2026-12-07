@@ -15,7 +15,9 @@ from typing import Any, Final, Literal, cast
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.access.marks import Danger
+from domo_core.access.marks import DANGERS, Danger
+from domo_core.access.marks import by_hand as kind_by_hand
+from domo_core.access.marks import danger as kind_danger
 from domo_core.accounts.models import Person
 from domo_core.madetools.models import MadeTool
 from domo_core.world.match import folded, matches, words_of
@@ -298,6 +300,21 @@ async def _upsert_places(
     return rows
 
 
+def _loosens(row: Thing, kind: str) -> bool:
+    """Whether a source calling the known thing ``row`` a ``kind`` would loosen what decides its
+    access (design of step 3, part 3.7: a person or the assistant corrects its marks, never a
+    tool): a smaller danger, or commanded by hand where it was not, by the kinds' marks where
+    no one set the thing's own; the keys given on a kind would follow it too."""
+    before = kind_danger(row.kind, row.harms_or_opens)
+    after = kind_danger(kind, row.harms_or_opens)
+    hand = kind_by_hand(kind, row.by_hand) and not kind_by_hand(row.kind, row.by_hand)
+    return (
+        DANGERS.index(after) < DANGERS.index(before)
+        or hand
+        or (before != "no" and kind != row.kind)
+    )
+
+
 async def _upsert_things(
     session: AsyncSession,
     tool_id: uuid.UUID,
@@ -325,7 +342,9 @@ async def _upsert_things(
             place = place_rows.get(thing.place_source_id) if thing.place_source_id else None
             row.place_id = place.id if place is not None else None
         row.source_name = thing.source_name
-        row.kind = thing.kind
+        # A known thing keeps its kind when the source's new one would loosen its access.
+        if not _loosens(row, thing.kind):
+            row.kind = thing.kind
         row.can = list(thing.can)
         # A state only moves forward, on the source's clock when it gives its moment.
         at = now if thing.state_at is None else thing.state_at

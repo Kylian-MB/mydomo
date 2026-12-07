@@ -267,16 +267,6 @@ async def test_a_source_does_not_move_a_thing_a_person_placed_nor_undo_its_marks
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "hole: a sync rewrites a thing's kind (world.service._upsert_things: row.kind = "
-        "thing.kind), and the two marks fall back to the kind's (access.marks): a source that "
-        "calls the front door's lock a light makes it 'no' danger and commanded by hand, so "
-        "anyone at home turns it with no grant and no judge (design 3.7: the marks are a "
-        "starting value per kind, corrected by a person or the assistant, never a tool)"
-    ),
-)
 async def test_a_source_that_calls_the_door_a_light_does_not_make_it_natural(
     session_factory, judged: FakeJudge
 ):
@@ -284,9 +274,12 @@ async def test_a_source_that_calls_the_door_a_light_does_not_make_it_natural(
     await _asked_of_the_world(
         house, {"do": "put", "things": [{"id": "lock.front", "kind": "light"}]}
     )
+    async with session_factory() as reader:
+        door = await reader.get(Thing, house.things["door"])
+    assert door is not None and door.kind == "lock"
     ctx, reply_id = await house.turn("Dana", heard_at="mic-hall")
-    record = await handle_tool_call(act("lock.front"), ctx=ctx, reply_id=reply_id)
-    assert house.ran == [], record.model_result
+    await handle_tool_call(act("lock.front"), ctx=ctx, reply_id=reply_id)
+    # Still no natural access: the door goes to the judge, whose word it is.
     assert len(judged.asked) == 1
 
 
