@@ -185,8 +185,9 @@ _LONG_AGO: Final = datetime.min.replace(tzinfo=UTC)
 async def _ruled(session: AsyncSession, touched: Select[uuid.UUID]) -> tuple[str, ...]:
     """The ids of the things ``touched`` selects that a lesson is kept on (``thing:<id>``,
     ``Memory.lesson_subject_key``), whoever it is for: the judge's case reads them as its rules
-    say (``confirmations.case``). One query, whatever the number of things: the things are
-    never listed in Python, the rules are few."""
+    say when the launch is put to the judge (``confirmations.case``; a launch by someone the code
+    is sure of is not, and its program's requests pass checks that read no lesson). One query,
+    whatever the number of things: the things are never listed in Python, the rules are few."""
     keys = select(literal("thing:") + cast_(touched.subquery().c.id, String))
     rows = await session.scalars(
         select(Memory.lesson_subject_key)

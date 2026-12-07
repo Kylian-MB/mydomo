@@ -1926,11 +1926,15 @@ se passe, et il agit dessus en un seul appel ou un petit programme.
   chose maintenant ; « c'est fait » veut donc dire ce que la maison tient,
   jamais ce qui a été demandé. Une demande sur beaucoup de choses (« éteins tout
   sauf la chambre ») peut être un petit programme qui lit, choisit, agit et
-  vérifie, en un seul appel au modèle. Ce que la maison a demandé à propos d'une
-  chose est lu pour chaque chose que le geste touche : chaque chose nommée, les
-  choses d'une pièce (300 au plus), toutes les choses de la maison pour un geste
-  sur toute la maison. Un dossier montre quelques règles d'une chose ; celles
-  qui n'y tiennent pas sont comptées, et qui juge sait qu'il y en a d'autres.
+  vérifie, en un seul appel au modèle. Quand le geste passe devant le juge (par
+  exemple quand le code n'est pas sûr de qui parle), ce que la maison a demandé
+  à propos d'une chose est lu pour chaque chose que le geste touche : chaque
+  chose nommée, les choses d'une pièce (300 au plus), toutes les choses de la
+  maison pour un geste sur toute la maison. Un dossier montre quelques règles
+  d'une chose ; celles qui n'y tiennent pas sont comptées, et qui juge sait
+  qu'il y en a d'autres. Un lancement par quelqu'un dont le code est sûr ne
+  passe pas devant le juge : chaque demande de son programme passe les
+  contrôles du code, qui ne lisent aucune leçon.
 - **L'écoute.** Le gardien tient la connexion à l'appareil (la WebSocket de
   Home Assistant), ouverte avec le compte que l'outil nomme (son secret est mis
   par le gardien, l'outil ne le voit jamais). Ce qu'il entend est nettoyé des
@@ -1941,7 +1945,8 @@ se passe, et il agit dessus en un seul appel ou un petit programme.
   réagir à ce qu'il entend. Quand la connexion tombe, le gardien la rouvre, et
   l'outil se remet à jour en relisant la maison (l'opération qu'il a nommée
   pour ça) ; il le fait aussi quand des événements ont été perdus, quand le
-  cœur a redémarré, ou quand l'outil revient après avoir été mis de côté :
+  cœur a redémarré, ou quand l'outil revient après avoir été mis de côté sans
+  que le cœur ait redémarré entre-temps (sinon, il ne le fait pas) :
   12 fois par heure au plus, celle demandée au-delà attendant son tour et
   valant pour toutes celles demandées entre-temps. Une remise à jour réussie
   n'efface pas les échecs sur ce qu'il entend : un outil qui échoue sans cesse
