@@ -57,8 +57,7 @@ def test_a_protected_task_never_takes_a_model_without_a_known_level():
     only = candidates(catalog_of(), local, ["llama3"], {})
     assert only[0].level is None
     assert pick_model(only, "judge", wanted="medium") is None
-    assert pick_model(only, "intent", wanted="medium") is None
-    assert pick_model(only, "rights_writer", wanted="medium") is None
+    assert pick_model(only, "tool_review", wanted="medium") is None
     # A task that is not protected takes it.
     assert pick_model(only, "conversation", wanted="medium") == only[0]
 

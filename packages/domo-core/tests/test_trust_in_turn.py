@@ -3,9 +3,9 @@
 Next to each memory that is someone's word about another person, not confirmed by them, said by
 someone else than the person of the turn: what the word of who said it has been worth so far. For
 the person who speaks: their own, on one line of the context, as data. The guard of the memories
-says what a figure is and is not. The yes-judge reads the trust of the one who asks, in his case
-(the owner decided it on 2026-11-23); no other code of the policy, the confirmations or the
-spending imports the trust, and the barrier reads none. A read of the scores that fails leaves the
+says what a figure is and is not. The judge of access reads a short dossier with no trust in it
+(design of step 3, part 3.4); no code of access, the confirmations or the spending imports the
+trust, and the barrier reads none. A read of the scores that fails leaves the
 turn going, without a figure.
 """
 
@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 import domo_core
-import fakes
 import pytest
 from chat_support import ChatPilot
 from domo_core.accounts.models import Person
@@ -201,42 +200,6 @@ async def test_a_stranger_starts_at_the_start_domo_chose(
     assert line_of(system, memory_id)["trust"] == {"percent": 50, "facts": 0}
 
 
-async def test_the_judge_reads_the_trust_of_the_one_who_asks(
-    adult_chat: ChatPilot, child_chat: ChatPilot
-):
-    alex = adult_chat.person
-    # Since 2026-11-23 the judge reads trust, in his case, and only that of the one who asks:
-    # the figure, how many facts it rests on, and the last facts. Alex's own word about Sam
-    # comes with Alex's figure in Sam's turns; in the case of Alex's rename it is a memory read
-    # as his own words, with no figure of its own, next to Alex's trust.
-    said = "Sam wants to call Alex by the name Alex B."
-    memory_id = await kept(adult_chat, said, "Sam")
-    await facts_about(adult_chat, alex, "lied", "lied")
-    expected = figure(70, "lied", "lied")
-    assert line_of(await context_of(child_chat), memory_id)["trust"] == expected
-    first = len(adult_chat.server.calls)
-    reply = await adult_chat.say_with_tool(
-        "profile_rename", {"name": "Alex B"}, judge="do: they asked"
-    )
-    assert reply.actions == [{"tool": "profile_rename", "status": "done"}]
-    calls = adult_chat.server.calls[first:]
-    judged = [call for call in calls if fakes.is_judge_call(call.system)]
-    assert judged
-    # The turn itself was given the speaker's figure.
-    assert any(speaker_line(call.system) for call in calls if not fakes.is_judge_call(call.system))
-    for call in judged:
-        case = json.loads(call.messages[0].content)
-        # The judge read that memory, and the trust of Alex, who asks, in the case.
-        assert [line["content"] for line in case.get("remembered", [])] == [said]
-        assert all("trust" not in line for line in case["remembered"])
-        trust = case["trust"]
-        assert {key: trust[key] for key in expected} == expected
-        assert [fact["outcome"] for fact in trust["lately"]] == ["lied", "lied"]
-        assert all(FACT_ABOUT in fact["about"] for fact in trust["lately"])
-        # And it is the case that holds it: the context of the turn is not copied into it.
-        assert TRUST_HEADING not in call.system + json.dumps(case, ensure_ascii=False)
-
-
 def _imports_of(path: Path, package: str) -> set[str]:
     """The modules ``path`` imports (relative imports made whole from ``package``)."""
     found: set[str] = set()
@@ -255,23 +218,21 @@ def _imports_of(path: Path, package: str) -> set[str]:
 
 
 def test_no_policy_code_imports_trust():
+    """The judge of access reads a short dossier, built by the code, with no trust in it (design
+    of step 3, part 3.4): nothing of access, the actions, the confirmations, the spending or the
+    barrier imports the trust."""
     root = Path(domo_core.__file__).parent
     modules = [
-        *sorted((root / "policy").rglob("*.py")),
         *sorted((root / "access").rglob("*.py")),
         *sorted((root / "actions").rglob("*.py")),
         *sorted((root / "confirmations").rglob("*.py")),
         *sorted((root / "llm").glob("spending*.py")),
         # The barrier: where every call of a tool is let through or not.
         root / "conversation" / "execution.py",
+        root / "conversation" / "access_step.py",
     ]
     assert root / "llm" / "spending.py" in modules
-    assert root / "confirmations" / "judge.py" in modules
-    assert root / "policy" / "barrier.py" in modules and root / "actions" / "subjects.py" in modules
-    assert any(path.parent.name == "policy" for path in modules)
-    # The judge's case gathers the trust of the one who asks; nothing else of these reads it.
-    gathers = root / "confirmations" / "case.py"
-    assert gathers in modules
+    assert root / "access" / "judge.py" in modules and root / "actions" / "subjects.py" in modules
     importers = [
         path
         for path in modules
@@ -282,7 +243,7 @@ def test_no_policy_code_imports_trust():
             )
         )
     ]
-    assert importers == [gathers]
+    assert importers == []
 
 
 def test_the_import_check_sees_every_shape_of_import(tmp_path: Path):

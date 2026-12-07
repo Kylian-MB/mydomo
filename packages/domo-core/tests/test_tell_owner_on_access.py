@@ -11,9 +11,9 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from access_support import judge_with
 from domo_core.accounts.models import Account, Person
 from domo_core.chat.models import Conversation
-from domo_core.conversation import execution as execution_module
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.conversation.visits import clear_news
 from domo_core.household.settings import load_policy_settings, update_policy_setting
@@ -39,9 +39,8 @@ def _call(tool: str, **arguments: Any) -> ToolCall:
 
 @pytest.fixture(autouse=True)
 def judged(monkeypatch: pytest.MonkeyPatch) -> Judged:
-    judge = Judged()
-    monkeypatch.setattr(execution_module, "judge", judge)
-    return judge
+    """The judge of the test in place of the judge of access: it answers ``do``."""
+    return judge_with(monkeypatch)
 
 
 async def _dana(chat_server: Any) -> Person:
