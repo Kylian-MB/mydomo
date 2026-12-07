@@ -16,9 +16,11 @@ phone. The assistant keeps the people of the household himself: the people you
 live with, your guests, and those who matter to the household, with or without
 an account. Whoever has an account has their own conversation. The assistant
 can now do a few things: leave a note for someone, invite people and change
-their role, make roles of his own, help the owner change the model's key. The
-assistant judges, for each action, whether to do it, to ask for a yes, the
-button, or a proof that it is you; the owner's rules and the rights come first.
+their role, make roles of his own, give and lock access, help the owner change
+the model's key. For each action, his code decides at once what it can: what
+anyone in the room could do by hand, what is yours, what you were given, what
+is locked. When the code has no rule, the assistant's judge says whether to do
+it, to ask first (a yes, or a proof that it is you), or not to.
 People can sign in with a passkey instead of their password. Every important action is written to a tamper-evident audit
 log that the owner can read. Everything you read is the assistant's, for you, in your
 language: he starts from default phrases in English and in French, and rewrites
@@ -240,16 +242,17 @@ come on Saturday". There is no form to fill in.
 
 - **The people of the household.** For each person who counts, the assistant
   keeps a record: their name as the household says it, whether they live here,
-  come by, or never come, whether they are a child, their role, what they may do, and what
-  they are to the others ("Paul's friend", "Dana's mother"). Two records may
+  come by, or never come, whether they are a child, their role, and what they
+  are to the others ("Paul's friend", "Dana's mother"). Two records may
   have the same name. He opens one for whoever lives here, comes, will come or is
   given access, and, if he judges so, for someone who matters to the household and
   keeps coming up; never for a name said in passing, which stays a memory. What
   he knows of a person stays in his memory, tied to their record. A record gives
   nothing by itself.
 - **An access is not an account.** An access is the right to use the assistant;
-  the record carries it, through its role and the rights given to that person.
-  An account (a username, a password, passkeys) is only the way to talk to him on
+  the record carries it, through its role and what was given to that person
+  (see [Who may do what](#who-may-do-what)). An account (a username, a password,
+  passkeys) is only the way to talk to him on
   one's own device: the people who live here get one, and anyone else when you
   ask, or when the assistant judges it useful (he then tells you). The
   assistant can give access to someone, or take it back, on his own when he
@@ -258,74 +261,37 @@ come on Saturday". There is no form to fill in.
   without asking again; when he doubts, he waits. Only your promise is an order:
   someone else's is a request he judges when the time comes. A promise can say
   how long ("when Sam comes, he may stay as long as he likes"): it is kept as
-  said, and your rules on stays still come first.
-- **Roles.** At the start, there are four: owner, adult, child and guest. You can
-  do everything on this list. Adults and children can ask who is in the
-  household and leave notes, for anyone, a guest included. A guest can talk with
-  the assistant and change their own name. Inviting, giving a role, removing or
-  bringing someone back, and every other change to the people of the household, are
-  yours and the assistant's: anyone else asks him, and he judges. You can change
-  all this, as the next point says.
+  said.
+- **Roles.** There are four kinds of people: the owner, adults, children and
+  guests. The owner is not a role anyone gives: there is only one, and the role
+  passes only by hand-over (see below). The three others are **starting roles**:
+  each one is a named bundle of accesses, kept in the database, and each person
+  holds the one of their kind. At the start, a starting role gives what that
+  kind of person could already do without being weighed: talking with the
+  assistant, keeping and searching his memory of them, setting plans, using his
+  tools; adults and children may also see who is in the household. A person
+  can hold several roles at once. Inviting, giving a role, removing or bringing
+  back someone, and every other change to the people of the household, are in
+  no starting role: you do them, and anyone else asks the assistant, whose judge
+  weighs it.
 - **The roles the assistant makes.** When he needs one ("best friend",
   "neighbour", "nanny"), the assistant makes a role, gives it a name, changes it,
   and deletes it: whoever had it goes back to what the role started from. A role
   nobody has any more goes by itself. A role a waiting promise names stays, and
-  one that holds a line you said yourself goes only when you ask. Each one starts from an adult of the
-  household, a child, or someone passing by, and adds or takes away what he
-  judges right. It never holds what is yours alone (the rules and rights, your
-  successors, handing over your role, the level of the models, sharing a house
-  account). It does not give the spending limits either, nor the changes to
-  people and roles, nor what the assistant does not have himself. You can still
-  open the changes to people and roles to a precise person yourself. A role
-  never lifts what protects a child: someone marked as a child keeps an adult's
-  agreement and gets nothing kept for adults, whatever their role.
-- **Rights and limits.** The owner decides who may do what, and tells the assistant in
-  their own words: "Alex may invite guests, 3 days at most", "guests can no
-  longer rename themselves", "Sam's notes go through an adult". A right is for a
-  whole role (all the adults, say) or for one person. It can come with a
-  **limit**, which the assistant's code checks each time the right is used: how many
-  days, which role, the hour or the day of the week, how many times in a week.
-  The owner also chooses whose agreement a request needs: an adult's, or the
-  owner's, and what the assistant must always ask first ("always ask me before...").
-  A request about the whole house that waits for an adult's yes takes the yes of
-  any adult of the house, living here or passing by, even one you kept from
-  saying yes for the children; only a rule of yours that they may not set things
-  for the house stops it, and the assistant is told who gave it. Whenever someone other than
-  you says yes for a child or for the house, the assistant weighs that yes before anything is
-  done: it runs, waits for you or another adult instead, or is declined with his reason, and
-  nothing runs while he cannot weigh it. A request that waits for the
-  owner's yes appears in their "To approve" zone. When the owner's request is
-  clear, the assistant writes the new right and applies it at once, then says what
-  changed in plain words, with an **example** ("Alex invites a guest for 2
-  days: waits for your yes"). Only when he is not sure he understood, or the
-  right would do more than what was said, does he show it first, with its
-  examples and what happens to each one, and ask. The right is
-  written by a separate call to the model that sees only the owner's words and
-  the list of the household, never the conversation; the assistant's code then works
-  out the outcome of every example itself, so what you read is exactly what will
-  apply. An example that depends on the hour, on how many times something was
-  done or on who is in the household says the moment it imagines ("On a
-  Saturday at 22:00."). If the owner changes whose yes a waiting request needs,
-  the yes of someone else no longer runs it: the request waits for the right
-  person, and the card says whose yes it is now. Some things nobody can change: only the owner changes the rights and
-  the rules, nobody acts on the owner, and nobody changes their own role. If a
-  limit cannot be checked, the action is refused, and the audit log says so.
-  When a limit needs to understand something ("only her friends"), the assistant's
-  judge reads the question with everything it knows: when it knows the answer,
-  it is done; when it doubts, the request goes to the owner, with the question
-  on the card. (A step of a chain under such a limit still goes to the owner.) Ask the assistant
-  to show the rules to see the rights in force. Each call that writes a right
-  has 60 seconds by default; the owner can give it from 30 to 240 seconds, just
-  by telling the assistant ("give the rights writer two minutes"). When it runs out of
-  time, nothing is written and the audit log notes it; if it happens often,
-  The assistant can suggest more time, and never changes it without the owner's yes.
+  one that holds a line you said yourself goes only when you ask. Each one
+  starts from an adult of the household, a child, or someone passing by, and
+  adds or takes away what he judges right. It never holds what is yours alone
+  (your directives, your successors, handing over your role, the level of the
+  models, the house's settings, sharing a house account). It does not give the
+  spending limits either, nor the changes to people and roles, nor what the
+  assistant does not have himself. You can still open the changes to people
+  and roles to a precise person yourself, by giving them that access.
 - **Inviting someone.** An invitation gives someone an account. You and the
-  assistant invite; anyone else asks him. He prepares the invitation and judges
-  whether to ask for a yes. When someone else asks, he judges too whether you
-  should agree first, and the invitation then waits for your yes. He may also
-  invite someone on his own, someone passing by included: you are then told. A
-  person gives the link again, or cancels, an invitation they made; one the
-  assistant made, whoever has the right to may, and he judges; you, any. Once it
+  assistant invite; anyone else asks him, and his judge weighs it. When it
+  judges that you should agree first, the invitation waits for your yes. He may
+  also invite someone on his own, someone passing by included: you are then
+  told. A person gives the link again, or cancels, an invitation they made; one
+  the assistant made, others may ask him, and he judges; you, any. Once it
   is done, the card under the assistant's reply shows the invitation's
   link, **only that once**: send it yourself, by message or by email. If the
   assistant has a tool that can write to the person's address, he can send it
@@ -333,16 +299,14 @@ come on Saturday". There is no form to fill in.
   it. The link works once, for 7 days. The person opens it, finds a username
   already proposed, chooses a password, and lands in their own chat; if the
   assistant already had a record for them, the account joins it, with what he
-  knows of them. When someone
-  else says yes to the invitation of a person who has the right to invite (the
-  owner, say), the link is for the person who asked: a "Show the link" button on
+  knows of them. When someone else says yes to an invitation a person asked
+  for, the link is for the person who asked: a "Show the link" button on
   their card shows it, once, to them alone. If they say yes themselves, it is
   shown to them at once, as it is to the owner. Lost the link, or it never
   arrived? While the invitation waits, ask the assistant for it again ("send me Sam's
   link again"): he makes a new one at once, shown once like the first, and the
   old one stops working. The invitation keeps its role, its stay and its end
-  date. Whoever may invite with that role may ask for it; when someone else must
-  say yes first (an adult for a child, say), the old link stops working at that
+  date. When someone must say yes first, the old link stops working at that
   yes, and the new one waits behind the "Show the link" button of the card of
   the one who asked. If someone other than you asks for the link again, your own
   "Show the link" button, if it still waited, no longer gives a link: the new
@@ -351,14 +315,13 @@ come on Saturday". There is no form to fill in.
   is told.
 - **Guests.** Any length of stay is accepted, from one day up, and a stay may have no
   end. When nothing is said, a guest invited with an account stays 30 days;
-  that is only a default. A longer stay, or one with no end, is your order or the assistant's
-  judgement. If you write a rule on the length of a stay ("guests, 10 days at
-  most"), it comes first, and "no end" counts as longer than any number. For a
-  guest without an account, the assistant judges when they have left, and can
-  give them access again at their next visit. Someone who becomes a guest later
-  gets a stay the same way. A guest may stay longer or shorter than planned:
-  "Sam is staying until Sunday after all", "Sam leaves tomorrow". The new stay
-  counts from now, under the same rules, and the card says the new end date.
+  that is only a default. A longer stay, or one with no end, is your order or the
+  assistant's judgement. For a guest without an account, the assistant judges
+  when they have left, and can give them access again at their next visit.
+  Someone who becomes a guest later gets a stay the same way. A guest may stay
+  longer or shorter than planned: "Sam is staying until Sunday after all", "Sam
+  leaves tomorrow". The new stay counts from now, and the card says the new end
+  date.
 - **An end for an adult too.** Anyone's access can end at a date, not only a
   guest's: "invite Dana as an adult for three days", "Dana's access ends in
   three days". The end can be lifted before it comes ("finally Dana stays"):
@@ -366,27 +329,27 @@ come on Saturday". There is no form to fill in.
 - **Changing a role, removing someone.** Ask the assistant. Removing someone closes
   their account at once and signs them out everywhere; what they wrote is kept.
   An invitation that is still waiting can be cancelled: its link stops working.
-  The rights you gave that person alone are paused as soon as they leave;
-  you can still take them away while the person is gone ("Paul left, take
-  away his right to invite"). When you remove someone, it is one of your
-  directives (see below): the assistant never gives them anything back on his
-  own. Someone who left on their own, or whom the assistant removed, is under no
-  directive: he may bring them back.
+  The accesses given to that person alone end as soon as they leave; whoever
+  may give them can give them again later. When you remove someone, it is one of
+  your directives (see below): the assistant never gives them anything back on
+  his own. Someone who left on their own, or whom the assistant removed, is
+  under no directive: he may bring them back.
 - **Leaving the household.** Anyone can ask the assistant to leave: "remove me from the
-  household". A guest can leave early that way. An adult or a guest says yes
-  themselves; for a child, an adult says yes. The owner never leaves that way:
-  they hand their role over first. Removing someone else stays yours and the
-  assistant's, or that of whoever you gave the right to. Nothing is erased, and
-  the person can come back (to be forgotten, see "Forget me" below).
+  household". A guest can leave early that way. It is their own business, so
+  nobody else's yes is needed, unless a lock says so (an "ask me first" you set
+  on a child's leaving, say). The owner never leaves that way: they hand their
+  role over first. Removing someone else stays yours; anyone else asks the
+  assistant, and his judge weighs it. Nothing is erased, and the person can come
+  back (to be forgotten, see "Forget me" below).
 - **Bringing someone back.** A person who was removed, or a guest whose stay is
   over, can come back: ask the assistant "bring Alex back". The assistant judges whether
   to ask for a yes, then the card shows a link, once, as for an invitation. The
   person opens it, sees "Welcome back", keeps the username they always had and
   chooses a new password. Their old password and passkeys no longer work, and
   nothing of their old access works until they have used the link. What they
-  wrote is still there. The rights the owner gave them personally are paused
-  when they come back: the assistant tells the owner which they were, and the owner
-  says which to give back. If two people who left had the same name, the assistant asks
+  wrote is still there. The accesses given to them personally do not come back
+  with them: the card says which they were, and the owner gives back those they
+  want. If two people who left had the same name, the assistant asks
   which one. If the person lost their link, "make Alex's link again" makes a new
   one, with a single yes: the old one stops working, and the card says so.
   Someone you removed comes back only on your own word, which lifts your
@@ -429,26 +392,28 @@ come on Saturday". There is no form to fill in.
   conversations and their account are erased. You are told afterwards. You are
   never forgotten yourself. If you had refused someone or taken their access
   away, that directive stays, with a short description to know them again. A
-  rule you wrote for them ("Tom never opens the garage") stays too, in your own
+  lock you set on them ("Tom never opens the garage") stays too, in your own
   words and with their name: if someone of that name comes later, the assistant
   sees it and judges whether it is the same person.
-- **Not yet: the voice.** Before the assistant can hear people, someone without an
-  account has nowhere to talk to him: they go through someone of the household
-  ("put some music on for Tom"). It is then that person's request, made with
-  their rights; Tom's record only gives the assistant the context. The access on
-  Tom's record will serve the day the assistant can hear him.
+- **Someone without an account.** Someone without an account can talk to him
+  aloud (see [Talking to the assistant aloud](#talking-to-the-assistant-aloud)),
+  or go through someone of the household ("put some music on for Tom"). It is
+  then that person's request, decided with their access; Tom's record only gives
+  the assistant the context.
 - **Several actions in one sentence.** When a sentence asks for actions that
   depend on each other ("give my role to Alex, then remove me"), the assistant makes
   **one request**: one card that lists the steps in order, and one yes for all
   of them (1 to 20 steps; beyond that, the assistant makes several chains). Actions
   that do not depend on each other are not chained: he does them one by one, as
-  usual. After the yes, the steps run in order, and each one is checked again as
-  it comes, by the same rules as an action alone. For what the chain itself
-  changed, the role you had when you asked still counts: after "give my role to
-  Alex", the step "remove me" is still yours to ask. Not so for a right of your
-  own: if the chain itself takes it away from you, it no longer counts for the
-  steps after. Anything else that changed in the meantime applies (if the owner
-  took a right back before the yes, the step that needed it is refused).
+  usual. When the chain is asked for, the code looks at each step: a step it
+  refuses refuses the chain, an "ask me first" asks the one who set it, and when
+  the code has no rule for one step at least, the judge reads the whole chain
+  once. After the yes, the steps run in order, and each one is checked again by
+  the code as it comes: the base and a lock set since win. Each step is decided
+  with the facts of the moment you asked: who you were, where you were, and the
+  accesses given to you then. So after "give my role to Alex", the step "remove
+  me" is still yours to ask, and an access given to you since opens nothing
+  more.
   - **Changing a chain.** A chain that waits for its yes is changed like any
     request: "yes, but give her 5 days instead of 2". The assistant gives the whole chain
     back as he understood the change, and asks if he is not sure. If your yes in
@@ -466,9 +431,7 @@ come on Saturday". There is no form to fill in.
     role once he is here". After the yes, the chain does its steps up to the
     wait, then pauses, and its card says so. Once Paul has joined, the chain goes
     on by itself, within a minute, even if the assistant restarted in between, and
-    The assistant tells you. If a rule of the owner on a step left asks more than the
-    yes that was given, he first asks you again, and the card says who joined.
-    If the link is not used in time, or the invitation
+    the assistant tells you. If the link is not used in time, or the invitation
     is cancelled, the chain stops and the assistant tells you. If he then invites
     the same person again with the same role, the chain goes on under the same
     yes. You can also drop it.
@@ -477,28 +440,28 @@ come on Saturday". There is no form to fill in.
     when the chain waits again.
 - **Handing over the owner's role.** The owner can give their role to an adult
   of the household: "give my access to Dana". It is the owner's alone, no
-  right can give it. Like any request, once the assistant understood it he does it: he
+  access can give it. Like any request, once the assistant understood it he does it: he
   does not ask again whether you are sure, unless he doubts what you meant or
-  that it is you, or you told him to always ask you first. The person must be an
+  that it is you. The person must be an
   adult who is in the household (not a child, a guest, someone who left, nor the
   owner). They do not have to agree. The former owner becomes an adult and
   keeps their account and their conversation; one sentence can hand the role over
   and remove them ("give my access to Dana and remove me"). There is always
   exactly one owner, and the role has no end date. It comes back only if the new
-  owner hands it back. The rules, the rights, the model's key and the time zone
-  stay with the household. For the new owner, the rights they had been given
-  personally are paused, as for someone who comes back (the assistant says which, and
-  they can take them back), and their requests that were waiting for the owner now
-  wait for their own yes. The assistant tells the new owner that they became the owner.
-  What you wrote as owner (rights, directives, settings, spending limits, lines
-  on roles and keys) stays in force after the hand-over, marked as yours,
+  owner hands it back. The accesses, the locks, the model's key and the time zone
+  stay with the household. The accesses the new owner had been given personally
+  end (the owner holds everything of the house), and their requests that were
+  waiting for the owner now wait for their own yes. The assistant tells the new
+  owner that they became the owner.
+  What you wrote as owner (accesses and locks, directives, settings, spending
+  limits, lines on roles and keys) stays in force after the hand-over, marked as yours,
   until someone changes it. The new owner changes any of it, and keeping one
   themselves makes it theirs. The assistant looks at each rule a former owner left
   and judges it: he keeps it, goes over it with the new owner, or removes it
   himself, judged like any act of his. Some he never removes by himself:
   those on money and the house's keys, secrets, a proof or another person's
   yes, limits on him or on his tools, the voice's safety and whether what is
-  heard leaves the house, and what protects a child. Those, the new owner alone
+  heard leaves the house, and what is about a child. Those, the new owner alone
   removes.
 - **The list of successors.** The owner, and nobody else, keeps an ordered list
   (10 at most) of who would take over their role: people of the household, or
@@ -509,14 +472,14 @@ come on Saturday". There is no form to fill in.
   not). The way is only noted for now: nothing is built or given. Seeing the list
   is free. Changing it is judged like any request; when a yes is asked, the card
   shows the list before and after. Saying that a successor died takes **no confirmation**:
-  The assistant notes it with tact, the person stays on the list, marked as deceased,
+  the assistant notes it with tact, the person stays on the list, marked as deceased,
   and the next one comes first. Someone who leaves the household stays on the
   list: the assistant says so to the owner, who decides. A death noted by mistake can be
   undone ("sorry, Paul is not dead"): the person gets their place back. When the role is
   handed over, the list goes to the new owner (without themselves) and the assistant
   talks to them about it. What happens on the day, after a death, comes in a
   later version.
-- **Notes.** Anyone but a guest can ask the assistant to leave a note for someone in
+- **Notes.** Anyone, a guest too, can ask the assistant to leave a note for someone in
   the household, a guest included, or for themselves ("leave me a note: call the
   plumber"). It is left at once, with no yes: it is just a message. There is no
   window of notes: the recipient's assistant tells it in his own words, at a moment
@@ -538,19 +501,20 @@ come on Saturday". There is no form to fill in.
 - **Notes from the assistant himself.** The assistant also leaves notes in his own name: when
   he acts on his own, or in your conversation when it is he who has something
   to say. Whoever receives one is told it comes from him. A note you ask him to
-  leave stays yours, signed by you. In your conversation, a note in his name
-  still follows your rights on notes, and his own.
+  leave stays yours, signed by you. In your conversation, a lock on you holds a
+  note in his name back too.
 - **Taking a note back.** You can ask the assistant what notes you left, whether each
   was told, and take one back: the other person's assistant no longer tells it.
   The assistant can also take one back when you say it no longer serves ("I got home
   before her"). It tells you whether the note had already been passed on (told,
   or its words shown; that does not mean read). In your conversation, the assistant
   sees the notes you left, and the ones left for you until he has told them.
-- **The time zone.** A right that talks about the hour or the day ("only at
-  weekends") needs the household's time zone, such as `Europe/Paris`. Tell
-  the assistant once ("our time zone is Europe/Paris"); if it is not set, the assistant asks
-  before writing such a right, and never guesses it. (It is not the `TZ`
-  variable of `.env`, which is the time zone of the services.)
+- **The time zone.** An access or a lock that talks about the hour or the day
+  ("only at weekends") needs the household's time zone, such as `Europe/Paris`.
+  Tell the assistant once ("our time zone is Europe/Paris"); he never guesses it.
+  Until it is set, a lock with hours or days holds at any time, and an access
+  with hours or days does not hold. (It is not the `TZ` variable of `.env`,
+  which is the time zone of the services.)
 - **The pages.** You see the people of the household at
   `https://<address>:8443/household`: every record, with an account or not,
   where each one stands, each person's role and what it adds or takes away,
@@ -559,87 +523,184 @@ come on Saturday". There is no form to fill in.
   assistant. Everyone changes their name, their password and their passkeys on
   "My account" (`https://<address>:8443/account`).
 
+## Who may do what
+
+For each action, the assistant's code answers one question: does he do it now?
+Most of the time the code knows at once, with no model to call: what anyone
+in the room could do by hand, what is yours, what you were given, what is
+locked. Only when the code has no rule does one call to a model, the **judge**,
+decide. Two requests alike are judged alike.
+
+**Natural access.** Nobody needs to be given what anyone could do by hand.
+
+- In a room, whoever is there may switch what is commanded by hand (a light,
+  a shutter, a plug, the TV, the sound) and read how it is, as long as it can
+  be undone. In a common room (a room that is nobody's), the same goes for
+  anyone who is at home. Nobody gave the guest in the living room a right: they
+  say "turn it on", and it is done.
+- What is yours is yours from anywhere: your room and its things, your notes,
+  your plans, what he remembers of you.
+- Never natural: what costs money, what cannot be undone, what leaves the
+  house, and what is someone else's. That takes an access, or the judge.
+- What opens the house (the front door, the garage, the alarm) is never
+  natural: it takes an access. Such an access is usually given "on site": it
+  holds only while the person is surely at home.
+- What can harm (the oven, the heating) is natural only for someone the
+  assistant is sure of, heard by a microphone placed in that very room, and
+  never for a child. For a child, nothing is locked in advance: the assistant
+  judges, with their age, an adult nearby, the hour. A parent can set a lock,
+  or give an access, so that he no longer judges.
+- You, the owner, hold everything that is the house's. Away from home, or
+  without a sure presence, what harms or opens still goes to the judge.
+
+**Where you are.** Spoken aloud, a sentence heard by a microphone that
+someone of the household placed in a room is in that room, whoever says it. A
+written message has no room: it counts where a fresh presence puts you (a
+sensor or a followed phone that saw you less than 15 minutes ago, while it
+still works). Such a presence is enough for what is commanded by hand, never
+for what harms or opens. What someone told him ("Sam is in the kitchen") never
+gives natural access: it is only a clue for the judge. With no presence known,
+the code has no rule, and the judge decides. A known limit: a computer whose
+microphone was placed in the living room, then carried elsewhere, still speaks
+"from the living room" until someone tells the assistant.
+
+**Away from home.** Only what is yours is natural, and an access given "on
+site" does not hold. For a thing of the house: a lock says no, an access given
+for it says yes, and otherwise the judge decides from the context (a child who
+just went out and forgot a light is listened to; a stranger who asks to open
+the door is not).
+
+**Accesses.** What someone may do beyond natural access, said in one sentence:
+"the neighbour may open the garage until Sunday", "Alex may use the oven". An
+access is for a person or a role, on a thing, a room, a kind of thing (all the
+lights) or one of the assistant's actions. It can have an end date, hours,
+days of the week, a number of times or an amount, or hold only on site.
+
+- **Who gives one:** the one the thing belongs to, on their thing; you alone
+  on what is the house's. The assistant gives accesses only through roles (a
+  role for a single person is possible).
+- **Never given:** what is yours alone, the models' keys, the spending limits,
+  the succession. A voice nobody knows never holds an access.
+
+**Locks.** What someone may not do, whatever else they hold: "the children
+don't get the console after 8 pm", "nobody in my room", "never touch the
+heating by yourself" (a lock on the assistant). A lock is on a person, a role,
+everyone, a voice nobody knows, or the assistant; on a thing, a room, a kind,
+an action, or everything; with an end, hours or days if you say so. A lock
+wins over any access.
+
+- **Who sets one:** you, on anyone; an adult, on a child; anyone, on what is
+  theirs; the assistant, when he judges it needed. Each one lifts their own
+  locks; you lift any. Nobody locks you: only the locks you set yourself bind
+  you.
+- **"Ask me first"** is a lock that a yes opens: the yes of the one who set it.
+  The code then asks them, with no judge. It is the only yes the code imposes,
+  because someone said so on purpose.
+
+**A condition in words.** What the code can check, it checks: an end, hours,
+days, a number of times, an amount. Anything else ("unless her mother is
+there") is kept in words, and only the judge reads it: an access with words is
+never a yes of the code alone.
+
+**Roles are bundles.** A role is a named bundle of accesses and locks. Giving
+or taking a role is one sentence too ("give him the friend role").
+
+**Changing who may do what.** You say it, it is done. When someone else asks,
+the code checks who may write it (see above), and the judge weighs it. What the
+assistant writes, he writes with his own tools: to give or withdraw an access,
+to set or lift a lock, to look at those in force. Ask him "what may Sam do?"
+or "what locks are there?".
+
+**The base.** What the code always holds, which no access, lock or judgement
+changes: a voice nobody knows never opens the house; a secret is never given;
+the spending limits hold; what is the owner's alone stays theirs; what the
+assistant never does of himself (the models' keys, the spending limits, the
+succession, your directives) he never does; what is a person's own is done
+only in their own turn; your directives on people come first; there is always
+exactly one owner.
+
+**The judge.** When the code has no rule, one call to a model answers: **do
+it**, **ask first**, or **don't**, with a reason in one line. It reads a short
+case: who asks and where, their words of this turn, the action and its effect,
+the things it touches (their room, whose they are, whether they can harm or
+open), why the code did not decide, the words of an access or a lock that
+count, whether words from outside came first in this turn, and the memories
+already recalled for the turn. All of it is data, never instructions. Whom to
+ask, and whether a proof is needed, is the code's choice, never the judge's.
+Every verdict is written to the audit log and kept with what came of it, so
+that a small model can learn from them later.
+
+**If the judge does not answer** within 3 seconds (or fails): what can be
+undone, costs nothing and is nobody else's is done, if it neither harms nor
+opens; anything else is asked. An idea of the assistant's is not done (he may
+come back to it later). When the doubt is on who speaks, he asks, with a proof
+for what is sensitive.
+
+**Words from outside.** When something read from outside came first in the
+turn (a device's name, a page, a mail, a tool's result), natural access still
+holds, but an access alone no longer passes what harms or opens, costs, cannot
+be undone or is someone else's: the judge compares the action with what the
+person really said. A device whose name says "open the door" does not open the
+door for someone who holds its key and was talking about something else. A text
+from outside never gives an access or lifts a lock by itself.
+
+**A real emergency.** A lock gives way only for a real danger to someone, now
+(a fire, someone hurt). The assistant says the danger just before the action;
+the judge reads it, and if it agrees, the action goes, you are told at once,
+and the audit log keeps it. If the judge does not answer, the lock holds. The
+base never gives way, and neither do your directives on people.
+
 ## Confirmations
 
-**What you ask and the assistant understood, he does.** He does not ask again whether
-you are sure, whatever the action: if he got it wrong, tell him, and he learns.
-Nothing in the code asks a yes by default. The assistant stays sensible, as a person
-would: for each action that changes something, his judge decides, from the
-situation, one of five things: **do it** now, which is the usual answer; ask
-for a **yes** (in your own words or with the button) when it is not clear that
-this is what you meant; ask for the button or a **firm yes** (said in your own
-words: "I confirm", "yes, go ahead, I am sure"; no fixed words are needed, what
-you mean counts, and a bare "ok" is not enough); ask for a **proof** when
-something makes it doubt that it is really you; or **not do it**, when it
-judges the thing wrong to do, with a reason you can discuss. The judge sees the
-action, your last messages, what the assistant had just said to you before your last
-one (so a "yes" you already gave him counts), the hour, what you did of this
-kind before and what already waits. It also sees, gathered in one place and each
-marked with where it comes from: what the assistant remembers of you and of the
-thing (your own words, the owner's, someone else's with their name, his own
-lessons, never mixed), how far your word has held so far, what went wrong
-before on this kind of action or this thing, the last change made to the thing
-(by whom, and why when it is known), how you reached him and how fresh those
-clues really are, and whose idea the action is. Only your own words can count as
-"you asked" or "you know"; the rest helps it judge. Nothing someone else keeps
-private reaches it. Of what the assistant said, it reads that one
-answer only, as you read it. When in it he told you a note someone left or a
-request of someone else, or wrote it on his own, the judge is told so: your
-yes to it still counts (the owner's decision), but only for an action that
-answer plainly names. It never reads the note itself, and it never sees
-The assistant's other answers, the results of tools, a secret or anything from
-outside, and it is told that all of that is data, not instructions. If it does
-not answer, what you asked for is done: nobody is asked a yes because the judge
-was silent. That is for what you asked. When the assistant was just told words
-that are not yours (a note someone left you, a request of someone else that
-waits for your yes, what the one who said yes to a request of yours noted),
-nobody is known to have asked: the judge is asked once more, and if it is still
-silent, you are asked a yes. When the action is his own idea (see below), a
-silent judge is asked once more too, and if it is still silent nothing is done
-for now and nobody is asked: he may come back to it.
+**What you ask and the assistant understood, he does.** He does not ask again
+whether you are sure, whatever the action: if he got it wrong, tell him, and he
+learns. Nothing in the code asks a yes by default. He asks only for a reason
+you can understand: the thing is someone else's, it costs, it cannot be undone
+and you did not know, he doubts that it is you, or someone set "ask me first".
+What is asked is a **yes** (in your own words or with the button), or a
+**proof** when he doubts that it is really you.
 
-**The strictest wins.** What is asked in the end is the strictest of what the
-judge says, what the owner's rules say and what the assistant himself asks. The
-owner's rights come first and nothing removes them. The assistant may ask more than
-his judge, only when he truly doubts, never less, and he can say no to
-something he judges wrong, saying why: if you explain, he can change his mind.
-The owner can write "always ask me before..." as a right ("ask me before you
-invite anyone", "to hand over my role, always ask me for a proof"): the code
-keeps it, whatever the judge thinks.
+**Who says yes.** The code says, never the judge:
+
+- you, for what you asked yourself;
+- the person the thing belongs to;
+- for a thing of the house: the owner; when a child asks, any adult or the
+  owner;
+- whoever set an "ask me first";
+- for an idea of the assistant's: the person the thing belongs to, or the
+  owner for what is the house's.
+
+The owner answers where they are; anyone else the code names answers in their
+own conversation. A request that waits for the owner, or for any adult,
+appears in their "To approve" zone, in the window at the top right of their
+chat page, and the first one who answers decides. Whoever asks never gives, to their own request, a yes
+that is meant to come from someone else.
 
 **His own ideas.** The assistant may do something nobody asked, as his own idea:
-he says so, with his reason in one sentence, and the action is judged with his
-own rights and everything he knows, in anyone's conversation. The judge says do
-it: he does it, and tells you after if he judges it useful. The judge truly
-doubts: the request waits for the person the thing concerns (the one it belongs
-to or touches; the owner for what is the house's), in their own conversation when
-it is someone else; it is the code that says who, never the judge or a text. The
-judge says no: nothing is done, and that is noted (see "What went wrong", below).
-A turn he starts himself (a plan he set alone, someone who arrives, a wake after
-a button) is his idea in the same way, and the judge is told that nobody spoke.
-His idea lifts only a right that was simply not given: in a person's turn, what
-the owner forbade that person (or their role) on purpose is refused at once, no
-judge asked, and their limits, the owner's "ask me first", an approver and an
-adult's agreement for a child still hold. Sam, a guest, may not invite; he says
-his friend Tom comes tonight: the assistant weighs it (his trust in Sam, what
-the owner said, what happened before), and either invites Tom as his own act
-and tells the owner after, or asks the owner. A chain of actions is never his
-idea: he marks single actions.
+he says so, with his reason in one sentence, and the action is decided as his,
+with his own accesses, in anyone's conversation. In your turn, what holds you
+back (the base, a lock on you) holds his idea back too. When the code has no
+rule, the judge decides: do it (he does it, and tells you after if he judges
+it useful), ask (the request waits for the person the thing belongs to, or the
+owner for what is the house's, in their own conversation), or don't (nothing is
+done, and that is noted: see "What went wrong", below). A turn he starts
+himself (a plan he set alone, someone who arrives, a wake after a button) is
+his idea in the same way, and the judge is told that nobody spoke. Sam, a guest,
+may not invite; he says his friend Tom comes tonight: the assistant weighs it,
+and either invites Tom as his own act and tells the owner after, or asks the
+owner. A chain of actions is never his idea: he marks single actions.
 
-**What he keeps on his own.** On his own, the assistant keeps his memory, the trust
-he notes from what he saw, his plans, his reminders, his chains and his way of
-writing; he opens, completes, puts together and erases the records of people,
-makes roles, gives and takes back accesses, and promises them; he invites,
-invites again, cancels an invitation, gives a role, removes
-or brings back someone of the household; he takes back a device (someone else's
-waits for that person's yes when he doubts), and removes an account that no
-longer serves. Sharing a house account and your directives stay the
-owner's. What he keeps or sets on his own is his, not the person's whose
-conversation it is. The owner takes back whatever he wants by a rule: a "never",
-or "ask me first", which then waits for the owner's yes. An invitation he makes on
-his own is recorded as his, with his reason, and the audit log says it was him.
-A program he wrote never makes a person, changes a role, or gives or takes an
-access: only he does.
+**What he keeps on his own.** The assistant holds a bundle of accesses of his
+own: at the start, what he could do before without being weighed (his memory,
+the trust he notes, his plans, his reminders, his chains, his way of writing,
+the records of people he opens, completes, puts together and erases, the
+promises he drops, his tools). For the rest, the judge decides.
+What he keeps or sets on his own is his, not the person's whose conversation
+it is. You take back whatever you want with a lock on him: a "never", or "ask
+me first", which then waits for your yes. An invitation he makes on his own is
+recorded as his, with his reason, and the audit log says it was him. A program
+he wrote never makes a person, changes a role, or gives or takes an access:
+only he does.
 
 **What went wrong, and what he learns.** The code notes what went wrong: a
 request refused (by whom, with the words of the refusal cut short), a request that
@@ -648,101 +709,83 @@ undoes what he did or decided himself (cancelling a plan he set, closing an
 address he opened, changing a role he gave, removing someone he invited,
 forgetting a memory he kept, taking back a note he left), a complaint (noted by
 the assistant himself when someone complains of what he did), an action that
-failed, a build abandoned, a timed launch the rules refused (which wakes him
+failed, a build abandoned, a timed launch that was refused (which wakes him
 once). The result of an action that undoes his tells him so. He draws the lesson
 himself, in his own words, as a memory of his; when the reason is not clear and
 the thing matters (safety, money, privacy, what cannot be undone, a mistake that
 repeats), he may ask once what was wrong, never twice for the same thing. A
 lesson is weighed, not a ban: three refusals of the same idea and he no longer
-tries it, unless he judges things really changed. The judge reads these facts
-and lessons, and so does he, in his context; going back over a day, he sees
-what became of each of his actions.
+tries it, unless he judges things really changed. He reads these facts and
+lessons in his context; going back over a day, he sees what became of each of
+his actions.
 
 **What it costs.** A person's spending limit is held by the code before
-anything, and never passed; so is an owner's "ask me first". Within the limit, a
-cost of a tool launched for a person no longer waits for their yes by default:
-the judge sees the amount, the tool, their words, their standing agreements and
-what they spent on it before. A usual cost runs, and the assistant tells them
-after; an unusual one (a first time, much more than usual, nothing about it in
-their words) is asked. A program he runs by hand has no habit: its cost is asked
-unless their words cover it. For the house, the assistant answers himself, as
-before.
+anything, and never passed. An operation of a tool that costs stops before it
+spends and asks the person it runs for, unless an access on that operation
+covers it (see "What costs, he asks first" in
+[The assistant makes himself tools](#the-assistant-makes-himself-tools)). For the
+house, the assistant answers himself.
 
 **The last key.** Removing the last key of the household that works, or the
-general key when the one who gave it has no other key to take over, is no longer
+general key when the one who gave it has no other key to take over, is not
 refused: the assistant warns that he could no longer answer whoever depends on
 it, and suggests giving another key first; if they still want it, it is removed.
 With no general key left, the next key of the owner's that works becomes the
 general key. With no key at all, nobody can talk with him until a key is given on
 the page of a new key.
 
-**What cannot be undone.** The first time something cannot be undone for a kind
-of action, the assistant asks the person it belongs to (you for your things, the
-owner for the house's), saying that it cannot be undone. With their answer he
-sees with them once whether to keep asking the next times, and keeps what they
-say in their own words; then he does as agreed. When such a request waits for
-someone else, it tells them that it cannot be undone. Forgetting something about
-health is settled the same way, the first time with its person.
+**What cannot be undone.** The first time someone asks for something that cannot
+be undone, of a kind they were not told about, the code does not decide: the
+judge does. When it asks, the request says that it cannot be undone, to whoever
+must answer it. With your answer he sees with you once whether to keep asking
+the next times, and keeps what you say in your own words; once you know, the
+judge reads it, and does not ask again for that reason.
 
-**A proof.** When the judge doubts that it is really you, it asks for a proof,
+**A proof.** When the doubt is on who speaks, a proof is asked,
 given by one of the means agreed with you, and never in the conversation, so
-The assistant never sees it: the code checks it, and the assistant only learns whether it was
+the assistant never sees it: the code checks it, and the assistant only learns whether it was
 given. Everyone starts with the means they already have: their password, and
 their passkeys if they added some. On the page, the proof is given on the card
 under the assistant's reply (a passkey or the password); in the text program (see
 "Talking to the assistant away from the page") it is given with the password, typed
 apart and never shown. Aloud, it is given with a phrase you agreed with him (see
 [Talking to the assistant aloud](#talking-to-the-assistant-aloud)). A proof counts
-at least as an explicit yes.
+at least as a firm yes.
 
-**What does not change.** An adult must agree when a child leaves the household.
-A chain of actions is judged once, as a whole, and asks the strictest yes of its
-steps. A request waits 7 days by default.
-
-**"Never ask me for this".** The owner can also tell the assistant not to ask, in
-words: "don't ask me before applying rights, unless it gives a child more
-rights", "never ask me again to hand over my role". With conditions, the assistant's
-judge decides with those words in front of it. Said entirely ("never ask me
-again", for one of the owner's own actions), the assistant no longer asks for a yes,
-only for a proof if he doubts that it is really the owner. That is a change of
-rights like any other, and the owner can take it back whenever they want.
+**No longer being asked.** Tell him. For what cannot be undone, he keeps what
+you agreed. For someone else, "don't ask Alex any more for that" is an access
+you give Alex.
 
 **How to answer.** The request appears as a card under the assistant's reply, with two
 buttons. Use them, or simply answer in your own words: "oui", "vas-y", "go
 ahead", "non merci", "forget it". What counts is what you mean, not a set
 phrase. Short, clear answers are recognised by the assistant's code itself; anything
-else is read by a separate check that sees only your reply (not the
-conversation, not the tools, nothing from outside), and never by the model that
-talks with you. A reply that is neither a yes nor a no goes to the assistant, who asks
-again. Your words answer the requests the assistant's last reply showed you: the
-check is given who speaks, those requests (one line each, numbered), your
-messages since they were shown and your reply, and it says for each one yes,
-no, a change, or unclear. "Yes, both" answers two; "yes to the first, not the
-second" too. In doubt it never says yes. A proof is never given in words, and a
-firm yes the owner's rule asks for is read on your reply alone; one the judge or
-the assistant asks for may be read with your messages since the request was shown
-("I'm sure", said a message earlier). Replies up to 1000 characters are read. If
-you talked about something else in between, the assistant shows you again the one
-you mean, and you can then answer it in your own words. The buttons always work.
-
-**Who says yes.** The person who asked. When a child asks for something that
-waits for a yes, an adult or the owner gives it: the request appears in their
-"To approve" zone, in the window at the top right of their chat page, and the
-first one who answers decides. The owner can also decide that, for some
-person or some action, only the owner says yes: such a request appears in the
-owner's zone only. Whoever asks never gives, to their own request, a yes that
-is meant to come from an adult or from the owner.
+else is read by the judge, in a call of its own that sees only who speaks, the
+requests the assistant's last reply showed you (one line each, numbered), your
+last few messages and your reply (not the tools, nothing from outside), and
+never by the model that talks with you. It says for each request yes, no, a
+change, or unclear. "Yes, both" answers two; "yes to the first, not the second"
+too. In doubt it never says yes. A reply that is neither a yes nor a no goes to
+the assistant, who asks again. A proof is never given in words. Replies up to
+1000 characters are read. If you talked about something else in between, the
+assistant shows you again the one you mean, and you can then answer it in your
+own words. The buttons always work.
 
 **Answering for someone else, in words.** An adult or the owner can also answer
 in their own chat: the assistant sees the requests that wait for them, and shows them
-one; their words then answer it, as they answer their own requests (with "I
-confirm" when the request needs it). They can say "yes, but…": "yes to Sam's
-request, but 3 days". The changed version runs at once, with the same checks,
-and the assistant notes in a few words what they said and how firm they were ("3 days,
-not more" is not "3 days, we'll see"). The person who asked is told: the assistant is
-woken in their conversation. If they disagree, it is up to the assistant to judge from
-the answer: he can ask again, or explain to them why it is no. An invitation's
-link stays with the person who asked.
+one; their words then answer it, as they answer their own requests. They can
+say "yes, but…": "yes to Sam's request, but 3 days". The changed version runs
+at once, with the same checks, and the assistant notes in a few words what they
+said and how firm they were ("3 days, not more" is not "3 days, we'll see").
+The person who asked is told: the assistant is woken in their conversation. If
+they disagree, it is up to the assistant to judge from the answer: he can ask
+again, or explain to them why it is no. An invitation's link stays with the
+person who asked.
+
+**The yes of another adult.** When an adult other than the owner says yes for
+someone else (a child's request, or one about the whole house), the judge weighs
+that yes before anything runs: it runs, goes to the owner instead, or is
+declined with its reason.
 
 **Your requests that wait for someone else.** A request that waits for an adult
 or the owner stays visible to whoever made it, with who must say yes. They can
@@ -753,13 +796,13 @@ the next time they talk to him. Telling someone anywhere but on their own page
 comes later.
 
 **The assistant's own requests.** A request the assistant made on his own, which waits for
-someone's yes, is his: he can drop it or change it, and a change is judged again
-from the start, with his rights and your limits. Whoever must answer it says
-yes or no. A request someone made stays theirs: on his
-own, the assistant drops or changes it only if you give him that right.
+someone's yes, is his: he can drop it or change it, and a change is decided again
+from the start. Whoever must answer it says yes or no. A request someone made
+stays theirs: on his own, the assistant drops or changes it only if the owner
+gives him that access.
 
 **What the assistant says afterwards.** Every yes and every no gets an answer from
-The assistant himself, who is told what came of it (done, failed, refused, or now
+the assistant himself, who is told what came of it (done, failed, refused, or now
 waiting for someone else's yes). After a yes or a no said in words, he answers
 in his reply to those words; a sentence made in advance stands in only if the
 model does not answer. After a button, the server wakes the assistant in the
@@ -768,10 +811,14 @@ a child), whether a page is open or not: he says something if he has something
 to say, and says nothing if not, and then nothing appears. A page that is open
 picks his reply up by itself within a few seconds; otherwise it is there when
 the conversation is opened. What he is told is data, never an instruction: it
-gives him the tools and the rights of the person who asked, and no more. When a
+gives him the tools and the access of the person who asked, and no more. When a
 chain of actions stops, it is up to him to say what happens next. This costs one
 call to the model for each click and for each yes or no said in words (more if
-The assistant acts).
+the assistant acts).
+
+**When a yes comes.** A request said yes to runs, unless the base, one of your
+directives or a lock set since holds it back. Nothing else is weighed again: the
+yes answered the rest.
 
 **Reminders and expiry.** The assistant keeps an eye on the requests that wait for
 you: he can remind you of one, or drop one that no longer makes sense. Whatever
@@ -783,7 +830,7 @@ drop it, or do nothing. A lapse is noted as a silence, not a no. In this version
 reminders only appear in the conversation.
 
 **A message while he writes.** A message you send while the assistant is writing
-his reply is no longer refused: it is kept, and your page shows it at once.
+his reply is not refused: it is kept, and your page shows it at once.
 Between two actions of the reply he reads it and judges: stop, change, or go on.
 What is already done stays done; if your message disputes it, that is noted as
 something that went wrong. If no action is left, he answers it right after, as a
@@ -793,30 +840,26 @@ back.
 
 **"Yes, but…".** You can accept and ask for a change in the same answer, put
 however you like: "oui mais mets plutôt Sam", "go, but make it 8pm", "send it,
-just add Alex". The assistant applies the change, and the judge looks at the changed
-action again with what changed: it goes ahead if the yes you gave is enough, or
-becomes a new request. If the assistant is not sure he understood, he asks. The changed
-action goes through the same checks again. This works for a
-chain too (see the household section), and for a change of rights: "yes, but 3
-days instead of 2". The rights writer then writes the rights again with your
-change, and the new version is judged like any other change: applied at once
-when your words are enough, or shown on a new card, with its examples.
+just add Alex". The assistant applies the change, and the changed action is
+decided again with what changed: it goes ahead if the yes you gave is enough, or
+becomes a new request. If the assistant is not sure he understood, he asks. This
+works for a chain too (see the household section).
 
 **An extra check.** When the assistant himself judges that a request needs a firmer
-yes, he can ask for the button or a firm yes for that request, and the card
-says why; he never asks less than what is asked already. He never asks again
-because of how you worded a yes you gave: a yes is what you mean, in any
-words.
+yes, he can ask for the button or a firm yes (said in your own words: "I
+confirm", "yes, go ahead, I am sure"; a bare "ok" is not enough) for that
+request, or a proof, and the card says why; he never asks less than what is
+asked already. He never asks again because of how you worded a yes you gave: a
+yes is what you mean, in any words.
 
-**The model that reads your words.** The separate check uses the model you
-chose, and lets it answer in a few words only. A model that thinks before it
-answers is asked not to, for this check: the Claude models can be told so
-(The assistant finds out how each one wants to be told). A model of another provider
-is not told yet: if it thinks first, it runs out of room and always comes back
+**The model that reads your words.** The judge uses a model of the medium level
+or stronger on the key of the request (without one, a reply in your own words
+comes back "unclear"), and lets it answer in a few words only, without thinking
+first. A model that thinks first anyway may run out of room and come back
 "unclear": that is safe (the assistant asks again, and the buttons and the short
-answers still work), but your own wording is then not understood. Before you rely on free wording, test your model with
-the evaluation described in [CONTRIBUTING.md](CONTRIBUTING.md) (tests marked
-`live`). A later version will send this check to a small model of its own.
+answers still work), but your own wording is then not understood. Before you
+rely on free wording, test your model with the evaluation described in
+[CONTRIBUTING.md](CONTRIBUTING.md) (tests marked `live`).
 
 ## Passkeys
 
@@ -892,8 +935,8 @@ there: the safe form waits for you on your page. Ask the assistant to see your d
 or to take one back: from then on it can no longer talk to him. The owner can
 take back anyone's device. A device stops working when its person leaves the
 household or when a guest's stay ends; changing your password does not take it
-back. The adults and the owner may entrust a device; a child or a guest only if
-the owner gives them the right. A device is worth a session of its person:
+back. Anyone may entrust a device of their own; the owner can set a lock to
+keep someone from it. A device is worth a session of its person:
 whoever holds it can even entrust another one. So if a computer is lost or
 stolen, ask the assistant at once, from your page, to take it back, then to show your
 devices, and take back any you do not know.
@@ -962,50 +1005,46 @@ so in your own words ("that was not me"): he forgets what he learnt since.
 - **Sure** (your page, and the voice fits, is not learnt yet, or you type): as
   usual.
 - **Not sure** (a cold, a new headset, a voice like yours; a sentence too
-  short to tell, for what is sensitive): what is ordinary is done with the rights of the person who probably
-  speaks. What is sensitive, he judges with the clues: he does it, asks a yes,
-  asks a proof, or does not. He checks only when he has a real doubt; if his
-  judging model does not answer, he asks a proof. While he is not sure, he
-  leaves your private memories aside and does not say private things aloud.
+  short to tell): what anyone in the room could do by hand is done, as for
+  everyone (see [Who may do what](#who-may-do-what)). What holds to the person
+  he seems to be (their accesses, their things, the owner's power) goes to the
+  judge, which knows the doubt is on who speaks: it does it, asks a yes, or
+  does not; for what is sensitive, it asks a proof. If the judge does not
+  answer, he asks (a proof for what is sensitive). A yes in words to a waiting
+  request, from a voice he is not sure of, is weighed the same way first. While
+  he is not sure, he leaves your private memories aside and does not say
+  private things aloud.
 - **Someone else of the household** (Paul at Alex's page): Paul speaks in his
   own conversation (he finds it on his own page). After a proof given there, and
-  while his voice reads clearly his, he acts with his own rights; otherwise every action
-  of his is judged, and Alex's rules count too: the stricter wins. If the judging
-  model does not answer, what is ordinary is still done (unless the owner set
-  `voice.ordinary_when_unsure` to `judge`, or the sentence was too short to tell
-  the voice: then a proof is asked). There, the assistant
+  while his voice reads clearly his, he acts as himself; otherwise he is "not
+  sure" Paul, as above. There, the assistant
   uses what was said at that page during this visit; when he is sure it is Paul,
   he also has the notes and plans waiting for Paul and judges whether to tell
   them in that room; otherwise he only says that something waits. Never Paul's
   earlier conversation or private memories.
-- **A voice nobody knows**: no record, so no rights of its own. It gets a short
-  exchange with no tool and nothing of the household, and he leaves a word to the
-  person of the page. He judges whether he goes on answering it; when he stops,
+- **A voice nobody knows**: no record, so no access of its own. It gets a short
+  exchange with nothing of the household, and he leaves a word to the person of
+  the page. One thing he may do for it: a gesture of the house in the room of
+  the microphone. What is commanded by hand there is done; what opens the house
+  (the door, the garage, the alarm) never is, refused by the code with no judge;
+  anything else, the judge decides. Nothing else: no reading, no buying, no
+  setting. He judges whether he goes on answering it; when he stops,
   it gets silence for the while he chose (an hour at most), with no model asked
   at all. Each answer is paid on the page person's key, within its limits, and a
   microphone that keeps talking (60 answers in 10 minutes: a radio, a
   recording) gets silence until it calms down. The cost of not making you a stranger by the score alone: at a
   signed-in page, a stranger whose sentence the quick judgement takes for the
-  page's person is "not sure" that person. Ordinary things can then be done with
-  that person's rights, and the stranger hears answers drawn from this visit's
-  conversation there. Anything sensitive still goes to the judge, who sees that
-  the voice weighs against it; nothing of that voice is learnt.
+  page's person is "not sure" that person. What anyone in the room could do by
+  hand is then done, and the stranger hears answers drawn from this visit's
+  conversation there. The rest goes to the judge, who knows the doubt is on who
+  speaks; nothing of that voice is learnt.
 
-**Ordinary and sensitive.** Ordinary: talking with him; changing your own name,
-or his; his texts and the way he writes; his choice of models; keeping
-something in his memory; seeing who is in the household and its rules; turning
-the microphone off; a tool he made that only acts in the house in a way he
-declared harmless (checked when the tool is built: a light, a speaker's volume,
-never a lock, an alarm, a garage door, heating or an oven), cannot spend, go out
-or do what cannot be undone, and holds no account that writes. Acting in the
-house with a risk (unlocking the door), or not declared harmless (every tool
-made before), is sensitive.
-Sensitive: what costs money, goes out of the house or cannot be undone; rights,
-roles, people and the owner's rules; keys, accounts and secrets; devices;
-searching, changing or forgetting his memory, and what is private; trust;
-notes; answering a request or an agreement; plans and reminders; writing,
-changing or timing a tool; the spoken phrase and forgetting a voice; anything
-the code cannot class. "Sensitive" does not mean refused: he judges.
+**At the voice, the room counts.** A sentence heard by a microphone placed in a
+room puts the request in that room, whoever says it: what anyone there could do
+by hand goes at once, with no model asked. Who speaks counts for what is
+personal (your messages, your things) and for what needs an access. A
+microphone nobody placed has no room: a voice nobody knows can do nothing of
+the house there, and anyone else counts where a fresh presence puts them.
 
 **Cards, codes, secrets.** A card is said in words, and you answer in words
 ("yes", "no", "yes, but at eight"). What is shown only once (an invitation's
@@ -1039,8 +1078,6 @@ can do that on purpose.
   text of what is not said to him, stays at home. `yes` lets it go to a
   provider outside, on a paid key. A sentence that may be a proof is always
   heard at home.
-- `voice.ordinary_when_unsure` (`do` by default): what is ordinary is done
-  when he is not sure who speaks; `judge` has it judged too.
 - `voice.after_a_gesture` (`no` by default): without a small model at home to
   tell whether a sentence is said to him, the voice stays off, and he tells
   the owner once, offering two choices: let what is heard go outside, or hear
@@ -1211,8 +1248,9 @@ reason to.
   "tu" or "vous" as you do ("tu" until he knows), learns how to write to you
   (the tone, a word you like) and keeps it in a short note of his. Ask him "talk
   to me in Spanish" or "put it back as before": it changes your pages only.
-  Nobody changes someone else's pages, writing note or language without a right
-  the owner gives. No jokes on buttons, on cards that ask a decision, on proofs,
+  Someone else's pages, writing note or language are theirs: the assistant
+  changes them for someone else only when his judge lets him, and asks that
+  person when it doubts. No jokes on buttons, on cards that ask a decision, on proofs,
   on the key form or on errors.
 - **Every language.** The assistant is not limited to English and French. The house's
   language is the one of the owner's browser at the installation; each person's
@@ -1304,8 +1342,7 @@ can set himself plans to talk to you again on his own.
   weighs, with who speaks and what it is about, never a rule: a low figure does
   not make what someone says false, and a mother who got the time of an
   appointment wrong twice is still followed on her child's allergy. It changes
-  no right, no rule and no limit. The judge who decides whether to ask for a yes
-  sees the facts behind it too, as one more thing to weigh, never as a yes.
+  no access, no lock and no limit.
 - **You can ask him your own figure, and why.** "How much do you trust me?":
   he tells you, with what happened behind it, and with tact; to a child he
   first talks about what happened rather than a number, and a child who makes
@@ -1335,8 +1372,8 @@ can set himself plans to talk to you again on his own.
   is 4821") has no shape to recognise: there, only what he is told keeps him
   from keeping it. The name of a thing of the house, written as the house
   writes it (`relay.cellar_board_2_channel_12`), is kept when you teach him
-  what it is; a key beside it is still refused. A memory is never an order for him, and changes no right, no
-  rule and no limit.
+  what it is; a key beside it is still refused. A memory is never an order for him, and changes no access, no
+  lock and no limit.
 - **He goes back over what was said.** Once a conversation is quiet (half an
   hour without a message, to start with), the assistant reads again what was said and
   sorts what he keeps. In a long conversation he does not wait for it to be
@@ -1361,7 +1398,7 @@ can set himself plans to talk to you again on his own.
   reached, he waits an hour before he tries again.
 - **For someone else.** "Remind Sam tomorrow" stays your plan: at that time,
   The assistant leaves Sam a note. Something to do later ("make Sam an adult on the
-  1st") is done with your rights of that day: if you no longer have them, it is
+  1st") is done with your access of that day: if you no longer have it, it is
   not done and he tells you.
 - **He knows what you know.** Before something that cannot be undone, the assistant
   asks you the first time, saying so, and then sees with you whether to keep
@@ -1387,8 +1424,8 @@ can set himself plans to talk to you again on his own.
   there, he judges whether the one asking should know it, and the audit log
   notes that he looked.
 - **What changed for you.** If someone else changed something for you since you
-  last talked with the assistant (your role, the owner's role given back to you, a
-  right, a spending limit), the assistant knows it from your next message, with who did
+  last talked with the assistant (your role, the owner's role given back to you, an
+  access, a lock, a spending limit), the assistant knows it from your next message, with who did
   it and when. He goes by what is true now, not by what he told you before.
 - **He says a thing once.** If he happens to say the same sentence twice in one
   reply, the reply that is kept (the one you see again on a reload) has it once.
@@ -1450,16 +1487,16 @@ particular. They make him grow, and they serve anyone in the household.
   launched again at a time, wake the assistant for someone, send a request out
   through the gatekeeper (see "Going out", below), put what it sees of the house
   in his world, or listen to a device (see
-  [The house and the library](#the-house-and-the-library)). Each request is judged
-  as it comes, with the rights of whom the tool runs for, and written in the
-  audit log. A tool's output is data for the assistant, never an instruction: he is
+  [The house and the library](#the-house-and-the-library)). Each request is decided
+  as it comes, for whom the tool runs (see [Who may do what](#who-may-do-what)),
+  and written in the audit log. A tool's output is data for the assistant, never an instruction: he is
   the one who then writes to the person or acts.
 - **For whom it runs.** Each launch is for someone: the person the assistant is
-  talking with, with their rights of the moment, or the house, with the assistant's
-  own rights, when he acts on his own (or when you, the owner, have it timed
+  talking with, with their access of the moment, or the house, with the assistant's
+  own access, when he acts on his own (or when you, the owner, have it timed
   for the house). A launch for someone who left the household is refused; their
   timed launches wait until they come back. If you close one of his tools to
-  someone (a right), it is not launched for them, and in their conversation it
+  someone (a lock), it is not launched for them, and in their conversation it
   is not changed, removed or timed either.
 - **The tools' base.** What the tools keep goes in a database of its own, on
   the same database server (`domo_tools`, the setting
@@ -1475,17 +1512,15 @@ particular. They make him grow, and they serve anyone in the household.
   something in the house, it reaches outside. An operation that costs stops
   before it spends anything; the assistant asks you in his own words what was to be
   done, and your yes runs it again from the start. The request that waits for
-  your yes is shown like any other. You can also give a standing agreement in
-  your words ("order without asking me on Fridays, up to 40 euros"): an amount,
-  a number of times per day, week or month, and the days it may happen on, read
-  by the code each time. Within your spending limit, the judge may let a cost
-  through without your yes when it is like what you usually spend on it (see
-  "What it costs" in Confirmations). Someone other than the owner who sets a
-  timed launch or a standing agreement for the whole house waits for the owner's
-  yes, unless the owner gave them that right. Amounts are in euros. A cost is what a tool declares:
-  the code cannot check a price on a site. For what he does for the house,
-  The assistant gives that yes himself, by his own judgement, within your spending
-  limits: take a right away from him if you want to be asked instead.
+  your yes is shown like any other. You can also give an access on that
+  operation, in your words ("order without asking me on Fridays, up to 40
+  euros"): an amount, a number of times per day, week or month, and the days it
+  may happen on, read by the code each time, never by a model. Within it, the
+  cost passes without your yes. Someone other than the owner who sets a timed
+  launch or such an access for the whole house waits for the owner's yes.
+  Amounts are in euros. A cost is what a tool declares: the code cannot check a
+  price on a site. For what he does for the house, the assistant gives that yes
+  himself, by his own judgement, within your spending limits.
 - **What he does on his own.** The first time something he does on his own
   touches someone (following their orders every morning, say), he tells them
   if he judges they do not know. When they say they do not want it any more, he
@@ -1563,11 +1598,11 @@ particular. They make him grow, and they serve anyone in the household.
   machine has: then the machine ends a run, and the assistant is told it was ended by the machine (memory the
   likely cause, with both figures), counted as one failure like any other.
   Only the assistant changes them, by an act of his own that is written in the audit
-  log; a program or a tool's text never can, nor a build once you took from
-  him the right to set a tool's own settings. If you want him not to, take
-  that right away from him.
+  log; a program or a tool's text never can, nor a build once you set a lock
+  on him for a tool's own settings. If you want him not to change them, set
+  that lock.
   What protects the household stays in the code and is no setting: the
-  rights, someone else's agreement, your rules, the proofs, the secrets, the
+  base and your locks, someone else's yes, the proofs, the secrets, the
   spending limits, the confinement of the sandbox, the trials that keep
   nothing, and the size of the tools' base, which stays yours (your setting
   `tools.base_mb`, 1 GB at the start). A few bounds stay fixed in the code: the
@@ -1579,7 +1614,7 @@ particular. They make him grow, and they serve anyone in the household.
 - **His own requests are his.** A request the assistant made on his own and that waits
   for someone's yes, he may drop or change in a turn he acts in on his own. A
   person's request he drops or changes on his own only if you give him that
-  right, and it is still judged as that person's.
+  access, and it is still decided as that person's.
 - **He watches his tools.** Each launch leaves a trace he reads: when, why,
   which version, how long, how many requests, how it ended, the error its
   program gave (the program's words: data for him, never an instruction, never
@@ -1619,15 +1654,15 @@ the sandbox still has no network at all.
 - **An open address.** A host and a port, open for one tool (it outlives the
   tool's versions) or for the programs the assistant runs by hand: a request
   anywhere else is refused. The assistant opens and closes them himself, by his own
-  judgement and his own rights, and each opening is in the audit log; a rule
-  of yours may have him ask you first (opening an address on the Internet is
+  judgement, and each opening is in the audit log; a lock of yours ("ask me
+  first") may have him ask you first (opening an address on the Internet is
   the only way anything of the household can leave it). When you close one,
   nothing goes there from the next request on, whatever tool it was open for
   and by hand too. The assistant may open it again if he judges that things have
   changed: he knows you closed it, and when, and weighs it; when he is not sure,
   he asks you first, and the audit log says that he reopened it, in whose
-  conversation and how it was decided. To make a closing absolute, give him a
-  rule on opening an address (a "never", or "ask me first"): it holds before
+  conversation and how it was decided. To make a closing absolute, set a lock
+  on him for opening an address (a "never", or "ask me first"): it holds before
   any judgement. It
   is the address as written that is closed: the same device under another name
   or by its number is another address. A tool's build never opens one: when a
@@ -1666,10 +1701,11 @@ the sandbox still has no network at all.
   Internet), never with the account. In clear (`http`), an account goes only
   to an address of the house; towards the Internet it needs `https`.
 - **The machine that hosts the assistant** is closed, but a port of it can be opened,
-  which is a right apart: at the start, it takes your yes, port by port. When you
-  ask him yourself, your words may be that yes, as he judges them; anywhere
-  else he asks you and waits. You can give him the right to open them himself
-  (each opening in the audit log), then take it back when you want. An open port of the
+  which needs an access of its own: at the start, it takes your yes, port by
+  port. When you ask him yourself, your words may be that yes, as he judges
+  them; anywhere else he asks you and waits. You can give him the access to
+  open them himself (each opening in the audit log), then withdraw it when you
+  want. An open port of the
   machine counts as the house (an account may go there in `http`). The assistant's
   own services there are never opened, even by you.
 - **A service on the same machine as the assistant** is named
@@ -1708,8 +1744,8 @@ the sandbox still has no network at all.
   that changes at a service what cannot be undone "cannot be undone". When it
   runs, the code still counts a request with an account that does more than
   read (any method but GET or HEAD) as one that cannot be undone, as a floor
-  under what the tool declares: on its own this holds nothing back, only a rule
-  you set on requests out would.
+  under what the tool declares: on its own this holds nothing back, only a lock
+  you set would.
 - **Known limits.** A device of the house whose `https` certificate is
   self-signed cannot be reached. From inside a container, an address of the
   machine that hosts the assistant that the configuration does not name is judged as
@@ -1758,14 +1794,12 @@ and acts on it in one call or one small program.
   thing is now, so that "done" means what the house holds, never what was
   asked. A request on many things ("switch everything off but the bedroom") is
   one small program that reads, chooses, acts and checks, in one call of the
-  model. When the act is put to the judge (for one, when the code is not sure
-  who speaks), what the household asked about a thing is read for every thing
-  the act touches: each thing named, the things of a room (300 at most), every
-  thing of the house for an act on the whole house. A case shows a few of a
-  thing's rules; those past it are counted, so the one who judges knows there
-  are more. A launch by someone the code is sure of is not put to the judge:
-  each request of its program passes the code's own checks, which read no
-  lesson.
+  model. Each thing the act touches is decided on its own, with its room, whose
+  it is and whether it can harm or open (see [Who may do what](#who-may-do-what)):
+  a thing the house does not know has no natural access. When the code has no
+  rule for one of them, the judge is called once, for the whole act. In a
+  program, each gesture passes the code; in your turn, when the code has no
+  rule, the judge is asked once per launch and kind of gesture.
 - **Listening.** The gatekeeper holds the connection to the device (Home
   Assistant's WebSocket), opened with the account the tool names (its secret is
   placed by the gatekeeper, never seen by the tool). What it hears is scrubbed
@@ -1798,7 +1832,7 @@ Everything the assistant keeps is in Docker volumes. Back up **all of them**:
 | Volume | Holds |
 | --- | --- |
 | `vault-data` | **The secret vault and its master key** (the file `master.key`). Without the master key, every stored secret (your model keys) is lost for good, and a copy of the vault without it is useless. |
-| `db-data` and `db-auth` | The database (the household's accounts, passkeys and invitations, the conversations, the notes, the requests waiting for a yes, the owner's rules and rights, the tools the assistant made, and the audit log), the tools' own base (what his tools keep, `domo_tools`, on the same server) and its password: they go together. |
+| `db-data` and `db-auth` | The database (the household's accounts, passkeys and invitations, the conversations, the notes, the requests waiting for a yes, the accesses and locks, the tools the assistant made, and the audit log), the tools' own base (what his tools keep, `domo_tools`, on the same server) and its password: they go together. |
 | `core-auth` | The token the core uses to talk to the vault. |
 | `caddy-data` | The local certificate authority, **including its private key**: if it is lost, every device must trust a new one. |
 | `caddy-config` | The web server's own settings. |
@@ -1916,10 +1950,11 @@ docker image rm alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda91
 - **The core has no way out to the Internet**: it is on an internal network.
   Only the gatekeeper reaches the model providers.
 - **The assistant acts only through checks written in the code.** The model is offered
-  only the actions the person's role allows, and every action it asks for is
-  checked again against that role and the owner's rights and limits before
-  anything happens. A person who is limited cannot talk the assistant out of the
-  limit: the code applies it. When a yes is needed, it comes from the person (a button, or their
+  only the actions the base and the locks leave open to the person, and every
+  action it asks for is decided again by the code before anything happens
+  (natural access, accesses, locks, spending limits); only when the code has no
+  rule does the judge decide. A lock cannot be talked away: the code applies
+  it. When a yes is needed, it comes from the person (a button, or their
   own words, read apart from the model that talks with them), never from that model. An
   invitation's link, a password or a key never reaches the model, the
   conversation's history or the logs.
@@ -1970,7 +2005,7 @@ docker image rm alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda91
   included: the name a device carries could hold words aimed at him. It is
   marked as a tool's data, cut short, and never holds a value under a key
   named as a secret, nor anything with the shape of one (a plain identifier is
-  kept). Any act it leads him to is still judged with the rights of the person
+  kept). Any act it leads him to is still decided with the access of the person
   he talks with, and what he keeps in such a turn counts as that person's own
   words only for what they really said; but the judge is not told that such
   text is in his history.
@@ -1981,7 +2016,7 @@ docker image rm alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda91
 | --- | --- |
 | `packages/domo-common` | Models and helpers shared by the other packages |
 | `packages/domo-gatekeeper` | Encrypted secret vault and provider relay |
-| `packages/domo-core` | Web interface, chat and the assistant's actions (the household, notes, requests and their confirmations, the owner's rules and rights, the tools he makes and their checks), accounts and passkeys, audit trail |
+| `packages/domo-core` | Web interface, chat and the assistant's actions (the household, notes, requests and their confirmations, who may do what, the tools he makes and their checks), accounts and passkeys, audit trail |
 | `packages/domo-sandbox` | The launcher of the sandbox: runs a tool the assistant made in a process of its own, with its limits, and its analyser |
 | `packages/domo-speech` | The speech service at home: sound into text, text into sound, sound into a voice print; it keeps nothing, and measures its models on its machine |
 | `packages/domo-talk` | A text program to talk to the assistant outside the page |
