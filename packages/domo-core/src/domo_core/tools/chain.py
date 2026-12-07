@@ -146,6 +146,7 @@ from domo_core.access.chain import (
 from domo_core.access.decide import Approver, Go, Stop
 from domo_core.access.decide import Ask as AccessAsk
 from domo_core.access.level0 import Answer, No, holds_back
+from domo_core.access.level0 import Effect as AccessEffect
 from domo_core.access.question import gather
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
@@ -761,6 +762,7 @@ class DoInOrder:
         invited = _invited_by(done)
         # What level 0 said of each step, in order, the chain's own last.
         answers: list[Answer] = []
+        effects: list[AccessEffect] = []
         numbers: list[int] = []
         checked = 0
         waits = 0
@@ -828,11 +830,12 @@ class DoInOrder:
                     )
                 )
                 async with ctx.session_factory() as session:
-                    _, answer = await step_answer(
+                    asked, answer = await step_answer(
                         session, step_asking, _checked_later(step), ctx.policy, now,
                         local_now=local,
                     )  # fmt: skip
                 answers.append(answer)
+                effects.append(asked.effect)
                 numbers.append(number)
                 continue
             if isinstance(step.tool, NeverAStep):
@@ -842,9 +845,10 @@ class DoInOrder:
                 if why is not None:
                     raise InvalidArguments("invalid", f"step {number}: {why}")
             async with ctx.session_factory() as session:
-                _, answer = await step_answer(
+                asked, answer = await step_answer(
                     session, step_asking, action, ctx.policy, now, local_now=local
                 )
+            effects.append(asked.effect)
             described.append(action)
             touched_so_far |= touched(action)
             planned.append(
@@ -869,7 +873,7 @@ class DoInOrder:
         held = holds_back(question)
         if held is not None:
             return refused(Refuse(LEVEL0_REFUSALS[held.reason]), None)
-        found = together(answers)
+        found = together(answers, effects)
         if found.refused is not None:
             at, no = found.refused
             return refused(Refuse(LEVEL0_REFUSALS[no.reason]), numbers[at])

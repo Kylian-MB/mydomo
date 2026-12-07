@@ -741,13 +741,6 @@ async def test_through_a_turn_the_owners_removal_of_danas_phrase_is_judged(
 # ``proof.phrase_*`` types belong to ``turn_person``), even when the owner, or an adult for a
 # child, asks someone else's removed (the tool's target and fact ``person``): the design (3.3)
 # wants someone else's thing never natural and a doubt asked of the one it belongs to.
-SOMEONE_ELSES_PHRASE_READ_AS_THEIRS = (
-    "actions.subjects reads proof.phrase_remove as the turn person's (owner 'turn_person'), "
-    "not the target's: someone else's phrase is the asker's for access"
-)
-
-
-@pytest.mark.xfail(strict=True, reason=SOMEONE_ELSES_PHRASE_READ_AS_THEIRS)
 async def test_someone_elses_phrase_is_theirs_for_access(session_factory):
     from domo_core.access.question import whose_of
 
@@ -760,7 +753,6 @@ async def test_someone_elses_phrase_is_theirs_for_access(session_factory):
         assert whose_of(described, ctx.actor) == ("other", whose.id)
 
 
-@pytest.mark.xfail(strict=True, reason=SOMEONE_ELSES_PHRASE_READ_AS_THEIRS)
 async def test_a_doubt_on_the_owners_removal_of_danas_phrase_is_asked_of_dana(
     session_factory, monkeypatch
 ):
@@ -784,7 +776,7 @@ async def test_a_doubt_on_the_owners_removal_of_danas_phrase_is_asked_of_dana(
     assert request.concerned_id == dana.id
 
 
-async def test_a_silent_judge_never_lets_someone_elses_phrase_go_in_a_chain_either(
+async def test_a_silent_judge_asks_before_a_chain_removes_someone_elses_phrase(
     session_factory, monkeypatch
 ):
     import json
@@ -796,7 +788,8 @@ async def test_a_silent_judge_never_lets_someone_elses_phrase_go_in_a_chain_eith
     conversation_id, reply_id = await _alex_s_reply(session_factory, alex)
     steps = [{"tool": "spoken_phrase_remove", "arguments": {"person": "Dana"}}]
     call_it = ToolCall("r", "do_in_order", json.dumps({"steps": steps}))
-    # The judge reads the chain once; silent, its own rule asks first (it cannot be undone).
+    # The judge reads the chain once; silent, the rule of 3.4 reads its strictest step: it cannot
+    # be undone and it is Dana's, so it asks first.
     asked = silent_judge(monkeypatch)
     vault = FakeVault()
     ctx = replace(
@@ -805,25 +798,17 @@ async def test_a_silent_judge_never_lets_someone_elses_phrase_go_in_a_chain_eith
         domo_message_id=reply_id,
     )
     record = await handle_tool_call(call_it, ctx=ctx, reply_id=reply_id)
-    # Its step, someone else's phrase, needs the judge's own verdict on it: nothing is removed
-    # and it may be asked again on its own.
-    assert record.model_result["reason"] == "not_weighed", record.model_result
+    assert record.status == "waiting", record.model_result
+    assert record.model_result["asked_by"] == "judge"
     assert len(asked) == 1
     assert vault.removed == []
     assert len(await means(session_factory, dana, "spoken_phrase")) == 1
-    assert await requests_of(session_factory) == []
+    assert len(await requests_of(session_factory)) == 1
 
 
 # A silent judge on a chain falls back on the chain's own effect (``chain.run``: undone, free, the
 # house's), never on its steps': a chain whose step cannot be undone goes at once, where the
 # design (part 3.4) wants what cannot be undone asked first.
-CHAIN_FALLBACK_READS_THE_CHAIN = (
-    "access.chain.judge_chain gathers the question of chain.run alone: the judge's fallback "
-    "reads it as undone and free, and lets an irreversible step go"
-)
-
-
-@pytest.mark.xfail(strict=True, reason=CHAIN_FALLBACK_READS_THE_CHAIN)
 async def test_a_silent_judge_on_a_chain_that_cannot_be_undone_asks_first(
     session_factory, monkeypatch
 ):

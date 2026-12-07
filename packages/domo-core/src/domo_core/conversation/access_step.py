@@ -288,7 +288,7 @@ async def chain_decided(
                 judge = AccessJudge(session, model, context, local)
                 outcome = await judge_chain(
                     session, asking, plan.action, ctx.policy, judge, now, found.no_rule,
-                    local_now=local,
+                    local_now=local, steps_effect=found.effect,
                 )  # fmt: skip
                 await session.commit()
                 return outcome

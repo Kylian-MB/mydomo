@@ -316,9 +316,9 @@ SUBJECT_RULES: Final[Mapping[str, SubjectRule]] = MappingProxyType(
             for kind in ("people.directive_set", "people.directive_lift", "people.directives_look")
         },
         # The voice (spec 6.2, 6.5, 6.9): the person's spoken phrase, and what was learnt of their
-        # voice.
+        # voice; both belong to the person whose they are, not to the person of the turn.
         **{
-            kind: SubjectRule(_of_the_person("phrase"), "turn_person")
+            kind: SubjectRule(_of_the_person("phrase"), "target")
             for kind in ("proof.phrase_agree", "proof.phrase_change", "proof.phrase_remove")
         },
         # What was learnt of a voice is the assistant's recording, erased as his idea too: it

@@ -33,6 +33,7 @@ from domo_core.access.decide import Judge, Outcome, from_verdict
 from domo_core.access.level0 import (
     Answer,
     AskFirst,
+    Effect,
     No,
     NoRule,
     Question,
@@ -170,10 +171,27 @@ class Steps:
     refused: tuple[int, No] | None = None
     asked: AskFirst | None = None
     no_rule: NoRule | None = None
+    # What the steps do, the strictest of each (a silent judge reads it, not the chain's own).
+    effect: Effect | None = None
 
 
-def together(answers: Sequence[Answer]) -> Steps:
-    """The answers of level 0 on the steps of a chain (in order, the chain's own last) as one."""
+def strictest(effects: Sequence[Effect]) -> Effect | None:
+    """The effects of a chain's steps as one: it reads only if they all do, is undone only if
+    each is; it costs, leaves the house or opens rights if one does."""
+    if not effects:
+        return None
+    return Effect(
+        reads=all(e.reads for e in effects),
+        undoable=all(e.undoable or e.reads for e in effects),
+        costs=any(e.costs for e in effects),
+        outward=any(e.outward for e in effects),
+        opens_rights=any(e.opens_rights for e in effects),
+    )
+
+
+def together(answers: Sequence[Answer], effects: Sequence[Effect] = ()) -> Steps:
+    """The answers of level 0 on the steps of a chain (in order, the chain's own last) as one;
+    ``effects``: what its steps do."""
     asked: AskFirst | None = None
     none: list[NoRule] = []
     for index, answer in enumerate(answers):
@@ -190,11 +208,14 @@ def together(answers: Sequence[Answer]) -> Steps:
         return Steps(asked=asked)
     if not none:
         return Steps()
+    locks = tuple(dict.fromkeys(lock for rule in none for lock in rule.lock_ids))
     why = tuple(dict.fromkeys(w for rule in none for w in rule.why))
     words = tuple(dict.fromkeys(w for rule in none for w in rule.words))
     doubt = "who" if any(rule.doubt == "who" for rule in none) else "thing"
     things = tuple(dict.fromkeys(t for rule in none for t in rule.things))
-    return Steps(no_rule=NoRule(why, words, doubt, things))
+    return Steps(
+        no_rule=NoRule(why, words, doubt, things, lock_ids=locks), effect=strictest(effects)
+    )
 
 
 async def judge_chain(
@@ -207,11 +228,15 @@ async def judge_chain(
     why: NoRule,
     *,
     local_now: datetime | None = None,
+    steps_effect: Effect | None = None,
 ) -> Outcome:
     """The judge reads the whole chain once (``chain``: its own action, which says its steps),
     for the steps the code had no rule for (``why``), and whom to ask is the code's: one model
-    call. ``asking.things`` are the things its steps touch."""
+    call. ``asking.things`` are the things its steps touch; ``steps_effect``: what they do, the
+    question's effect (a silent judge's fallback reads it, never the chain's own alone)."""
     question = await gather(session, asking, chain, policy, now, local_now)
+    if steps_effect is not None:
+        question = replace(question, effect=steps_effect)
     verdict = await judge(question, why, chain, "act")
     outcome = await from_verdict(session, question, why, verdict, now)
     return replace(outcome, model_calls=1)
