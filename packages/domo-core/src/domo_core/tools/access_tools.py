@@ -179,7 +179,7 @@ class _Write:
                 "Give someone (a person or a role) an access beyond what they naturally have: on a "
                 "thing, a room, a kind of thing or one of your actions, with an end, hours, days, "
                 "a number of times or an amount if they said one. Only when the one it belongs to "
-                "(the owner for the house) asks it, or a role you judge right."
+                "asks it, or a role you judge right."
             )
         else:
             properties["ask_me_first"] = {

@@ -176,7 +176,7 @@ _FAMILIES: Final[tuple[Family, ...]] = (
     ),
     Family(
         "rules",
-        "settings, rights, access given and locks, standing agreements, what a word is worth",
+        "settings, rights, access, locks, agreements, trust",
         frozenset(
             {
                 "access_look",
