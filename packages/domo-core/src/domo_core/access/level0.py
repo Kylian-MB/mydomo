@@ -46,7 +46,7 @@ from domo_core.access.marks import Danger
 Whose = Literal["person", "house", "other", "assistant"]
 WhoKind = Literal["person", "someone", "assistant"]
 ScopeKind = Literal["type", "thing", "place", "kind", "all"]
-SubjectKind = Literal["person", "role", "everyone", "someone", "assistant", "trigger"]
+SubjectKind = Literal["person", "role", "everyone", "someone", "assistant"]
 
 
 @dataclass(frozen=True)
@@ -215,6 +215,10 @@ Answer = Yes | No | AskFirst | NoRule
 # --- the rules' conditions ----------------------------------------------------------------------
 
 
+def _timed(rule: Rule) -> bool:
+    return rule.until is not None or rule.weekdays is not None or rule.hours is not None
+
+
 def _in_time(rule: Rule, now: datetime | None) -> bool:
     if rule.until is not None and (now is None or now >= rule.until):
         return False
@@ -257,6 +261,10 @@ def _covers(rule: Rule, question: Question, thing: ThingFacts | None) -> bool:
 
 
 def _lock_holds(rule: Rule, question: Question) -> bool:
+    """A lock holds unless the code knows it does not: a time it cannot read holds it, and only
+    the named person's presence lifts it (a person since removed lifts nothing)."""
+    if question.now is None and _timed(rule):
+        return True
     if not _in_time(rule, question.now):
         return False
     return not (rule.present_person is not None and _present(rule, question))
@@ -265,7 +273,9 @@ def _lock_holds(rule: Rule, question: Question) -> bool:
 def _grant_holds(rule: Rule, question: Question) -> bool:
     if not _in_time(rule, question.now):
         return False
-    if rule.present_person is not None and not _present(rule, question):
+    if rule.present_where is not None and (
+        rule.present_person is None or not _present(rule, question)
+    ):
         return False
     if rule.on_site and not (question.where.at_home and question.where.sure):
         return False
@@ -301,20 +311,24 @@ def _base(question: Question) -> No | None:
 def _locked(question: Question, thing: ThingFacts | None) -> Answer | None:
     words: list[str] = []
     ids: list[UUID] = []
+    asked: AskFirst | None = None
     for rule in question.rules:
         if rule.kind != "lock" or not _covers(rule, question, thing):
             continue
         if not _lock_holds(rule, question):
             continue
         if rule.ask_first_of is not None:
-            if rule.ask_first_of == question.who.person_id:
-                continue
-            return AskFirst(rule.ask_first_of, rule.id)
+            if rule.ask_first_of != question.who.person_id:
+                asked = asked or AskFirst(rule.ask_first_of, rule.id)
+            continue
         if rule.words:
             words.append(rule.words)
             ids.append(rule.id)
             continue
+        # A lock without a condition wins over any other: an "ask me first" never hides it.
         return No("lock", rule.id)
+    if asked is not None:
+        return asked
     if words:
         return NoRule(("a lock with a condition in words",), tuple(words), lock_ids=tuple(ids))
     return None
@@ -331,8 +345,15 @@ def _natural_thing(question: Question, thing: ThingFacts) -> bool:
         # What opens the house is held by a key ("on site"), never by being there (part 3.2).
         return False
     if thing.danger == "harms" and (
-        who.kind != "person" or who.child or who.unsure or not where.sure
+        who.kind != "person"
+        or who.child
+        or who.unsure
+        or not where.sure
+        or thing.place_id is None
+        or thing.place_id != where.place_id
+        or question.outside_before
     ):
+        # What harms: a sure person, in its room, with no words from outside before (3.2, 3.4).
         return False
     if mine and not who.unsure:
         return True
@@ -340,7 +361,8 @@ def _natural_thing(question: Question, thing: ThingFacts) -> bool:
         return False
     if thing.place_id is not None and thing.place_id == where.place_id:
         return True
-    common = thing.place_owner is None
+    # A common room is a room that exists and is nobody's: a thing with no room is not in one.
+    common = thing.place_id is not None and thing.place_owner is None
     return common and where.at_home and who.kind != "someone"
 
 
@@ -350,7 +372,8 @@ def _natural(question: Question) -> bool:
     who, effect = question.who, question.effect
     if who.kind != "person" or who.unsure:
         return False
-    if question.whose not in ("person", "assistant"):
+    if question.whose != "person":
+        # What is the assistant's (his tools, memory, models) he judges (3.3).
         return False
     if question.quiet:
         return True
@@ -409,7 +432,9 @@ def _one(question: Question, thing: ThingFacts | None) -> Answer:
         return NoRule(("the house is not sure who speaks",), doubt="who")
     theirs = None if thing is None else thing.whose()
     someone_elses = question.whose == "other" or (theirs is not None and theirs != who.person_id)
-    if who.owner and not someone_elses:
+    risky = any(thing.danger != "no" for thing in question.things)
+    if who.owner and not someone_elses and (not risky or question.where.sure):
+        # Away, or without a sure presence, what harms or opens goes to the judge (3.6, 3.7).
         return Yes("owner")
     granted = _granted(question, thing)
     if granted is not None:

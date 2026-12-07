@@ -50,7 +50,9 @@ _HOURS_RULE = (
     "(hours_from IS NULL) = (hours_to IS NULL)"
     " AND (hours_from IS NULL OR (hours_from BETWEEN 0 AND 1439 AND hours_to BETWEEN 0 AND 1440))"
 )
-_PRESENT_RULE = "(present_person_id IS NULL) = (present_where IS NULL)"
+# A presence condition names a place to be; its person, once removed, is null and the condition
+# never holds again (a grant stops, a lock stays: ledger R14).
+_PRESENT_RULE = "present_person_id IS NULL OR present_where IS NOT NULL"
 
 
 def _rule_checks() -> tuple[CheckConstraint, ...]:
@@ -92,7 +94,7 @@ class _Rule:
     # Days of the week, 0 Monday to 6 Sunday; empty: every day.
     weekdays: Mapped[list[int]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     present_person_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("persons.id", ondelete="CASCADE")
+        ForeignKey("persons.id", ondelete="SET NULL")
     )
     present_where: Mapped[str | None]
     words: Mapped[str | None]
@@ -131,8 +133,9 @@ class AccessLock(_Rule, Base):
         Index("ix_access_locks_role_id", "role_id", postgresql_where=text("ended_at IS NULL")),
     )
 
+    # The setter of an "ask me first"; once removed, null: the lock stays, a plain one.
     ask_first_of: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("persons.id", ondelete="CASCADE")
+        ForeignKey("persons.id", ondelete="SET NULL")
     )
 
 

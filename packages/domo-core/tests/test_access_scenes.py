@@ -322,3 +322,86 @@ def test_several_things_the_strictest_wins() -> None:
 def test_several_things_go_to_the_judge_with_the_ones_without_a_rule() -> None:
     answer = decide(_ask(ALEX, LIVING_LIGHT, OFFICE_LIGHT, where=_in(LIVING)))
     assert isinstance(answer, NoRule) and answer.things == (OFFICE_LIGHT.id,)
+
+
+# --- what the first reading found -------------------------------------------------------------
+
+
+def test_the_owner_away_does_not_open_the_door_by_himself() -> None:
+    assert isinstance(decide(_ask(OWNER, FRONT_DOOR)), NoRule)
+    assert isinstance(decide(_ask(OWNER, OVEN)), NoRule)
+
+
+def test_the_owner_heard_in_the_hall_opens_the_door() -> None:
+    assert decide(_ask(OWNER, FRONT_DOOR, where=_in(HALL))) == Yes("owner")
+
+
+def test_what_harms_is_natural_only_in_its_room() -> None:
+    assert isinstance(decide(_ask(ALEX, OVEN, where=_in(LIVING))), NoRule)
+
+
+def test_words_from_outside_before_the_oven_go_to_the_judge() -> None:
+    answer = decide(_ask(ALEX, OVEN, where=_in(KITCHEN), outside_before=True))
+    assert isinstance(answer, NoRule)
+
+
+def test_a_thing_with_no_room_is_not_in_a_common_room() -> None:
+    loose = ThingFacts(uuid4(), "light", None, by_hand=True, danger="no")
+    assert isinstance(decide(_ask(GUEST, loose, where=_in(LIVING, sure=False))), NoRule)
+
+
+def test_the_assistants_things_are_not_natural_for_a_person() -> None:
+    question = Question(SAM, "tool.build", TURN, whose="assistant")
+    assert isinstance(decide(question), NoRule)
+
+
+def test_a_lock_with_words_goes_to_the_judge_with_them() -> None:
+    lock = _lock("thing", str(CONSOLE.id), words="not before homework")
+    answer = decide(_ask(SAM, CONSOLE, where=_in(LIVING), rules=(lock,)))
+    assert isinstance(answer, NoRule) and answer.words == ("not before homework",)
+    assert answer.lock_ids == (lock.id,)
+
+
+def test_a_lock_holds_when_the_time_is_unknown() -> None:
+    lock = _lock("thing", str(CONSOLE.id), hours=(20 * 60, 7 * 60))
+    assert decide(_ask(SAM, CONSOLE, where=_in(LIVING), rules=(lock,), now=None)) == No(
+        "lock", lock.id
+    )
+
+
+def test_ask_me_first_never_hides_a_lock() -> None:
+    asked = _lock("thing", str(CONSOLE.id), ask_first_of=OWNER.person_id)
+    hard = _lock("thing", str(CONSOLE.id))
+    answer = decide(_ask(SAM, CONSOLE, where=_in(LIVING), rules=(asked, hard)))
+    assert answer == No("lock", hard.id)
+
+
+def test_a_presence_condition_whose_person_was_removed_holds_nothing() -> None:
+    lock = Rule(uuid4(), "lock", "thing", str(CONSOLE.id), present_where="house")
+    grant = Rule(uuid4(), "grant", "thing", str(OVEN.id), present_where="room")
+    assert decide(_ask(SAM, CONSOLE, where=_in(LIVING), rules=(lock,))) == No("lock", lock.id)
+    assert isinstance(decide(_ask(SAM, OVEN, where=_in(KITCHEN), rules=(grant,))), NoRule)
+
+
+def test_away_a_lock_refuses_a_key_opens_and_nothing_goes_to_the_judge() -> None:
+    lock = _lock("thing", str(LIVING_LIGHT.id))
+    grant = _grant("thing", str(LIVING_LIGHT.id))
+    assert decide(_ask(ALEX, LIVING_LIGHT, rules=(lock,))) == No("lock", lock.id)
+    assert decide(_ask(ALEX, LIVING_LIGHT, rules=(grant,))) == Yes("grant", grant.id)
+    assert isinstance(decide(_ask(ALEX, LIVING_LIGHT)), NoRule)
+
+
+def test_a_written_message_with_a_fresh_presence_reaches_a_common_room() -> None:
+    perceived = Where(KITCHEN, at_home=True, sure=False)
+    assert decide(_ask(ALEX, LIVING_LIGHT, where=perceived)) == Yes("natural")
+
+
+def test_an_unsure_voice_on_its_own_thing_doubts_who_speaks() -> None:
+    unsure = Who("person", OWNER.person_id, owner=True, unsure=True)
+    answer = decide(_ask(unsure, OFFICE_LIGHT, where=_in(LIVING, sure=False)))
+    assert isinstance(answer, NoRule) and answer.doubt == "who"
+
+
+def test_a_child_with_a_key_on_the_door() -> None:
+    grant = _grant("thing", str(FRONT_DOOR.id))
+    assert decide(_ask(SAM, FRONT_DOOR, where=_in(HALL), rules=(grant,))) == Yes("grant", grant.id)

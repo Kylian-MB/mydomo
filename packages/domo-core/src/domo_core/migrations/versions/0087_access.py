@@ -104,14 +104,14 @@ def _rule_columns(table: str) -> list[Any]:
             "hours_bounds",
         ),
         ck("jsonb_typeof(weekdays) = 'array'", "weekdays_is_an_array"),
-        ck("(present_person_id IS NULL) = (present_where IS NULL)", "present_matches"),
+        ck("present_person_id IS NULL OR present_where IS NOT NULL", "present_matches"),
         ck("present_where IN ('room', 'house')", "present_where_values"),
         ck("char_length(words) BETWEEN 1 AND 300", "words_length"),
         ck("char_length(reason) BETWEEN 1 AND 300", "reason_length"),
         _author(table, "set_by"),
         fk("person_id", "persons", "CASCADE"),
         fk("role_id", "roles", "CASCADE"),
-        fk("present_person_id", "persons", "CASCADE"),
+        fk("present_person_id", "persons", "SET NULL"),
         sa.PrimaryKeyConstraint("id", name=op.f(f"pk_{table}")),
     ]
 
@@ -194,7 +194,7 @@ def upgrade() -> None:
             ["ask_first_of"],
             ["persons.id"],
             name=op.f("fk_access_locks_ask_first_of_persons"),
-            ondelete="CASCADE",
+            ondelete="SET NULL",
         ),
     )
     _rule_indexes("access_locks")

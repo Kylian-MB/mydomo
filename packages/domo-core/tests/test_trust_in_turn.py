@@ -258,6 +258,8 @@ def test_no_policy_code_imports_trust():
     root = Path(domo_core.__file__).parent
     modules = [
         *sorted((root / "policy").rglob("*.py")),
+        *sorted((root / "access").rglob("*.py")),
+        *sorted((root / "actions").rglob("*.py")),
         *sorted((root / "confirmations").rglob("*.py")),
         *sorted((root / "llm").glob("spending*.py")),
         # The barrier: where every call of a tool is let through or not.
@@ -265,7 +267,7 @@ def test_no_policy_code_imports_trust():
     ]
     assert root / "llm" / "spending.py" in modules
     assert root / "confirmations" / "judge.py" in modules
-    assert root / "policy" / "barrier.py" in modules and root / "policy" / "subjects.py" in modules
+    assert root / "policy" / "barrier.py" in modules and root / "actions" / "subjects.py" in modules
     assert any(path.parent.name == "policy" for path in modules)
     # The judge's case gathers the trust of the one who asks; nothing else of these reads it.
     gathers = root / "confirmations" / "case.py"
