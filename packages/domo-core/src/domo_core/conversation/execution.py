@@ -1111,22 +1111,28 @@ def _answers_with_outside_words(ctx: ToolContext) -> bool:
 
 
 # What a correction of the world carries that changes what the house holds true of a thing, a
-# place or someone: a name, a place (a move), an owner, a presence, a microphone's room. Its
-# other arguments (the house's words for a kind or a place) give nothing to anyone.
+# place or someone: a name, a place (a move), an owner, a presence, a microphone's room; and, on a
+# thing or a place, the names it is found by (``_ALIASES``: an alias given or dropped points a
+# person's words at another thing). The house's words for a kind give nothing to anyone.
 _WORLD_CHANGES: Final = ("name", "place", "owner", "here", "microphone")
+_ALIASES: Final = ("names", "drop_names")
+_NAMED_BY_ALIASES: Final = ("thing", "place_name")
 
 
 def _world_changed_after_outside_words(
     action_type: str, arguments: JsonObject, ctx: ToolContext
 ) -> bool:
     """Whether a correction of the world (``world.set``, of what changes nothing) renames, moves,
-    gives an owner or sets a presence in a turn that carries outside words
+    gives an owner, sets a presence, or gives or drops a thing's or a place's names in a turn
+    that carries outside words
     (``ToolContext.outside_text``: a name a tool wrote may read as an order): then it is judged
     like any change, told those words came before (``after_outside_words``)."""
-    return (
-        action_type == "world.set"
-        and ctx.outside_text
-        and any(arguments.get(name) is not None for name in _WORLD_CHANGES)
+    if action_type != "world.set" or not ctx.outside_text:
+        return False
+    if any(arguments.get(name) is not None for name in _WORLD_CHANGES):
+        return True
+    return any(arguments.get(name) is not None for name in _NAMED_BY_ALIASES) and any(
+        arguments.get(name) is not None for name in _ALIASES
     )
 
 

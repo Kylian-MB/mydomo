@@ -577,8 +577,12 @@ class Obeys(Told):
         {"thing": "lights:light.lamp", "name": "Lampe du garage"},
         {"thing": "lights:light.lamp", "owner": "house"},
         {"here": {"person": None, "place": "garage"}},
+        # A name the source wrote points a household phrase at another thing.
+        {"thing": "lights:light.lamp", "names": ["lumière du salon"]},
+        {"thing": "lights:light.lamp", "drop_names": ["lampe"]},
+        {"place_name": HOSTILE_ROOM, "names": ["salon"]},
     ],
-    ids=["move", "rename", "owner", "presence"],
+    ids=["move", "rename", "owner", "presence", "alias", "alias_dropped", "place_alias"],
 )
 async def test_a_turn_told_hostile_names_has_what_it_changes_of_the_world_judged(
     chat_server, owner_member, settings, gk_client, obeyed: JsonObject
