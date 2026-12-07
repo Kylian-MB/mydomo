@@ -12,30 +12,56 @@ from typing import Any
 
 import anyio
 import pytest
+from access_support import LIVE, invite, judge_with, mark
+from access_support import people_of as _people
+from access_support import requests_of as _requests
+from access_support import turn_of as _turn
 from chat_support import status_of
 from domo_core.access.actor import Actor
+from domo_core.access.decide import Verdict
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.actions.described import DescribedAction
 from domo_core.confirmations import service as service_module
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.service import decide_confirmation, expire_by_domo, requester_context
-from domo_core.conversation import execution as execution_module
+from domo_core.conversation import access_step
 from domo_core.conversation.execution import failed_record, handle_tool_call
 from domo_core.learning.models import WentWrong
 from domo_core.llm.types import JsonObject, ToolCall, ToolDefinition
-from domo_core.policy.models import PolicyRight
+from domo_core.memory.models import Memory
 from domo_core.tools.context import ToolContext, ToolOutcome
 from domo_core.tools.registry import TOOLS
 from domo_core.web.deps import get_tool_registry
 from fakes import FakeChatModel
-from sqlalchemy import select, update
+from sqlalchemy import select
+from support_batch1 import judged_for
 from test_chain_run import CONTINUE, TOOL, chain
-from test_concerned_person import DOUBT, TakeBack, _judge, _people, _requests, _turn, take_back
-from test_own_idea import LIVE, invite, mark
-from test_told import RENAME, WARNED, WARNING, told_memories
 
 NO_WORDS = "non"
+DOUBT = Verdict("ask", reason="I am not sure of it")
+RENAME = ("profile_rename", {"name": "Alex B"})
+# What the judge says of a rename: it waits for the adult's own yes.
+ASK = "ask: a first time"
+
+
+@pytest.fixture
+async def adult_chat(adult_chat: Any) -> Any:
+    """The adult of the chat tests, whose renaming and notes go to the judge (a lock in words of
+    the owner's): renaming oneself is natural access, which no judge reads."""
+    await judged_for(
+        adult_chat.server.session_factory, adult_chat.person, "profile.rename", "note.leave"
+    )
+    return adult_chat
+
+
+async def told_memories(session_factory: Any, person_id: uuid.UUID) -> list[Memory]:
+    """The memories of what the assistant told this person (committed)."""
+    async with session_factory() as reader:
+        found = await reader.scalars(
+            select(Memory).where(Memory.said_by_id == person_id, Memory.origin == "told_by_domo")
+        )
+        return list(found.all())
 
 
 async def facts(session_factory: Any) -> list[WentWrong]:
@@ -72,7 +98,7 @@ async def _refuse(session_factory: Any, cid: uuid.UUID, decider: Person, **given
 
 
 async def test_a_no_in_words_keeps_who_said_it_and_their_words_cut_short(adult_chat, chat_server):
-    reply = await adult_chat.say_with_tool(*RENAME, judge="yes: a first time")
+    reply = await adult_chat.say_with_tool(*RENAME, judge=ASK)
     cid = uuid.UUID(str(reply.pending_confirmation_id))
     said = "no, " + "I would rather keep my name as it is " * 20
     outcome, _ = await _refuse(
@@ -97,7 +123,7 @@ async def test_a_no_in_words_keeps_who_said_it_and_their_words_cut_short(adult_c
 
 
 async def test_a_no_said_in_the_conversation_keeps_its_words(adult_chat, chat_server):
-    reply = await adult_chat.say_with_tool(*RENAME, judge="yes: a first time")
+    reply = await adult_chat.say_with_tool(*RENAME, judge=ASK)
     cid = reply.pending_confirmation_id
     await adult_chat.say(NO_WORDS)
     request = await request_of(chat_server.session_factory, cid)
@@ -111,7 +137,7 @@ async def test_a_no_said_in_the_conversation_keeps_its_words(adult_chat, chat_se
 
 
 async def test_a_no_by_button_keeps_no_words(adult_chat, chat_server):
-    reply = await adult_chat.say_with_tool(*RENAME, judge="yes: a first time")
+    reply = await adult_chat.say_with_tool(*RENAME, judge=ASK)
     cid = reply.pending_confirmation_id
     assert status_of(await adult_chat.post(f"/confirmations/{cid}/refuse")) == "refused"
     request = await request_of(chat_server.session_factory, cid)
@@ -121,7 +147,7 @@ async def test_a_no_by_button_keeps_no_words(adult_chat, chat_server):
 
 
 async def test_a_secret_said_with_a_no_is_never_kept(adult_chat, chat_server):
-    reply = await adult_chat.say_with_tool(*RENAME, judge="yes: a first time")
+    reply = await adult_chat.say_with_tool(*RENAME, judge=ASK)
     cid = uuid.UUID(str(reply.pending_confirmation_id))
     await _refuse(
         chat_server.session_factory,
@@ -139,7 +165,7 @@ async def test_a_secret_said_with_a_no_is_never_kept(adult_chat, chat_server):
 async def test_the_owner_s_no_to_his_own_request_is_of_his(session_factory, monkeypatch):
     people = await _people(session_factory, ("Alex", "owner"), ("Sam", "guest"))
     alex = people["Alex"]
-    _judge(monkeypatch, DOUBT)
+    judge_with(monkeypatch, DOUBT)
     ctx, reply_id, _ = await _turn(session_factory, alex, on_his_own=True, reply_message_id=None)
     await handle_tool_call(invite(his=True), ctx=ctx, reply_id=reply_id)
     [request] = await _requests(session_factory)
@@ -157,21 +183,17 @@ async def test_the_owner_s_no_to_his_own_request_is_of_his(session_factory, monk
     assert (fact.about_person_id, fact.action_type) == (alex.id, "household.invite")
 
 
-async def test_a_yes_the_rules_refuse_is_the_code_s_refusal(session_factory, monkeypatch):
+async def test_a_yes_the_rules_refuse_is_the_code_s_refusal(
+    session_factory, monkeypatch, lock_access
+):
     people = await _people(session_factory, ("Alex", "owner"), ("Sam", "guest"))
     alex = people["Alex"]
-    _judge(monkeypatch, DOUBT)
+    judge_with(monkeypatch, DOUBT)
     ctx, reply_id, _ = await _turn(session_factory, alex, on_his_own=True, reply_message_id=None)
     await handle_tool_call(invite(his=True), ctx=ctx, reply_id=reply_id)
     [request] = await _requests(session_factory)
-    # Meanwhile the owner takes back the assistant's right to invite.
-    async with session_factory() as writer:
-        await writer.execute(
-            update(PolicyRight)
-            .where(PolicyRight.for_domo, PolicyRight.action_type == "household.invite")
-            .values(access="deny")
-        )
-        await writer.commit()
+    # Meanwhile the owner locks the assistant's inviting.
+    await lock_access("household.invite", subject="assistant")
     outcome, _ = await decide_confirmation(
         session_factory=session_factory,
         confirmation_id=request.id,
@@ -195,7 +217,7 @@ async def test_a_yes_the_rules_refuse_is_the_code_s_refusal(session_factory, mon
 
 
 async def test_an_expiry_is_not_a_refusal(adult_chat, chat_server):
-    reply = await adult_chat.say_with_tool(*RENAME, judge="yes: a first time")
+    reply = await adult_chat.say_with_tool(*RENAME, judge=ASK)
     cid = reply.pending_confirmation_id
     adult_chat.clock.advance(timedelta(hours=168, seconds=1))
     assert status_of(await adult_chat.post(f"/confirmations/{cid}/approve")) == "expired"
@@ -210,7 +232,7 @@ async def test_an_expiry_is_not_a_refusal(adult_chat, chat_server):
 
 
 async def test_a_request_he_drops_is_a_silence_of_his(adult_chat, chat_server):
-    reply = await adult_chat.say_with_tool(*RENAME, judge="yes: a first time")
+    reply = await adult_chat.say_with_tool(*RENAME, judge=ASK)
     request = await request_of(chat_server.session_factory, reply.pending_confirmation_id)
     async with chat_server.session_factory() as session:
         await expire_by_domo(
@@ -223,48 +245,6 @@ async def test_a_request_he_drops_is_a_silence_of_his(adult_chat, chat_server):
         await session.commit()
     [fact] = await facts(chat_server.session_factory)
     assert (fact.kind, fact.by_person_id, fact.by_domo) == ("expired", None, True)
-
-
-# --- a warning ---------------------------------------------------------------------------------
-
-
-async def test_a_no_to_a_warning_is_remembered_as_a_no(adult_chat, chat_server):
-    reply = await adult_chat.say_with_tool(*RENAME, judge=WARNING)
-    cid = reply.pending_confirmation_id
-    await adult_chat.say(NO_WORDS)
-    [memory] = await told_memories(chat_server.session_factory, adult_chat.person.id)
-    assert (memory.content, memory.told_answer) == (WARNED, "no")
-    kinds = {(fact.kind, fact.by_person_id) for fact in await facts(chat_server.session_factory)}
-    assert kinds == {("refused", adult_chat.person.id), ("warning_declined", adult_chat.person.id)}
-    declined = next(
-        f for f in await facts(chat_server.session_factory) if f.kind == "warning_declined"
-    )
-    assert (declined.action_type, declined.reason) == ("profile.rename", WARNED)
-    assert declined.confirmation_id == uuid.UUID(str(cid))
-
-
-async def test_a_yes_to_a_warning_is_remembered_as_a_yes_and_is_no_fact(adult_chat, chat_server):
-    await adult_chat.say_with_tool(*RENAME, judge=WARNING)
-    await adult_chat.say("oui")
-    [memory] = await told_memories(chat_server.session_factory, adult_chat.person.id)
-    assert memory.told_answer == "yes"
-    assert await facts(chat_server.session_factory) == []
-
-
-async def test_a_chain_s_warning_is_kept_under_its_step_s_type(adult_chat, chat_server):
-    chain = {"steps": [{"tool": RENAME[0], "arguments": RENAME[1]}]}
-    reply = await adult_chat.say_with_tool("do_in_order", chain, judge=WARNING)
-    assert reply.pending_confirmation_id is not None
-    await adult_chat.say(NO_WORDS)
-    [memory] = await told_memories(chat_server.session_factory, adult_chat.person.id)
-    # Under the type of its step, never the chain's own (``chain.run``).
-    assert (memory.content, memory.action_type, memory.told_answer) == (
-        WARNED,
-        "profile.rename",
-        "no",
-    )
-    declined = [f for f in await facts(chat_server.session_factory) if f.kind == "warning_declined"]
-    assert [f.action_type for f in declined] == ["profile.rename"]
 
 
 # --- a failure ---------------------------------------------------------------------------------
@@ -343,8 +323,10 @@ async def test_a_decision_that_takes_too_long_says_nothing_was_done_and_leaves_a
     async def stalls(*_: Any, **__: Any) -> Any:
         await anyio.sleep(30)
 
-    monkeypatch.setattr(execution_module, "_CHECK_SECONDS", 1.0)
-    monkeypatch.setattr(execution_module, "decide_now", stalls)
+    # Deciding access stalls: only its own deadline ends the wait.
+    monkeypatch.setattr(access_step, "_FACTS_SECONDS", 0.5)
+    monkeypatch.setattr(access_step, "JUDGE_SECONDS", 0.5)
+    monkeypatch.setattr(access_step, "decide_now", stalls)
     record = await handle_tool_call(_keep_it(), ctx=ctx, reply_id=reply_id)
     assert (record.status, record.model_result["reason"]) == ("failed", "took_too_long")
     detail = str(record.model_result["detail"])
@@ -358,7 +340,7 @@ async def test_a_confirmed_request_that_fails_leaves_one_fact(adult_chat, chat_s
         return failed_record(tool_name, action_type)
 
     monkeypatch.setattr(service_module, "execute_allowed", fails)
-    reply = await adult_chat.say_with_tool(*RENAME, judge="yes: a first time")
+    reply = await adult_chat.say_with_tool(*RENAME, judge=ASK)
     cid = reply.pending_confirmation_id
     await adult_chat.say("oui")
     assert (await request_of(chat_server.session_factory, cid)).status == "failed"
@@ -373,12 +355,12 @@ async def test_a_confirmed_request_that_fails_leaves_one_fact(adult_chat, chat_s
 # --- fix round 1 -------------------------------------------------------------------------------
 
 
-async def test_a_warned_request_whose_change_is_refused_remembers_no_warning(
+async def test_a_request_whose_change_the_judge_refuses_is_his_refusal(
     adult_chat, chat_server, confirmation_status
 ):
-    # R48: the person answered with a change, not to the warning; the change was refused, and
-    # the whole request with it: nothing is remembered of the warning, and nothing was declined.
-    reply = await adult_chat.say_with_tool(*RENAME, judge=WARNING)
+    # R48: the person answered with a change; the judge refused the change, and the whole
+    # request with it: nothing was declined by the person, nothing is remembered as told.
+    reply = await adult_chat.say_with_tool(*RENAME, judge=ASK)
     rid = str(reply.pending_confirmation_id)
     change = ToolCall(
         "c1",
@@ -395,42 +377,30 @@ async def test_a_warned_request_whose_change_is_refused_remembers_no_warning(
     assert kinds == ["judge_refused"]
 
 
-async def test_a_chain_warned_over_several_types_remembers_nothing(adult_chat, chat_server):
-    # R49: one verdict for the whole chain; with several types of step, which one the warning was
-    # about is not known: it is kept under none of them (it would refresh another type's).
-    steps = chain(RENAME, ("note_leave", {"recipient": "Owner", "text": "x"}))
-    reply = await adult_chat.say_with_tool(TOOL, steps, judge=WARNING)
-    assert reply.pending_confirmation_id is not None
-    await adult_chat.say(NO_WORDS)
-    assert await told_memories(chat_server.session_factory, adult_chat.person.id) == []
-    kinds = [fact.kind for fact in await facts(chat_server.session_factory)]
-    assert kinds == ["refused"]
-
-
-async def test_rights_for_an_idea_that_take_too_long_say_nothing_was_done(
+async def test_what_holds_an_idea_back_that_takes_too_long_says_nothing_was_done(
     session_factory, monkeypatch
 ):
     people = await _people(session_factory, ("Alex", "owner"), ("Sam", "guest"))
-    _judge(monkeypatch, DOUBT)
+    judge_with(monkeypatch, DOUBT)
     ctx, reply_id, _ = await _turn(session_factory, people["Sam"])
 
     async def stalls(*_: Any, **__: Any) -> Any:
-        # The rights never come: only their read's deadline ends the wait.
+        # What holds Sam back is never read: only its read's deadline ends the wait.
         await anyio.Event().wait()
 
-    # Only the read of the rights for the idea is about the deadline: the reads before it (the
-    # description, the barrier, the judge) keep their own, so that a machine that stalls cannot
-    # cut one of them first and end the call for another reason. The deadline is made short once
-    # the idea is read, just before the rights are; from there to them, nothing else waits.
-    real_idea_of = execution_module.idea_of
+    # Only the read of what holds Sam back from the idea is about the deadline: the reads before
+    # it (the description, the names) keep their own, so that a machine that stalls cannot cut
+    # one of them first and end the call for another reason. The deadline is made short just
+    # before that read; from there to it, nothing else waits.
+    real_held_for = access_step.held_for
 
-    def then_a_short_deadline(*args: Any, **kwargs: Any) -> Any:
-        monkeypatch.setattr(execution_module, "_CHECK_SECONDS", 1.0)
-        return real_idea_of(*args, **kwargs)
+    async def then_a_short_deadline(*args: Any, **kwargs: Any) -> Any:
+        monkeypatch.setattr(access_step, "_FACTS_SECONDS", 1.0)
+        return await real_held_for(*args, **kwargs)
 
     await handle_tool_call(mark(), ctx=ctx, reply_id=reply_id)
-    monkeypatch.setattr(execution_module, "idea_of", then_a_short_deadline)
-    monkeypatch.setattr(execution_module, "load_rights", stalls)
+    monkeypatch.setattr(access_step, "held_for", then_a_short_deadline)
+    monkeypatch.setattr(access_step, "held_back", stalls)
     with anyio.fail_after(60):
         record = await handle_tool_call(invite(his=True), ctx=ctx, reply_id=reply_id)
     assert (record.status, record.model_result["reason"]) == ("failed", "took_too_long")
@@ -457,24 +427,27 @@ class _FailingInvite:
 
 
 async def test_a_continued_chain_that_fails_leaves_one_fact_dated_when_it_failed(
-    adult_chat, chat_server, grant, revoke_right, confirmation_status
+    adult_chat, owner_chat, chat_server, give_access, lock_access, end_access, confirmation_status
 ):
-    right = await grant("household.invite", person=adult_chat.person, access="allow")
+    # The chain is the house's: it waits for the owner's yes.
+    right = await give_access("household.invite", person=adult_chat.person)
     reply = await adult_chat.say_with_tool(
         TOOL,
         chain(
             ("household_invite", {"display_name": "Tom", "role": "guest"}),
             ("note_leave", {"recipient": "Owner", "text": "x"}),
         ),
+        judge=ASK,
     )
     cid = reply.pending_confirmation_id
-    await revoke_right(right)
-    no = await grant("household.invite", person=adult_chat.person, access="deny")
-    assert (await adult_chat.confirm_last(reply)).status == "failed"
-    # A day later, allowed again (inviting is in no role: the owner's right again, ruling 14), the
-    # continued chain runs and its step fails.
-    await revoke_right(no)
-    await grant("household.invite", person=adult_chat.person, access="allow")
+    await end_access(right)
+    no = await lock_access("household.invite", person=adult_chat.person)
+    await owner_chat.post(f"/confirmations/{cid}/approve")
+    assert await confirmation_status(cid) == "failed"
+    # A day later, the lock lifted and the grant given again (inviting is in no role: the owner's
+    # to give, ruling 14), the continued chain runs and its step fails.
+    await end_access(no)
+    await give_access("household.invite", person=adult_chat.person)
     registry = {**TOOLS, "household_invite": _FailingInvite()}
     adult_chat.app.dependency_overrides[get_tool_registry] = lambda: registry
     adult_chat.clock.advance(timedelta(days=1))
@@ -493,56 +466,13 @@ async def test_a_continued_chain_that_fails_leaves_one_fact_dated_when_it_failed
 # --- fix round 2 -------------------------------------------------------------------------------
 
 
-class _WhoseYesUnread(TakeBack):
-    """``take_back``, whose request may wait for someone else's yes (``AsksWhomItsYes``), but
-    whose read of whose it is stalls (``stalls``) or fails."""
-
-    def __init__(self, *, stalls: bool) -> None:
-        self.stalls = stalls
-
-    async def whose_yes(self, arguments: JsonObject, ctx: ToolContext) -> Any:
-        if self.stalls:
-            await anyio.sleep(30)
-        raise RuntimeError("the library said: connection reset")
-
-
-@pytest.mark.parametrize(("stalls", "why"), [(True, "took_too_long"), (False, "not_read")])
-async def test_whose_yes_unread_asks_nobody_and_says_try_again(
-    session_factory, monkeypatch, stalls: bool, why: str
+async def test_a_request_whose_change_a_lock_refuses_is_the_code_s_refusal(
+    adult_chat, chat_server, lock_access, confirmation_status
 ):
-    # Waiting for the person's own yes when the owner's was due would drop who must be asked.
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
-    judged = _judge(monkeypatch, DOUBT)
-    if stalls:
-        # Only the read that stalls is about the deadline. The read that fails is not: under a
-        # deadline of one second, a machine that stalls may cut a read of the call, which then
-        # ends as ``took_too_long`` and not as ``not_read`` (``bounds_for_a_stalling_machine``).
-        # Nor are the reads before the judge answers (the case he reads among them): the deadline
-        # is made short only once he has, and from there to the read of whose yes it is, nothing
-        # else waits under it.
-        async def then_a_short_deadline(*args: Any, **kwargs: Any) -> Any:
-            monkeypatch.setattr(execution_module, "_CHECK_SECONDS", 1.0)
-            return await judged(*args, **kwargs)
-
-        monkeypatch.setattr(execution_module, "judge", then_a_short_deadline)
-    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
-    ctx = replace(ctx, registry={**ctx.registry, "take_back": _WhoseYesUnread(stalls=stalls)})
-    record = await handle_tool_call(take_back(people["Dana"]), ctx=ctx, reply_id=reply_id)
-    assert (record.status, record.model_result["reason"]) == ("failed", why)
-    detail = str(record.model_result["detail"])
-    assert "nothing was done" in detail and "try again" in detail
-    assert await _requests(session_factory) == []
-    [fact] = await facts(session_factory)
-    assert (fact.kind, fact.reason, fact.action_id) == ("failed", why, record.action_id)
-
-
-async def test_a_warned_request_whose_change_the_rules_refuse_remembers_no_warning(
-    adult_chat, chat_server, grant, confirmation_status
-):
-    # R48 at the barrier: the change is refused by the rules, and the request with it.
-    reply = await adult_chat.say_with_tool(*RENAME, judge=WARNING)
+    # R48 at level 0: the change is refused by a lock, and the request with it.
+    reply = await adult_chat.say_with_tool(*RENAME, judge=ASK)
     rid = str(reply.pending_confirmation_id)
-    await grant("profile.rename", person=adult_chat.person, access="deny")
+    await lock_access("profile.rename", person=adult_chat.person)
     change = ToolCall(
         "c1",
         "confirmation_amend",
