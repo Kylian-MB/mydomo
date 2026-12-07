@@ -342,6 +342,9 @@ class _Ready:
     heard: bool = False
     # A listen's catch-up: done, it does not end the tool's failures in a row.
     catching_up: bool = False
+    # A trigger's launch (design of step 3, part 3.8), or one within it: the trigger whose key
+    # covers this tool and, when its arguments name one (``do``), that operation alone.
+    trigger_id: uuid.UUID | None = None
 
 
 def _entry(
@@ -537,6 +540,7 @@ async def _launched(
         hand_run_id=ready.hand_run_id,
         settings=ready.settings,
         sealed=sealed,
+        trigger_id=ready.trigger_id,
     )
     launched = await _run(deps, ready, scope, nested=within is not None, steps=steps)
     if within is None and chain is None:
@@ -612,7 +616,15 @@ async def _judged(
     policy = await load_policy(session, deps.policy_base)
     grants = None if trigger_id is None else await trigger_grant_ids(session, trigger_id)
     decision = await program_decision(
-        session, who, action, policy, now, judge=judge, grant_ids=grants
+        session,
+        who,
+        action,
+        policy,
+        now,
+        judge=judge,
+        grant_ids=grants,
+        # A tool launched within a trigger's run goes only by the trigger's key (part 3.8).
+        his_tools=not (cause == "tool" and trigger_id is not None),
     )
     if isinstance(decision, Allow) and decision.rule is None:
         return None
@@ -791,6 +803,7 @@ async def _judged_and_counted(
             arguments=arguments,
             heard=heard,
             catching_up=catching_up,
+            trigger_id=trigger_id,
         )
         await session.commit()
     return ready

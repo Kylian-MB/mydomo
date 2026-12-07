@@ -65,10 +65,12 @@ async def program_decision(
     things: Sequence[UUID] = (),
     amount_cents: int | None = None,
     grant_ids: frozenset[UUID] | None = None,
+    his_tools: bool = True,
 ) -> Decision:
     """Access's word on ``action`` for ``actor`` (see the module docstring), as a ``Decision``.
     ``grant_ids``: the grants that count, when only some do (a trigger's own). Reads only, but
-    for the judge's verdict, which it keeps."""
+    for the judge's verdict, which it keeps. ``his_tools``: whether a tool of the assistant's
+    launched for the house goes when level 0 has no rule (not one a trigger's run launches)."""
     settings = await load_policy_settings(session)
     local = now.astimezone(settings.time_zone) if settings.time_zone else now
     asking = Asking(
@@ -89,10 +91,11 @@ async def program_decision(
         case AskFirst():
             return _stop_for(await asked_first(session, answer, now))
         case NoRule():
-            if actor.subject == "domo" and is_made(action.action_type):
+            if actor.subject == "domo" and is_made(action.action_type) and his_tools:
                 # The assistant's own tools are his: launched for the house, a tool of his goes
                 # once the base and the locks let it (ledger R35), as his rights opened every
-                # tool of his to him before.
+                # tool of his to him before. Not a tool a trigger's run launches: what its key
+                # does not cover does not go (design of step 3, part 3.8).
                 return Allow()
             if judge is None:
                 return Allow(rule="yes")

@@ -415,6 +415,15 @@ class LaunchScope:
     # The links sealed for this launch and its chain (``people.sealed``): opened in the body of a
     # request out of the tool and operation they are for, scrubbed from what comes back.
     sealed: SealedLinks | None = None
+    # A trigger's launch, or one within it (design of step 3, part 3.8): the trigger whose key
+    # covers its tool and, when its arguments name one (``do``), that operation alone; a tool it
+    # launches is judged with that key (level 0 alone), never with the house's own tools.
+    trigger_id: uuid.UUID | None = None
+
+    def trigger_covers(self, operation: str) -> bool:
+        """Whether this launch may begin ``operation``: any, unless a trigger's key names one."""
+        named = self.arguments.get("do")
+        return self.trigger_id is None or not isinstance(named, str) or operation == named
 
     def bound(self, key: str) -> int:
         """The value of the setting ``key`` for this launch."""
@@ -1027,6 +1036,8 @@ class Means:
         operation = self._operation_of(ask)
         if not isinstance(operation, Operation):
             return operation
+        if not self._scope.trigger_covers(ask.operation):
+            return _refused("not_allowed", "its trigger's key covers another operation")
         kept = (
             self._occurrence,
             dict(self._begins),
@@ -1605,6 +1616,7 @@ class Means:
             for_whom=scope.for_whom,
             cause="tool",
             within=scope,
+            trigger_id=scope.trigger_id,
         )
         if came.status == "done":
             return {"ok": came.result}

@@ -489,20 +489,6 @@ async def test_a_forged_event_runs_what_its_trigger_covers(session_factory, live
     assert runs == ["start", "heard"]
 
 
-_GRANT_ONLY_ON_THE_TOOL = (
-    "hole: the grant a trigger keeps (access.grants.keep_for_trigger) is on the tool's launch "
-    "alone (made.<name>), and is read only for that launch (launch._judged): inside the run, "
-    "each request is judged with the assistant's own rights for the house "
-    "(means._judged, access_of.program_decision with no grant_ids), so a forged event "
-)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason=_GRANT_ONLY_ON_THE_TOOL
-    + "lets the run begin an operation that acts ('act'), not the one its trigger is for "
-    "('heard') (design 3.8: each operation it begins passes level 0 with the trigger's grant)",
-)
 async def test_a_forged_event_begins_no_operation_its_trigger_does_not_cover(
     session_factory, live_clock, add_member
 ):
@@ -512,12 +498,6 @@ async def test_a_forged_event_begins_no_operation_its_trigger_does_not_cover(
     assert "refused" in answers[0], answers
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=_GRANT_ONLY_ON_THE_TOOL
-    + "lets the run launch another tool, one that opens the door (a launch within a house "
-    "run goes once the base and the locks let it: access_of.program_decision, ledger R35)",
-)
 async def test_a_forged_event_launches_no_other_tool(session_factory, live_clock, add_member):
     answers, runs = await _a_forged_event(
         session_factory, live_clock, add_member,
