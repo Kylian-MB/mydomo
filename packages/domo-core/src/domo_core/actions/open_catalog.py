@@ -109,7 +109,6 @@ async def load_policy(session: AsyncSession, base: PolicyTables = DEFAULT_POLICY
     return PolicyTables(
         known=base.known | frozenset(kinds),
         allowed=base.allowed,
-        limits=base.limits,
         kinds=MappingProxyType({**base.kinds, **kinds}),
         domo=base.domo | frozenset(kinds),
     )

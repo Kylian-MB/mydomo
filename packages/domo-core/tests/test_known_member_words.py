@@ -408,7 +408,7 @@ async def _went_wrong_for(session_factory, person: Person) -> WentWrong:
 
 
 async def test_a_complaint_is_noted_with_a_members_words_in_the_turn(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     said = "You told Dana about my surprise! Why would you do that?"
     turn, reply_id, _ = await _turn(session_factory, alex, said=said, **MEMBERS)
     record = await handle_tool_call(_complaint(), ctx=turn, reply_id=reply_id)
@@ -420,7 +420,7 @@ async def test_a_complaint_is_noted_with_a_members_words_in_the_turn(session_fac
 
 
 async def test_a_complaint_is_noted_after_a_programs_text_when_they_wrote(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     said = "That was wrong!"
     # Words told to the turn they wrote in, then what a tool he made gave in it.
     told, reply_id, _ = await _turn(session_factory, alex, said=said, told_outside=True)
@@ -443,7 +443,7 @@ async def test_a_complaint_is_noted_after_a_programs_text_when_they_wrote(sessio
 
 
 async def test_a_complaint_is_refused_when_nobody_wrote(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     for label, changes in NOBODY_WROTE.items():
         turn, reply_id, _ = await _turn(session_factory, alex, **changes)
         record = await handle_tool_call(_complaint(), ctx=turn, reply_id=reply_id)
@@ -460,7 +460,7 @@ def test_went_wrong_note_says_a_complaint_is_theirs():
 
 
 async def test_asking_why_is_marked_with_a_members_words_in_their_turn(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     fact = await _went_wrong_for(session_factory, alex)
     turn, reply_id, _ = await _turn(session_factory, alex, said="That was wrong!", **MEMBERS)
     record = await handle_tool_call(_asked_why(fact), ctx=turn, reply_id=reply_id)
@@ -468,7 +468,7 @@ async def test_asking_why_is_marked_with_a_members_words_in_their_turn(session_f
 
 
 async def test_asking_why_is_marked_whatever_the_turn(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     for label, changes in {**NOBODY_WROTE, "after a tool he made returned": None}.items():
         fact = await _went_wrong_for(session_factory, alex)
         turn, reply_id, _ = await _turn(session_factory, alex, **(changes or {}))
@@ -480,7 +480,7 @@ async def test_asking_why_is_marked_whatever_the_turn(session_factory):
 
 
 async def test_asking_why_is_still_only_about_what_is_theirs_then(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     of_dana = await _went_wrong_for(session_factory, people["Dana"])
     for label, changes in NOBODY_WROTE.items():
         turn, reply_id, _ = await _turn(session_factory, people["Alex"], **changes)

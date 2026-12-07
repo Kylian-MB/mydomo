@@ -440,7 +440,7 @@ async def _went_wrong(session_factory: Any) -> list[WentWrong]:
 async def test_each_mistake_leaves_a_fact_in_the_table_of_what_went_wrong(
     session_factory, monkeypatch
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     ids = await _his_three_acts(session_factory, people)
     earlier = {
@@ -482,7 +482,7 @@ async def test_each_mistake_leaves_a_fact_in_the_table_of_what_went_wrong(
 async def test_the_same_mistakes_undone_by_the_owner_are_found_by_what_undoes_his(
     session_factory, monkeypatch
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     ids = await _his_three_acts(session_factory, people)
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"], said="You got these wrong.")
@@ -523,7 +523,7 @@ async def test_the_same_mistakes_undone_by_the_owner_are_found_by_what_undoes_hi
 async def test_a_mistaken_access_is_removed_at_once_and_the_owner_is_owed_the_story(
     session_factory, monkeypatch
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     ids = await _his_three_acts(session_factory, people)
     async with session_factory() as writer:
@@ -572,9 +572,7 @@ async def test_a_mistaken_access_is_removed_at_once_and_the_owner_is_owed_the_st
 
 
 async def _two_accounts(session_factory: Any) -> dict[str, Person]:
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "adult"), grants=False
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "adult"))
     async with session_factory() as writer:
         account = (
             await writer.scalars(select(Account).where(Account.person_id == people["Sam"].id))
@@ -679,7 +677,7 @@ async def test_a_split_brings_the_closed_account_back(session_factory, monkeypat
 async def test_the_assistant_merges_someone_refused_and_the_record_is_refused(
     session_factory, monkeypatch
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     async with session_factory() as writer:
         tom = a_record("Tom")
@@ -939,7 +937,7 @@ async def test_a_split_gives_an_access_back_only_through_the_single_door(session
 async def _tom_merged_into_sam_then_sam_removed(session_factory: Any) -> dict[str, Person]:
     """The assistant merged Tom (an adult with an access) into Sam (a record) yesterday; Dana
     removed Sam this morning: splitting gives Tom his access back."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     async with session_factory() as writer:
         sam = a_record("Sam")
         tom = a_record(
@@ -1041,7 +1039,7 @@ async def test_what_stayed_on_the_absorbed_record_goes_when_the_trace_is_emptied
 
 
 async def test_the_owner_s_record_is_always_the_one_kept(session_factory, monkeypatch):
-    people = await _people(session_factory, ("Alex", "owner"), ("Sam", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Sam", "adult"))
     _judge(monkeypatch)
     alex, sam = people["Alex"], people["Sam"]
     # The owner's own request, naming himself as the one absorbed; then the assistant's idea in
@@ -1486,7 +1484,7 @@ async def _withdrawn(session: Any, alex: Person, person: Person, at: datetime) -
 async def test_the_owner_s_split_never_lifts_his_withdrawal(session_factory, monkeypatch):
     """Alex withdrew Tom; the assistant had wrongly merged Tom into Sam; Alex says "split them":
     Tom's record is back, without access, the withdrawal stands, and the facts say so."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     async with session_factory() as writer:
         alex = await writer.get(Person, people["Alex"].id)
         assert alex is not None
@@ -1517,7 +1515,7 @@ async def test_a_withdrawal_set_on_the_kept_record_since_the_merge_is_told_and_k
     """Tom (with an access) merged into Sam, who had one too; Alex then withdrew Sam: it binds
     both. Alex splits: Tom comes back without access, under the withdrawal, Sam's access stays
     gone, and the facts say so."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     async with session_factory() as writer:
         alex = await writer.get(Person, people["Alex"].id)
         assert alex is not None
@@ -1626,7 +1624,7 @@ async def test_an_earlier_merge_is_split_after_the_later_one(session, add_person
 async def test_a_mistaken_access_that_already_ended_still_gives_the_story(
     session_factory, monkeypatch
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     async with session_factory() as writer:
         tom = a_record(
@@ -1649,7 +1647,7 @@ async def test_a_mistaken_access_that_already_ended_still_gives_the_story(
 async def test_the_owner_taking_back_an_access_given_by_mistake_withdraws_it(
     session_factory, monkeypatch
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     ids = await _his_three_acts(session_factory, people)
     ctx, reply_id, notified = await _turn(session_factory, people["Alex"], said="Not him.")
@@ -1668,7 +1666,7 @@ async def test_the_owner_taking_back_an_access_given_by_mistake_withdraws_it(
 
 
 async def test_the_child_mark_the_merge_adds_is_said(session_factory, monkeypatch):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     async with session_factory() as writer:
         young = a_record("Paul", is_child=True)
@@ -1724,7 +1722,7 @@ async def test_the_owner_kept_is_never_put_under_the_other_record_s_directive(
 
 
 async def test_the_merge_says_the_directive_it_ended_for_the_owner(session_factory, monkeypatch):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     _judge(monkeypatch)
     alex = people["Alex"]
     async with session_factory() as writer:

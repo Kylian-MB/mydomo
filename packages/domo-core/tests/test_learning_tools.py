@@ -50,7 +50,7 @@ def note(**changes: Any) -> ToolCall:
 
 
 async def test_a_complaint_is_noted_with_their_words_and_the_subject(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     ctx, reply_id, _ = await _turn(
         session_factory, alex, said="You told Dana about my surprise! Why would you do that?"
     )
@@ -74,7 +74,7 @@ async def test_a_long_message_is_cut_and_without_a_kept_message_there_is_no_reas
     session_factory,
 ):
     # R57: the reason is the person's own message or nothing, never his wording under their name.
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     ctx, reply_id, _ = await _turn(session_factory, alex, said="word " * 120)
     assert (await handle_tool_call(note(), ctx=ctx, reply_id=reply_id)).status == "done"
     secret = "the code is sk0123456789abcdef0123456789abcdef"
@@ -89,7 +89,7 @@ async def test_a_long_message_is_cut_and_without_a_kept_message_there_is_no_reas
 
 
 async def test_his_words_are_never_kept_as_the_reason(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     ctx, reply_id, _ = await _turn(session_factory, alex, said=None)
     await handle_tool_call(note(words="UNIQUE-RENDERING"), ctx=ctx, reply_id=reply_id)
     [fact] = await facts(session_factory)
@@ -97,7 +97,7 @@ async def test_his_words_are_never_kept_as_the_reason(session_factory):
 
 
 async def test_asked_for_nothing_is_never_a_wrong_verdict(session_factory, monkeypatch):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     _judge(monkeypatch, Judgement("do", "they invite friends often"))
     ctx, reply_id, _ = await _turn(session_factory, alex, said="Invite Tom for the night.")
     assert (await handle_tool_call(invite(), ctx=ctx, reply_id=reply_id)).status == "done"
@@ -111,7 +111,7 @@ async def test_asked_for_nothing_is_never_a_wrong_verdict(session_factory, monke
 
 
 async def test_a_wasted_yes_is_noted_as_asked_for_nothing(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     ctx, reply_id, _ = await _turn(session_factory, alex, said="Why do you ask me every time?")
     record = await handle_tool_call(
         note(what="asked_for_nothing", subject=None, action_type="note.leave"),
@@ -126,7 +126,7 @@ async def test_a_wasted_yes_is_noted_as_asked_for_nothing(session_factory):
 async def test_a_complaint_about_what_the_judge_let_through_is_a_wrong_verdict_too(
     session_factory, monkeypatch
 ):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     _judge(monkeypatch, Judgement("do", "they invite friends often"))
     ctx, reply_id, _ = await _turn(session_factory, alex, said="Invite Tom for the night.")
     assert (await handle_tool_call(invite(), ctx=ctx, reply_id=reply_id)).status == "done"
@@ -147,7 +147,7 @@ async def test_a_complaint_about_what_the_judge_let_through_is_a_wrong_verdict_t
 async def test_a_complaint_about_what_the_judge_did_not_let_through_is_no_wrong_verdict(
     session_factory, monkeypatch
 ):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     # A silent judge's fallback let it through: no verdict of his was wrong.
     _judge(monkeypatch, Judgement("do", fallback="timeout"))
     ctx, reply_id, _ = await _turn(session_factory, alex, said="Invite Tom for the night.")
@@ -160,7 +160,7 @@ async def test_a_complaint_about_what_the_judge_did_not_let_through_is_no_wrong_
 
 
 async def test_a_complaint_is_noted_only_in_a_turn_they_wrote_in(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     # A turn he began: nobody wrote, so no complaint is theirs.
     ctx, reply_id, _ = await _turn(session_factory, alex, reply_message_id=None)
     record = await handle_tool_call(note(), ctx=ctx, reply_id=reply_id)
@@ -184,7 +184,7 @@ async def test_a_complaint_is_noted_only_in_a_turn_they_wrote_in(session_factory
 
 
 async def test_a_complaint_names_a_known_type_and_a_plain_subject(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     ctx, reply_id, _ = await _turn(session_factory, alex, said="That was wrong!")
     for bad, code in (
         (note(action_type="no.such_type"), "invalid"),
@@ -238,7 +238,7 @@ async def a_turn(session_factory: Any, person: Any, **changes: Any) -> tuple[Any
 async def test_a_correction_is_noted_with_their_words_and_the_act_it_corrects(
     session_factory, monkeypatch
 ):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     _judge(monkeypatch, Judgement("do", "they invite friends often"))
     ctx, reply_id = await a_turn(session_factory, alex, said="Invite Tom for the night.")
     assert (await handle_tool_call(invite(), ctx=ctx, reply_id=reply_id)).status == "done"
@@ -262,7 +262,7 @@ async def test_a_correction_is_noted_with_their_words_and_the_act_it_corrects(
 async def test_a_correction_with_no_such_act_before_is_noted_without_one(
     session_factory, monkeypatch
 ):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     # The act is of an older reply, two replies back: only the reply just before is searched,
     # and it holds no act of that type, so no id.
     _judge(monkeypatch, Judgement("do", "they invite friends often"))
@@ -275,14 +275,14 @@ async def test_a_correction_with_no_such_act_before_is_noted_without_one(
     [fact] = await facts(session_factory)
     assert (fact.kind, fact.action_id, fact.reason) == ("corrected_by_them", None, CORRECTION)
     # With no reply before at all, the same.
-    dana = (await _people(session_factory, ("Dana", "adult"), grants=False))["Dana"]
+    dana = (await _people(session_factory, ("Dana", "adult")))["Dana"]
     ctx, reply_id = await a_turn(session_factory, dana, said=CORRECTION)
     assert (await handle_tool_call(correction(), ctx=ctx, reply_id=reply_id)).status == "done"
     assert [fact.action_id for fact in await facts(session_factory)] == [None, None]
 
 
 async def test_a_correction_is_theirs_only_in_a_turn_that_answers_them(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     ctx, reply_id = await a_turn(session_factory, alex, reply_message_id=None)
     record = await handle_tool_call(correction(), ctx=ctx, reply_id=reply_id)
     assert record.status == "invalid"
@@ -291,7 +291,7 @@ async def test_a_correction_is_theirs_only_in_a_turn_that_answers_them(session_f
 
 
 async def test_a_correction_looks_for_no_wrong_verdict(session_factory, monkeypatch):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     # The judge let the invitation through with nothing asked: a complaint would make it a
     # wrong verdict, a correction does not.
     _judge(monkeypatch, Judgement("do", "they invite friends often"))
@@ -335,7 +335,7 @@ async def a_fact(session_factory: Any, **changes: Any) -> WentWrong:
 
 
 async def test_asking_why_is_allowed_once(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     fact = await a_fact(session_factory, by=alex.id, about=alex.id, of_domo=True)
     ctx, reply_id, _ = await _turn(session_factory, alex, said="That was wrong!")
     first = await handle_tool_call(call(ASKED, {"id": str(fact.id)}), ctx=ctx, reply_id=reply_id)
@@ -349,7 +349,7 @@ async def test_asking_why_is_allowed_once(session_factory):
 
 
 async def test_asking_why_is_only_about_what_is_theirs_whatever_the_turn(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     alex, dana = people["Alex"], people["Dana"]
     theirs = await a_fact(session_factory, by=dana.id, about=dana.id, of_domo=True)
     ctx, reply_id, _ = await _turn(session_factory, alex, said="That was wrong!")
@@ -489,7 +489,7 @@ async def test_the_context_shows_the_last_five_with_their_id_and_whether_he_aske
 async def test_a_fact_about_nobody_is_shown_only_in_a_turn_on_his_own(session_factory):
     from domo_core.learning.shown import went_wrong_shown
 
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     await a_fact(session_factory, kind="build_abandoned", of_domo=True, reason="gave up")
     async with session_factory() as session:
         assert await went_wrong_shown(session, alex, None, now=NOW) == ()

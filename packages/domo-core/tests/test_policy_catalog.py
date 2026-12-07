@@ -17,7 +17,6 @@ from domo_core.actions.catalog import (
     ADULT_AGREES_FOR_A_CHILD,
     ALLOWED_ACTIONS,
     CHANGES_NOTHING,
-    DEFAULT_LIMITS,
     DEFAULT_POLICY,
     JUDGED_WITHIN,
     KNOWN_ACTIONS,
@@ -555,12 +554,7 @@ def test_from_json_refuses_what_is_not_an_object():
 
 
 def test_no_limit_of_the_catalog_reads_a_length_of_stay():
-    # Inviting asks the owner when the assistant judged so (0.9.1), and nothing else; a new link
-    # follows inviting (``RIGHTS_OF``).
-    inviting = DEFAULT_LIMITS["household.invite"]
-    assert set(DEFAULT_LIMITS) == {"household.invite", "household.invite_again"}
-    assert DEFAULT_LIMITS["household.invite_again"] is inviting
-    assert "days" not in inviting.expression and "days" not in inviting.summary
+    # The catalog writes no limit of its own any more (step 3); the tools say no length either.
     for name in ("household_invite", "household_change_role", "household_bring_back"):
         description = TOOLS[name].definition.description
         assert "days at most" not in description, name

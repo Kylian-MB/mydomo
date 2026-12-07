@@ -845,9 +845,7 @@ def _call(tool_name: str, arguments: dict[str, Any]) -> ToolCall:
 
 async def _house(session_factory: SessionFactory) -> dict[str, Person]:
     """Alex, the owner; Dana, an adult; Paul, a child: each with a conversation."""
-    return await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "child"), grants=False
-    )
+    return await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "child"))
 
 
 async def _in_turn(
@@ -1001,9 +999,7 @@ async def test_an_adult_s_agreement_from_a_right_never_replaces_the_owner_s_yes(
 ):
     # Fix round 1 (ruling R71): the owner the tool names stays the least approver of a removed
     # house account asked again, even when a right asks an adult's agreement for Dana.
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "adult"), grants=False
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "adult"))
     alex, dana, tom = people["Alex"], people["Dana"], people["Tom"]
     gatekeeper = FakeGatekeeper()
     await _removed_by_alex(session_factory, alex, gatekeeper)

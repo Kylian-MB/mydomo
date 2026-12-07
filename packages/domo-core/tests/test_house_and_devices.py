@@ -98,7 +98,7 @@ async def _house_set_right(session_factory: Any, by: Any, **right: Any) -> None:
 
 
 async def test_a_deny_of_house_set_written_for_him_holds_on_his_own(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     alex = people["Alex"]
     await _house_set_right(session_factory, alex, for_domo=True, access="deny")
     ctx, _, _ = await _turn(session_factory, alex, on_his_own=True, reply_message_id=None)
@@ -108,7 +108,7 @@ async def test_a_deny_of_house_set_written_for_him_holds_on_his_own(session_fact
 
 
 async def test_a_right_on_house_set_that_asks_first_is_no_at_once(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     alex, dana = people["Alex"], people["Dana"]
     await _house_set_right(session_factory, alex, person_id=dana.id, access="allow", ask="yes")
     ctx, _, _ = await _turn(session_factory, dana)
@@ -117,7 +117,7 @@ async def test_a_right_on_house_set_that_asks_first_is_no_at_once(session_factor
 
 
 async def test_a_plain_right_on_house_set_sets_at_once(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     alex, dana = people["Alex"], people["Dana"]
     await _house_set_right(session_factory, alex, person_id=dana.id, access="allow")
     ctx, _, _ = await _turn(session_factory, dana)

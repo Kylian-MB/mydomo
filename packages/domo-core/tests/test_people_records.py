@@ -503,7 +503,7 @@ async def _marked_tom_who_said_his_age(session_factory: Any, alex: Person) -> tu
 async def test_lifting_a_child_s_mark_on_his_own_idea_is_judged(session_factory, monkeypatch):
     """Tom said "I'm nineteen"; in Alex's turn the assistant lifts the mark from that date: the
     judge weighs it, told the date is Tom's own word."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     tom, adult = await _marked_tom_who_said_his_age(session_factory, people["Alex"])
     judged = _judge(monkeypatch)
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
@@ -547,7 +547,7 @@ async def _lift_facts(session_factory: Any, monkeypatch: Any, speaker: Person, *
 async def test_a_date_given_in_the_call_is_told_as_given_now(session_factory, monkeypatch):
     """Dana relays "Tom is nineteen" (or it was kept in free text): the date given in the call
     is told as given now, never as a sure one."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     await _marked_tom(session_factory, people["Alex"])
     adult = NOW.date().replace(year=NOW.year - 19).isoformat()
     facts = await _lift_facts(session_factory, monkeypatch, people["Dana"], born_on=adult)
@@ -557,9 +557,7 @@ async def test_a_date_given_in_the_call_is_told_as_given_now(session_factory, mo
 async def test_a_date_already_on_the_record_is_told_as_such(session_factory, monkeypatch):
     """Sam, passing by, said Tom's date in Dana's turn: it is on the record; a later lift with
     no date in the call says the date comes from the record."""
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "guest"), grants=False
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "guest"))
     tom = await _marked_tom(session_factory, people["Alex"])
     adult = NOW.date().replace(year=NOW.year - 19)
     async with session_factory() as writer:
@@ -580,7 +578,7 @@ async def test_a_date_already_on_the_record_is_told_as_such(session_factory, mon
 
 
 async def test_a_lift_with_no_date_known_says_so(session_factory, monkeypatch):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     await _marked_tom(session_factory, people["Alex"])
     facts = await _lift_facts(session_factory, monkeypatch, people["Alex"])
     assert (facts["born_on"], facts["age"], facts["date_from"]) == (None, None, "none")
@@ -591,7 +589,7 @@ async def test_in_the_child_s_own_turn_the_judge_reads_the_date_the_lift_rests_o
 ):
     """In Tom's own turn the date he gives is kept as his word, never lifted on: the judge is told
     the date the lift would rest on (none here), not the one of the call."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Tom", "guest"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Tom", "guest"))
     async with session_factory() as writer:
         tom = await writer.get(Person, people["Tom"].id)
         assert tom is not None
@@ -604,7 +602,7 @@ async def test_in_the_child_s_own_turn_the_judge_reads_the_date_the_lift_rests_o
 
 async def test_his_own_lift_tells_the_owner_when_he_judges_so(session_factory, monkeypatch):
     """On a clock that moves at each reading, as in production."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     tom, adult = await _marked_tom_who_said_his_age(session_factory, people["Alex"])
     _judge(monkeypatch)
     ctx, reply_id, notified = await _turn(session_factory, people["Dana"], clock=Ticking(LIVE))
@@ -635,7 +633,7 @@ async def test_his_own_lift_tells_the_owner_when_he_judges_so(session_factory, m
 
 
 async def test_a_mark_lift_his_judge_is_silent_on_is_left_undone(session_factory, monkeypatch):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     tom, adult = await _marked_tom_who_said_his_age(session_factory, people["Alex"])
     _judge(monkeypatch, fallback("no_model", they_asked=False))
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
@@ -655,7 +653,7 @@ async def test_a_mark_lift_his_judge_is_silent_on_is_left_undone(session_factory
 
 
 async def test_the_owner_s_own_order_to_lift_the_mark_is_not_judged(session_factory, monkeypatch):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     tom, _ = await _marked_tom_who_said_his_age(session_factory, people["Alex"])
     judged = _judge(monkeypatch)
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
@@ -1180,7 +1178,7 @@ async def test_the_owner_looks_at_a_record_even_with_a_note_told_in_his_turn(
 ):
     """Dana's request waits for Alex's yes, and a note is told in his turn: "show me Tom's
     record" is still his own request."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     async with session_factory() as writer:
         writer.add(
             Person(
@@ -1204,7 +1202,7 @@ async def test_the_owner_looks_at_a_record_even_with_a_note_told_in_his_turn(
 async def test_a_right_to_look_at_records_the_owner_gave_works(session_factory, monkeypatch):
     """Alex gives Dana the right to look at the records: "what do you know of Tom?" is no longer
     refused by the code; without it, it is."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     async with session_factory() as writer:
         writer.add(
             Person(
@@ -1243,7 +1241,7 @@ async def test_a_right_to_look_at_records_the_owner_gave_works(session_factory, 
 async def test_the_owner_s_planned_turn_looks_at_a_record(session_factory, monkeypatch):
     """Alex: "tomorrow at eight, tell me what you know of Tom". At eight the plan keeps his words
     (``asked_before``), no message of his is answered: the look at Tom is his request still."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     async with session_factory() as writer:
         writer.add(
             Person(
@@ -1273,9 +1271,7 @@ async def test_a_right_to_look_at_one_record_is_read_with_its_condition(
 ):
     """Alex wrote "Dana may look at Paul's record": Dana sees Paul's, not Tom's, and still her
     own (the right is about others' records: written as the rights writer is told to)."""
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "child"), grants=False
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "child"))
     paul = people["Paul"]
     async with session_factory() as writer:
         writer.add(

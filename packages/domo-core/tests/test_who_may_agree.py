@@ -52,7 +52,7 @@ def run_by_hand() -> ToolCall:
 async def test_the_owner_s_rule_on_his_act_in_the_owner_s_own_turn_is_the_owner_s_to_answer(
     session_factory,
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     alex = people["Alex"]
     await _ask_me_first_on_his_runs(session_factory, alex)
     ctx, reply_id, _ = await _turn(session_factory, alex)
@@ -67,7 +67,7 @@ async def test_the_owner_s_rule_on_his_act_in_the_owner_s_own_turn_is_the_owner_
 async def test_the_owner_s_rule_on_his_act_in_dana_s_turn_takes_the_owner_s_yes_alone(
     session_factory,
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     alex, dana = people["Alex"], people["Dana"]
     await _ask_me_first_on_his_runs(session_factory, alex)
     ctx, reply_id, _ = await _turn(session_factory, dana)
@@ -147,7 +147,7 @@ LAST_KEY = DescribedAction(
 
 
 async def test_his_chain_sent_back_for_a_plain_yes_waits_for_the_owner(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     alex, dana = people["Alex"], people["Dana"]
     ctx, reply_id, _ = await _turn(session_factory, alex, on_his_own=True, reply_message_id=None)
     ctx.domo_message_id = reply_id

@@ -109,7 +109,7 @@ async def count(session_factory: Any, model: Any) -> int:
 async def test_a_promise_is_kept_the_day_the_person_is_recognised_without_asking_again(
     session_factory, monkeypatch
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     judged = _judge(monkeypatch)
     # The owner's own words: the promise is noted, nobody is asked to say yes.
     ctx, reply_id, _ = await _turn(
@@ -181,7 +181,7 @@ async def test_a_promise_is_kept_the_day_the_person_is_recognised_without_asking
 async def test_a_promise_kept_in_the_turn_of_the_one_it_serves_says_so_to_the_judge(
     session_factory, monkeypatch
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Sam", "guest"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Sam", "guest"))
     sam = people["Sam"]
     promised = await promise_row(session_factory, role="adult")
     judged = _judge(monkeypatch, Judgement("do_not", reason="he only said who he is"))
@@ -214,7 +214,7 @@ async def test_a_promise_kept_in_the_turn_of_the_one_it_serves_says_so_to_the_ju
 async def test_a_promise_gives_nothing_to_someone_withdrawn_or_refused_before_or_after(
     session_factory, session, monkeypatch
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     judged = _judge(monkeypatch)
     sam, tom = (await known(session_factory, "Sam", "Tom")).values()
     first = await promise_row(session_factory)
@@ -321,7 +321,7 @@ async def test_a_promise_gives_nothing_to_someone_withdrawn_or_refused_before_or
 
 
 async def test_only_the_owners_promise_is_an_order(session_factory, monkeypatch):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     alex_ctx, alex_reply, _ = await _turn(
         session_factory, people["Alex"], said="Give access to my cousin."
@@ -400,7 +400,7 @@ async def test_only_the_owners_promise_is_an_order(session_factory, monkeypatch)
 
 
 async def test_a_promise_kept_for_two_children_closes_once(session_factory, monkeypatch):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     _judge(monkeypatch)
     paul, tom = (await known(session_factory, "Paul", "Tom", role="child")).values()
     promised = await promise_row(
@@ -483,7 +483,7 @@ async def test_a_guest_is_told_nothing_of_the_promises(
 async def test_a_role_given_by_a_kept_promise_then_changed_is_noted_as_undone(
     session_factory, monkeypatch
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     sam = (await known(session_factory, "Sam"))["Sam"]
     promised = await promise_row(session_factory, role="adult", standing="lives_here")
@@ -517,7 +517,7 @@ async def test_a_role_given_by_a_kept_promise_then_changed_is_noted_as_undone(
 async def test_a_dropped_promise_keeps_nobody_and_a_role_it_names_is_never_deleted(
     session_factory, session, monkeypatch
 ):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     _judge(monkeypatch)
     async with session_factory() as writer:
         role = await made_roles.create(
@@ -561,7 +561,7 @@ async def test_a_dropped_promise_keeps_nobody_and_a_role_it_names_is_never_delet
 async def test_a_promised_stay_of_any_length_is_kept_unless_the_owner_limited_it(
     session_factory, monkeypatch, grant
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     judged = _judge(monkeypatch)
     sam, tom = (await known(session_factory, "Sam", "Tom")).values()
     long_stay = await promise_row(session_factory, role="guest", guest_days=90)
@@ -602,7 +602,7 @@ async def test_a_promised_guest_with_no_days_said_stays_with_no_end_as_elsewhere
     """Alex: "when Sam comes, he may stay"; no days said. Sam, known without an account, is let in
     with no end, as a guest given a role with no days is; the judge and the owner's limit read
     that the stay has no end (no_end), so "60 days at most" stops it."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     judged = _judge(monkeypatch)
     sam, tom = (await known(session_factory, "Sam", "Tom")).values()
     for_sam = await promise_row(session_factory, role="guest")
@@ -641,7 +641,7 @@ async def test_a_promise_says_a_guest_may_stay_as_long_as_they_like(
     """Alex: "when Sam comes back he may stay as long as he likes"; Sam is a guest with an
     account. The promise says no end (never with days): kept, Sam is let in with no end, not the
     default stay; the judge reads no_end, and a limit the owner wrote on it still stops Tom's."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     judged = _judge(monkeypatch)
     sam, tom = (await known(session_factory, "Sam", "Tom")).values()
     async with session_factory() as writer:
@@ -709,7 +709,7 @@ async def test_a_promise_kept_after_a_yes_gives_the_stay_that_was_judged_or_stop
     """Dana's request to keep the promise for Sam was judged when Sam's stay ended tomorrow (one
     day, an end). The yes comes after that end: keeping it now would give no end. It stops with
     the true facts, for a new request, and gives nothing."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     [sam] = (await known(session_factory, "Sam", expires_at=LIVE - timedelta(hours=1))).values()
     promised = await promise_row(session_factory, role="guest")
@@ -739,9 +739,7 @@ async def test_a_promise_kept_after_a_yes_gives_the_stay_that_was_judged_or_stop
 async def test_no_new_people_does_not_stop_a_role_change_by_a_promise_but_a_withdrawal_does(
     session_factory, monkeypatch
 ):
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "guest"), grants=False
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "guest"))
     _judge(monkeypatch)
     sam = people["Sam"]
     tom = (await known(session_factory, "Tom"))["Tom"]
@@ -799,7 +797,7 @@ async def test_no_new_people_does_not_stop_a_role_change_by_a_promise_but_a_with
 
 
 async def test_a_withdrawal_leaves_a_closed_promise_closed_and_an_open_one_open(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     paul, tom = (await known(session_factory, "Paul", "Tom", role="child")).values()
     open_one = await promise_row(session_factory, role="child")
     closed_one = await promise_row(session_factory, role="child", description="her cousin")
@@ -855,7 +853,7 @@ async def test_the_owners_limit_on_what_dana_may_promise_binds_the_making(
     may stay as long as he likes". A stay with no end is longer than three days: the limit stops
     it, whether she asks for it herself or the assistant makes it his own in her turn. Two days
     pass."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     await grant("access.promise", person=people["Dana"], access="allow", limit=DANA_THREE_DAYS)
     ctx, reply_id, _ = await _turn(
@@ -887,7 +885,7 @@ async def test_the_limit_of_the_one_who_asked_binds_the_keeping_too(
     keeps them on his own. Sam's two days are within her limit. Tom, known without an account,
     would stay with no end: beyond her limit, the barrier refuses it on her words before any
     judgement. Alex's own promise is his: Paul stays as long as he likes."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     judged = _judge(monkeypatch)
     sam, tom = (await known(session_factory, "Sam", "Tom")).values()
     [paul] = (await known(session_factory, "Paul", is_child=True)).values()
@@ -942,7 +940,7 @@ async def test_a_limit_on_days_stops_a_promise_with_no_end_at_its_keeping(
     """Alex promised Sam a stay with no end. A limit the owner wrote on the days the assistant
     gives when he keeps a promise ("60 days at most") reads a stay with no end as longer: it is
     not kept."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     _judge(monkeypatch)
     [sam] = (await known(session_factory, "Sam")).values()
     promised = await promise_row(
@@ -969,7 +967,7 @@ async def test_a_limit_on_days_stops_a_promise_with_no_end_at_its_keeping(
 async def test_no_end_is_kept_on_a_promise_for_a_guest_only(session_factory, monkeypatch):
     """Alex promises his cousin access as an adult "with no end": an adult stays for good
     anyway, so the promise keeps no such word, and the look at what waits does not show one."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     _judge(monkeypatch)
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"], said="My cousin may come.")
     made = await run(
@@ -1000,7 +998,7 @@ async def test_beyond_what_dana_promised_alex_is_asked_at_the_keeping(
     what was described when she asked: Alex is asked then, and nothing is given before his yes.
     Her promise of two days for Sam is kept without asking anyone. A promise of no end for Paul
     that Alex agreed to when it was made is kept without asking him again."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     sam, tom = (await known(session_factory, "Sam", "Tom")).values()
     [paul] = (await known(session_factory, "Paul", is_child=True)).values()
@@ -1052,7 +1050,7 @@ async def test_the_same_stay_nobody_agreed_to_is_asked_at_the_keeping(
     """Dana promised Paul a stay with no end before Alex wrote "ask me first beyond three days".
     Nobody was asked when it was made: keeping the very stay she promised still asks Alex, and
     nothing is given before his yes."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     [paul] = (await known(session_factory, "Paul")).values()
     hers = f"person:{people['Dana'].id}"
@@ -1142,7 +1140,7 @@ async def test_alex_says_in_words_how_dana_may_promise_and_it_binds_making_and_k
     from domo_core.confirmations.service import decide_confirmation, requester_context
     from test_rights_writer import Writer, submit
 
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     sam, tom = (await known(session_factory, "Sam", "Tom")).values()
     words = "Dana may promise guests access; ask me first beyond three days"
@@ -1226,7 +1224,7 @@ async def test_a_promise_kept_for_someone_who_left_with_an_account_makes_a_retur
     for Alex, and Alex is told. The judge reads where Sam stands and that he has an account."""
     from domo_core.household.models import Invitation
 
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     judged = _judge(monkeypatch)
     async with session_factory() as writer:
         sam = Person(
@@ -1289,7 +1287,7 @@ async def test_whether_dana_hears_that_the_return_link_waits_for_alex_is_the_ass
     assistant keeps it on his own idea in Dana's turn: the return link waits for Alex, and the
     result says who asked for the promise, that the link waits for the owner, and that telling
     her is his to judge. Nothing in the code tells her, nor keeps him from it."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     async with session_factory() as writer:
         sam = Person(
@@ -1340,7 +1338,7 @@ async def test_a_promise_dropped_while_it_is_kept_gives_nothing(session_factory,
     from sqlalchemy import text
     from test_access_on_records import _waits_on_a_lock
 
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     _judge(monkeypatch)
     [sam] = (await known(session_factory, "Sam")).values()
     promised = await promise_row(

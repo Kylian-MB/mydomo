@@ -127,7 +127,7 @@ async def test_alex_s_change_of_dana_s_request_gets_no_reason_of_her_case(
 async def test_a_reason_said_by_someone_else_is_never_shown_and_lately_has_an_end(
     session_factory,
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     alex, dana = people["Alex"], people["Dana"]
     async with session_factory() as session:
         for by, reason, at in (
@@ -156,7 +156,7 @@ async def test_a_reason_said_by_someone_else_is_never_shown_and_lately_has_an_en
 async def test_a_reason_said_by_someone_else_never_enters_another_person_s_case(
     session_factory, monkeypatch
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     alex, dana = people["Alex"], people["Dana"]
     async with session_factory() as session:
         await note_went_wrong(
@@ -178,7 +178,7 @@ async def test_a_reason_said_by_someone_else_never_enters_another_person_s_case(
 
 
 async def test_a_tool_s_output_makes_the_turn_nobody_s_request(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     ctx, _, _ = await _turn(session_factory, people["Alex"], said="yes, never ask me again")
     assert ctx.they_asked and ctx.answers_them
     ctx.raise_outside_text()

@@ -79,7 +79,7 @@ def system_of(model: FakeChatModel) -> str:
 
 
 async def test_the_assistant_cannot_set_or_lift_a_directive_on_his_own(session_factory, judged):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     paul = await a_record(session_factory, "Paul")
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     # His own idea in the owner's turn.
@@ -115,7 +115,7 @@ async def test_the_assistant_cannot_set_or_lift_a_directive_on_his_own(session_f
 async def test_a_withdrawal_that_deletes_a_made_role_says_which(session_factory, judged):
     """Alex withdraws Tom, the only one carrying "neighbour": the role goes as unused, and the
     result tells Alex which role went."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     async with session_factory() as writer:
         role = await made_roles.create(
             writer,
@@ -142,7 +142,7 @@ async def test_a_withdrawal_that_deletes_a_made_role_says_which(session_factory,
 
 
 async def test_another_adult_cannot_stop_new_people_nor_lift(session_factory, judged):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     made = await run(ctx, reply_id, call("directive_set", kind="no_new_people"))
     assert made.status == "done", made.model_result
@@ -162,7 +162,7 @@ async def test_another_adult_cannot_stop_new_people_nor_lift(session_factory, ju
 async def test_the_owners_directive_in_a_turn_holding_a_members_note_is_judged_and_done(
     session_factory, judged
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     tom = await a_record(session_factory, "Tom", state="has_access")
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"], told_outside=True)
     assert not ctx.they_asked
@@ -184,7 +184,7 @@ async def test_the_owners_directive_in_a_turn_holding_a_members_note_is_judged_a
 
 
 async def test_words_from_outside_alone_never_set_or_lift_a_directive(session_factory, monkeypatch):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     tom = await a_record(session_factory, "Tom", state="has_access")
     clean, clean_reply, _ = await _turn(session_factory, people["Alex"])
     monkeypatch.setattr(execution_module, "judge", Judged())
@@ -237,7 +237,7 @@ async def test_words_from_outside_alone_never_set_or_lift_a_directive(session_fa
 async def test_a_silent_judge_in_an_outside_text_turn_waits_for_the_owners_own_yes(
     session_factory,
 ):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     alex = people["Alex"]
     # No judge model: the judge stays silent, in a turn that holds words from outside.
     ctx, reply_id, _ = await _turn(session_factory, alex, told_outside=True)
@@ -262,7 +262,7 @@ async def test_a_silent_judge_in_an_outside_text_turn_waits_for_the_owners_own_y
 
 
 async def test_the_gate_holds_as_the_call_runs_and_after_the_owners_yes(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     set_ = TOOLS["directive_set"]
     # A stored request run after the owner's yes: no reply of the turn, words from outside in it.
     after_yes, _, _ = await _turn(
@@ -290,7 +290,7 @@ async def test_the_gate_holds_as_the_call_runs_and_after_the_owners_yes(session_
 
 
 async def test_a_name_is_not_resolved_for_anyone_but_the_owner(session_factory, judged):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     dana, dana_reply, _ = await _turn(session_factory, people["Dana"])
     refused = await run(dana, dana_reply, call("directive_set", kind="withdraw", person="Nobody"))
     assert refused.status == "refused" and refused.model_result["reason"] == "not_allowed"
@@ -305,7 +305,7 @@ async def test_a_name_is_not_resolved_for_anyone_but_the_owner(session_factory, 
 async def test_the_owner_withdraws_someone_and_lifts_it_and_looks_at_what_is_in_force(
     session_factory, judged
 ):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     tom = await a_record(session_factory, "Tom", state="has_access", role="guest")
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     until = (LIVE + timedelta(days=2)).isoformat()
@@ -341,7 +341,7 @@ async def test_the_owner_withdraws_someone_and_lifts_it_and_looks_at_what_is_in_
 
 
 async def test_refusing_someone_not_known_yet_makes_a_refused_record(session_factory, judged):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     said = "the man from the cellar door who keeps ringing"
     refused = await run(ctx, reply_id, call("directive_set", kind="refuse", description=said))
@@ -360,7 +360,7 @@ async def test_refusing_someone_not_known_yet_makes_a_refused_record(session_fac
 async def test_a_withdrawal_names_the_person_and_the_owner_is_never_under_one(
     session_factory, judged
 ):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     for arguments in (
         {"kind": "withdraw"},
@@ -441,7 +441,7 @@ async def test_the_exception_words_reach_the_assistant_as_the_owner_said_them(ow
 async def test_nothing_is_left_half_written_when_a_refusal_of_someone_unknown_fails(
     session_factory, judged, monkeypatch
 ):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
 
     async def fails(*_: Any, **__: Any) -> None:
         raise ValueError("it cannot be set")
@@ -461,7 +461,7 @@ async def test_nothing_is_left_half_written_when_a_refusal_of_someone_unknown_fa
 async def test_a_description_that_is_no_plain_line_is_refused_for_a_new_record(
     session_factory, judged
 ):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     said = "the man‮ at the door"
     bad = await run(ctx, reply_id, call("directive_set", kind="refuse", description=said))

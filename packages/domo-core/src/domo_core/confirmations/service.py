@@ -1701,19 +1701,10 @@ async def _decide(
         # What the request asks now (F21): a rule added since it was made counts.
         rule = decision.rule if isinstance(decision, Allow) else None
         raised = _raise_to(c, rule)
-        if (
-            not chain
-            # Domo's own yes is nobody's: the yes of whoever may answer his request stands.
-            and not c.by_domo
-            # The person it concerns answers it alone, not the one who asked.
-            and c.concerned_id is None
-            and isinstance(decision, Allow)
-            and _the_requesters_own_yes(asked_of(c), current, asker)
-        ):
-            # Nobody else's agreement is needed any more, and the yes it asks is theirs (a chain's
-            # approver's yes covers its requester's own: ``store.covers``).
-            await _reroute(session, c, current, "self", None, replay=replay)
-            return "approver_changed", rerouted_yes(c)
+        # Whose yes the request needs was decided when it was asked (access, ledger R33): at the
+        # yes, access reads only the base and the locks, so an ``Allow`` here says nothing holds
+        # it back, never that nobody else's agreement is needed any more. The approver's yes
+        # stands; it is never sent back to the one who asked.
         not_enough = _not_enough(asked_of_a_yes(c, sure, rule), via)
         if not_enough is not None:
             # This yes does not give it: nothing changes but what the request asks now.

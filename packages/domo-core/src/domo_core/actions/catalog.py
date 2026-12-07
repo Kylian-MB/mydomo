@@ -29,18 +29,11 @@ the rights, which nothing given by the owner can move. Handing the owner's role 
 (``successors.*``) is another: seen and changed by the owner alone.
 
 The owner's rights (``access.grants``) sit on top of these tables: what they do not say, the
-catalog says. A limit (``Limit``) is defined here, in the base module, because the catalog's own
-limits are written with it too; ``access.grants`` re-exports it (this module never imports that
-one).
-
-The catalog's own limits (``DEFAULT_LIMITS``, spec 5.11) are rules of the product the owner may
-replace: an invitation the assistant judged should wait for the owner's yes waits for it. A right
-that carries a limit replaces the default one, and a right whose limit is ``"allow"`` lifts it. No
-limit of the catalog reads the length of a stay (audit POL-5): a stay of any length, or with no
-end, is the owner's order or the assistant's judgement; a limit the owner writes himself on its
-``days`` still applies before any judgement. What stays in the tools is technical or about
-integrity: lengths of texts, names that tell people apart, the owner's role never given, the owner
-never removed and never leaving (they hand their role over first).
+catalog says. The catalog writes no limit of its own any more (step 3): an invitation the assistant
+thinks should wait for the owner is his judgement, and the length of a stay is read by no rule of
+the code (audit POL-5). What stays in the tools is technical or about integrity: lengths of texts,
+names that tell people apart, the owner's role never given, the owner never removed and never
+leaving (they hand their role over first).
 
 Leaving the household oneself (``household.leave``, spec 5.9) is every person's, the guest's too (a
 guest may leave early); an adult agrees first for a child. Removing someone else
@@ -104,8 +97,8 @@ owner takes back anyone's, and nobody else does (the tool's own refusal, whateve
 Inviting someone (``household.invite``), and every other gesture on the people of the house and
 their roles (``PEOPLE_GESTURES``), is in no role (ruling 14): the owner's and Domo's, and the owner
 may open one to a precise person by a right. Domo sends an invitation to the owner first when it
-seems to deserve it; the call says so (``owner_first``, one of its facts), and the catalog's limit
-of inviting then asks the owner. The roles Domo makes start from a built-in base and never hold
+seems to deserve it; the call says so (``owner_first``, one of its facts), which whoever judges the
+invitation reads. The roles Domo makes start from a built-in base and never hold
 what is above their ceiling (``ROLE_CEILING``); a child-marked person gets nothing reserved to
 adults from a role (``adults_only``). Who may agree for a child is a right to read
 (``CHILD_AGREE``), the adults' by default.
@@ -1347,45 +1340,6 @@ def actions_allowed(role: Role) -> frozenset[str]:
 
 
 @dataclass(frozen=True)
-class Limit:
-    """A limit on an action type (spec 5.5): a CEL ``expression`` that answers ``"allow"``,
-    ``"refuse"``, ``"ask_owner"`` or ``"judge"`` (nothing compiles it since access replaced it);
-    the ``judge_question`` that says, in words, what must be understood when it answers
-    ``"judge"`` (``None`` otherwise); and the ``summary`` that says the limit in plain words (a
-    right's limit has its right's summary). Domo may tell the person the summary of a limit that
-    refuses them.
-
-    The owner's rights carry limits (``access.grants``), and so does the catalog
-    (``DEFAULT_LIMITS``)."""
-
-    expression: str
-    judge_question: str | None
-    summary: str
-
-
-# Inviting (the owner's trial of 0.9.1): the owner's yes first when Domo judged the invitation
-# deserves it (``owner_first``). The owner's own request goes on (``barrier.decide``: asking is
-# his agreement). No length of stay is read (audit POL-5).
-_INVITING = Limit(
-    'action.facts.owner_first ? "ask_owner" : "allow"',
-    None,
-    "When the assistant judges that the owner should say yes before someone joins, the "
-    "invitation waits for the owner's yes.",
-)
-
-# The catalog's limits, by action type (see the module docstring). Their summaries are in English,
-# for the model, which says them in the person's language.
-DEFAULT_LIMITS: Mapping[str, Limit] = MappingProxyType(
-    {
-        "household.invite": _INVITING,
-        # Read through the type it follows (``RIGHTS_OF``): the same limit, said for both. A new
-        # link never asks the owner first (its ``owner_first`` is always false).
-        "household.invite_again": _INVITING,
-    }
-)
-
-
-@dataclass(frozen=True)
 class Risks:
     """The four risks of an action (spec 5.3, 2026-11-18): it ``costs`` money, it cannot be undone
     (``irreversible``), it acts on the physical world (``physical``), or it reaches outside the
@@ -1755,8 +1709,7 @@ NOT_ON_HIS_OWN: Final[frozenset[str]] = frozenset(
 @dataclass(frozen=True)
 class PolicyTables:
     """What the barrier decides from: the action types it knows (``known``), who may do which,
-    the limit that applies to an action type when no right sets one (``DEFAULT_LIMITS`` unless a
-    test says otherwise), the kinds of action opened for Domo's tools (``kinds``, by type:
+    the kinds of action opened for Domo's tools (``kinds``, by type:
     ``actions.open_catalog.load_policy`` lays them over the code's, in ``known``, ``allowed`` and
     ``domo`` too), and what Domo himself may do (``domo``, ``DOMO_ACTIONS`` unless said).
 
@@ -1764,7 +1717,6 @@ class PolicyTables:
 
     known: frozenset[str]
     allowed: Mapping[Role, frozenset[str]]
-    limits: Mapping[str, Limit] = DEFAULT_LIMITS
     kinds: Mapping[str, OpenKind] = NO_KINDS
     domo: frozenset[str] = DOMO_ACTIONS
 

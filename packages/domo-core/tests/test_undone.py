@@ -67,7 +67,7 @@ async def his_plan(session_factory: Any, alex: Person) -> str:
 
 
 async def test_cancelling_a_plan_he_set_alone_tells_him_and_notes_it(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     plan_id = await his_plan(session_factory, alex)
     plan_set = await action_of(session_factory, "plan.set")
     assert (plan_set.by_domo, plan_set.idea_reason) == (False, HIS_REASON)
@@ -92,7 +92,7 @@ async def test_cancelling_a_plan_he_set_alone_tells_him_and_notes_it(session_fac
 
 
 async def test_his_own_undoing_is_not_a_mistake(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     plan_id = await his_plan(session_factory, alex)
     ctx, reply_id, _ = await _turn(
         session_factory, alex, reply_message_id=None, turn_reason="the trip was called off"
@@ -109,7 +109,7 @@ async def test_his_own_undoing_is_not_a_mistake(session_factory):
 
 
 async def test_forgetting_a_memory_a_person_asked_him_to_keep_is_nothing(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     ctx, reply_id, _ = await _turn(session_factory, alex, said="Remember the boiler whistles.")
     kept = await handle_tool_call(
         call("memory_keep", BOILER),
@@ -176,7 +176,7 @@ async def opened_by_him_for(session_factory: Any, person: Person) -> MessageActi
 
 
 async def test_closing_an_address_he_opened_is_noted_under_the_address(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), ("Sam", "guest"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Sam", "guest"))
     alex, sam = people["Alex"], people["Sam"]
     opened = await opened_by_him_for(session_factory, sam)
     ctx, reply_id, _ = await _turn(session_factory, alex, said="Close the box, please.")
@@ -197,7 +197,7 @@ async def test_closing_an_address_he_opened_is_noted_under_the_address(session_f
 
 
 async def test_an_undoing_that_fails_undoes_nothing(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     alex = people["Alex"]
     await opened_by_him_for(session_factory, alex)
     ctx, reply_id, _ = await _turn(session_factory, alex, said="Close the box, please.")
@@ -225,7 +225,7 @@ class _Open(_Close):
 async def test_an_undoing_counts_once_against_the_latest_thing_done(session_factory, monkeypatch):
     # R54: he opens it, Alex closes it (his undone), Alex opens it again himself, then closes it
     # again: the second close undoes Alex's own opening, not his.
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     _judge(monkeypatch, Judgement("do", "their own box"))
     opened = await opened_by_him_for(session_factory, alex)
     tools = {"close_it": _Close(), "open_it": _Open()}
@@ -241,7 +241,7 @@ async def test_an_undoing_counts_once_against_the_latest_thing_done(session_fact
 
 
 async def test_a_plan_he_set_that_the_person_changed_is_theirs_to_cancel(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     plan_id = await his_plan(session_factory, alex)
     ctx, reply_id, _ = await _turn(session_factory, alex, said="Make it about the tickets.")
     changed = await handle_tool_call(
@@ -296,7 +296,7 @@ async def _cancelled_by(session_factory: Any, person: Person) -> Any:
 
 async def test_changing_one_s_own_mind_is_no_mistake_of_his(session_factory, monkeypatch):
     # R53: the person's own request, let through by the judge, undone by the same person.
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     _judge(monkeypatch, Judgement("do", "they invite friends often"))
     await _invited_by(session_factory, alex)
     record = await _cancelled_by(session_factory, alex)
@@ -307,7 +307,7 @@ async def test_changing_one_s_own_mind_is_no_mistake_of_his(session_factory, mon
 async def test_someone_else_undoing_what_the_judge_let_through_is_a_wrong_verdict(
     session_factory, monkeypatch
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     alex, dana = people["Alex"], people["Dana"]
     await _may_invite(session_factory, alex, dana)
     _judge(monkeypatch, Judgement("do", "Dana invites friends often"))
@@ -327,7 +327,7 @@ async def test_someone_else_undoing_what_the_judge_let_through_is_a_wrong_verdic
 
 async def test_a_verdict_the_judge_did_not_give_is_no_wrong_verdict(session_factory, monkeypatch):
     # A silent judge's fallback let it through: no verdict of his was wrong.
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     await _may_invite(session_factory, people["Alex"], people["Dana"])
     _judge(monkeypatch, Judgement("do", fallback="timeout"))
     await _invited_by(session_factory, people["Dana"])
@@ -429,7 +429,7 @@ async def test_cancelling_his_invitation_after_a_yes_counts_when_it_runs(
 
 
 async def test_a_failing_lookup_never_loses_the_record(session_factory, monkeypatch):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     plan_id = await his_plan(session_factory, alex)
 
     async def breaks(*_: Any, **__: Any) -> Any:

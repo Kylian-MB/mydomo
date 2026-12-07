@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from chat_support import an_actor
 from domo_core.access.actor import ROLES
+from domo_core.access.gate import Gates
 from domo_core.channels.api.auth import API
 from domo_core.channels.page.abilities import PAGE
 from domo_core.chat.models import MessageAction
@@ -886,13 +887,15 @@ def test_prompt_does_not_say_it_cannot_act_when_tools_are_available():
 
 def test_the_tools_kept_from_the_person_are_named_and_never_called_missing():
     """The owner's trial of 0.9.1: an adult asked to add their child, and Domo, who did not know
-    the tool existed, said he had none and that the feature might be missing. What the rights keep
-    from a person is named, by its tools' names alone, with what Domo does about it."""
+    the tool existed, said he had none and that the feature might be missing. What the base keeps
+    from a person is named, by its tools' names alone, with what Domo does about it. A right not
+    given keeps nothing any more (ledger R47): inviting is the judge's when it is asked."""
     from domo_core.actions.catalog import DEFAULT_POLICY, is_silent
     from domo_core.tools.context import tools_kept_from
 
     kept = tools_kept_from(an_actor("child"), TOOLS, DEFAULT_POLICY)
-    assert "household_invite" in kept and "household_change_role" in kept
+    assert "household_transfer_ownership" in kept and "directive_set" in kept
+    assert "household_invite" not in kept and "household_change_role" not in kept
     assert all(not is_silent(TOOLS[name].action_type) for name in kept)
     lines = context_lines(
         build_system_prompt(display_name="Paul", role="child", can_act=True, kept=kept)
@@ -906,47 +909,55 @@ def test_the_tools_kept_from_the_person_are_named_and_never_called_missing():
     assert "some are the owner's alone, the owner can open the others to them" in line
     assert "the owner can open it to them" not in line
     # No description of a tool: their names alone (the line is paid at every turn).
-    assert TOOLS["household_invite"].definition.description[:40] not in line
+    assert TOOLS["directive_set"].definition.description[:40] not in line
     # Spec part 7 (answer 14): he may also do it as his own idea, judged as his, unless what they
     # ask was denied to them on purpose.
     assert "act_on_my_own" in line and "on purpose" in line
 
 
-def test_a_silent_tool_the_rights_keep_is_never_named():
-    """Review of trial fix 1: every silent action is allowed to every role by default, so the
-    default policy cannot show that a silent tool is left out. Here a policy keeps a silent tool
-    and a tool that is not from a child: only the second is named."""
-    from domo_core.actions.catalog import (
-        ALLOWED_ACTIONS,
-        KNOWN_ACTIONS,
-        PolicyTables,
-        is_silent,
-    )
+def _locked_for_a_child(*action_types: str) -> Gates:
+    """The gates of a child on whom a lock without condition holds each of ``action_types``."""
+    import uuid
+
+    from domo_core.access.actor import domo_actor
+    from domo_core.access.gate import Gate, bare_gate
+    from domo_core.access.level0 import Rule, Who
+    from domo_core.actions.catalog import DEFAULT_POLICY
+
+    locks = tuple(Rule(uuid.uuid4(), "lock", "type", kind) for kind in action_types)
+    child = Gate(Who("person", uuid.uuid4(), child=True), locks, DEFAULT_POLICY)
+    return Gates(person=child, assistant=bare_gate(domo_actor(), DEFAULT_POLICY))
+
+
+def test_a_silent_tool_a_lock_keeps_is_never_named():
+    """Review of trial fix 1: a silent tool kept from the person is never named. Here a lock keeps
+    a silent tool and a tool that is not: only the second is named."""
+    from domo_core.actions.catalog import DEFAULT_POLICY, is_silent
     from domo_core.tools.context import tools_for, tools_kept_from
 
     silent, plain = TOOLS["memory_keep"].action_type, TOOLS["note_leave"].action_type
     assert is_silent(silent) and not is_silent(plain)
-    assert {silent, plain} <= ALLOWED_ACTIONS["child"]
-    policy = PolicyTables(
-        KNOWN_ACTIONS, {**ALLOWED_ACTIONS, "child": ALLOWED_ACTIONS["child"] - {silent, plain}}
-    )
-    offered = {definition.name for definition in tools_for(an_actor("child"), TOOLS, policy)}
+    gates = _locked_for_a_child(silent, plain)
+    offered = {
+        definition.name
+        for definition in tools_for(an_actor("child"), TOOLS, DEFAULT_POLICY, gates=gates)
+    }
     assert "memory_keep" not in offered and "note_leave" not in offered
-    kept = tools_kept_from(an_actor("child"), TOOLS, policy)
+    kept = tools_kept_from(an_actor("child"), TOOLS, DEFAULT_POLICY, gates=gates)
     assert "note_leave" in kept and "memory_keep" not in kept
 
 
 def test_a_tool_the_turn_left_out_is_not_named_as_kept():
     """A tool a turn's registry leaves out (an upkeep turn's, say, ``key_add`` alone) is not named
-    as kept from the person either: only what exists in the turn and the rights keep is."""
+    as kept from the person either: only what exists in the turn and the base keeps is."""
     from domo_core.actions.catalog import DEFAULT_POLICY
     from domo_core.tools.context import tools_kept_from
 
     only = {name: tool for name, tool in TOOLS.items() if name == "key_add"}
     everything = tools_kept_from(an_actor("child"), TOOLS, DEFAULT_POLICY)
     in_the_turn = tools_kept_from(an_actor("child"), only, DEFAULT_POLICY)
-    assert "household_invite" in everything and "household_invite" not in only
-    assert "household_invite" not in in_the_turn
+    assert "directive_set" in everything and "directive_set" not in only
+    assert "directive_set" not in in_the_turn
     assert set(in_the_turn) <= set(only)
     assert set(in_the_turn) < set(everything)
 
@@ -963,9 +974,9 @@ def test_no_line_of_kept_tools_for_the_owner_nor_without_tools():
     from domo_core.actions.catalog import DEFAULT_POLICY
     from domo_core.tools.context import tools_kept_from
 
-    # Inviting is in no role (ruling 14): it is kept from an adult, as changing a role is.
+    # What is the owner's alone is kept from an adult; inviting is no longer (ledger R47).
     adult = tools_kept_from(an_actor("adult"), TOOLS, DEFAULT_POLICY)
-    assert "household_invite" in adult and "household_change_role" in adult
+    assert "household_transfer_ownership" in adult and "household_invite" not in adult
     # A silent tool is never named: everyone has them.
     guest = tools_kept_from(an_actor("guest"), TOOLS, DEFAULT_POLICY)
     assert "memory_keep" in TOOLS and "memory_keep" not in guest

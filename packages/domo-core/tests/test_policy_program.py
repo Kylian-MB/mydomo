@@ -108,7 +108,7 @@ def test_a_refusal_wins_over_everything_and_a_full_yes_over_the_rest():
         ) == No("not_allowed")
     assert (
         judge_under_yes(
-            NeedsApproval("owner", rule="proof"),
+            NeedsApproval("owner"),
             risks=Risks(costs=True),
             for_domo=False,
             covered=False,
@@ -120,13 +120,14 @@ def test_a_refusal_wins_over_everything_and_a_full_yes_over_the_rest():
 
 def test_the_order_of_judgement():
     # Approval before the owner's rule, the owner's rule before the cost: the first gives the
-    # stop its why, and the stop asks the strongest approver and ask of all (fix round 2, N1).
+    # stop its why, and the stop asks the strongest approver and ask of all (fix round 2, N1). An
+    # approval asks the approver's plain yes (access says no more of it: ledger R46).
     assert judge_request(
-        NeedsApproval("adult", rule="explicit_yes"),
+        NeedsApproval("adult"),
         risks=Risks(costs=True),
         for_domo=False,
         covered=False,
-    ) == NeedsYes("approval", "adult", "explicit_yes")
+    ) == NeedsYes("approval", "adult", "yes")
     assert judge_request(
         Allow(rule="proof"),
         risks=Risks(costs=True),

@@ -32,7 +32,6 @@ from domo_core.accounts.sessions import create_session, resolve_session
 from domo_core.actions.catalog import (
     ACTION_FACTS,
     ALLOWED_ACTIONS,
-    DEFAULT_LIMITS,
     DEFAULT_POLICY,
     KNOWN_ACTIONS,
     OWNER_ONLY_ACTIONS,
@@ -984,8 +983,6 @@ def test_household_leave_is_every_members_and_never_the_owners():  # F16
         assert "household_leave" in {
             d.name for d in tools_for(an_actor(role), TOOLS, DEFAULT_POLICY)
         }
-    # No limit, nothing explicit: the barrier's default approver (an adult, for a child).
-    assert "household.leave" not in DEFAULT_LIMITS
     assert "household.leave" not in OWNER_ONLY_ACTIONS
     assert dict(ACTION_FACTS["household.leave"]) == {"current_role": "role"}
     assert tool.definition.parameters == {
@@ -1003,7 +1000,6 @@ def test_household_leave_is_every_members_and_never_the_owners():  # F16
     # Removing someone stays the owner's, unless a right says otherwise.
     for role in ("adult", "child", "guest"):
         assert "household.remove" not in ALLOWED_ACTIONS[role]
-    assert "household.remove" not in DEFAULT_LIMITS
 
 
 async def test_a_name_that_means_someone_else_by_the_yes_acts_on_nobody(

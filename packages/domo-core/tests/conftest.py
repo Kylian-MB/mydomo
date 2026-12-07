@@ -96,6 +96,7 @@ import asyncpg
 import httpx
 import pytest
 import respx
+from access_support import FakeJudge, judge_with
 from chat_support import (
     GUEST_STAY,
     WAIT_SECONDS,
@@ -107,8 +108,10 @@ from chat_support import (
     live_server,
 )
 from domo_common.meanings import all_keys, group_of, meaning, meaning_hash, written_groups
+from domo_core.access import grants as access_grants
 from domo_core.access.bundles import STARTING_GRANTS
-from domo_core.access.models import STARTING_ROLES
+from domo_core.access.grants import NO_BOUNDS, Bounds, On, ScopeKind
+from domo_core.access.models import STARTING_ROLES, AccessGrant, AccessLock
 from domo_core.accounts import passwords
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person
@@ -1424,6 +1427,141 @@ def set_role(
             await writer.commit()
 
     return _set_role
+
+
+# --- access: grants, locks and the judge of a test ------------------------------------------------
+
+
+def _access_subject(
+    person: Person | uuid.UUID | None, role: str | uuid.UUID | None, subject: str | None
+) -> On:
+    """Whom a grant or a lock of a test is on: ``person`` (a record or its id), ``role`` (a
+    starting role's name or a role's id), or ``subject`` ("everyone", "someone", "assistant")."""
+    if person is not None:
+        return On("person", person_id=person.id if isinstance(person, Person) else person)
+    if role is not None:
+        return On("role", role_id=STARTING_ROLES[role] if isinstance(role, str) else role)
+    if subject == "someone":
+        return On("someone")
+    if subject == "assistant":
+        return On("assistant")
+    return On("everyone")
+
+
+async def _access_writer(session: AsyncSession, by: Person | None) -> Person:
+    """Who writes a rule of a test: ``by``, else the owner, else the first person."""
+    if by is not None:
+        return by
+    found = await session.scalars(
+        select(Person).order_by((Person.role != "owner"), Person.created_at).limit(1)
+    )
+    return found.one()
+
+
+@pytest.fixture
+def give_access(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> Callable[..., Awaitable[AccessGrant]]:
+    """``await give_access(scope, *, person=None, role=None, subject=None, scope_kind="type",
+    by=None, reason="a grant of the test", bounds=NO_BOUNDS)``: a grant given through
+    ``access.grants.give`` (who may give it is its code's: ``NotAllowed`` otherwise) and
+    committed. Its subject is ``person`` (a record or an id), ``role`` (a starting role's name, or
+    a role's id) or ``subject`` ("assistant"; everyone when none); ``by`` gives it (the owner, or
+    the first person, when none)."""
+
+    async def _give(
+        scope: str,
+        *,
+        person: Person | uuid.UUID | None = None,
+        role: str | uuid.UUID | None = None,
+        subject: str | None = None,
+        scope_kind: ScopeKind = "type",
+        by: Person | None = None,
+        reason: str = "a grant of the test",
+        bounds: Bounds = NO_BOUNDS,
+    ) -> AccessGrant:
+        async with session_factory() as writer:
+            giver = await _access_writer(writer, by)
+            row = await access_grants.give(
+                writer, actor_of(giver), _access_subject(person, role, subject), scope_kind,
+                "" if scope_kind == "all" else scope, reason, bounds,
+            )  # fmt: skip
+            await writer.commit()
+            return row
+
+    return _give
+
+
+@pytest.fixture
+def lock_access(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> Callable[..., Awaitable[AccessLock]]:
+    """``await lock_access(scope, *, person=None, role=None, subject=None, scope_kind="type",
+    by=None, reason="a lock of the test", bounds=NO_BOUNDS, ask_me_first=False)``: a lock set
+    through ``access.grants.set_lock`` and committed; ``ask_me_first``: "ask me first", the yes of
+    ``by`` opens it. The subject and the setter read as ``give_access``'s ("someone" too)."""
+
+    async def _lock(
+        scope: str,
+        *,
+        person: Person | uuid.UUID | None = None,
+        role: str | uuid.UUID | None = None,
+        subject: str | None = None,
+        scope_kind: ScopeKind = "type",
+        by: Person | None = None,
+        reason: str = "a lock of the test",
+        bounds: Bounds = NO_BOUNDS,
+        ask_me_first: bool = False,
+    ) -> AccessLock:
+        async with session_factory() as writer:
+            setter = await _access_writer(writer, by)
+            row = await access_grants.set_lock(
+                writer, actor_of(setter), _access_subject(person, role, subject), scope_kind,
+                "" if scope_kind == "all" else scope, reason, bounds, ask_me_first=ask_me_first,
+            )  # fmt: skip
+            await writer.commit()
+            return row
+
+    return _lock
+
+
+@pytest.fixture
+def end_access(
+    session_factory: async_sessionmaker[AsyncSession], clock: FakeClock
+) -> Callable[..., Awaitable[None]]:
+    """``await end_access(row, *, by=None)``: a grant withdrawn or a lock lifted through
+    ``access.grants.end`` (by the owner, or the first person, when ``by`` is none), at the test's
+    clock, committed."""
+
+    async def _end(row: AccessGrant | AccessLock, *, by: Person | None = None) -> None:
+        async with session_factory() as writer:
+            ender = await _access_writer(writer, by)
+            kept = await writer.get(type(row), row.id)
+            assert kept is not None, "no such grant or lock"
+            await access_grants.end(writer, actor_of(ender), kept, clock())
+            await writer.commit()
+
+    return _end
+
+
+@pytest.fixture
+async def a_childs_rename_asks_the_adult_first(
+    child_chat: ChatPilot,
+    adult_chat: ChatPilot,
+    lock_access: Callable[..., Awaitable[AccessLock]],
+) -> AccessLock:
+    """The adult's "ask me first" on the child's renaming: the child's rename waits for that
+    adult's yes (what an owner's rule asking an adult's yes for a child's rename was)."""
+    return await lock_access(
+        "profile.rename", person=child_chat.person, by=adult_chat.person, ask_me_first=True
+    )
+
+
+@pytest.fixture
+def judged(monkeypatch: pytest.MonkeyPatch) -> FakeJudge:
+    """The judge of the test (``access_support.FakeJudge``) in place of the judge of access: it
+    answers ``do`` until told otherwise (``judged.answers(...)``) and keeps what it was asked."""
+    return judge_with(monkeypatch)
 
 
 # --- the household (task 9) ----------------------------------------------------------------------

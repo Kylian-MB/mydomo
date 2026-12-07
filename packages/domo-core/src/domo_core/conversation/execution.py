@@ -1154,6 +1154,19 @@ async def _waits(
                 noted=_Noted("failed", "code", True, _NOBODY_TO_ASK),
             )
         concerned = owner
+    if concerned is None and approver == "owner" and await _the_owner(ctx) is None:
+        # What waits for the owner when the household has none now (after a death, before a
+        # successor takes the role) would wait for nobody: nothing is asked, a fact is noted.
+        return await _recorded(
+            ctx,
+            reply_id,
+            _refused(tool_name, action.action_type, "nobody_to_ask"),
+            action=action,
+            decision=decision,
+            actor=actor,
+            idea_reason=idea_reason,
+            noted=_Noted("failed", "code", True, _NOBODY_TO_ASK),
+        )
     asking = asked or Asked("yes", "approver", None)
     elsewhere = _as_news(ctx, reply_id, concerned)
     waits: JsonObject = {

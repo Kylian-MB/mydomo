@@ -316,7 +316,7 @@ def _keep_it() -> ToolCall:
 async def test_a_silent_action_that_fails_leaves_a_fact(
     session_factory, result: JsonObject | None, reason: str | None
 ):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     alex = people["Alex"]
     ctx, reply_id, _ = await _turn(session_factory, alex)
     ctx = replace(ctx, registry={**ctx.registry, "keep_it": _Keep(result)})
@@ -335,7 +335,7 @@ async def test_a_silent_action_that_fails_leaves_a_fact(
 async def test_a_decision_that_takes_too_long_says_nothing_was_done_and_leaves_a_fact(
     session_factory, monkeypatch
 ):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     alex = people["Alex"]
     ctx, reply_id, _ = await _turn(session_factory, alex)
     ctx = replace(ctx, registry={**ctx.registry, "keep_it": _Keep({})})

@@ -5,36 +5,19 @@ code's; giving and lifting open rights, so only the owner's word does it at once
 import json
 from typing import Any
 
-import pytest
+from access_support import LIVE, FakeJudge
+from access_support import people_of as _people
+from access_support import turn_of as _turn
 from domo_core.access.decide import Verdict
 from domo_core.access.models import AccessGrant, AccessLock
 from domo_core.access.question import roles_of
 from domo_core.accounts.models import Person
-from domo_core.conversation import access_step
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.llm.types import ToolCall
 from domo_core.people import made_roles
 from domo_core.people.models import MadeRole
 from domo_core.world.models import Place
 from sqlalchemy import select
-from test_access_wiring import FakeJudge, _answers
-from test_concerned_person import _people, _turn
-from test_own_idea import LIVE
-
-
-@pytest.fixture
-def judged(monkeypatch: pytest.MonkeyPatch) -> FakeJudge:
-    fake = FakeJudge()
-
-    class _Judge:
-        def __init__(self, *_: Any) -> None:
-            pass
-
-        async def __call__(self, *args: Any) -> Verdict:
-            return await fake.judge(*args)
-
-    monkeypatch.setattr(access_step, "AccessJudge", _Judge)
-    return fake
 
 
 def _call(name: str, **arguments: Any) -> ToolCall:
@@ -100,7 +83,7 @@ async def test_dana_locks_her_room_for_everyone_and_lifts_it(session_factory, ju
     assert record.status == "done", record.model_result
     [lock] = await _rows(session_factory, AccessLock)
     assert (lock.subject_kind, lock.scope_kind) == ("everyone", "place")
-    _answers(judged, Verdict("do", reason="her own lock"))
+    judged.answers(Verdict("do", reason="her own lock"))
     record = await handle_tool_call(_call("lock_lift", id=str(lock.id)), ctx=ctx, reply_id=reply_id)
     assert record.status == "done", record.model_result
     assert await _rows(session_factory, AccessLock) == []
@@ -120,7 +103,7 @@ async def test_nobody_lifts_a_lock_they_did_not_set_but_the_owner(
     [lock] = await _rows(session_factory, AccessLock)
     assert (lock.hours_from, lock.hours_to) == (20, 24)
     paul_ctx, paul_reply, _ = await _turn(session_factory, people["Paul"])
-    _answers(judged, Verdict("do", reason="fine"))
+    judged.answers(Verdict("do", reason="fine"))
     record = await handle_tool_call(
         _call("lock_lift", id=str(lock.id)), ctx=paul_ctx, reply_id=paul_reply
     )

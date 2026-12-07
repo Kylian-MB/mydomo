@@ -26,9 +26,9 @@ What the code holds here, whoever asks:
   theirs (the owner's answer of 2026-11-28, "avec son nom"): a withdrawal or a refusal in force
   (beside what the owner said, ``OwnerDirective.forgotten_name``; its description too, when it had
   none), a lock on them, whoever set it (``access_locks``: kept with the emptied record, its
-  reason and words with it), and an owner's line that keeps them off a key or a spending
-  limit he set on them (``ProviderUser.forgotten_name``, ``SpendingLimit.forgotten_name``); the
-  row keeps its state. The emptied row's id stays as
+  reason and words with it, ``AccessLock.forgotten_name``), and an owner's line that keeps
+  them off a key or a spending limit he set on them (``ProviderUser.forgotten_name``,
+  ``SpendingLimit.forgotten_name``); the row keeps its state. The emptied row's id stays as
   their anchor: a merge into it ties them to someone who comes back (``people.merge``). When
   someone comes under that name, the assistant is shown them (``kept_for_the_name``) and judges
   whether it is the same person; nothing in the code refuses on a name. The references a channel
@@ -309,7 +309,8 @@ async def _keep_what_the_owner_ruled(
     """What an owner ruled for them stays, with the name they had to know them again: a withdrawal
     or a refusal in force (``forgotten_name``, beside what he said; its description too, when it had
     none), his line that keeps them off a key and the spending limits he set on them; the directives
-    about them that ended go. A lock on them stays by its column's fate."""
+    about them that ended go. A lock in force on them stays by its column's fate, with the name
+    they had (``forgotten_name``)."""
     name = person.display_name[:300] if person.display_name else None
     found = await directives.under_directive(session, person.id, now)
     if found is not None and name:
@@ -349,6 +350,18 @@ async def _keep_what_the_owner_ruled(
                 SpendingLimit.person_id.in_(ids),
                 await _owners_limit(session),
                 SpendingLimit.forgotten_name.is_(None),
+            )
+            .values(forgotten_name=name)
+            .execution_options(synchronize_session=False)
+        )
+        # A lock in force on them stays with the emptied record: with their name, so that it is
+        # known again (decisions 0009, 0018). A grant on them goes with them and keeps none.
+        await session.execute(
+            update(AccessLock)
+            .where(
+                AccessLock.person_id.in_(ids),
+                _lock_in_force(),
+                AccessLock.forgotten_name.is_(None),
             )
             .values(forgotten_name=name)
             .execution_options(synchronize_session=False)
@@ -551,7 +564,7 @@ async def owners_deny_kept(session: AsyncSession, person_id: UUID) -> bool:
 async def kept_after_forgetting(session: AsyncSession, now: datetime) -> list[JsonObject]:
     """What an owner ruled for people who were forgotten, kept on their emptied records, as data:
     for each, the emptied record (``person``, the anchor a merge ties someone to), the name they
-    had (none for a lock), the kind (``withdraw``, ``refuse`` or ``lock``), the rule's reference
+    had, the kind (``withdraw``, ``refuse`` or ``lock``), the rule's reference
     (``people.owners_rules``), what was said (a directive's description, a lock's reason) and, for
     a lock, its words; then each line of an owner's that keeps
     them off a key (``key_line``: which key) and each spending limit an owner set on them
@@ -588,8 +601,7 @@ async def kept_after_forgetting(session: AsyncSession, now: datetime) -> list[Js
         rows.append(
             {
                 "person": f"{_PERSON}{lock.person_id}",
-                # A lock keeps no name of its own: the record's kept name is on its directive.
-                "name": None,
+                "name": lock.forgotten_name,
                 "kind": "lock",
                 "rule": f"lock:{lock.id}",
                 "said": lock.reason,

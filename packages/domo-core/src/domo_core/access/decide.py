@@ -109,6 +109,16 @@ def _sensitive(question: Question) -> bool:
     )
 
 
+async def _owner_now(session: AsyncSession, now: datetime) -> UUID | None:
+    """The owner of now; ``None`` when the household has none (after a death, before a successor
+    takes the role): whom to ask is still said, and whoever stores the request finds nobody to ask
+    (``conversation.execution``) rather than nothing decided."""
+    try:
+        return await owner_of_now(session, now)
+    except LookupError:
+        return None
+
+
 async def _whom(
     session: AsyncSession, question: Question, doubt: Literal["thing", "who"], now: datetime
 ) -> tuple[Literal["yes", "proof"], Approver, UUID | None]:
@@ -124,7 +134,7 @@ async def _whom(
     other = question.belongs_to if question.whose == "other" else None
     if other is None and len(things_of_others) == 1:
         other = next(iter(things_of_others))
-    owner = await owner_of_now(session, now)
+    owner = await _owner_now(session, now)
     if other is not None:
         return "yes", ("owner" if other == owner else "adult"), other
     house = question.whose == "house" or any(thing.whose() is None for thing in question.things)
@@ -193,7 +203,7 @@ async def decide_now(
 async def asked_first(session: AsyncSession, answer: AskFirst, now: datetime) -> Ask:
     """An "ask me first" lock: the yes of the one who set it (the owner where he is, anyone else
     in their own conversation), and nothing else."""
-    owner = await owner_of_now(session, now)
+    owner = await _owner_now(session, now)
     approver: Approver = "owner" if answer.of == owner else "adult"
     return Ask("yes", approver, answer.of, ("ask me first",), rule_id=answer.rule_id)
 

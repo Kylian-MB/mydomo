@@ -149,6 +149,9 @@ class AccessLock(_Rule, Base):
     __tablename__ = "access_locks"
     __table_args__ = (
         *_rule_checks(),
+        CheckConstraint(
+            "char_length(forgotten_name) BETWEEN 1 AND 300", name="forgotten_name_length"
+        ),
         Index("ix_access_locks_person_id", "person_id", postgresql_where=text("ended_at IS NULL")),
         Index("ix_access_locks_role_id", "role_id", postgresql_where=text("ended_at IS NULL")),
     )
@@ -157,6 +160,9 @@ class AccessLock(_Rule, Base):
     ask_first_of: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("persons.id", ondelete="SET NULL")
     )
+    # The name the person it is on had when they were forgotten (``people.forget``): the lock
+    # stays with their emptied record, and this is how it is known again (decisions 0009, 0018).
+    forgotten_name: Mapped[str | None]
 
 
 class PersonRole(Base):

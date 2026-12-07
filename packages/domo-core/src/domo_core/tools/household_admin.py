@@ -387,8 +387,8 @@ def _invitation_from(arguments: JsonObject) -> _Invite:
 
 def _owner_first(arguments: JsonObject) -> bool:
     """Whether Domo judged that the owner says yes before the invitee of a ``household_invite``
-    call joins (``False`` when the call does not say): a fact of the action, which the catalog's
-    limit of inviting reads (``actions.catalog.DEFAULT_LIMITS``)."""
+    call joins (``False`` when the call does not say): a fact of the action, which whoever judges
+    the invitation reads."""
     told: object = arguments.get("owner_first")
     if told is None:
         return False

@@ -369,7 +369,9 @@ async def _access(session: AsyncSession, limit: int | None, not_by: UUID | None)
                 if row.subject_kind == "assistant":
                     shown, about, binds = "the assistant", "domo", frozenset({"domo"})
                 elif row.subject_kind == "person":
-                    shown = _named(person)
+                    # Someone forgotten is known by the name the lock kept (``people.forget``).
+                    kept = row.forgotten_name if isinstance(row, AccessLock) else None
+                    shown = _named(person) or kept
                     about = f"person:{row.person_id}"
                     binds = frozenset({about})
                 elif row.subject_kind == "role":

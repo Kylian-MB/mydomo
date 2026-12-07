@@ -291,7 +291,7 @@ async def test_the_rule_holds_at_each_turn_whenever_it_was_set(session_factory, 
     people = await _guest_invites_tom(session_factory, monkeypatch)
     alex = people["Alex"]
     general = await add_key(session_factory, alex.id, general=True)
-    dana = (await _people(session_factory, ("Dana", "adult"), grants=False))["Dana"]
+    dana = (await _people(session_factory, ("Dana", "adult")))["Dana"]
     tom = await _join(
         session_factory, await _token_for(session_factory, await _invitation(session_factory), alex)
     )

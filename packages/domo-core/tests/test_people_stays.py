@@ -136,7 +136,7 @@ async def _invitation(session_factory: Any, name: str) -> Invitation:
 
 @pytest.mark.parametrize("days", [90, 400])
 async def test_the_owner_asks_ninety_days_and_it_is_done(session_factory, monkeypatch, days):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     tom = (await _records(session_factory, "Tom"))["Tom"]
     paul = (
         await _records(
@@ -165,7 +165,7 @@ async def test_the_owner_asks_ninety_days_and_it_is_done(session_factory, monkey
 
 
 async def test_a_stay_with_no_end_is_accepted(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     done = await _run(
         ctx, reply_id, _call("household_invite", display_name="Sam", role="guest", no_end=True)
@@ -182,7 +182,7 @@ async def test_a_stay_with_no_end_is_accepted(session_factory):
 
 
 async def test_thirty_days_is_the_default_when_nothing_was_said(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     tom = (await _records(session_factory, "Tom"))["Tom"]
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     invited = await _run(ctx, reply_id, _call("household_invite", display_name="Sam", role="guest"))
@@ -198,7 +198,7 @@ async def test_thirty_days_is_the_default_when_nothing_was_said(session_factory)
 
 
 async def test_days_and_no_end_together_are_invalid_and_zero_days_too(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     await _records(session_factory, "Tom")
     await _records(
         session_factory,
@@ -235,7 +235,7 @@ def test_no_default_limit_reads_a_length():
 
 
 async def test_an_owner_s_rule_on_the_type_is_applied_first(session_factory, grant, judged):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     tom = (await _records(session_factory, "Tom"))["Tom"]
     no = await grant("household.change_role", for_domo=True, access="deny")
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
@@ -275,7 +275,7 @@ async def test_an_owner_s_rule_on_the_type_is_applied_first(session_factory, gra
 async def test_the_assistant_gives_a_long_stay_as_his_own_idea_with_a_reason(
     session_factory, judged
 ):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     tom = (await _records(session_factory, "Tom"))["Tom"]
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     done = await _run(
@@ -497,7 +497,7 @@ async def test_a_sleeping_access_under_a_directive_does_not_wake(owner_chat: Cha
 
 
 async def test_the_record_of_a_guest_is_kept_without_limit(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     tom = (await _records(session_factory, "Tom"))["Tom"]
     async with session_factory() as writer:
         record = await writer.get(Person, tom.id)
@@ -605,7 +605,7 @@ async def test_the_ceiling_goes_and_comes_back_with_the_migration(scratch_databa
 async def test_a_record_ends_the_stay_of_a_guest_or_a_visitor_never_the_owner_s_or_a_member_s(
     session_factory,
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     tom = (await _records(session_factory, "Tom", state="has_access"))["Tom"]
     sam = (await _records(session_factory, "Sam", role="adult", state="has_access"))[
         "Sam"
@@ -641,7 +641,7 @@ async def test_a_record_ends_the_stay_of_a_guest_or_a_visitor_never_the_owner_s_
 async def test_the_silent_record_only_ends_or_shortens_a_stay_that_runs(session_factory):
     """Lengthening a stay, or waking one that is over, gives an access: never by the silent
     ``record_complete``, whose result names the judged gesture that does it."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     month = LIVE + timedelta(days=30)
     over = LIVE - timedelta(days=7)
     sam = (await _records(session_factory, "Sam", state="has_access", expires_at=month))["Sam"]
@@ -678,7 +678,7 @@ async def test_the_owner_ends_an_adult_s_access_on_a_day_without_making_her_a_gu
 ):
     """Dana, an adult with an account, comes for three days. Alex: "her access stops in three
     days": through the judged gesture, her role stays adult, her access ends then."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     done = await _run(
         ctx, reply_id, _call("household_change_role", person="Dana", role="adult", guest_days=3)
@@ -693,7 +693,7 @@ async def test_the_owner_ends_an_adult_s_access_on_a_day_without_making_her_a_gu
 async def test_an_adult_s_end_of_access_is_lifted_before_it_comes(session_factory):
     """Alex: "Dana's access ends in three days"; the next day: "finally Dana stays". The judged
     gesture lifts the end (no_end), her role unchanged; with no end to lift, nothing changes."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     ends = _call("household_change_role", person="Dana", role="adult", guest_days=3)
     assert (await _run(ctx, reply_id, ends)).status == "done"
@@ -729,9 +729,7 @@ async def test_the_judge_is_told_the_owner_set_the_end_the_assistant_would_lift(
     """Alex: "Dana's access ends on Sunday". Dana asks the assistant to take that end away: his
     own gesture is judged, and the judge reads that the end was Alex's own (``end_set_by_owner``).
     An end the assistant set himself says false."""
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "adult"), grants=False
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "adult"))
     await _the_assistant_may_change_roles(session_factory, people["Alex"])
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     ends = _call("household_change_role", person="Dana", role="adult", guest_days=3)
@@ -773,9 +771,7 @@ async def test_an_end_a_former_owner_set_is_told_as_his_after_the_hand_over(
     """Alex: "Sam's access ends in three days", and he invites Tom for three days; then he gives
     the house to Dana. Both ends stay, and the judge of the assistant's gesture on Sam's reads
     that a former owner set it (``end_set_by_former_owner``), not the owner of now."""
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "adult"), grants=False
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "adult"))
     alex, dana = people["Alex"], people["Dana"]
     await _the_assistant_may_change_roles(session_factory, alex)
     ctx, reply_id, _ = await _turn(session_factory, alex)
@@ -808,7 +804,7 @@ async def test_an_end_lifted_by_a_change_that_does_not_say_it_is_told_to_the_jud
     """Alex: "Dana's access ends on Sunday". Dana was passing by; the assistant notes that she
     now lives here, with no days: her end goes with it, and the judge reads it (no_end, and that
     the end was Alex's)."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     await _the_assistant_may_change_roles(session_factory, people["Alex"])
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     ends = _call("household_change_role", person="Dana", role="adult", guest_days=3)
@@ -838,7 +834,7 @@ async def test_a_change_of_role_that_lifts_the_end_says_it_on_the_card_and_in_th
     """Alex made Dana a guest for three days, then says "Dana is an adult of the house now": her
     end goes with the change, and the card and the audit line say so, not only the model's
     result."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     guest = _call("household_change_role", person="Dana", role="guest", guest_days=3)
     assert (await _run(ctx, reply_id, guest)).status == "done"
@@ -864,7 +860,7 @@ async def test_no_end_given_to_a_stay_with_no_end_takes_nothing_away(session_fac
     """Tom, a guest whose stay has no end, is "given" no end again: nothing went, so the entry
     does not say an end was taken away (the next turn would read "end of their access taken
     away"). Sam's stay had an end: taking it away says so."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     await _records(session_factory, "Tom", state="has_access")
     await _records(session_factory, "Sam", state="has_access", expires_at=LIVE + timedelta(days=3))
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
@@ -888,9 +884,7 @@ async def test_an_end_only_kept_does_not_say_who_set_it(session_factory, judged)
     days: her end is only kept, and it stays Alex's. The assistant sets Sam's end; Alex then makes
     Sam a guest with no days: that end stays the assistant's. Nor does the assistant noting that
     Dana lives here. None of these entries says days."""
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "adult"), grants=False
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "adult"))
     await _the_assistant_may_change_roles(session_factory, people["Alex"])
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     ends = _call("household_change_role", person="Dana", role="adult", guest_days=3)
@@ -945,7 +939,7 @@ async def test_the_owner_s_limit_binds_an_adult_s_end_lifted_and_an_adult_invite
 ):
     """Alex wrote "60 days at most" on giving roles and on inviting: lifting Dana's end (no end:
     longer than any limit) and inviting Sam as an adult for 90 days are stopped; 3 days are not."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     for action in ("household.change_role", "household.invite"):
         await grant(action, role="owner", limit=SIXTY_DAYS, summary="60 days at most.")
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
@@ -1049,7 +1043,7 @@ async def test_an_adult_s_days_on_an_invitation_come_and_go_with_the_migration(
 async def test_an_adult_is_invited_for_three_days(session_factory):
     """Alex: "invite Sam as an adult for three days": the invitation keeps the days, and Sam's
     access ends three days after joining, his role adult."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     done = await _run(
         ctx, reply_id, _call("household_invite", display_name="Sam", role="adult", guest_days=3)
@@ -1071,7 +1065,7 @@ async def test_removing_someone_whose_stay_is_over_never_says_the_owner_to_the_o
 ):
     """Alex's turn, the assistant's own idea: "remove Tom", whose stay is over. Alex reads the
     reason through the assistant: it never calls him "the owner"."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     over = LIVE - timedelta(days=2)
     await _records(session_factory, "Tom", state="has_access", expires_at=over)
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
@@ -1161,7 +1155,7 @@ def test_a_stay_with_no_end_counts_as_longer_than_any_limit_of_the_owner(express
 
 
 async def test_the_owner_s_sixty_days_stop_an_invitation_with_no_end(session_factory, grant):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     await grant("household.invite", role="owner", limit=SIXTY_DAYS, summary="60 days at most.")
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     stopped = await _run(
@@ -1227,7 +1221,7 @@ async def test_an_end_an_at_once_bring_back_sets_is_whoever_brought_them_back(
     at once for ten days, in Dana's turn: that end is the assistant's, not Alex's. The other way:
     the assistant gave Sam three days, the stay ended, and Alex brought Sam back at once for five
     days: that end is Alex's own."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     await _the_assistant_may_change_roles(session_factory, people["Alex"])
     found = await _records(session_factory, "Tom", "Sam", state="has_access")
     alex, alex_reply, _ = await _turn(session_factory, people["Alex"])
@@ -1254,7 +1248,7 @@ async def test_an_end_an_at_once_bring_back_sets_is_whoever_brought_them_back(
 async def test_an_end_a_kept_promise_sets_is_whoever_kept_it(session_factory, judged):
     """The assistant gave Sam (no account) three days. Alex then keeps his own promise of five
     days for Sam: Sam's end is Alex's own from then."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     await _the_assistant_may_change_roles(session_factory, people["Alex"])
     found = await _records(session_factory, "Sam", state="has_access")
     alex, alex_reply, _ = await _turn(session_factory, people["Alex"])
@@ -1282,7 +1276,7 @@ async def test_an_end_a_merge_brings_is_whoever_set_it_on_the_record_it_came_fro
 ):
     """Alex gave Tom three days. The assistant then merges Tom into "Tom D.", a record with no
     access: the kept record takes Tom's access and its end, and that end is still Alex's own."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     await _the_assistant_may_change_roles(session_factory, people["Alex"])
     found = await _records(session_factory, "Tom", state="has_access")
     other = await _records(session_factory, "Tom D.")

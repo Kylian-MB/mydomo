@@ -1447,9 +1447,7 @@ HOUSE_AT: dict[str, Any] = {
 async def _the_house(session_factory: SessionFactory) -> dict[str, Person]:
     """Alex, the owner; Dana, an adult; Paul, a child, each with a conversation; and the tool
     ``chores``."""
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "child"), grants=False
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "child"))
     await add_tool(session_factory, "chores")
     return people
 

@@ -159,7 +159,7 @@ async def test_a_role_made_for_one_person_gives_her_the_control_of_the_house(
     async with session_factory() as writer:
         await open_catalog.add_kind(writer, LIGHTS, now=LIVE)
         await writer.commit()
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     records_ = await records_named(session_factory, "Sam")
     other = (await records_named(session_factory, "Tom", role="guest", state="has_access"))["Tom"]
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
@@ -191,7 +191,7 @@ async def test_a_role_made_for_one_person_gives_her_the_control_of_the_house(
 
 
 async def test_the_assistant_makes_a_neighbour_role_and_gives_it(session_factory, judged):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     tom = (await records_named(session_factory, "Tom"))["Tom"]
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     created = await run(
@@ -226,7 +226,7 @@ async def test_the_assistant_makes_a_neighbour_role_and_gives_it(session_factory
 async def test_a_role_asked_above_the_ceiling_is_refused_and_nothing_is_written(
     session_factory, judged
 ):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     record = await run(
         ctx,
@@ -250,7 +250,7 @@ async def test_a_role_asked_above_the_ceiling_is_refused_and_nothing_is_written(
 
 
 async def test_a_nanny_cannot_make_people(session_factory, judged):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     refused = await run(
         ctx,
@@ -281,7 +281,7 @@ async def test_a_nanny_cannot_make_people(session_factory, judged):
 
 
 async def test_changing_a_role_changes_what_its_people_may_do_at_once(session_factory, judged):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     role = await made(session_factory, "neighbour")
     tom = (await records_named(session_factory, "Tom", state="has_access", made_role_id=role.id))[
         "Tom"
@@ -314,7 +314,7 @@ async def test_a_role_someone_carries_is_deleted_at_once_and_they_go_back_to_its
 ):
     """Alex: "delete the nanny role" while Tom carries it: done at once; Tom is an ordinary
     guest again (the role's base) and is told."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     role = await made(session_factory, "nanny")
     tom = (await records_named(session_factory, "Tom", state="has_access", made_role_id=role.id))[
         "Tom"
@@ -331,7 +331,7 @@ async def test_a_role_someone_carries_is_deleted_at_once_and_they_go_back_to_its
 
 
 async def test_a_role_a_waiting_promise_names_is_not_deleted(session_factory, judged):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     promised = await made(session_factory, "relative")
     async with session_factory() as writer:
         writer.add(
@@ -356,7 +356,7 @@ async def test_a_role_a_waiting_promise_names_is_not_deleted(session_factory, ju
 async def test_a_role_nobody_carries_is_deleted_by_the_assistant_and_looked_at(
     session_factory, judged
 ):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     await made(session_factory, "neighbour", allow=["note.leave"])
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     seen = await run(ctx, reply_id, call("roles_look"))
@@ -377,7 +377,7 @@ async def test_a_role_nobody_carries_is_deleted_by_the_assistant_and_looked_at(
 
 
 async def test_each_role_act_is_traced_with_its_reason(session_factory, judged):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     alex = people["Alex"]
     ctx, reply_id, _ = await _turn(session_factory, alex)
     steps = (
@@ -549,7 +549,7 @@ async def test_a_merged_or_forgotten_record_does_not_keep_a_role_alive(session):
 async def test_giving_the_plain_base_role_to_someone_who_carries_a_made_role(
     session_factory, judged
 ):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     role = await made(session_factory, "nanny", base="adult")
     sam = (
         await records_named(
@@ -604,7 +604,7 @@ async def test_a_role_never_given_is_removed_after_seven_days_not_before(session
 async def test_a_rule_for_a_made_role_holds_for_whoever_gets_it_later(session_factory, judged):
     """Alex: "the nannies may not leave notes". Written on the role itself, it holds for Tom,
     who has it now, and for Sam, who gets it later."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     role = await made(session_factory, "nanny", allow=["note.leave"])
     tom = (await records_named(session_factory, "Tom", state="has_access", made_role_id=role.id))[
         "Tom"
@@ -647,7 +647,7 @@ async def test_the_owner_s_rule_on_a_made_role_is_his_and_the_assistant_cannot_l
     """Alex: "the nannies leave no notes". The assistant, on his own idea, can neither forget
     that line, nor allow it again, nor delete the role; the role stays when its last nanny
     leaves, and a later nanny has the rule; Alex himself lifts it (final re-review R2)."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     role = await _owner_says_no_notes_for_nannies(session_factory, people)
     async with session_factory() as reader:
         [line] = await reader.scalars(select(RoleAccess).where(RoleAccess.role_id == role.id))
@@ -694,7 +694,7 @@ async def test_a_limit_or_an_ask_the_owner_says_for_a_made_role_holds_for_later_
 ):
     """Alex: "the nannies may leave notes, but ask me first" and "…never on Sundays" (a limit):
     written on the role, they hold for a nanny who gets the role later (ruling 19)."""
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     await made(session_factory, "nanny")
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     said = await run(
@@ -732,7 +732,7 @@ async def test_deleting_a_carried_role_on_his_own_idea_is_judged_and_told(sessio
     """The assistant deletes, on his own idea, a role Tom carries (no rule of the owner's on
     it): it is judged with who carries it and what they lose, Tom is told, and the owner too
     when he judged it (ruling 20)."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     role = await made(session_factory, "nanny", allow=["note.leave"])
     tom = (await records_named(session_factory, "Tom", state="has_access", made_role_id=role.id))[
         "Tom"
@@ -757,7 +757,7 @@ async def test_deleting_a_role_a_return_link_names_tells_who_would_come_back_wit
     """Alex: "bring Sam back as a nanny"; Sam has not used his link yet. The assistant then
     deletes "nanny": the judge and the look read that Sam comes back with it, the result names
     Sam among those who go back to the base, and Sam is told, as a carrier is."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     role = await made(session_factory, "nanny", base="adult", allow=["note.leave"])
     async with session_factory() as writer:
         sam = Person(
@@ -802,7 +802,7 @@ async def test_someone_who_carries_a_role_and_whose_link_names_it_is_counted_onc
     """Tom carries "nanny" and his return link names it too (kept for a return): the look counts
     him once, among those who carry it; the judge reads him among the carriers only, and the
     result says he goes back to the base."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     role = await made(session_factory, "nanny", base="adult", allow=["note.leave"])
     async with session_factory() as writer:
         tom = Person(
@@ -854,7 +854,7 @@ class Ticking:
 async def test_his_own_role_change_and_deletion_are_told_on_a_live_clock(session_factory, judged):
     """The owner is told of the assistant's own change and deletion of a role when he judged so,
     on a clock that moves at each reading (as in production)."""
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     await made(session_factory, "nanny", allow=["note.leave"])
     ctx, reply_id, notified = await _turn(session_factory, people["Dana"], clock=Ticking(LIVE))
     changed = await run(

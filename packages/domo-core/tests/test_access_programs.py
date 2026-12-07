@@ -4,19 +4,19 @@ judge is asked when there is one, and a trigger's launch reads the grant its tri
 
 from datetime import UTC, datetime
 
+from access_support import people_of as _people
 from domo_core.access.actor import domo_actor
 from domo_core.access.decide import Verdict
 from domo_core.access.grants import On, keep_for_trigger, set_lock, trigger_grant_ids
 from domo_core.access.level0 import NoRule, Question
 from domo_core.accounts.actors import actor_of
-from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.catalog import DEFAULT_POLICY, OpenKind
 from domo_core.actions.described import DescribedAction
-from domo_core.actions.open_catalog import OpenKind, add_kind, load_policy
+from domo_core.actions.open_catalog import add_kind, load_policy
+from domo_core.confirmations.decisions import Allow, Refuse
 from domo_core.madetools.access_of import program_decision
 from domo_core.madetools.models import MadeTool, MadeToolTrigger
-from domo_core.policy.barrier import Allow, Refuse
 from sqlalchemy.ext.asyncio import AsyncSession
-from test_concerned_person import _people
 
 NOW = datetime(2026, 12, 7, 12, tzinfo=UTC)
 
@@ -33,7 +33,6 @@ async def _weather(session: AsyncSession) -> MadeTool:
         # It reaches outside the house: never natural, so level 0 has a rule only by a grant.
         outward=True,
         facts={},
-        default_roles=frozenset(),
         description="Say the weather.",
     )
     await add_kind(session, kind, now=NOW)

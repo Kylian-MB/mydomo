@@ -143,7 +143,6 @@ async def _house(session_factory: Any) -> dict[str, Person]:
         ("Tom", "guest"),
         ("Sam", "guest"),
         ("Paul", "adult"),
-        grants=False,
     )
 
 
@@ -382,9 +381,7 @@ async def test_a_new_tom_invited_carries_the_rule_kept_for_that_name_to_the_judg
     """A new "Tom" is invited on the assistant's own idea: the judge's case carries the rule Alex
     wrote for the Tom who was forgotten, with Alex's words; the result shows it to the assistant,
     who ties it to the new Tom or not by his own judgement (nothing in the code refuses)."""
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"), grants=True
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"))
     ref = await _tom_forgotten(session_factory, people)
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     invite = _call(
@@ -413,9 +410,7 @@ async def test_long_words_kept_for_a_forgotten_tom_never_stop_inviting_a_new_tom
 ):
     """Alex wrote a long rule on Tom; Tom was forgotten. A new "Tom" is invited: the words reach
     the judge as a fact holds them, cut and said to be cut, and the invitation goes through."""
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"), grants=True
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"))
     ref = await _tom_forgotten(session_factory, people)
     async with session_factory() as writer:
         right = await writer.get(PolicyRight, uuid.UUID(ref.removeprefix("right:")))
@@ -455,9 +450,7 @@ async def test_a_former_owner_s_rule_with_long_words_can_be_removed(session_fact
 
 
 async def test_the_owner_drops_a_rule_kept_after_a_forgetting(session_factory, judged):
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"), grants=False
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"))
     ref = await _tom_forgotten(session_factory, people)
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     looked = await _run(ctx, reply_id, _call("owner_rules_look"))
@@ -771,9 +764,7 @@ async def test_what_alex_wrote_of_a_forgotten_tom_is_not_given_in_someone_else_s
     "Tom" and invites him: neither result says that a rule is kept for that name, nor Alex's
     words; the judge of the invitation still weighs it. In Alex's own turn the record's result
     gives it."""
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"), grants=True
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"))
     ref = await _tom_forgotten(session_factory, people)
     ctx, reply_id, _ = await _turn(session_factory, people["Dana"])
     opened = await _run(
