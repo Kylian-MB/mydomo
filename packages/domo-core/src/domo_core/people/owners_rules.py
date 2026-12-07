@@ -72,7 +72,6 @@ from domo_core.household.settings import (
     TOOLS_BASE_KEY,
     VOICE_GESTURE_KEY,
     VOICE_UNSURE_KEY,
-    WRITER_SECONDS_KEY,
 )
 from domo_core.llm.models import Provider, ProviderUser
 from domo_core.llm.spending_models import SpendingLimit
@@ -118,7 +117,6 @@ OWNERS_SETTINGS: Final = frozenset(
     {
         LIFETIME_KEY,
         TIME_ZONE_KEY,
-        WRITER_SECONDS_KEY,
         TOOLS_BASE_KEY,
         ADULT_AGE_KEY,
         TELL_ACCESS_KEY,

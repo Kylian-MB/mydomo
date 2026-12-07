@@ -8,16 +8,17 @@ main model:
    (``normalize``), with short phrases it knows in French and English (``match_phrase``): "oui",
    "non merci", "I confirm". A phrase only counts when it is the entire message: "oui mais mets
    B" is not a "oui";
-2. otherwise an isolated reader reads it (``read_replies``): a call to a model of the key of the
-   request, of medium level or stronger (``llm.picker``, kind of task ``intent``; without one the
-   answer is ``unclear``), with a prompt of its own (``prompts/confirm_classifier.md``), no tool,
-   no thinking and a tiny output. It is given one message, a JSON object: who speaks
-   (``conversation.speaker.Speaker.as_json``, as the judge reads it), the requests shown, each
-   numbered as the person saw them, with what it does and what it asks, the person's last few
-   messages before the reply (``READ_BEFORE``, each cut) and the reply. All of it is data: its
-   answer is read strictly, one line per request, ``<n>: yes|firm|no|change|unclear``; any other
-   line, or a line for a number that was not shown, is ignored, and a request without its line
-   is ``unclear``. "Yes, both" answers two requests; "yes, the first one", one.
+2. otherwise the judge reads it, in its case ``reply`` (``read_replies``; design of step 3, part
+   3.4: one judge): a call to a model of the key of the request, of medium level or stronger
+   (``llm.picker``, kind of task ``judge``; without one the answer is ``unclear``), with the
+   judge's prompt (``prompts/judge.md``), no tool, no thinking and a tiny output. It is given one
+   message, a JSON object: who speaks (``conversation.speaker.Speaker.as_json``, as the judge reads
+   it), the requests shown, each numbered as the person saw them, with what it does and what it
+   asks, the person's last few messages before the reply (``READ_BEFORE``, each cut) and the reply.
+   All of it is data: its answer is read strictly, one line per request, ``<n>:
+   do|ask|do_not|change`` (``access.judge.read_replies``); any other line, or a line for a number
+   that was not shown, is ignored, and a request without its line is ``unclear``. "Yes, both"
+   answers two requests; "yes, the first one", one.
 
 What each request asks (``ask``, from ``confirmations.store.ask_of``) decides what a yes gives: a
 yes asked (or nothing) is given by any yes; an explicit yes by a firm yes, whatever its words (or
@@ -47,7 +48,6 @@ import unicodedata
 from collections.abc import Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
-from functools import cache
 from typing import Final, Literal
 
 from domo_core.access.judge import judge_prompt
@@ -186,13 +186,6 @@ def match_phrase(text: str) -> PhraseMatch | None:
     return None
 
 
-@cache
-def classifier_prompt() -> str:
-    """The system prompt of the reader: the judge of access's (``access.judge``), which reads a
-    reply in its case ``reply`` (design of step 3, part 6, point 10)."""
-    return judge_prompt()
-
-
 # The judge's word for a request, as the reader's: a ``do`` agrees plainly and firmly (the
 # intent counts, not the formula), ``ask`` leaves it unclear (the code asks again).
 _JUDGE_WORDS: Final[dict[str, Classification]] = {
@@ -299,7 +292,7 @@ async def _ask_the_reader(
     pieces: list[str] = []
     try:
         stream = model.stream(
-            system=classifier_prompt(),
+            system=judge_prompt(),
             messages=[ChatMessage("user", json.dumps(sendable(given), ensure_ascii=False))],
             max_output_tokens=min(_TOKENS_PER_REQUEST * len(requests), _MAX_OUTPUT_TOKENS),
             think=False,

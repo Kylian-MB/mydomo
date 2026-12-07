@@ -40,7 +40,6 @@ from domo_core.prompts import (
     PendingRequest,
     SpendingNote,
     Today,
-    WriterTime,
     abilities_line,
     build_system_prompt,
     build_upkeep_prompt,
@@ -98,7 +97,7 @@ def a_request(*fields, **named) -> PendingRequest:
 
 def test_the_prompt_is_shipped_as_package_data():
     assert resources.files("domo_core.prompts").joinpath("system.md").is_file()
-    assert resources.files("domo_core.prompts").joinpath("confirm_classifier.md").is_file()
+    assert resources.files("domo_core.prompts").joinpath("judge.md").is_file()
 
 
 # --- who Domo is and how it speaks ------------------------------------------------------------
@@ -1049,51 +1048,6 @@ def test_no_choice_about_confirming_is_left_to_the_owner():
     p = build_system_prompt(display_name="A", role="owner", can_act=True)
     assert "confirmation_style" not in p
     assert "Choices the owner has not made yet" not in p
-
-
-def test_the_writer_time_is_told_only_when_the_writer_ran_out_of_time():
-    ran_out = build_system_prompt(
-        display_name="A",
-        role="owner",
-        can_act=True,
-        writer_time=WriterTime(seconds=30, timeouts=3),
-    )
-    assert (
-        "The rights writer ran out of time 3 times over the last 30 days; it has 30 seconds per "
-        "call (setting rights_writer.seconds, 30 to 240). If it happens often, you may suggest "
-        "more time, and change it when they agree."
-    ) in context_lines(ran_out)
-    # Once is said "once", not "1 times".
-    once = build_system_prompt(
-        display_name="A",
-        role="owner",
-        can_act=True,
-        writer_time=WriterTime(seconds=60, timeouts=1),
-    )
-    assert (
-        "The rights writer ran out of time once over the last 30 days; it has 60 seconds per "
-        "call (setting rights_writer.seconds, 30 to 240). If it happens often, you may suggest "
-        "more time, and change it when they agree."
-    ) in context_lines(once)
-    assert "1 times" not in once
-    # No lack of time, or nothing known about it: the context says nothing of the writer.
-    for writer_time in (None, WriterTime(seconds=60, timeouts=0)):
-        quiet = build_system_prompt(
-            display_name="A", role="owner", can_act=True, writer_time=writer_time
-        )
-        assert "rights_writer.seconds" not in quiet
-        assert quiet == build_system_prompt(display_name="A", role="owner", can_act=True)
-
-
-def test_the_writer_time_block_is_one_line_of_the_context():
-    p = build_system_prompt(
-        display_name="A",
-        role="owner",
-        can_act=True,
-        writer_time=WriterTime(seconds=90, timeouts=1),
-    )
-    lines = context_lines(p)
-    assert len([line for line in lines if line.startswith("The rights writer ran out")]) == 1
 
 
 # --- the note for a new owner ------------------------------------------------------------------

@@ -1,16 +1,13 @@
-"""The tools with which the owner reads and changes their own rules (decision D8).
+"""The tools with which the owner reads and changes the settings of the house (decision D8).
 
-The settings are how long a request may wait, the rights writer's time, the household's time zone
-and how big the tools' own database may grow (``tools.base_mb``). Whether an action is confirmed,
-and how, is no setting: Domo judges it (the yes-judge), and the owner's rules "always ask me
-before..." are rights (``rights_propose``).
+The settings are how long a request may wait, the household's time zone, how big the tools' own
+database may grow (``tools.base_mb``) and how the voice listens. Whether an action is done now is
+no setting: access decides it (``access``), and what the owner wants asked first or never done
+are locks and grants (``tools.access_tools``).
 
 * ``policy_show`` (the owner only, changes nothing): what is set now, each setting with where its
-  value comes from (``default`` or ``owner``); the household's time zone (``None`` until the
-  owner sets it); and the owner's rights (spec 5.6), those in force then the paused ones, each
-  with whom it is for (a person's name, a role, Domo himself under ``rights.subject.domo``, or
-  ``everyone``), its action type, what it says
-  to ask (``ask``, ``ask_when``) and its summary;
+  value comes from (``default`` or ``owner``), and the household's time zone (``None`` until the
+  owner sets it);
 * ``policy_update`` (the owner only): change one setting, or clear it with a ``null`` value
   (back to the default). The judge decides whether it is asked first, like any action. The
   change and its audit entry (``policy.updated``: the key, the old and the new value) are one
@@ -20,14 +17,9 @@ Who may use them is the catalog's business (``actions.catalog``): the barrier re
 anyone but the owner, and the model of anyone else is not shown them.
 """
 
-import uuid
 from typing import Final
 
-from sqlalchemy import select
-
 from domo_core.access.actor import Actor
-from domo_core.accounts.models import Person
-from domo_core.accounts.sessions import is_active
 from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.confirmations.describe import describe_rule_change
@@ -42,7 +34,6 @@ from domo_core.household.settings import (
     TIME_ZONE_KEY,
     TOOLS_BASE_KEY,
     VOICE_GESTURE_KEY,
-    WRITER_SECONDS_KEY,
     InvalidSetting,
     SettingValue,
     load_policy_settings,
@@ -50,8 +41,7 @@ from domo_core.household.settings import (
     validate_setting,
 )
 from domo_core.llm.types import JsonObject, ToolDefinition
-from domo_core.policy.rights import Right, load_rights, paused_rights
-from domo_core.texts.view import REFERENCE, Texts
+from domo_core.texts.view import REFERENCE
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 
 _UPDATE_ARGUMENTS: Final = frozenset({"key", "value"})
@@ -83,19 +73,14 @@ def _setting_from(arguments: JsonObject) -> tuple[str, SettingValue | None]:
 
 
 class PolicyShow:
-    """Tell what the owner's rules are now."""
+    """Tell what the settings of the house are now."""
 
     definition = ToolDefinition(
         name="policy_show",
         description=(
-            "See their rules, as they are now: the rights they gave, each with whom it is for "
-            "(a person, a role, you yourself on your own, or everyone), its action, what you "
-            "must ask first or never ask (ask, with their conditions in ask_when) and its "
-            "summary, in force and the paused ones (someone left the household, or came back: "
-            "they may give a paused right back to someone who is here, and may take any away; a "
-            "right of someone who left is marked left_the_household, and cannot be given back "
-            "until they return); the settings, each with its value and where it comes from "
-            '("default", or "owner" for their choice); and the household\'s time zone.'
+            "See the settings of the house as they are now, each with its value and where it "
+            'comes from ("default", or "owner" for their choice), and the household\'s time '
+            "zone."
         ),
         parameters={"type": "object", "properties": {}, "additionalProperties": False},
     )
@@ -119,79 +104,30 @@ class PolicyShow:
             raise InvalidArguments("invalid", "this tool takes no arguments")
         async with ctx.session_factory() as session:
             settings = await load_policy_settings(session)
-            in_force = (await load_rights(session)).rights
-            paused = await paused_rights(session)
-            people = {r.person_id for r in (*in_force, *paused) if r.person_id is not None}
-            found = await session.execute(select(Person).where(Person.id.in_(people)))
-            persons = {person.id: person for person in found.scalars()}
-        now = ctx.clock()
-        names = {person_id: person.display_name for person_id, person in persons.items()}
-        left = {person_id for person_id, person in persons.items() if not is_active(person, now)}
         time_zone = settings.time_zone
         return ToolOutcome(
             status="done",
             model_result={
                 "settings": settings.rows(),
                 "time_zone": None if time_zone is None else time_zone.key,
-                "rights": [
-                    *(_shown(right, names, left, ctx.texts, paused=False) for right in in_force),
-                    *(_shown(right, names, left, ctx.texts, paused=True) for right in paused),
-                ],
             },
             card={"key": "action.card.done.policy.show", "params": {}},
         )
 
 
-def _shown(
-    right: Right,
-    names: dict[uuid.UUID, str],
-    left: set[uuid.UUID],
-    texts: Texts,
-    *,
-    paused: bool,
-) -> JsonObject:
-    """A right as ``policy_show`` tells it: for whom (a person's name, a role, Domo himself
-    under his own heading, ``rights.subject.domo``, or ``everyone`` for a rule for everyone:
-    never the one for the other), its action type, what it says to ask (``ask``: ``yes``,
-    ``explicit_yes``, ``proof``, or the owner's "never ask me", ``judge`` with his conditions in
-    ``ask_when``, or ``never``), its summary, and whether it is paused; and, only when the person
-    it is for left the household, ``left_the_household`` (such a right can only be taken away
-    until they return)."""
-    if right.for_domo:
-        subject = texts("rights.subject.domo")
-    elif right.person_id is not None:
-        subject = names.get(right.person_id)
-    else:
-        subject = "everyone" if right.role is None else right.role
-    shown: JsonObject = {
-        "for": subject,
-        "action": right.action_type,
-        "ask": right.ask,
-        "ask_when": right.ask_when,
-        "summary": right.summary,
-        "paused": paused,
-    }
-    if right.person_id is not None and right.person_id in left:
-        shown["left_the_household"] = True
-    return shown
-
-
 class PolicyUpdate:
-    """Change one of the owner's rules, or clear it."""
+    """Change one of the settings of the house, or clear it."""
 
     definition = ToolDefinition(
         name="policy_update",
         description=(
-            "Record their choice: how long a request may wait, the rights writer's time, "
-            "the household's time zone, how big your tools' own base may grow, how the voice "
-            "listens. Their choice is theirs: never refuse it yourself; as you do it, say once "
-            "what it brings (means) unless they know it. A null value "
-            "clears it. Whether an action is confirmed, "
-            'and how, is not a setting: your judge decides it, and their rules "always ask me '
-            'before…" are rights (rights_propose). Keys: '
+            "Record their choice: how long a request may wait, the household's time zone, how "
+            "big your tools' own base may grow, how the voice listens. Their choice is theirs: "
+            "never refuse it yourself; as you do it, say once what it brings (means) unless "
+            "they know it. A null value clears it. What they want asked first or never done "
+            "is a lock, not a setting (lock_set). Keys: "
             f"{LIFETIME_KEY} (how long a request may wait for a yes before it expires, a whole "
-            f"number of hours from 1 to 720); {WRITER_SECONDS_KEY} (how long each call of the "
-            "rights writer may take, a whole number of seconds from 30 to 240); "
+            f"number of hours from 1 to 720); "
             f"{TIME_ZONE_KEY} (the household's time zone, its name such as Europe/Paris: a limit "
             "that speaks of the hour or the day needs it, and it is never guessed); "
             f"{TOOLS_BASE_KEY} (how big the base your tools keep their data in may grow, a whole "
@@ -220,11 +156,11 @@ class PolicyUpdate:
                 "value": {
                     "type": ["string", "integer", "boolean", "null"],
                     "description": (
-                        "A number of hours for the lifetime, a number of seconds for the writer, "
-                        "the name of a time zone, a number of MB for the tools' base, a number of "
-                        "years for the age of a grown-up, true or false for being told of each "
-                        "access given or for guests bringing their own key, yes or no for the "
-                        "voice, or null to clear their choice."
+                        "A number of hours for the lifetime, the name of a time zone, a number "
+                        "of MB for the tools' base, a number of years for the age of a "
+                        "grown-up, true or false for being told of each access given or for "
+                        "guests bringing their own key, yes or no for the voice, or null to "
+                        "clear their choice."
                     ),
                 },
             },

@@ -7,8 +7,15 @@
    on what was declared spent under it (``declared_spending.grant_id``, in place of
    ``agreement_id``). ``standing_agreements`` goes: nothing is installed anywhere (decision 0032),
    so no agreement is carried over.
+2. Someone else's yes is weighed by one call of the judge, under the request's lock
+   (``confirmations.service._weighed_now``): nothing is held while it is weighed any more, so the
+   columns of a yes held (``confirmations.weighing_*``) go. ``weighed_out_id`` stays: the adult
+   whose yes was sent to the owner still sees the request. The setting of the rights writer
+   (``rights_writer.seconds``) goes with the writer.
+3. The judge's verdicts may be kept for the case ``emergency`` (``access_verdicts.case_kind``).
 
-Going back down gives the old tables back, empty, and drops the grants and locks on operations.
+Going back down gives the old tables and columns back, empty, and drops the grants and locks on
+operations.
 
 Revision ID: 0091
 Revises: 0090
@@ -145,9 +152,89 @@ def _agreements_back() -> None:
     _scopes(_SCOPES_BEFORE)
 
 
+_VIAS = "'button', 'explicit_phrase', 'phrase', 'classifier', 'change', 'proof'"
+_CASES_BEFORE = "case_kind IN ('act', 'reply', 'weigh', 'opening')"
+_CASES = "case_kind IN ('act', 'emergency', 'reply', 'weigh', 'opening')"
+_HELD_CHECKS = (
+    "weighing_held_parts_with_a_time",
+    "weighing_by_with_a_time",
+    "weighing_since_with_its_way",
+    "weighing_via_values",
+)
+_HELD_COLUMNS = (
+    "weighing_change",
+    "weighing_means",
+    "weighing_sure",
+    "weighing_via",
+    "weighing_since",
+    "weighing_by",
+)
+
+
+def _cases(text: str) -> None:
+    op.drop_constraint(op.f("ck_access_verdicts_case_values"), "access_verdicts", type_="check")
+    op.create_check_constraint(op.f("ck_access_verdicts_case_values"), "access_verdicts", text)
+
+
+def _no_yes_held() -> None:
+    for name in _HELD_CHECKS:
+        op.drop_constraint(op.f(f"ck_confirmations_{name}"), "confirmations", type_="check")
+    for column in _HELD_COLUMNS:
+        op.drop_column("confirmations", column)
+    op.execute("DELETE FROM policy_settings WHERE key = 'rights_writer.seconds'")
+
+
+def _yes_held_back() -> None:
+    op.add_column(
+        "confirmations",
+        sa.Column(
+            "weighing_by",
+            sa.Uuid(),
+            sa.ForeignKey("persons.id", name="fk_confirmations_weighing_by_persons"),
+            nullable=True,
+        ),
+    )
+    op.add_column(
+        "confirmations", sa.Column("weighing_since", sa.DateTime(timezone=True), nullable=True)
+    )
+    op.add_column("confirmations", sa.Column("weighing_via", sa.Text(), nullable=True))
+    op.add_column("confirmations", sa.Column("weighing_sure", sa.Boolean(), nullable=True))
+    op.add_column("confirmations", sa.Column("weighing_means", sa.Text(), nullable=True))
+    op.add_column(
+        "confirmations",
+        sa.Column("weighing_change", postgresql.JSONB(none_as_null=True), nullable=True),
+    )
+    op.create_check_constraint(
+        op.f("ck_confirmations_weighing_via_values"),
+        "confirmations",
+        f"weighing_via IN ({_VIAS})",
+    )
+    op.create_check_constraint(
+        op.f("ck_confirmations_weighing_since_with_its_way"),
+        "confirmations",
+        "(weighing_since IS NULL) = (weighing_via IS NULL)",
+    )
+    op.create_check_constraint(
+        op.f("ck_confirmations_weighing_by_with_a_time"),
+        "confirmations",
+        "weighing_by IS NULL OR weighing_since IS NOT NULL",
+    )
+    op.create_check_constraint(
+        op.f("ck_confirmations_weighing_held_parts_with_a_time"),
+        "confirmations",
+        "weighing_since IS NOT NULL OR (weighing_sure IS NULL AND weighing_means IS NULL "
+        "AND weighing_change IS NULL)",
+    )
+
+
 def upgrade() -> None:
     _agreements_as_grants()
+    _no_yes_held()
+    _cases(_CASES)
 
 
 def downgrade() -> None:
+    op.execute("DELETE FROM access_verdicts WHERE case_kind = 'emergency'")
+    _cases(_CASES_BEFORE)
+    _yes_held_back()
     _agreements_back()

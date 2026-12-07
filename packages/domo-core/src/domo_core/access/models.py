@@ -187,7 +187,9 @@ class AccessVerdict(Base):
     __table_args__ = (
         CheckConstraint("verdict IN ('do', 'ask', 'do_not')", name="verdict_values"),
         CheckConstraint("doubt IN ('thing', 'who')", name="doubt_values"),
-        CheckConstraint("case_kind IN ('act', 'reply', 'weigh', 'opening')", name="case_values"),
+        CheckConstraint(
+            "case_kind IN ('act', 'emergency', 'reply', 'weigh', 'opening')", name="case_values"
+        ),
         CheckConstraint("char_length(action_type) BETWEEN 1 AND 100", name="action_type_length"),
         CheckConstraint("char_length(reason) <= 300", name="reason_length"),
         CheckConstraint("outcome IN ('undone', 'corrected', 'nothing')", name="outcome_values"),

@@ -156,7 +156,7 @@ from domo_core.web.deps import (
     get_model_lister,
     get_sandbox,
 )
-from fakes import FakeChatModel, FakeModelFactory, FakeModelLister, fake_factory
+from fakes import FakeModelFactory, FakeModelLister, fake_factory
 from fastapi import FastAPI
 from gatekeeper_support import GatekeeperMock
 from llm_support import CORE_TOKEN, GATEKEEPER_URL, Httpx2Wire, HttpxWire, Wire
@@ -218,9 +218,8 @@ STALL_SECONDS = 120.0
 # the judge's case and the records of an action (``conversation.execution``), a chain's checks
 # and records of its steps (``confirmations.chain``), the request for the rest of a chain that
 # ran at once (``tools.chain``), what came of a request (``confirmations.service``), the end of a
-# turn (``conversation.turn``), taking back a wake's reply (``conversation.starts``), the steps
-# of the rights writer (``tools.rights_tools``), what a model call cost (``llm.metered``), and
-# the time of an element of the case for the judge (``confirmations.case``).
+# turn (``conversation.turn``), taking back a wake's reply (``conversation.starts``) and what a
+# model call cost (``llm.metered``).
 STALL_BOUNDS: tuple[tuple[str, str], ...] = (
     ("domo_core.conversation.execution", "_CHECK_SECONDS"),
     ("domo_core.conversation.execution", "_REMEMBERED_SECONDS"),
@@ -231,9 +230,7 @@ STALL_BOUNDS: tuple[tuple[str, str], ...] = (
     ("domo_core.confirmations.service", "_SETTLE_SECONDS"),
     ("domo_core.conversation.turn", "_SETTLE_SECONDS"),
     ("domo_core.conversation.starts", "_TAKE_BACK_SECONDS"),
-    ("domo_core.tools.rights_tools", "_STEP_SECONDS"),
     ("domo_core.llm.metered", "_SETTLE_SECONDS"),
-    ("domo_core.confirmations.case", "CASE_SECONDS"),
 )
 
 
@@ -1643,8 +1640,8 @@ def tool_context(
     """A ``ToolContext`` of the owner on the pilots' server (its database, its test clock, its
     gatekeeper client, the registry and the catalog of the tools), to call a tool by hand
     (``describe``, ``execute``, ``acts_on``, ``will_touch``...). The owner exists once the fixture
-    is requested. Someone else's yes decided with it is weighed by a judge that lets it run
-    (``lets_it_run``: ``confirmations.weighing``)."""
+    is requested. It has no models: a judge's call made with it is decided by the judge's
+    fallback."""
     person = owner_member.person
     return ToolContext(
         session_factory=chat_server.session_factory,
@@ -1657,14 +1654,7 @@ def tool_context(
         registry=TOOLS,
         policy=DEFAULT_POLICY,
         reply_message_id=None,
-        owner_judge=lets_it_run,
     )
-
-
-async def lets_it_run(owner_id: uuid.UUID) -> FakeChatModel:
-    """The owner's model of the task ``judge`` for a test that decides by hand: its weighing of
-    someone else's yes lets it run (``fakes.WEIGHING_DEFAULT``)."""
-    return FakeChatModel()
 
 
 @pytest.fixture

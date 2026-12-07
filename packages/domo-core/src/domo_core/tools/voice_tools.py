@@ -26,7 +26,7 @@ still to be said (``tell_the_weakness``).
 Removing the phrase and "that was not me" asked by a person are theirs, and nobody speaking at
 their place has their say (the speaker, when there is one, is them); a speaker the code is not sure
 of is weighed by the judge. Someone else's phrase may be asked removed by the owner, or by an
-adult for a child (``confirmations.who_agrees.may_agree_for_a_child``, the say an adult has over a
+adult for a child (``confirmations.store.may_agree_for_a_child``, the say an adult has over a
 child's requests): never refused by code, always weighed by the judge, told whose phrase, their
 role and whether the one who asks invited them (the owner, 2026-11-27: "the assistant judges it");
 a judge that does not answer leaves it in place, no proof of the one who asks standing in for its
@@ -81,7 +81,6 @@ from domo_core.gatekeeper_client import GatekeeperError
 from domo_core.household.service import resolve_person
 from domo_core.identity.clues import keep_manner_clue
 from domo_core.llm.types import JsonObject, ToolDefinition
-from domo_core.policy.rights import NO_RIGHTS, load_rights
 from domo_core.proofs.kinds import phrase_ref
 from domo_core.proofs.service import means_of, remove
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH
@@ -395,26 +394,23 @@ async def _whose_phrase(
     speaker them). Someone else's: only the owner's, or an adult's for a child, request, and always
     weighed (the owner, 2026-11-27); anyone else is refused."""
     from domo_core.accounts.actors import actor_of, is_child
-    from domo_core.confirmations.who_agrees import may_agree_for_a_child
+    from domo_core.confirmations.store import may_agree_for_a_child
 
     name = _phrase_named(arguments)
     judged = _their_own_words(ctx)
     _themself(ctx)
     asker = ctx.person
     whose = asker
-    rights = NO_RIGHTS
     if name is not None:
         async with ctx.session_factory() as session:
             whose = await resolve_person(session, name, now=ctx.clock(), speaker=asker.id)
-            rights = await load_rights(session)
     is_self = whose.id == asker.id
     if not is_self:
         # A child is whoever their record marks as one (``accounts.actors.is_child``), whatever
         # their role. Who may agree for them is read from the asker's record: a doubt on who
         # speaks is weighed by the barrier and the judge, never a refusal of the tool.
         has_a_say = asker.role == "owner" or (
-            is_child(whose)
-            and may_agree_for_a_child(actor_of(asker), whose.id, rights=rights, policy=ctx.policy)
+            is_child(whose) and may_agree_for_a_child(actor_of(asker), whose.id)
         )
         if not has_a_say:
             raise InvalidArguments("not_possible", _NOT_YOURS_TO_REMOVE)

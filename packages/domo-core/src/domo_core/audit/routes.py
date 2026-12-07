@@ -96,7 +96,6 @@ LINE_FACTS: Final[Mapping[str, Mapping[str, tuple[str, FactKind]]]] = {
     "chain.resumed": {"name": ("arrived", "person")},
     "chain.stopped": {"step": ("step", "count")},
     "rights.paused": {"name": ("person_id", "person"), "count": ("count", "count")},
-    "rights.writer_timeout": {"count": ("seconds", "count")},
     "household.invited": {"name": ("name", "text")},
     "household.invitation_cancelled": {"name": ("name", "text")},
     "household.link_given_again": {"name": ("name", "text")},

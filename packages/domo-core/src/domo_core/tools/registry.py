@@ -117,7 +117,6 @@ from domo_core.tools.promise_tools import (
     PromiseKeep,
     PromisesLook,
 )
-from domo_core.tools.rights_tools import RightsApply, RightsPropose
 from domo_core.tools.role_tools import RoleChange, RoleCreate, RoleDelete, RolesLook
 from domo_core.tools.shelf_tools import ShelfLook
 from domo_core.tools.spending_tools import KeyAdmin, SpendingShow
@@ -176,8 +175,6 @@ _TOOLS: tuple[InternalTool, ...] = (
     PolicyShow(),
     PolicyUpdate(),
     HouseName(),
-    RightsPropose(),
-    RightsApply(),
     HouseholdInvite(),
     HouseholdChangeRole(),
     HouseholdRemove(),

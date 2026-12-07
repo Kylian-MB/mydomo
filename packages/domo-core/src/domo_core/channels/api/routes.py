@@ -101,7 +101,6 @@ from domo_core.channels.sse import ClientGone, EventChannel, RelaySink, SSERespo
 from domo_core.channels.turns import get_turn_deps, person_is_there
 from domo_core.confirmations.routes import card_after_decision
 from domo_core.confirmations.service import requester_context
-from domo_core.confirmations.weighing import owner_judge
 from domo_core.conversation.channel import ListenerGone
 from domo_core.conversation.events import Ended, Event, Withdrawn
 from domo_core.conversation.listeners import Listeners
@@ -369,8 +368,6 @@ async def prove_confirmation(
         made_tool_named=made_tool_finder(deps),
         launch_deps=made_tool_deps(deps),
         record_listeners=deps.record_listeners,
-        # Someone else's yes is weighed on the owner's model (``confirmations.weighing``).
-        owner_judge=owner_judge(deps.session_factory, lambda: deps.model_factory, deps.clock),
     )
     try:
         outcome, record = await prove(

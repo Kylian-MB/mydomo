@@ -13,7 +13,7 @@ where the rest of the action goes, into a stored request and into the audit log.
 Some situations a tool always refuses, whatever the rights (spec 5.2): nobody changes their own
 role, nobody acts on the owner, the owner's role is never given, the owner never leaves. Each such
 tool says them in one pure function of the action's facts (``FixedRefusal``), which it uses
-itself and which the rights writer uses to keep its examples true (``policy.rights_writer``).
+itself.
 """
 
 from collections.abc import Callable, Mapping

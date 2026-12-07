@@ -29,9 +29,7 @@
   that waits for someone else's yes needs no answer of theirs (spec 5.2): nothing runs, it makes
   a new request for the same approver. A change of a request of Domo's own, by him on his own or
   by a person who answered it "yes, but", stays his and follows the verdict (it runs, or waits for
-  a yes again). A change of rights is changed in words: the rights writer
-  drafts it again, and the new draft is judged like any other change (applied at once, or a new
-  request), or the writer asks the owner a question (spec 5.3).
+  a yes again).
 
 They act on the person's own requests that wait in this conversation, and on nothing else (but
 the two above, on a request that waits for the person's yes): an id that names anything else is
@@ -577,12 +575,6 @@ _APPROVER_CHANGED: Final = (
     "nothing has happened yet: the changed action is a new request, and its yes is now someone "
     "else's than before: tell the person whose it is (answer_with)"
 )
-# The same, when the rights writer asks the owner a question instead of drafting a change of
-# rights again.
-_WRITER_ASKS: Final = (
-    "nothing has changed: the request still waits as it was. Ask the owner the question; with "
-    "their answer, propose the rights again (and drop this request)"
-)
 # The card kept with the reply for each outcome that has no record of its own.
 _OUTCOME_CARDS: Final[dict[str, JsonObject]] = {
     "asked_again": {"key": "action.card.waiting", "params": {}},
@@ -616,11 +608,7 @@ class ConfirmationAmend:
             "values; the others stay as they were. The changed action is judged again with what "
             "changed: it runs, or becomes a new request; set ask_again when you are not sure "
             "you understood. The result says whether it ran, was not done and why, or became a "
-            "new request that waits for a yes. For a change of rights, arguments "
-            'is {"change": "<what they want different, in their words>"}: the writer drafts '
-            "the rights again and the new draft is a new request (they read its examples "
-            "before saying yes); if the writer asks a question instead, the result says it, and "
-            'the request still waits. For a chain of actions, arguments is {"steps": '
+            'new request that waits for a yes. For a chain of actions, arguments is {"steps": '
             "[...]}, the whole chain as the person wants it now: change a step's arguments, "
             "remove, add or reorder steps, the steps already done first, as they were; it is "
             "judged again as a whole. Only when the person answers someone "
@@ -747,17 +735,11 @@ def _amend_outcome(
     """What the model and the people are told of a change: the outcome; what the changed call
     gave back when it ran, or why it was refused (for a chain, with the step that refused it; for
     the judge's refusal, its reason and what Domo is to do); the new request when it asks again,
-    how it is answered (``answer_with``), who asked its yes and why (``asked``); the rights
-    writer's question (``writer_asks``), whose card names no request: the one that still waits is
-    not presented again. For a request of someone else (``someone_elses``: an approver changed
-    it, spec 5.1), the model of the approver is never told what the changed call gave back: it is
-    the one who asked's (what the steps of a chain read, a note they left included: D4), told to
-    their Domo when he is woken."""
+    how it is answered (``answer_with``), who asked its yes and why (``asked``). For a request of
+    someone else (``someone_elses``: an approver changed it, spec 5.1), the model of the approver is
+    never told what the changed call gave back: it is the one who asked's (what the steps of a chain
+    read, a note they left included: D4), told to their Domo when he is woken."""
     result: JsonObject = {"outcome": outcome}
-    if outcome == "writer_asks" and record is not None:
-        result["question"] = record.model_result.get("question")
-        result["detail"] = _WRITER_ASKS
-        return ToolOutcome("done", result, dict(record.card))
     card: JsonObject = dict(_OUTCOME_CARDS.get(outcome, _DONE))
     card_once: JsonObject | None = None
     if record is not None:
@@ -770,9 +752,9 @@ def _amend_outcome(
                 value = record.model_result.get(told)
                 if value is not None:
                     result[told] = value
-        elif record.model_result.get("reason") in ("weighing", "weighed"):
-            # The assistant weighs, or weighed, the yes of the change (``confirmations.weighing``).
-            for told in ("detail", "by", "why"):
+        elif record.model_result.get("reason") == "weighed":
+            # The assistant weighed the yes of the change and sent it to the owner.
+            for told in ("by", "why"):
                 value = record.model_result.get(told)
                 if value is not None:
                     result[told] = value

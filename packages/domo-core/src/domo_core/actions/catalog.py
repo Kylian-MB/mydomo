@@ -242,10 +242,6 @@ _KNOWN: Final[tuple[str, ...]] = (
     "policy.update",
     # The name the whole house calls Domo by: the owner's alone, in a turn of their own.
     "house.name_domo",
-    # The owner changes the rights in words (spec 5.6): a draft is written freely, and applying
-    # it is judged like any action.
-    "rights.propose",
-    "rights.apply",
     # The owner's ordered list of who takes over: read freely, and a successor's death is only
     # told (nobody is asked to confirm a bereavement).
     "successors.show",
@@ -1050,8 +1046,6 @@ OWNER_ONLY_ACTIONS: frozenset[str] = frozenset(
     {
         "policy.update",
         "house.name_domo",
-        "rights.propose",
-        "rights.apply",
         "household.transfer_ownership",
         "successors.show",
         "successors.set",
@@ -1079,7 +1073,6 @@ CHANGES_NOTHING: frozenset[str] = frozenset(
         "note.list_sent",
         "policy.show",
         "successors.show",
-        "rights.propose",
         "confirmation.remind",
         "confirmation.expire",
         "confirmation.require_explicit",
@@ -1273,7 +1266,7 @@ MADE_LAUNCH_WITHOUT_A_YES: Final[Mapping[str, FactValue]] = MappingProxyType(
 # may do it, under which limit, with whose agreement and with which of the owner's rules on asking
 # is read on that other type (``policy.rights.RightsTable.resolve``), so that whoever may invite
 # someone with a role may give that invitation's link again. A right is never written on such a
-# type itself (``policy.rights_writer``): it is written on the type it follows.
+# type itself: it is written on the type it follows.
 RIGHTS_OF: Mapping[str, str] = MappingProxyType({"household.invite_again": "household.invite"})
 
 
@@ -1513,8 +1506,6 @@ PERMISSION_TYPES: Final[frozenset[str]] = frozenset(
         "successors.set",
         "successors.note_death",
         "successors.undo_death",
-        "rights.propose",
-        "rights.apply",
         "policy.update",
         "house.name_domo",
         "models.set_level",

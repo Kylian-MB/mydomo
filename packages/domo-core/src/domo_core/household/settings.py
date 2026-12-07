@@ -1,5 +1,5 @@
-"""The owner's policy settings (plan decision D8): how long a request may wait, the rights
-writer's time, the household's time zone (spec 5.5), and the rules of the house on the keys
+"""The owner's policy settings (plan decision D8): how long a request may wait, the household's
+time zone (spec 5.5), and the rules of the house on the keys
 (0.6.0, spec 4.3).
 
 The defaults live in the code (``SETTING_DEFAULTS``). The ``policy_settings`` table holds only
@@ -12,9 +12,6 @@ Whether an action is confirmed, and how, is no setting: the yes-judge decides it
 
 * ``confirmation_max_lifetime_hours``: how long a request may wait before it expires by itself,
   from 1 to 720 hours;
-* ``rights_writer.seconds``: how long each call to the rights writer (``policy.rights_writer``)
-  may take, from 30 to 240 seconds, 60 by default. The owner can give it more when the writer
-  runs out of time (``tools.rights_tools`` notes it, and Domo may suggest it);
 * ``household.time_zone``: the household's time zone, an IANA name (``Europe/Paris``), in which a
   limit reads the hour and the day (``policy.facts``). It has no default: until the owner sets it,
   a limit cannot read the hour, and Domo asks the owner before writing one that would. A name is
@@ -94,7 +91,6 @@ SettingValue = str | int
 
 LIFETIME_KEY = "confirmation_max_lifetime_hours"
 TIME_ZONE_KEY = "household.time_zone"
-WRITER_SECONDS_KEY: Final = "rights_writer.seconds"
 INVITEE_DEFAULT_KEY: Final = "keys.invitee_default"
 INVITEE_GENERAL_KEY: Final = "keys.invitee_general"
 UPKEEP_KEY: Final = "keys.upkeep"
@@ -126,10 +122,7 @@ INVITEE_GENERALS: Final[tuple[InviteeGeneral, ...]] = ("follow", "never")
 _DEFAULT_LIFETIME_HOURS = 168
 # The longest a request may wait is 30 days, the shortest an hour.
 _LIFETIME_HOURS_RANGE = range(1, 721)
-_DEFAULT_WRITER_SECONDS = 60
 _DEFAULT_HOUSE_LANGUAGE: Final = "en"
-# Each call to the rights writer has between half a minute and four minutes.
-_WRITER_SECONDS_RANGE = range(30, 241)
 # The tools' database holds 1 GB unless the owner says otherwise: from 16 MB to 1 TB, in MB.
 DEFAULT_TOOLS_BASE_MB: Final = 1024
 _TOOLS_BASE_MB_RANGE = range(16, 1_048_577)
@@ -139,7 +132,7 @@ DEFAULT_ADULT_AGE: Final = 18
 _ADULT_AGE_RANGE = range(1, 2**31)
 
 SETTING_DEFAULTS: Mapping[str, SettingValue] = MappingProxyType(
-    {LIFETIME_KEY: _DEFAULT_LIFETIME_HOURS, WRITER_SECONDS_KEY: _DEFAULT_WRITER_SECONDS}
+    {LIFETIME_KEY: _DEFAULT_LIFETIME_HOURS}
 )
 
 
@@ -151,7 +144,6 @@ def _kind_of(
     key: str,
 ) -> Literal[
     "lifetime",
-    "writer_seconds",
     "time_zone",
     "invitee_default",
     "invitee_general",
@@ -186,8 +178,6 @@ def _kind_of(
         return "lifetime"
     if key == TIME_ZONE_KEY:
         return "time_zone"
-    if key == WRITER_SECONDS_KEY:
-        return "writer_seconds"
     if key == INVITEE_DEFAULT_KEY:
         return "invitee_default"
     if key == INVITEE_GENERAL_KEY:
@@ -214,10 +204,6 @@ def _check(key: str, value: object) -> None:
     if kind == "time_zone":
         if not isinstance(value, str) or not _is_time_zone(value):
             raise InvalidSetting("a time zone is the name of one, such as Europe/Paris")
-        return
-    if kind == "writer_seconds":
-        if not _is_whole_number_in(value, _WRITER_SECONDS_RANGE):
-            raise InvalidSetting("the writer's time is a whole number of seconds, from 30 to 240")
         return
     if kind == "lifetime":
         if not _is_whole_number_in(value, _LIFETIME_HOURS_RANGE):
@@ -333,12 +319,6 @@ class PolicySettings:
         return timedelta(hours=_DEFAULT_LIFETIME_HOURS if hours is None else cast(int, hours))
 
     @property
-    def writer_seconds(self) -> int:
-        """How long each call to the rights writer may take, in seconds."""
-        seconds = self._chosen(WRITER_SECONDS_KEY)
-        return _DEFAULT_WRITER_SECONDS if seconds is None else cast(int, seconds)
-
-    @property
     def time_zone(self) -> ZoneInfo | None:
         """The household's time zone, ``None`` until the owner sets it (no default: it is never
         guessed)."""
@@ -438,7 +418,7 @@ class PolicySettings:
 
     def rows(self) -> list[dict[str, SettingValue]]:
         """What applies now, one row ``{"key", "value", "source"}`` per setting (the lifetime of
-        a request, then the writer's time), then the household's time zone and the rules of the
+        a request), then the household's time zone and the rules of the
         keys, each once it was set. ``source`` is ``owner`` for a choice, ``default`` if none."""
         rows: list[dict[str, SettingValue]] = []
         for key, default in SETTING_DEFAULTS.items():

@@ -346,7 +346,6 @@ NO_SUBJECT: Final[Mapping[str, str]] = MappingProxyType(
         "keys.house": "the house's rules on keys as a whole; one thing, no key to share",
         "models.set_level": "the level of a model, owner only; no second action reaches it",
         "policy.update": "the rules of the house as a whole, owner only",
-        "rights.apply": "the owner's rights as a whole, owner only",
         "successors.set": "the owner's list of successors as a whole, owner only",
         "successors.note_death": "the owner's own act on the list of successors, owner only",
         "successors.undo_death": "the owner's own act on the list of successors, owner only",

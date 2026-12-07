@@ -92,9 +92,6 @@ turn that follows (``prompts.JustDecided`` and ``prompts.ChainReport``): the req
 sentences, who decided and how, what the model would have read of the action, and, for a chain,
 its steps as its rows say them now (done, the one that stopped it, why, and whether it may have
 acted, those left, and whether ``chain_continue`` may take it up again: ``can_be_continued``).
-``request_told`` is what the yes-judge is told of a request changed in words or of a chain taken
-up again (spec 4.7): its yes, by whom (``who_decided``) and how, what it asked, its steps done, the
-one that failed and whether it may have acted, and what changed.
 """
 
 import logging
@@ -124,7 +121,6 @@ from domo_core.confirmations.describe import (
     step_sentence,
     step_sentence_for_a_model,
 )
-from domo_core.confirmations.judge import RequestTold, YesTold
 from domo_core.confirmations.models import Confirmation, ConfirmationStep
 from domo_core.confirmations.steps import (
     MAYBE_DONE,
@@ -1265,76 +1261,6 @@ def who_decided(decider: Person, requester_id: uuid.UUID) -> str:
     return "the owner" if decider.role == "owner" else "an adult"
 
 
-def ago(moment: datetime, now: datetime) -> str:
-    """How long before ``now`` ``moment`` was, in plain English words: "3 days ago", "1 hour ago",
-    "5 minutes ago", or "just now" under a minute (the largest whole unit)."""
-    seconds = max(0, int((now - moment).total_seconds()))
-    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
-        if seconds >= size:
-            count = seconds // size
-            return f"{count} {unit}{'' if count == 1 else 's'} ago"
-    return "just now"
-
-
-# How a yes was given (``Confirmation.decided_via``), as the judge reads it: the button, words
-# (a yes, plain or firm, in words), a change in words, a proof, or no yes at all (the judge let a
-# chain through).
-_HOW: Final[dict[str, str]] = {
-    "button": "button",
-    "phrase": "words",
-    "explicit_phrase": "words",
-    "classifier": "words",
-    "change": "change",
-    "proof": "proof",
-    "judge": "none",
-}
-
-
-async def request_told(
-    session: AsyncSession,
-    c: Confirmation,
-    *,
-    before: Sequence[str],
-    after: Sequence[str],
-    now: datetime,
-) -> RequestTold:
-    """The request ``c``, changed or taken up again, as the judge reads it (spec 4.2, its last
-    block), from the database on ``session`` at ``now``: the yes it had (``YesTold``: how long
-    ago, by whom, ``who_decided``, and how; ``None`` when nobody decided it, as a request that
-    still waits: build it before the change marks it decided, F23), what it asked
-    (``Confirmation.ask``), the steps of a chain done (``step_sentence``, in English), the step
-    that failed, why (the reason on its card) and whether it may have acted
-    (``failed_step_may_have_acted``: a fact of the code), and what it did ``before`` and does
-    ``after`` the change, as given (both empty when nothing changes)."""
-    yes: YesTold | None = None
-    if c.decided_by is not None:
-        decider = (
-            await session.execute(select(Person).where(Person.id == c.decided_by))
-        ).scalar_one_or_none()
-        if decider is not None:
-            by = who_decided(decider, requester_of(c))
-        else:
-            by = "the person" if c.decided_by == c.requester_id else "someone"
-        yes = YesTold(
-            when="" if c.decided_at is None else ago(c.decided_at, now),
-            by=by,
-            how=_HOW.get(c.decided_via or "", "none"),
-        )
-    rows = await steps_of(session, c.id)
-    failed = next((row for row in rows if row.status == "failed"), None)
-    reason = None if failed is None or failed.result is None else failed.result.get("reason")
-    return RequestTold(
-        yes=yes,
-        done=tuple(step_sentence(row, REFERENCE) for row in rows if row.status == "done"),
-        failed=None if failed is None else step_sentence(failed, REFERENCE),
-        failed_reason=reason if isinstance(reason, str) else None,
-        may_have_acted=failed is not None and failed_step_may_have_acted(failed),
-        before=tuple(before),
-        after=tuple(after),
-        asked=c.ask,
-    )
-
-
 def _gives_outside_text(action_type: str | None) -> bool:
     """Whether the result of a call stored under ``action_type`` is text of a program (a tool he
     made, a program run by hand): a chain holds no such step, so it is never in it."""
@@ -1343,10 +1269,9 @@ def _gives_outside_text(action_type: str | None) -> bool:
 
 def _weighed_of(record: ActionRecord | None) -> JsonObject | None:
     """What Domo is told of the weighing of a yes, from the record of the decision
-    (``confirmations.weighing``): whether it is being weighed or was weighed (``reason``), whom
-    the request waits for then (``by``) and his reason (``why``, data); ``None`` when no yes was
-    weighed."""
-    if record is None or record.model_result.get("reason") not in ("weighing", "weighed"):
+    (``confirmations.service._weighed_now``): that it was weighed (``reason``), whom the request
+    waits for then (``by``) and his reason (``why``, data); ``None`` when no yes was weighed."""
+    if record is None or record.model_result.get("reason") != "weighed":
         return None
     told = ("status", "reason", "by", "why")
     return {name: record.model_result[name] for name in told if name in record.model_result}

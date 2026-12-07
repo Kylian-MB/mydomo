@@ -36,7 +36,7 @@ from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.access.decide import JudgeCase, Verdict
+from domo_core.access.decide import Verdict
 from domo_core.access.level0 import NoRule, Question
 from domo_core.access.models import AccessVerdict
 from domo_core.accounts.models import Person
@@ -116,7 +116,7 @@ def read_replies(text: str, count: int) -> dict[int, Reply]:
     return replies
 
 
-def fallback(question: Question, why: NoRule, case: JudgeCase, *, idea: bool) -> Verdict:
+def fallback(question: Question, why: NoRule, case: Case, *, idea: bool) -> Verdict:
     """The rule of part 3.4 when the judge is silent (see the module docstring)."""
     if case == "emergency":
         return Verdict("do_not", reason="", fallback=True)
@@ -322,7 +322,7 @@ class AccessJudge:
     kept: list[UUID] = field(default_factory=list[UUID])
 
     async def __call__(
-        self, question: Question, why: NoRule, action: DescribedAction, case: JudgeCase
+        self, question: Question, why: NoRule, action: DescribedAction, case: Case
     ) -> Verdict:
         self.calls += 1
         case_json = await dossier(self.session, question, why, action, case, self.context, self.now)

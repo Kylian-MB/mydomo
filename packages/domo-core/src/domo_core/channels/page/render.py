@@ -51,7 +51,6 @@ from domo_core.chat.agent import ActionRecord
 from domo_core.chat.models import Message, MessageAction
 from domo_core.chat.store import ConversationStore
 from domo_core.confirmations.describe import (
-    draft_lines_of,
     step_lines_of,
     successor_lines_of,
     waiting_names_of,
@@ -309,9 +308,6 @@ async def cards_of(
     )
     replaced = await predecessors_of(session, requests)
     changers = await changers_of(session, requests.values(), replaced)
-    drafts = await draft_lines_of(
-        session, requests.values(), texts, name_shown(person.calls_domo, settings.house_domo_name)
-    )
     successors = await successor_lines_of(session, requests.values(), texts, now)
     steps = await step_lines_of(session, requests.values(), texts, now)
     waiting = await waiting_names_of(session, requests.values())
@@ -395,7 +391,6 @@ async def cards_of(
             rights=rights,
             policy=policy,
             replaced=replaced.get(request_of.id),
-            draft=drafts.get(request_of.id),
             successors=successors.get(request_of.id),
             steps=steps.get(request_of.id, ()),
             waiting_for=waiting.get(request_of.id),

@@ -1,8 +1,9 @@
 """The kinds of tasks a model is asked to do, and what each needs.
 
 ``start`` is the level a task begins with; ``minimum`` the level it never goes under (``None`` for
-no floor). The protected tasks (the yes judge, the reading of a yes in words, the writing of
-rights, the review of a made tool) never take a model under ``medium``.
+no floor). The protected tasks (the judge, which also reads a yes in words, and the review of a
+made tool) never take a model under ``medium``. The calls counted before step 3 keep their old
+task names (``intent``, ``rights_writer``): the constraint of ``model_calls`` still accepts them.
 """
 
 from collections.abc import Mapping
@@ -15,8 +16,6 @@ from domo_core.llm.levels import Level
 TaskKind = Literal[
     "conversation",
     "judge",
-    "intent",
-    "rights_writer",
     "key_check",
     "upkeep",
     "writing",
@@ -49,8 +48,6 @@ TASKS: Final[Mapping[TaskKind, TaskSpec]] = MappingProxyType(
     {
         "conversation": TaskSpec(True, "medium", None),
         "judge": TaskSpec(False, "medium", "medium"),
-        "intent": TaskSpec(False, "medium", "medium"),
-        "rights_writer": TaskSpec(True, "medium", "medium"),
         "key_check": TaskSpec(True, "small", None),
         "upkeep": TaskSpec(True, "small", None),
         "writing": TaskSpec(True, "small", None),
@@ -78,9 +75,7 @@ TASKS: Final[Mapping[TaskKind, TaskSpec]] = MappingProxyType(
     }
 )
 
-PROTECTED: Final[frozenset[TaskKind]] = frozenset(
-    {"judge", "intent", "rights_writer", "tool_review"}
-)
+PROTECTED: Final[frozenset[TaskKind]] = frozenset({"judge", "tool_review"})
 
 # What is heard never leaves the house unless the owner says so (``speech.hear_outside``).
 HOME_ONLY: Final[frozenset[TaskKind]] = frozenset(

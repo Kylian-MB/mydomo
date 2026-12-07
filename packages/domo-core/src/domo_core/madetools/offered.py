@@ -596,11 +596,11 @@ async def _given_for_the_house(
     himself in a turn of his own, for the one he answers (``domo_answers``: ``self``); after a
     yes a person gave to the request that carried it (``ctx.approved_by``: it waited in the
     owner's conversation), that person, as an approver: the owner, or any adult of the house
-    (``who_agrees.agrees_for_the_house``, under the rights in force: the request is about the
-    house, not a child), as the request's own check reads it (``store.approves``). ``None``:
+    (``store.agrees_for_others``: the request is about the house, not a child), as the request's
+    own check reads it (``store.approves``). ``None``:
     nobody who may give it (nothing is taken)."""
     # Here: the confirmations import the tools' context, as this module does.
-    from domo_core.confirmations.who_agrees import agrees_for_the_house
+    from domo_core.confirmations.store import agrees_for_others
 
     decider_id = ctx.approved_by
     if decider_id is None:
@@ -610,8 +610,7 @@ async def _given_for_the_house(
         return None
     if decider.role == "owner":
         return "owner"
-    rights = await load_rights(session)
-    if agrees_for_the_house(actor_of(decider), rights=rights, policy=ctx.policy):
+    if agrees_for_others(actor_of(decider)):
         return "adult"
     return None
 

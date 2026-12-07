@@ -66,7 +66,7 @@ which never makes the turn one of words from outside (``ToolContext.told_outside
 upkeep turn is not given; what the person's word has been worth so far, and next to each unconfirmed
 memory what the word of who said it has (spec 6.4, ``trust.shown``: data, never read by the barrier;
 the yes-judge weighs the facts in its own case); the plans Domo set for the person that wait (spec
-6.9, ``plans_shown``), theirs alone; and, for the owner alone, the writer's time, the note of a role
+6.9, ``plans_shown``), theirs alone; and, for the owner alone, the note of a role
 handed over and the list of successors. An arrival (spec 4.9) is offered the person's tools, as any
 turn of theirs: each call goes through the barrier and the judge as any call of a turn Domo started.
 The ready tools Domo made that the person may see (theirs and the house's) join the tools of the
@@ -118,7 +118,6 @@ from domo_core.confirmations.service import (
     request_state,
 )
 from domo_core.confirmations.store import paused_chains_of, pending_for_others
-from domo_core.confirmations.weighing import owner_judge
 from domo_core.conversation.changes import changes_for
 from domo_core.conversation.channel import Abilities, Listener
 from domo_core.conversation.done_check import EARLIER_TYPES, EarlierReach
@@ -203,7 +202,6 @@ from domo_core.prompts import (
     ShelfLine,
     SpendingNote,
     ToolWake,
-    WriterTime,
     elsewhere_line,
     speaking_line,
     today_of,
@@ -233,7 +231,6 @@ from domo_core.tools.families import (
 )
 from domo_core.tools.notes import from_unknown_among, notes_to_tell
 from domo_core.tools.registry import InternalTool, tools_for
-from domo_core.tools.rights_tools import writer_timeouts
 from domo_core.toolsdb.store import ToolsBase
 from domo_core.trust.service import Trust
 from domo_core.trust.shown import trust_shown
@@ -1517,16 +1514,8 @@ async def prepare_turn(
         same_name = await _same_name(
             session, person, role, policy_settings, now=now, on_his_own=on_his_own
         )
-        # The owner, and nobody else, is told the writer's time and how often it ran out of it
-        # lately, whether the role was handed to them lately, and their list of successors.
-        writer_time = (
-            WriterTime(
-                seconds=policy_settings.writer_seconds,
-                timeouts=await writer_timeouts(session, deps.clock()),
-            )
-            if owner
-            else None
-        )
+        # The owner, and nobody else, is told whether the role was handed to them lately, and
+        # their list of successors.
         ownership = await ownership_note(session, person.id, deps.clock()) if owner else None
         successors = (
             tuple([place.as_json() for place in await list_successors(session, deps.clock())])
@@ -1834,9 +1823,6 @@ async def prepare_turn(
         shelf=shelf,
         recent=recent,
         record_listeners=deps.record_listeners,
-        # Someone else's yes said in words is weighed on the owner's model
-        # (``confirmations.weighing``).
-        owner_judge=owner_judge(deps.session_factory, lambda: deps.model_factory, deps.clock),
     )
     prepared = Prepared(
         person_id=person.id,
@@ -1855,7 +1841,6 @@ async def prepare_turn(
             house_calls=policy_settings.house_domo_name,
             house_called_before=policy_settings.house_domo_name_before,
             same_name=same_name,
-            writer_time=writer_time,
             ownership=ownership,
             successors=successors,
             promises=promised,

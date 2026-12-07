@@ -19,6 +19,7 @@ from chat_support import confirmation_cards, status_of, turn_tools
 from domo_common.i18n import t
 from domo_common.meanings import meaning
 from domo_core.access.actor import Actor
+from domo_core.access.judge import judge_prompt
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.actions.described import DescribedAction
@@ -27,8 +28,8 @@ from domo_core.channels.page.abilities import PAGE
 from domo_core.chat.models import Conversation
 from domo_core.confirmations import routes as confirmation_routes
 from domo_core.confirmations.describe import describe_for_people, waiting_since
-from domo_core.confirmations.intent import Reading, classifier_prompt
 from domo_core.confirmations.models import Confirmation
+from domo_core.confirmations.replies import Reading
 from domo_core.confirmations.service import (
     NOT_SURE_REASON,
     create_confirmation,
@@ -119,7 +120,7 @@ async def test_free_wording_goes_to_the_isolated_classifier(adult_chat, display_
     await adult_chat.say("ça me va très bien, merci")
     # The reader reads the words (no tools, one message: data); then Domo answers.
     assert len(model.calls) == 2 and model.calls[0].tools == () and model.calls[1].tools
-    assert model.calls[0].system == classifier_prompt()
+    assert model.calls[0].system == judge_prompt()
     (given,) = model.calls[0].messages
     assert isinstance(given, ChatMessage)
     assert json.loads(given.content)["reply"] == "ça me va très bien, merci"
@@ -147,7 +148,7 @@ async def test_an_explicit_yes_needs_the_button_or_i_confirm(adult_chat, display
     model = adult_chat.use_model(FakeChatModel(["Tu confirmes ?"]))
     await adult_chat.say("oui")
     # The reader is asked whether that yes is firm (it is not), then Domo answers.
-    assert len(model.calls) == 2 and model.calls[0].system == classifier_prompt()
+    assert len(model.calls) == 2 and model.calls[0].system == judge_prompt()
     assert model.calls[1].tools
     assert await display_name_of(adult_chat.person) == "Alex"
     await adult_chat.say("Je confirme.")
@@ -798,7 +799,7 @@ async def test_a_yes_that_does_not_say_which_of_two_requests_decides_neither(
     assert [a["status"] for a in reply.actions] == ["waiting", "waiting"]
     model = adult_chat.use_model(FakeChatModel(["Laquelle ?"]))
     await adult_chat.say("oui")
-    assert len(model.calls) == 2 and model.calls[0].system == classifier_prompt()
+    assert len(model.calls) == 2 and model.calls[0].system == judge_prompt()
     assert await display_name_of(adult_chat.person) == "Alex"
 
 

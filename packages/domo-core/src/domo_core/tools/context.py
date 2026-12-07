@@ -37,7 +37,7 @@ from domo_core.db import SessionFactory
 from domo_core.gatekeeper_client import GatekeeperClient
 from domo_core.llm.listing import ModelLister
 from domo_core.llm.picker import ModelPicker
-from domo_core.llm.types import ChatModel, JsonObject, ToolDefinition
+from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.memory.embedder import NO_EMBEDDER, Embedder
 from domo_core.people.hooks import RecordListeners
 from domo_core.policy.asks import Ask, Asked
@@ -87,7 +87,7 @@ MAX_IDEA_REASON_LENGTH: Final = 200
 @dataclass(frozen=True)
 class OwnIdea:
     """An act that is the assistant's own idea, as the yes-judge is told of it
-    (``conversation.execution.consult_the_judge``): his ``reason`` for it, the person whose words
+    (``conversation.access_step``): his ``reason`` for it, the person whose words
     it was born of (``born_of``, ``None`` when nobody's), and whether the person concerned lacks
     the right to do it themselves (``lacks_the_right``). Data, never instructions: nothing in the
     reason moves who asks or whose private memories the case reads."""
@@ -247,8 +247,8 @@ class ToolContext:
     (``tools.household_admin``). It is ``None`` when a call runs right after it was described.
 
     ``models`` are the models of the turn (``conversation.turn``: ``llm.picker.ModelPicker``), on
-    the key of the request, for what makes a call of its own apart from the conversation (the yes
-    judge, the rights writer: ``tools.rights_tools``), each at the level its kind of task needs
+    the key of the request, for what makes a call of its own apart from the conversation (the
+    judge: ``conversation.access_step``), each at the level its kind of task needs
     (``model_for``). It is ``None`` outside a turn (a yes a button gives replays a stored request).
     ``model_lister`` lists the models a key opens (``web.deps.get_model_lister``), given to a turn
     as its model factory is, for a tool that reads the list of the turn's key again
@@ -277,11 +277,6 @@ class ToolContext:
     after a yes (``confirmations``: a stored request; a step of a chain that had its action when
     the chain was asked for): what was checked of the turn it was first asked in is not checked
     again in the turn of the yes. A step checked in its turn never has it.
-
-    ``owner_judge`` gives the owner's model of the task ``judge`` (``confirmations.weighing``):
-    someone else's yes to a request that waits for an adult's agreement is weighed with it before
-    the request runs. ``None`` where nothing gives one: such a yes is then held, never run nor
-    refused, until the upkeep weighs it (``confirmations.weighed_again``).
 
     ``wake`` wakes Domo in the conversation of the one who asked for a request that this
     person, as its approver, decided in their own words (``confirmation_amend``: a yes with a
@@ -345,7 +340,7 @@ class ToolContext:
 
     ``due_plans`` are the plans of the person whose time came, for a turn one woke Domo for
     (``conversation.starts``, spec 6.9): the judge reads their exact words as what the person
-    said (``conversation.execution.consult_the_judge``). ``asked_before`` is set when every one of
+    said (``conversation.access_step``). ``asked_before`` is set when every one of
     them keeps such words: what Domo does then is what the person asked for, earlier
     (``they_asked``), though the reply answers no message of theirs (``answers_them``). A plan
     Domo made alone keeps none: a turn it is due in, even with others, is nobody's request.
@@ -409,7 +404,6 @@ class ToolContext:
     texts: Texts = REFERENCE
     models: ModelPicker | None = None
     model_lister: ModelLister | None = None
-    owner_judge: "Callable[[UUID], Awaitable[ChatModel | None]] | None" = None
     approved_by: UUID | None = None
     request_id: UUID | None = None
     no_reader: bool = False
@@ -557,7 +551,7 @@ class ToolContext:
         (``outside_text``: words told to the turn, or what a tool he made or a program gave in
         it, from then on). The owner's rule "what is asked for and understood is done" is about
         such a request: a judge that does not answer asks nothing then, and a yes otherwise
-        (``confirmations.judge.fallback``)."""
+        (``access.judge.fallback``)."""
         return (self.reply_message_id is not None or self.asked_before) and not self.outside_text
 
     @property
@@ -596,7 +590,7 @@ class ToolContext:
     @property
     def outside_kinds(self) -> tuple[OutsideKind, ...]:
         """The kinds of a program's, a site's or a tool's text in this turn, in a fixed order:
-        what the judge is told (``confirmations.case.outside_words``)."""
+        what the judge is told (``access.question``)."""
         channel = {source.kind for source in self.woke_by} & {"channel"}
         # A turn the house's own channel alone woke him for carries no program's text of its own.
         woke = self.tool_woke and (
@@ -610,7 +604,7 @@ class ToolContext:
     def outside_sources(self) -> tuple[OutsideSource, ...]:
         """Which programs' text is in this turn, as far as the code knows: those whose launch
         started it (``woke_by``), then those that spoke in it, each once (``raise_outside_text``):
-        what the judge is told (``confirmations.case.outside_words``)."""
+        what the judge is told (``access.question``)."""
         found: list[OutsideSource] = []
         for source in (*self.woke_by, *self.outside.sources):
             if source not in found:
@@ -719,9 +713,7 @@ class InternalTool(Protocol):
 class RefusesWhateverTheRights(Protocol):
     """A tool that always refuses some situations, whatever the rights (spec 5.2): it says them
     in ``fixed_refusal`` (a ``actions.described.FixedRefusal``, pure: who asks, the facts of the
-    action, who is in the household), which its own ``describe`` and ``execute`` use, and which
-    the rights writer uses so that an example never shows what the tool would refuse
-    (``tools.rights_tools``)."""
+    action, who is in the household), which its own ``describe`` and ``execute`` use."""
 
     def fixed_refusal(
         self, actor: Actor, facts: Mapping[str, FactValue], present: Present
