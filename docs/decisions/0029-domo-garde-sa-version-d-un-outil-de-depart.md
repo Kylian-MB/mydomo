@@ -1,7 +1,7 @@
 # Domo garde sa version d'un outil de départ
 
-Décidé le 2026-12-05 (les outils de départ eux-mêmes : 2026-11-17). État : en vigueur, à construire
-(étape 2 de la restructuration).
+Décidé le 2026-12-05 (les outils de départ eux-mêmes : 2026-11-17). État : en vigueur, construit à
+l'étape 2 de la restructuration (0.18.0).
 
 Précisée par : la décision 0033 (le projet livre des moyens ; un outil de départ n'a aucun privilège).
 
@@ -26,4 +26,8 @@ Précisée par : la décision 0033 (le projet livre des moyens ; un outil de dé
 ## Où ça se voit
 
 - `docs/superpowers/specs/2026-12-05-etape-2-la-maison-et-la-bibliotheque-design.md`, parties 3.2 et 3.3.
-- Aujourd'hui, aucun outil n'est livré : `madetools/` ne contient que ce que Domo construit.
+- `madetools/starters.py` : l'installation d'un outil livré, « Domo garde le sien », et l'outil
+  `tool_take_starter` pour reprendre la version du projet. `starter_tools/home/` : le seul outil livré.
+- Limite à la 0.18.0 : `home` pèse 37 000 caractères, et un outil que Domo écrit en a 20 000 au plus au
+  départ (le réglage `code_chars`). Pour garder une version changée de `home`, il faut monter ce
+  réglage, ou que sa version soit plus courte.

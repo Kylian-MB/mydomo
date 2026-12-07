@@ -1,7 +1,7 @@
 # Domo prend des initiatives et perçoit sans qu'on lui parle
 
-Décidé le 2026-11-03, précisé le 2026-11-08 et le 2026-11-16. État : en vigueur ; percevoir la maison : à
-construire (étape 2 de la restructuration) ; micros des pièces et caméras : plus tard.
+Décidé le 2026-11-03, précisé le 2026-11-08 et le 2026-11-16. État : en vigueur ; percevoir la maison :
+construit à l'étape 2 de la restructuration (0.18.0) ; micros des pièces et caméras : plus tard.
 
 ## Ce que ça veut dire
 
