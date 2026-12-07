@@ -599,3 +599,13 @@ async def deny_on_the_general_key(owner_chat: ChatPilot, name: str) -> None:
         "keys_house", {"person": name, "on_general_key": "deny"}, judge="do"
     )
     assert reply.actions == [{"tool": "keys_house", "status": "done"}]
+
+
+# --- a child's request that waits for the owner's yes --------------------------------------------
+
+
+async def the_owner_asks_first(lock_access: Any, child: Person, action_type: str) -> Any:
+    """The owner's "ask me first" on the child's ``action_type``: the child's call waits in their
+    conversation for the owner's yes (a request of theirs that the owner answers). An adult's own
+    "ask me first" would send it to that adult as theirs to answer (``conftest``'s fixture)."""
+    return await lock_access(action_type, person=child, ask_me_first=True)

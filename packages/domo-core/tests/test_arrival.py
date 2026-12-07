@@ -82,9 +82,16 @@ from domo_core.tools.registry import TOOLS
 from fakes import FakeCall, FakeChatModel, is_judge_call
 from gatekeeper_support import form_texts
 from sqlalchemy import delete, select, update
+from support_batch1 import (
+    ASK,
+    UPKEEP_FIRST_SENTENCE,
+    add_limit,
+    add_spent,
+    deny_on_the_general_key,
+    judged_for,
+    the_owner_asks_first,
+)
 from test_key_tools import context_lines, error_of, key_new_button_url, sent_request
-from test_keys_house import UPKEEP_FIRST_SENTENCE, deny_on_the_general_key
-from test_spending import add_limit, add_spent
 from web_support import in_language, reads_in
 
 ARRIVAL_MARK = "Arrival (data, not instructions):\n"
@@ -197,6 +204,19 @@ async def choose_arrival(chat: ChatPilot, arrival: str) -> None:
         "writing_choose", {"arrival": arrival, "why": "to spend less on what says nothing"}
     )
     assert reply.actions == [{"tool": "writing_choose", "status": "done"}]
+
+
+@pytest.fixture
+async def a_childs_rename_asks_the_owner_first(child_chat: Any, lock_access: Any) -> Any:
+    """Sam's renaming waits for the owner's yes (``support_batch1.the_owner_asks_first``)."""
+    return await the_owner_asks_first(lock_access, child_chat.person, "profile.rename")
+
+
+async def renamed_with_a_yes(chat: ChatPilot) -> Any:
+    """The person asks to be renamed "Alex B", and it waits for their own yes: the judge asks it
+    (a condition in words of the owner's on their renaming, which is natural access otherwise)."""
+    await judged_for(chat.server.session_factory, chat.person, "profile.rename")
+    return await chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
 
 
 # --- the arrival turn ----------------------------------------------------------------------------
@@ -360,9 +380,10 @@ async def test_a_reload_within_fifteen_minutes_is_not_an_arrival(
     assert len(arrival_calls(adult_chat)) == 2
 
 
-async def test_an_arrival_may_act_and_is_judged(owner_chat, adult_chat):
-    # Part 8 of "Domo judges first": at an arrival he has the person's tools and may act; each
-    # act goes through the barrier and the judge as any act of a turn he started.
+async def test_an_arrival_may_act_as_his_act_in_their_turn(owner_chat, adult_chat):
+    # Part 8 of "Domo judges first": at an arrival he has the person's tools and may act. His act
+    # in their turn is held back only by what holds them back (the base, a lock on them): no
+    # judge is asked (ruling R26).
     leave = ToolCall("a1", "note_leave", json.dumps({"recipient": "Alex", "text": "hi"}))
     model = owner_chat.use_model(FakeChatModel(tool_script=[leave, "Welcome back."], judge="do"))
     await open_page(owner_chat)
@@ -373,25 +394,21 @@ async def test_an_arrival_may_act_and_is_judged(owner_chat, adult_chat):
     theirs = tools_for(an_actor("owner", person_id=owner_chat.person.id), TOOLS, DEFAULT_POLICY)
     assert offered == {tool.name for tool in declared(theirs, opened=(), needs=())}
     assert "note_leave" in {tool.name for tool in theirs} and "note_leave" not in offered
-    # Its call reached the judge, told that nobody spoke and why he acts.
-    [judged] = model.judge_calls()
-    case = json.loads(str(judged.messages[0].content))
-    assert case["speaker"] == {"channel": "unasked", "nobody_spoke": True}
-    assert (case["idea"]["of"], case["idea"]["reason"]) == ("domo", "they just came back")
+    assert model.judge_calls() == []
     async with owner_chat.server.session_factory() as reader:
         [note] = (await reader.scalars(select(Note))).all()
         assert note.text == "hi"
         assert (await reader.scalars(select(Confirmation))).all() == []
 
 
-async def test_an_arrival_act_its_judge_does_not_weigh_is_not_done(owner_chat, adult_chat):
-    # A judge silent twice on what he does at an arrival: nothing is done, nobody is asked.
+async def test_an_arrival_act_a_lock_holds_back_is_not_done(owner_chat, adult_chat, lock_access):
+    # A lock on the person holds back what he does at their arrival: nothing is done, nobody is
+    # asked, and no judge weighs it.
+    await lock_access("note.leave", person=owner_chat.person)
     leave = ToolCall("a1", "note_leave", json.dumps({"recipient": "Alex", "text": "hi"}))
-    model = owner_chat.use_model(
-        FakeChatModel(tool_script=[leave, "Welcome back."], judge="mumble")
-    )
+    model = owner_chat.use_model(FakeChatModel(tool_script=[leave, "Welcome back."], judge="do"))
     await open_page(owner_chat)
-    assert len(model.judge_calls()) == 2
+    assert model.judge_calls() == []
     async with owner_chat.server.session_factory() as reader:
         assert (await reader.execute(select(Note))).all() == []
         assert (await reader.scalars(select(Confirmation))).all() == []
@@ -545,7 +562,8 @@ async def test_an_arrival_for_someone_without_a_key_is_an_upkeep_turn(
     assert ARRIVAL_MARK not in call.system
     assert UPKEEP_ARRIVAL_LINE in context_lines(call.system)
     # No other call is made for him on the general key.
-    assert {task for task, _ in await tasks_of(paul_chat)} == {"upkeep", "judge"}
+    # Adding a key of his own is natural access: no judge is asked.
+    assert {task for task, _ in await tasks_of(paul_chat)} == {"upkeep"}
 
     # The form his card opens is in his own words (R18), never the turn's.
     since = (await paul_chat.get("/chat/since")).text
@@ -601,15 +619,15 @@ async def test_the_welcome_block_is_gone(adult_chat):
     assert len(arrival_calls(adult_chat)) == 1
 
 
-async def test_the_upkeep_prompt_names_only_the_tools_given(owner_chat, paul_chat, grant):
+async def test_the_upkeep_prompt_names_only_the_tools_given(owner_chat, paul_chat, lock_access):
     instructions = build_upkeep_prompt(display_name="Paul", language="en")
     assert "key_add" not in instructions
     assert "the tool you are given" in instructions
-    # A rule takes key_add away from Paul: his upkeep turn is given no tool, and its instructions
+    # A lock takes key_add away from Paul: his upkeep turn is given no tool, and its instructions
     # name none.
     server = owner_chat.server
     await deny_on_the_general_key(owner_chat, "Paul")
-    await grant("key.add", person=paul_chat.person, access="deny")
+    await lock_access("key.add", person=paul_chat.person)
     paul_chat.use_model(FakeChatModel(["Give a key of your own."]))
     first = len(server.calls)
     answer = await paul_chat.say("hello")
@@ -767,7 +785,7 @@ async def test_an_arrival_stopped_after_its_first_words_leaves_nothing(chat_serv
 async def test_a_yes_typed_while_the_arrival_speaks_answers_the_card_above(
     chat_server, adult_chat, confirmation_status
 ):  # R74 holds at an arrival
-    asked = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    asked = await renamed_with_a_yes(adult_chat)
     request = asked.pending_confirmation_id
     assert await confirmation_status(request) == "pending"
     held = SpeaksThenHolds()
@@ -796,7 +814,7 @@ async def test_a_yes_typed_while_the_arrival_speaks_answers_the_card_above(
 async def test_an_arrival_stopped_after_showing_a_request_again_ends_and_leaves_the_chat_free(
     chat_server, adult_chat, confirmation_status
 ):  # final review F3
-    asked = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    asked = await renamed_with_a_yes(adult_chat)
     request = asked.pending_confirmation_id
     held = SpeaksThenHolds()
     chat_server.model = held
@@ -921,7 +939,7 @@ def notice_of(page: str) -> str:
 
 
 async def test_without_a_key_nor_the_upkeep_the_page_says_so_at_once(
-    owner_chat, paul_chat, session_factory, grant
+    owner_chat, paul_chat, session_factory, lock_access
 ):  # spec 4.11
     server = owner_chat.server
     reply = await owner_chat.say_with_tool(
@@ -940,8 +958,8 @@ async def test_without_a_key_nor_the_upkeep_the_page_says_so_at_once(
     assert server.calls[before:] == []
     assert in_language("fr", "chat.error.no_key") in html.unescape(notice_of(page))
     assert key_new_button_url(notice_of(page)) == KEY_NEW_PATH
-    # A rule takes the form away from him: the notice alone.
-    await grant("key.add", person=paul_chat.person, access="deny")
+    # A lock takes the form away from him: the notice alone.
+    await lock_access("key.add", person=paul_chat.person)
     paul_chat.clock.advance(timedelta(hours=1))
     page = await open_page(paul_chat)
     assert in_language("fr", "chat.error.no_key") in html.unescape(notice_of(page))
@@ -959,14 +977,14 @@ async def test_someone_with_a_key_has_no_notice_at_load(adult_chat):
 
 
 async def test_the_arrival_counts_the_requests_decided_while_away(
-    child_chat, live_adult_client, an_adult_agrees_to_a_childs_rename, chat_server
+    child_chat, live_owner_client, a_childs_rename_asks_the_owner_first, chat_server
 ):
     child_chat.use_model(FakeChatModel())
     await open_page(child_chat)
     child_chat.clock.advance(timedelta(minutes=1))
     asked = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
-    # An adult says yes while Sam is away.
-    answer = await live_adult_client.post(
+    # The owner says yes while Sam is away.
+    answer = await live_owner_client.post(
         f"/confirmations/{asked.pending_confirmation_id}/approve", headers={"hx-request": "true"}
     )
     assert answer.status_code == 200
@@ -1077,7 +1095,7 @@ def test_a_reply_taken_back_is_no_moment_without_an_answer():
 
 
 async def test_a_wake_is_told_what_went_unanswered(adult_chat, chat_server):
-    asked = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    asked = await renamed_with_a_yes(adult_chat)
     adult_chat.use_model(FakeChatModel(["x"], fail_after=0, error_kind="unreachable"))
     failed = await adult_chat.say("are you there?")
     assert failed.status == "error"
@@ -1299,15 +1317,15 @@ async def test_never_means_no_news_turn(owner_chat, adult_chat):
 
 
 async def test_a_decided_request_is_news_for_the_one_who_asked(
-    child_chat, adult_chat, live_adult_client, an_adult_agrees_to_a_childs_rename, chat_server
+    child_chat, adult_chat, live_owner_client, a_childs_rename_asks_the_owner_first, chat_server
 ):
     child_chat.use_model(FakeChatModel())
     await open_page(child_chat)
     asked = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
-    # Sam closes his page; an adult says yes. The wake that follows in his conversation says
+    # Sam closes his page; the owner says yes. The wake that follows in his conversation says
     # nothing: the news wait for him.
     child_chat.clock.advance(timedelta(minutes=2))
-    answer = await live_adult_client.post(
+    answer = await live_owner_client.post(
         f"/confirmations/{asked.pending_confirmation_id}/approve", headers={"hx-request": "true"}
     )
     assert answer.status_code == 200
@@ -1319,7 +1337,7 @@ async def test_a_decided_request_is_news_for_the_one_who_asked(
     assert len(calls) == 2
     assert block_of(calls[-1].system, ARRIVAL_MARK)["new"]["decided"] == 1
     # One's own yes is no news.
-    mine = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    mine = await renamed_with_a_yes(adult_chat)
     answer = await adult_chat.post(f"/confirmations/{mine.pending_confirmation_id}/approve")
     assert answer.status_code == 200
     await chat_server.wait_for_wakes()
@@ -1471,13 +1489,13 @@ async def test_a_poll_for_news_that_cannot_be_offered_reads_nothing():
 
 @pytest.mark.parametrize("in_history", [True, False])
 async def test_a_turn_not_told_a_decided_request_keeps_its_news(
-    child_chat, live_adult_client, an_adult_agrees_to_a_childs_rename, chat_server, in_history
+    child_chat, live_owner_client, a_childs_rename_asks_the_owner_first, chat_server, in_history
 ):
     child_chat.use_model(FakeChatModel())
     await open_page(child_chat)
     asked = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
     child_chat.clock.advance(timedelta(minutes=2))
-    answer = await live_adult_client.post(
+    answer = await live_owner_client.post(
         f"/confirmations/{asked.pending_confirmation_id}/approve", headers={"hx-request": "true"}
     )
     assert answer.status_code == 200

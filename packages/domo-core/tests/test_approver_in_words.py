@@ -49,7 +49,7 @@ from domo_core.llm.types import (
 from domo_core.prompts import OthersRequest, build_system_prompt
 from fakes import FakeChatModel, is_reader_call
 from sqlalchemy import func, select
-from support_batch1 import ASK, judged_for
+from support_batch1 import ASK, judged_for, the_owner_asks_first
 from test_chain_plan import chain
 from test_confirmation_tools import amend
 from web_support import audit_entries
@@ -133,10 +133,8 @@ def call(tool: str, **arguments: Any) -> dict[str, Any]:
 
 @pytest.fixture
 async def a_childs_rename_asks_the_owner_first(child_chat: Any, lock_access: Any) -> Any:
-    """The owner's "ask me first" on the child's renaming: Sam's rename waits in Sam's
-    conversation for the owner's yes (a request of Sam's that the owner answers). An adult's own
-    "ask me first" would send it to that adult as theirs to answer (``conftest``'s fixture)."""
-    return await lock_access("profile.rename", person=child_chat.person, ask_me_first=True)
+    """Sam's renaming waits for the owner's yes (``support_batch1.the_owner_asks_first``)."""
+    return await the_owner_asks_first(lock_access, child_chat.person, "profile.rename")
 
 
 @pytest.fixture
