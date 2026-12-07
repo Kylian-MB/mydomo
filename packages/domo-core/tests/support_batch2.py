@@ -17,7 +17,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from chat_support import PILOT_MODELS, ChatPilot, ChatServer
-from domo_core.access.models import STARTING_ROLES, AccessGrant
+from domo_core.access.models import STARTING_ROLES, AccessGrant, AccessLock
 from domo_core.channels.turns import app_turn_deps
 from domo_core.conversation.prepare import PLAN_MARKER
 from domo_core.llm.models import Provider, ProviderModel, new_provider_id
@@ -50,6 +50,24 @@ async def without_starting_grant(session_factory: Any, role: str, *scopes: str) 
             .values(ended_at=datetime.now(UTC))
         )
         await writer.commit()
+
+
+def closed_to_roles(action_type: str, roles: Sequence[str]) -> list[AccessLock]:
+    """The locks that keep ``action_type`` from every starting role not in ``roles`` (what an
+    open kind's roles were: a tool open to some roles only), to add to a session. The owner is
+    never locked by a role (ledger R21)."""
+    return [
+        AccessLock(
+            subject_kind="role",
+            role_id=role_id,
+            scope_kind="type",
+            scope=action_type,
+            reason="not open to this role",
+            set_by="domo",
+        )
+        for role, role_id in STARTING_ROLES.items()
+        if role not in roles
+    ]
 
 
 # --- the keys (as ``test_spending`` and ``test_key_tools`` write them) ---------------------------
