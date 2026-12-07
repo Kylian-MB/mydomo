@@ -7,14 +7,16 @@ owner): level 0 has no rule for it, and the judge reads the words (design of ste
 condition dite en mots"). The fake model's judge then answers what the test scripts (``ASK``).
 """
 
+import base64
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from chat_support import ChatPilot
+from domo_common.gatekeeper_api import OutRequest, OutResponse
 from domo_common.sandbox_api import RunRequest
 from domo_core.access import grants as access_grants
 from domo_core.access.grants import Bounds, On
@@ -23,6 +25,8 @@ from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import DEFAULT_POLICY, on_his_own_tables
 from domo_core.actions.open_catalog import load_policy
+from domo_core.audit.models import AuditEntry
+from domo_core.gatekeeper_client import OutRefused
 from domo_core.llm.catalog import UNKNOWN_PRICES, shipped_catalog
 from domo_core.llm.models import Provider, ProviderModel, new_provider_id
 from domo_core.llm.picker import ModelPicker
@@ -32,6 +36,7 @@ from domo_core.llm.spending_models import ModelCall, SpendingLimit
 from domo_core.madetools.launch import HOUSE, ForWhom, LaunchDeps, Launched, launch
 from domo_core.madetools.models import ActionKind, LaunchStop, MadeTool, MadeToolVersion
 from domo_core.madetools.service import fingerprint
+from domo_core.outward.service import open_address
 from domo_core.prompts import ToolWake
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS
@@ -475,3 +480,106 @@ async def add_call(
             )
         )
         await writer.commit()
+
+
+# --- going out (as ``test_madetools_out`` has it, which another batch rewrites) -----------------
+
+LIGHTS = "192.168.1.20"
+PORT = 8080
+
+
+class FakeOut:
+    """The gatekeeper's relay for programs: it keeps each request it is given (``asked``) and
+    answers ``body`` (``status`` 200, from the house), or the zone of ``zones`` for a resolve
+    only; ``refuse`` makes it refuse every request that is not a resolve with that code. A send
+    whose zone (``zones``, else ``moved`` once a name was resolved) is not the one it expects is
+    refused ``zone_changed``, as the gatekeeper does: nothing is sent."""
+
+    def __init__(
+        self,
+        body: bytes = b'{"on": true}',
+        *,
+        zones: dict[str, str] | None = None,
+        refuse: str | None = None,
+        moved: dict[str, str] | None = None,
+        refuse_lookup: str | None = None,
+    ) -> None:
+        self.asked: list[OutRequest] = []
+        self.body = body
+        self.zones = zones or {}
+        self.refuse = refuse
+        self.moved = moved or {}
+        self.refuse_lookup = refuse_lookup
+
+    @property
+    def sent(self) -> list[OutRequest]:
+        """What was really sent: every request but a resolve only."""
+        return [request for request in self.asked if not request.resolve_only]
+
+    async def out(self, request: OutRequest) -> OutResponse:
+        self.asked.append(request)
+        host = request.url.split("//", 1)[1].split("/", 1)[0].rsplit(":", 1)[0]
+        zone = cast(Any, self.zones.get(host, "house"))
+        if request.resolve_only and self.refuse_lookup is not None:
+            raise OutRefused(self.refuse_lookup)
+        if request.resolve_only:
+            return OutResponse(status=0, headers={}, body_b64="", zone=zone, hops=0)
+        zone = cast(Any, self.moved.get(host, zone))
+        if request.expect_zone is not None and zone != request.expect_zone:
+            raise OutRefused("zone_changed")
+        if self.refuse is not None:
+            raise OutRefused(self.refuse)
+        if len(self.body) > request.most_bytes:
+            raise OutRefused("too_big")
+        return OutResponse(
+            status=200,
+            headers={"content-type": "application/json"},
+            body_b64=base64.b64encode(self.body).decode("ascii"),
+            zone=zone,
+            hops=0,
+        )
+
+
+def going_out(
+    session_factory: Any, clock: Any, programs: dict[str, Any], gatekeeper: Any
+) -> LaunchDeps:
+    """What a launch needs, with ``gatekeeper`` as the way out."""
+    deps = deps_at(session_factory, clock, by_program(**programs), [])
+    return replace(deps, gatekeeper=gatekeeper)
+
+
+async def opened(
+    session_factory: Any,
+    tool_name: str | None,
+    host: str = LIGHTS,
+    port: int = PORT,
+    *,
+    on_host: bool = False,
+) -> None:
+    """The address ``host``:``port`` opened to ``tool_name`` by the assistant (committed)."""
+    async with session_factory() as writer:
+        await open_address(
+            writer,
+            tool_name=tool_name,
+            host=host,
+            port=port,
+            on_host=on_host,
+            by="domo",
+            now=datetime.now(UTC),
+        )
+        await writer.commit()
+
+
+async def audit_of(session_factory: Any, *actions: str) -> list[AuditEntry]:
+    """The audit lines of ``actions``, oldest first."""
+    async with session_factory() as reader:
+        found = await reader.scalars(
+            select(AuditEntry).where(AuditEntry.action.in_(actions)).order_by(AuditEntry.id)
+        )
+        return list(found.all())
+
+
+async def all_audit(session_factory: Any) -> list[AuditEntry]:
+    """Every audit line, oldest first."""
+    async with session_factory() as reader:
+        return list((await reader.scalars(select(AuditEntry).order_by(AuditEntry.id))).all())
