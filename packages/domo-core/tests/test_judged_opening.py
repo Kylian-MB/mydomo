@@ -1098,8 +1098,8 @@ async def test_a_forgotten_person_s_kept_rules_are_in_the_case_by_their_kept_nam
     forgotten. Sam's link is opened: the refusal is among the owner's refusals by the name it
     kept, and the deny among the rules kept for that name, with the owner's own words (whether it
     is the same Sam is the model's to judge)."""
+    from domo_core.access.models import AccessLock
     from domo_core.people import forget
-    from domo_core.policy.models import PolicyRight
 
     house = await a_house(session, clock(), sister=False)
     refused = Person(
@@ -1124,14 +1124,17 @@ async def test_a_forgotten_person_s_kept_rules_are_in_the_case_by_their_kept_nam
         owner=house.alex,
         now=clock() - timedelta(days=3),
     )
+    # The owner's deny is a lock now (design of step 3, 3.9): his reason stays on it; a lock
+    # with no condition in words has no words.
     session.add(
-        PolicyRight(
+        AccessLock(
+            subject_kind="person",
             person_id=denied.id,
-            action_type="note.leave",
-            access="deny",
-            summary="Sam never leaves notes.",
-            owner_words="Sam never leaves notes",
-            created_by=house.alex.id,
+            scope_kind="type",
+            scope="note.leave",
+            reason="Sam never leaves notes.",
+            set_by=f"person:{house.alex.id}",
+            weekdays=[],
         )
     )
     await session.flush()
@@ -1146,7 +1149,7 @@ async def test_a_forgotten_person_s_kept_rules_are_in_the_case_by_their_kept_nam
         {"name": "Sam B", "kind": "refuse", "said": "Sam B"}
     ]
     assert given_to(call).get("owner_kept_rules") == [
-        {"name": "Sam C", "said": "Sam never leaves notes.", "words": "Sam never leaves notes"}
+        {"name": "Sam C", "said": "Sam never leaves notes.", "words": None}
     ]
 
 

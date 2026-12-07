@@ -5,6 +5,7 @@ T25 of the Task 19 review)."""
 
 import ast
 import asyncio
+import json
 import logging
 import re
 import uuid
@@ -82,6 +83,26 @@ NO_ATTENTION_FACT = {
     ],
     "chosen_with": "policy_update",
 }
+
+
+# The assistant asks a proof himself before his next call: the person's own rename is natural
+# access (it goes at once, no judge), and the judge asks a proof only for a sensitive act with a
+# doubt on who speaks (design of step 3, part 3.4).
+PROOF_FIRST = ToolCall(
+    "p1", "ask_before_acting", json.dumps({"ask": "proof", "reason": "it does not sound like you"})
+)
+
+
+def renames_with_a_proof() -> FakeChatModel:
+    """A model that renames the person, asking a proof first."""
+    return FakeChatModel(
+        tool_script=[
+            PROOF_FIRST,
+            ToolCall("c1", "profile_rename", '{"name": "Alex B"}'),
+            "Say your phrase.",
+        ],
+        judge="proof: not sure",
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -241,10 +262,7 @@ async def test_a_proof_awaited_of_someone_not_spoken_to_here_leaves_this_room_we
 async def test_a_sentence_that_is_no_answer_to_the_moment_is_weighed_then(
     house, session_factory, owner, live_clock, monkeypatch
 ):
-    model = FakeChatModel(
-        tool_script=[ToolCall("c1", "profile_rename", '{"name": "Alex B"}'), "Say your phrase."],
-        judge="proof: not sure",
-    )
+    model = renames_with_a_proof()
     h = await house(model)
     async with session_factory() as writer:
         await agree(writer, owner.id, "spoken_phrase", proposed_by="person", now=live_clock())
@@ -287,10 +305,7 @@ async def test_a_copy_of_a_phrase_heard_in_another_room_reaches_nothing(
         home=True,
         general=True,
     )
-    model = FakeChatModel(
-        tool_script=[ToolCall("c1", "profile_rename", '{"name": "Alex B"}'), "Say your phrase."],
-        judge="proof: not sure",
-    )
+    model = renames_with_a_proof()
     alex = House(session_factory, settings, live_clock, owner, model)
     pauls = House(session_factory, settings, live_clock, paul, FakeChatModel(["ok"]))
     if taken_for == "nobody":
@@ -775,10 +790,7 @@ async def test_words_kept_during_his_own_reply_are_answered_once_aloud_even_afte
 async def test_a_kept_spoken_request_that_needs_a_proof_is_awaited_by_voice(
     house, session_factory, owner, live_clock
 ):
-    then = FakeChatModel(
-        tool_script=[ToolCall("c1", "profile_rename", '{"name": "Alex B"}'), "Say your phrase."],
-        judge="proof: not sure",
-    )
+    then = renames_with_a_proof()
     model = _Gated("One moment, please.\n", None, then)
     h = await house(model)
     async with session_factory() as writer:

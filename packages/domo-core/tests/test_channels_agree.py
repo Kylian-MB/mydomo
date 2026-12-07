@@ -17,6 +17,7 @@ from domo_core.confirmations.models import Confirmation
 from domo_core.llm.types import ChatModel
 from fakes import FakeChatModel
 from sqlalchemy import select
+from support_batch1 import ASK, judged_for
 
 
 class Speaking(Protocol):
@@ -43,7 +44,9 @@ async def a_tool(pilot: Speaking) -> None:
 
 
 async def a_yes_in_words(pilot: Speaking) -> None:
-    await pilot.say_with_tool("note_leave", {"recipient": "Owner", "text": "Back at six"})
+    await pilot.say_with_tool(
+        "note_leave", {"recipient": "Owner", "text": "Back at six"}, judge=ASK
+    )
     pilot.use_model(FakeChatModel(["Left it."]))
     await pilot.say("yes")
 
@@ -118,6 +121,10 @@ async def test_the_same_scenario_keeps_the_same_conversation_on_both_channels(
     add_member: Callable[..., Awaitable[Person]],
 ):
     dana = Member(await add_member("Dana", "adult", username="dana"), "dana")
+    # Leaving a note is natural access: a lock in words on each of them has the judge weigh it
+    # (design of step 3, part 3.2), so that a request can wait for a yes.
+    for person in (adult_chat.person, dana.person):
+        await judged_for(chat_server.session_factory, person, "note.leave")
     async with ApiPilot.paired(chat_server, dana) as laptop:
         for scenario in SCENARIOS:
             await scenario(adult_chat)
