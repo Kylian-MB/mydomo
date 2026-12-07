@@ -40,6 +40,7 @@ from domo_core.access.decide import Verdict
 from domo_core.access.level0 import NoRule, Question
 from domo_core.access.models import AccessVerdict
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import WARNED_FACTS
 from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.llm.types import ChatChunk, ChatMessage, ChatModel, ModelCallError, ToolCall
@@ -163,6 +164,17 @@ def _effect(question: Question) -> dict[str, JsonValue]:
     }
 
 
+def _action(action: DescribedAction, says: str) -> dict[str, JsonValue]:
+    """The action as the judge reads it: its type, what it does, and the facts he must weigh
+    before it runs (``catalog.WARNED_FACTS``: removing the last key, say), which the code alone
+    knows and would otherwise never reach him."""
+    told: dict[str, JsonValue] = {"type": action.action_type, "says": says}
+    warned = WARNED_FACTS.get(action.action_type)
+    if warned:
+        told["facts"] = {name: action.facts.get(name) is True for name in sorted(warned)}
+    return told
+
+
 async def dossier(
     session: AsyncSession,
     question: Question,
@@ -225,7 +237,7 @@ async def dossier(
             "heard_there": question.where.sure,
         },
         "words": list(context.words),
-        "action": {"type": action.action_type, "says": context.says},
+        "action": _action(action, context.says),
         "effect": _effect(question),
         "whose": (
             person_names.get(question.belongs_to, "someone else")
