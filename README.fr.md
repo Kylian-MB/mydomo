@@ -17,10 +17,12 @@ les personnes de la maison : celles avec qui tu vis, tes invités, et celles qui
 comptent pour la maison, avec ou sans compte. Qui a un compte a sa propre
 discussion. L'assistant sait maintenant faire quelques petites choses : laisser
 un mot à quelqu'un, inviter des personnes et changer leur rôle, se créer des
-rôles, aider le propriétaire à changer la clé du modèle. Avant tout ce qui
-compte, l'assistant juge, pour chaque action, s'il la fait, s'il demande un oui,
-le bouton, ou une preuve que c'est bien toi ; les règles du propriétaire et les
-droits passent avant. On peut se connecter avec une clé d'accès (passkey) au
+rôles, donner et verrouiller des accès, aider le propriétaire à changer la clé
+du modèle. Pour chaque action, son code décide tout de suite ce qu'il peut : ce
+que n'importe qui dans la pièce pourrait faire à la main, ce qui est à toi, ce
+qu'on t'a donné, ce qui est verrouillé. Quand le code n'a pas de règle, le juge
+de l'assistant dit s'il la fait, s'il demande d'abord (un oui, ou une preuve que
+c'est bien toi), ou s'il ne la fait pas. On peut se connecter avec une clé d'accès (passkey) au
 lieu de son mot de passe. Chaque action importante est inscrite dans un journal d'audit
 infalsifiable que le propriétaire peut consulter. Tout ce qu'on lit vient de
 Domo, pour celui qui le lit, dans sa langue : il part de phrases par défaut en
@@ -257,16 +259,17 @@ remplir.
 
 - **Les personnes de la maison.** Pour chaque personne qui compte, l'assistant
   tient une fiche : son nom tel que la maison le dit, si elle vit ici, passe, ou
-  ne vient jamais, si c'est un enfant, son rôle, ce qu'elle peut faire, et ce
-  qu'elle est pour les autres (« le copain de Paul », « la mère de Dana »). Deux
+  ne vient jamais, si c'est un enfant, son rôle, et ce qu'elle est pour les
+  autres (« le copain de Paul », « la mère de Dana »). Deux
   fiches peuvent porter le même nom. Il en ouvre une pour qui vit ici, vient, va
   venir ou reçoit un accès, et, s'il le juge bon, pour quelqu'un qui compte pour
   la maison et revient souvent dans les discussions ; jamais pour un nom cité en
   passant, qui reste un souvenir. Ce qu'il sait d'une personne reste dans sa
   mémoire, rattaché à sa fiche. Une fiche ne donne rien par elle-même.
 - **Un accès n'est pas un compte.** Un accès, c'est le droit de se servir de
-  l'assistant ; la fiche le porte, par son rôle et par les droits donnés à cette
-  personne. Un compte (un identifiant, un mot de passe, des clés d'accès) n'est
+  l'assistant ; la fiche le porte, par son rôle et par ce qu'on a donné à cette
+  personne (voir [Qui peut faire quoi](#qui-peut-faire-quoi)). Un compte (un
+  identifiant, un mot de passe, des clés d'accès) n'est
   que le moyen de lui parler depuis son propre appareil : ceux qui vivent ici en
   reçoivent un, et toute autre personne quand tu le demandes, ou quand
   l'assistant le juge utile (il te prévient alors). L'assistant peut donner un
@@ -276,16 +279,21 @@ remplir.
   redemander ; s'il doute, il attend. Seule ta promesse est un ordre : celle d'un
   autre est une demande qu'il juge le moment venu. Une promesse peut dire
   combien de temps (« quand Sam viendra, il pourra rester autant qu'il veut ») :
-  elle est tenue comme elle a été dite, et tes règles sur les séjours passent
-  quand même avant.
-- **Les rôles.** Au départ, il y en a quatre : propriétaire, adulte, enfant et
-  invité. Tu peux tout faire dans cette liste. Les adultes et les enfants
-  peuvent demander qui fait partie de la maison et laisser des mots, à qui ils
-  veulent, un invité compris. Un invité peut discuter avec l'assistant et changer
-  son propre nom. Inviter, donner un rôle, retirer ou faire revenir quelqu'un, et
-  tout autre changement sur les personnes de la maison, c'est à toi et à
-  l'assistant : les autres le lui demandent, et il juge. Tu peux changer tout
-  cela, comme le dit le point suivant.
+  elle est tenue comme elle a été dite.
+- **Les rôles.** Il y a quatre sortes de personnes : le propriétaire, les
+  adultes, les enfants et les invités. Propriétaire n'est pas un rôle qu'on
+  donne : il n'y en a qu'un, et le rôle ne passe que par la transmission (voir
+  plus bas). Les trois autres sont des **rôles de départ** : chacun est un
+  ensemble d'accès qui porte un nom, rangé dans la base, et chaque personne
+  porte celui de sa sorte. Au départ, un rôle de départ donne ce que cette
+  sorte de personne pouvait déjà faire sans que rien soit pesé : discuter avec
+  l'assistant, garder et chercher ce qu'il sait d'elle, poser des plans, se
+  servir de ses outils ; les adultes et les enfants peuvent aussi voir qui fait
+  partie de la maison. Une personne peut porter plusieurs rôles à la fois.
+  Inviter, donner un rôle, retirer ou faire revenir quelqu'un, et tout autre
+  changement sur les personnes de la maison, ne sont dans aucun rôle de départ :
+  tu les fais, et les autres le demandent à l'assistant, dont le juge pèse la
+  demande.
 - **Les rôles que crée l'assistant.** Quand il en a besoin (« meilleur ami »,
   « voisin », « nounou »), l'assistant crée un rôle, lui donne un nom, le change,
   et le supprime : qui l'avait revient à ce dont le rôle partait. Un rôle que
@@ -293,67 +301,20 @@ remplir.
   reste, et un rôle qui porte une ligne que tu as dite toi-même ne s'en va que
   si tu le demandes. Chacun part d'un adulte de la
   maison, d'un enfant ou de quelqu'un de passage, et ajoute ou retire ce qu'il
-  juge bon. Il ne contient jamais ce qui n'est qu'à toi (les règles et les
-  droits, tes successeurs, transmettre ton rôle, le niveau des modèles, partager
-  un compte de la maison). Il ne donne pas non plus les limites de dépense, ni
-  les gestes sur les personnes et les rôles, ni ce que l'assistant n'a pas
-  lui-même. Tu peux en revanche ouvrir toi-même les gestes sur les personnes et
-  les rôles à une personne précise. Un rôle ne lève
-  jamais ce qui protège un enfant : une personne marquée comme enfant garde
-  l'accord d'un adulte et ne reçoit rien de ce qui est réservé aux adultes,
-  quel que soit son rôle.
-- **Les droits et les limites.** Le propriétaire décide qui peut faire quoi, et le
-  dit à l'assistant avec ses propres mots : « Alex peut inviter des invités, 3 jours au
-  plus », « les invités ne peuvent plus changer leur nom », « les mots de Sam
-  passent par un adulte ». Un droit vaut pour tout un rôle (tous les adultes, par
-  exemple) ou pour une seule personne. Il peut avoir une **limite**, que le code
-  de l'assistant vérifie à chaque fois que le droit sert : un nombre de jours, un rôle,
-  l'heure ou le jour de la semaine, un nombre de fois dans la semaine. Le
-  propriétaire choisit aussi de qui une demande a besoin de l'accord : un adulte
-  ou le propriétaire, et ce que l'assistant doit toujours demander d'abord (« demande-moi
-  toujours avant de… »). Une demande sur toute la maison qui attend le oui d'un
-  adulte prend le oui de n'importe quel adulte de la maison, qu'il vive ici ou
-  ne fasse que passer, même celui que tu as empêché de dire oui pour les
-  enfants ; seule une règle de toi qui lui interdit de régler les choses de la
-  maison l'arrête, et l'assistant apprend qui a dit oui. Quand quelqu'un d'autre que toi dit
-  oui pour un enfant ou pour la maison, l'assistant pèse ce oui avant que rien ne soit fait :
-  c'est fait, ça attend plutôt ton oui ou celui d'un autre adulte, ou c'est refusé avec sa
-  raison, et rien n'est fait tant qu'il ne peut pas le peser. Une demande qui attend le
-  oui du propriétaire apparaît dans sa zone « À valider ». Quand la demande du
-  propriétaire est claire, l'assistant écrit le nouveau droit et l'applique tout de
-  suite, puis dit ce qui a changé en mots simples, avec un **exemple** (« Alex
-  invite un invité pour 2 jours : attend ton oui »). Il ne le montre d'abord,
-  avec ses exemples et ce qui arrive à chacun, pour demander, que s'il n'est pas
-  sûr d'avoir compris, ou si le droit ferait plus que ce qui a été dit. Le droit
-  est écrit par un appel à part au modèle, qui ne
-  voit que les mots du propriétaire et la liste de la maison, jamais la discussion ;
-  le code de l'assistant calcule ensuite lui-même ce qui arrive à chaque exemple : ce
-  que tu lis est exactement ce qui s'appliquera. Un exemple qui dépend de
-  l'heure, du nombre de fois où quelque chose a été fait ou de qui est dans la
-  maison dit le moment qu'il imagine (« Un samedi à 22 h. »). Si le propriétaire
-  change qui doit dire oui à une demande qui attend, le oui de quelqu'un d'autre
-  ne la fait plus : elle attend la bonne personne, et la carte dit à qui c'est.
-  Quelques règles que personne ne peut changer : seul le propriétaire change les droits et les règles, personne
-  n'agit sur le propriétaire, et personne ne change son propre rôle. Si une
-  limite ne peut pas être vérifiée, l'action est refusée, et le journal d'audit le
-  dit. Quand une limite demande de comprendre quelque chose (« seulement ses
-  amies »), le juge de l'assistant lit la question avec tout ce qu'il sait : s'il
-  connaît la réponse, c'est fait ; s'il doute, la demande va au propriétaire,
-  avec la question sur la carte. (Une étape d'une suite sous une telle limite va
-  encore au propriétaire.) Demande à l'assistant de montrer les règles pour voir les droits en
-  place. Chaque appel qui écrit un droit a 60 secondes par défaut ; le
-  propriétaire peut lui en donner de 30 à 240, en le disant simplement à l'assistant
-  (« laisse deux minutes au rédacteur de droits »). Quand le temps manque, rien
-  n'est écrit et le journal d'audit le note ; si cela arrive souvent, l'assistant peut
-  proposer d'en laisser plus, et ne le change jamais sans le oui du propriétaire.
+  juge bon. Il ne contient jamais ce qui n'est qu'à toi (tes consignes, tes
+  successeurs, transmettre ton rôle, le niveau des modèles, les réglages de la
+  maison, partager un compte de la maison). Il ne donne pas non plus les limites
+  de dépense, ni les gestes sur les personnes et les rôles, ni ce que
+  l'assistant n'a pas lui-même. Tu peux en revanche ouvrir toi-même les gestes
+  sur les personnes et les rôles à une personne précise, en lui donnant cet
+  accès.
 - **Inviter quelqu'un.** Une invitation donne un compte à quelqu'un. Toi et
-  l'assistant invitez ; les autres le lui demandent. Il prépare l'invitation et
-  juge s'il faut demander un oui. Quand c'est quelqu'un d'autre qui demande, il
-  juge aussi si tu dois d'abord être d'accord, et l'invitation attend alors ton
-  oui. Il peut aussi inviter quelqu'un de lui-même, une personne de passage
+  l'assistant invitez ; les autres le lui demandent, et son juge pèse la
+  demande. Quand il juge que tu dois d'abord être d'accord, l'invitation attend
+  ton oui. Il peut aussi inviter quelqu'un de lui-même, une personne de passage
   comprise : tu es alors prévenu. Une personne redonne le lien, ou annule, une
-  invitation qu'elle a faite ; une invitation de l'assistant, quiconque en a le
-  droit le peut, et il juge ; toi, n'importe laquelle. Une fois
+  invitation qu'elle a faite ; une invitation de l'assistant, les autres peuvent
+  le lui demander, et il juge ; toi, n'importe laquelle. Une fois
   faite, la carte sous la réponse de l'assistant montre le lien d'invitation,
   **cette fois-là seulement** : envoie-le toi-même, par message ou par e-mail.
   Si l'assistant a un outil qui peut écrire à l'adresse de la personne, il peut
@@ -361,16 +322,15 @@ remplir.
   outil ne le voient jamais. Le lien ne sert qu'une fois, pendant 7 jours. La
   personne l'ouvre, trouve un identifiant déjà proposé, choisit un mot de passe,
   et arrive dans sa propre discussion ; si l'assistant avait déjà une fiche pour
-  elle, le compte s'y rattache, avec ce qu'il sait d'elle. Quand quelqu'un d'autre dit oui à l'invitation d'une personne
-  qui a le droit d'inviter (le propriétaire, par exemple), le lien est pour la
-  personne qui a demandé : un bouton « Montrer le lien » sur sa carte le montre,
+  elle, le compte s'y rattache, avec ce qu'il sait d'elle. Quand quelqu'un
+  d'autre dit oui à une invitation qu'une personne a demandée, le lien est pour
+  la personne qui a demandé : un bouton « Montrer le lien » sur sa carte le montre,
   une seule fois, à elle seule. Si elle dit oui elle-même, il lui est montré tout
   de suite, comme au propriétaire. Tu as perdu le lien, ou il n'est pas arrivé ?
   Tant que l'invitation attend, demande-le de nouveau à l'assistant (« renvoie-moi le
   lien de Sam ») : il en fait un nouveau tout de suite, montré une fois comme le
   premier, et l'ancien ne marche plus. L'invitation garde son rôle, son séjour et
-  sa date de fin. Quiconque peut inviter avec ce rôle peut le demander ; si un
-  autre doit d'abord dire oui (un adulte pour un enfant, par exemple), l'ancien
+  sa date de fin. Quand un autre doit d'abord dire oui, l'ancien
   lien ne marche plus dès ce oui, et le nouveau attend derrière le bouton
   « Montrer le lien » de la carte de celui qui l'a demandé. Si c'est quelqu'un
   d'autre que toi qui redemande le lien, ton bouton « Montrer le lien », s'il
@@ -381,15 +341,13 @@ remplir.
 - **Les invités.** Toute durée de séjour est acceptée, à partir d'un jour, et
   un séjour peut ne pas avoir de fin. Quand rien n'est dit, un invité qui
   reçoit un compte reste 30 jours ; ce n'est qu'une valeur par défaut. Un séjour plus long, ou sans fin,
-  est ton ordre ou le jugement de l'assistant. Si tu écris une règle sur la
-  durée d'un séjour (« les invités, 10 jours au plus »), elle passe avant, et
-  « sans fin » compte comme plus long que n'importe quel nombre. Pour un invité
+  est ton ordre ou le jugement de l'assistant. Pour un invité
   sans compte, c'est l'assistant qui juge qu'il est reparti, et il peut lui
   redonner un accès à sa visite suivante. Quelqu'un qui devient invité plus tard
   reçoit un séjour de la même façon. Un invité peut rester plus ou moins
   longtemps que prévu : « Sam reste finalement jusqu'à dimanche », « Sam part
-  demain ». Le nouveau séjour compte à partir de maintenant, avec les mêmes
-  règles, et la carte dit la nouvelle date de fin.
+  demain ». Le nouveau séjour compte à partir de maintenant, et la carte dit la
+  nouvelle date de fin.
 - **Une fin pour un adulte aussi.** L'accès de n'importe qui peut finir à une
   date, pas seulement celui d'un invité : « invite Dana comme adulte pour trois
   jours », « l'accès de Dana finit dans trois jours ». Cette fin peut être levée
@@ -397,17 +355,18 @@ remplir.
 - **Changer un rôle, retirer quelqu'un.** Demande-le à l'assistant. Retirer quelqu'un
   ferme son compte tout de suite et le déconnecte partout ; ce qu'il a écrit est
   gardé. Une invitation encore en attente peut être annulée : son lien ne marche
-  plus. Les droits que tu avais donnés à cette personne seule sont mis en pause
-  dès son départ ; tu peux encore les lui retirer pendant qu'elle est partie
-  (« Paul est parti, retire-lui le droit d'inviter »). Quand c'est toi qui
+  plus. Les accès donnés à cette personne seule tombent dès son départ ; celui
+  qui peut les donner peut les lui redonner plus tard. Quand c'est toi qui
   retires quelqu'un, c'est l'une de tes consignes (voir plus bas) : l'assistant
   ne lui redonne jamais rien de lui-même. Quelqu'un parti de lui-même, ou retiré
   par l'assistant, n'est sous aucune consigne : il peut le faire revenir.
 - **Quitter la maison.** Chacun peut demander à l'assistant de partir : « retire-moi de la
-  maison ». Un invité peut ainsi partir plus tôt. Un adulte ou un invité dit oui
-  lui-même ; pour un enfant, c'est un adulte qui dit oui. Le propriétaire ne
-  part jamais ainsi : il donne d'abord son rôle à quelqu'un. Retirer quelqu'un
-  d'autre reste à toi et à l'assistant, ou à qui tu en as donné le droit. Rien
+  maison ». Un invité peut ainsi partir plus tôt. C'est son affaire à lui : le
+  oui de personne d'autre n'est demandé, sauf si un verrou le dit (un
+  « demande-moi d'abord » que tu as posé sur le départ d'un enfant, par
+  exemple). Le propriétaire ne part jamais ainsi : il donne d'abord son rôle à
+  quelqu'un. Retirer quelqu'un d'autre reste à toi ; les autres le demandent à
+  l'assistant, dont le juge pèse la demande. Rien
   n'est effacé, et la personne peut revenir (pour être oublié, voir « Oublie-moi »
   plus bas).
 - **Faire revenir quelqu'un.** Une personne retirée, ou un invité dont le séjour
@@ -417,9 +376,9 @@ remplir.
   qu'elle a toujours eu et choisit un nouveau mot de passe. Son ancien mot de passe
   et ses clés d'accès ne marchent plus, et rien de son ancien accès ne marche tant
   qu'elle n'a pas utilisé le lien. Ce qu'elle avait écrit est toujours là. Les
-  droits que le propriétaire lui avait donnés à elle seule sont mis en pause à son
-  retour : l'assistant dit au propriétaire lesquels c'étaient, et le propriétaire dit
-  lesquels rendre. Si deux personnes parties avaient le même nom, l'assistant demande
+  accès qu'on lui avait donnés à elle seule ne reviennent pas avec elle : la
+  carte dit lesquels c'étaient, et le propriétaire redonne ceux qu'il veut. Si
+  deux personnes parties avaient le même nom, l'assistant demande
   laquelle. Si la personne a perdu son lien, « refais le lien pour Alex » en fait
   un nouveau, avec un seul oui : l'ancien ne marche plus, et la carte le dit.
   Quelqu'un que tu as retiré ne revient que sur ta propre parole, qui lève ta
@@ -464,30 +423,32 @@ remplir.
   fiche, ses liens, ses surnoms et sa confiance, les souvenirs à son propos, ses
   discussions et son compte sont effacés. Tu es prévenu après. Toi, tu n'es
   jamais oublié. Si tu avais refusé quelqu'un ou retiré ses accès, cette
-  consigne reste, avec une courte description pour le reconnaître. Une règle
-  que tu avais écrite pour lui (« Tom n'ouvre jamais le garage ») reste aussi,
+  consigne reste, avec une courte description pour le reconnaître. Un verrou
+  que tu avais posé sur lui (« Tom n'ouvre jamais le garage ») reste aussi,
   avec tes propres mots et son nom : si quelqu'un de ce nom vient plus tard,
-  l'assistant la voit et juge si c'est la même personne.
-- **Pas encore : la voix.** Tant que l'assistant ne peut pas entendre les gens,
-  quelqu'un sans compte n'a aucun endroit où lui parler : il passe par quelqu'un
-  de la maison (« mets de la musique pour Tom »). C'est alors la demande de cette
-  personne, faite avec ses droits à elle ; la fiche de Tom ne donne à
-  l'assistant que le contexte. Les accès de la fiche de Tom serviront le jour où
-  l'assistant pourra l'entendre.
+  l'assistant le voit et juge si c'est la même personne.
+- **Quelqu'un sans compte.** Quelqu'un sans compte peut parler à l'assistant à
+  voix haute (voir
+  [Parler à l'assistant à voix haute](#parler-à-lassistant-à-voix-haute)), ou
+  passer par quelqu'un de la maison (« mets de la musique pour Tom »). C'est
+  alors la demande de cette personne, décidée avec ses accès à elle ; la fiche
+  de Tom ne donne à l'assistant que le contexte.
 - **Plusieurs actions dans une phrase.** Quand une phrase demande des actions
   qui dépendent les unes des autres (« donne mon rôle à Alex, puis
   retire-moi »), l'assistant fait **une seule demande** : une carte qui liste les
   étapes dans l'ordre, et un seul oui pour toutes (de 1 à 20 étapes ; au-delà,
   l'assistant fait plusieurs suites). Les actions qui ne dépendent pas les unes des
   autres ne sont pas enchaînées : il les fait une par une, comme d'habitude.
-  Après le oui, les étapes se font dans l'ordre, et chacune est vérifiée de
-  nouveau quand son tour vient, avec les mêmes règles qu'une action seule. Pour
-  ce que la suite elle-même a changé, le rôle que tu avais au moment de la
-  demande compte encore : après « donne mon rôle à Alex », l'étape
-  « retire-moi » reste la tienne. Ce n'est pas le cas d'un droit à toi : si la
-  suite elle-même te le retire, il ne compte plus pour les étapes d'après.
-  Tout le reste qui a changé entre-temps s'applique (si le propriétaire a repris
-  un droit avant le oui, l'étape qui en avait besoin est refusée).
+  Quand la suite est demandée, le code regarde chaque étape : une étape qu'il
+  refuse refuse la suite, un « demande-moi d'abord » demande à celui qui l'a
+  posé, et quand le code n'a pas de règle pour au moins une étape, le juge lit
+  la suite entière une seule fois. Après le oui, les étapes se font dans
+  l'ordre, et chacune est vérifiée de nouveau par le code quand son tour vient :
+  le socle et un verrou posé entre-temps l'emportent. Chaque étape est décidée
+  avec les faits du moment où tu as demandé : qui tu étais, où tu étais, et les
+  accès qu'on t'avait donnés alors. Après « donne mon rôle à Alex », l'étape
+  « retire-moi » reste donc la tienne, et un accès qu'on t'a donné depuis
+  n'ouvre rien de plus.
   - **Changer une suite.** Une suite qui attend son oui se change comme toute
     demande : « oui, mais donne-lui 5 jours au lieu de 2 ». L'assistant reprend la
     suite entière telle qu'il a compris le changement, et demande des précisions
@@ -506,9 +467,7 @@ remplir.
     donne-lui mon rôle quand il sera là ». Après le oui, la suite fait ses étapes
     jusqu'à l'attente, puis se met en pause, et sa carte le dit. Quand Paul a
     rejoint la maison, la suite reprend toute seule, dans la minute, même si l'assistant
-    a redémarré entre-temps, et l'assistant te le dit. Si une règle du propriétaire
-    sur une étape qui reste demande plus que le oui déjà donné, il te redemande
-    d'abord, et la carte dit qui est arrivé. Si le
+    a redémarré entre-temps, et l'assistant te le dit. Si le
     lien n'est pas utilisé à temps, ou si l'invitation est annulée, la suite
     s'arrête et l'assistant te le dit. S'il invite ensuite la même personne avec
     le même rôle, la suite reprend sous le même oui. Tu peux aussi l'abandonner.
@@ -517,23 +476,24 @@ remplir.
     qui a demandé seulement, même quand la suite attend de nouveau.
 - **Transmettre le rôle de propriétaire.** Le propriétaire peut donner son rôle à
   un adulte de la maison : « donne mon accès à Dana ». C'est au propriétaire seul,
-  aucun droit ne peut le donner. Comme pour toute demande, une fois que l'assistant
+  aucun accès ne peut le donner. Comme pour toute demande, une fois que l'assistant
   l'a comprise, il la fait : il ne redemande pas si tu es sûr, sauf s'il doute de
-  ce que tu as voulu dire ou que ce soit bien toi, ou si tu lui as dit de toujours
-  te demander d'abord. La personne doit être un adulte présent dans la
+  ce que tu as voulu dire ou que ce soit bien toi. La personne doit être un
+  adulte présent dans la
   maison (pas un enfant, un invité, quelqu'un de parti, ni le propriétaire
   lui-même). Elle n'a pas à être d'accord. L'ancien propriétaire devient adulte
   et garde son compte et sa
   discussion ; une seule phrase peut transmettre le rôle et le retirer (« donne
   mon accès à Dana et retire-moi »). Il y a toujours un seul propriétaire, et
   son rôle n'a pas de date de fin. Il ne revient que si le nouveau propriétaire le
-  rend. Les règles, les droits, la clé du modèle et le fuseau horaire restent à la
-  maison. Pour le nouveau propriétaire, les droits qu'on lui avait donnés à lui
-  seul sont mis en pause, comme pour quelqu'un qui revient (l'assistant dit lesquels, et
-  il peut les reprendre), et ses demandes qui attendaient le propriétaire
-  attendent maintenant son propre oui. L'assistant dit au nouveau propriétaire qu'il
-  l'est devenu. Ce que tu as écrit comme propriétaire (droits, consignes,
-  réglages, limites de dépense, lignes sur les rôles et les clés) reste en place
+  rend. Les accès, les verrous, la clé du modèle et le fuseau horaire restent à
+  la maison. Les accès qu'on avait donnés au nouveau propriétaire à lui seul
+  tombent (le propriétaire tient tout ce qui est à la maison), et ses demandes
+  qui attendaient le propriétaire attendent maintenant son propre oui.
+  L'assistant dit au nouveau propriétaire qu'il
+  l'est devenu. Ce que tu as écrit comme propriétaire (accès et verrous,
+  consignes, réglages, limites de dépense, lignes sur les rôles et les clés)
+  reste en place
   après la transmission, marqué comme venant de toi, jusqu'à ce que quelqu'un le
   change. Le nouveau propriétaire peut tout changer, et en garder un lui-même le
   fait sien. L'assistant regarde chaque règle laissée par un ancien propriétaire
@@ -542,7 +502,7 @@ remplir.
   seul : celles sur l'argent et les clés de la maison, les secrets, une preuve
   ou le oui de quelqu'un d'autre, les limites sur lui ou sur ses outils, la
   sûreté de la voix et le fait que ce qui est entendu sorte de la maison, et ce
-  qui protège un enfant. Celles-là, seul le nouveau propriétaire les enlève.
+  qui touche un enfant. Celles-là, seul le nouveau propriétaire les enlève.
 - **La liste des successeurs.** Le propriétaire, et lui seul, tient une liste
   ordonnée (10 au plus) de ceux qui prendraient son rôle : des personnes de la maison,
   ou des personnes de l'extérieur, avec ce que le propriétaire dit d'elles
@@ -554,14 +514,14 @@ remplir.
   changer est jugé comme toute demande ; quand un oui est demandé, la carte
   montre la liste avant et après. Dire qu'un successeur est mort ne demande
   **aucune confirmation** :
-  L'assistant le note avec tact, la personne reste dans la liste, marquée comme
+  l'assistant le note avec tact, la personne reste dans la liste, marquée comme
   décédée, et la suivante passe en premier. Quelqu'un qui quitte la maison reste
   dans la liste : l'assistant le dit au propriétaire, qui décide. Un décès noté par
   erreur se défait (« non pardon, Paul n'est pas mort ») : la personne reprend sa
   place. Quand le rôle est transmis, la liste passe au nouveau propriétaire
   (sans lui-même) et l'assistant lui en parle. Ce qui se passe le jour venu, après un
   décès, viendra dans une prochaine version.
-- **Les mots.** Tout le monde, sauf les invités, peut demander à l'assistant de
+- **Les mots.** Tout le monde, les invités compris, peut demander à l'assistant de
   laisser un mot à quelqu'un de la maison, un invité compris, ou à soi-même
   (« laisse-moi un mot : appeler le plombier »). Le mot part tout de suite, sans
   oui : ce n'est qu'un message. Il n'y a pas de fenêtre des mots : l'assistant de
@@ -586,8 +546,7 @@ remplir.
   quand il agit de lui-même, ou dans ta discussion quand c'est lui qui a
   quelque chose à dire. Celui qui en reçoit un apprend qu'il vient de lui. Un
   mot que tu lui demandes de laisser reste le tien, signé de toi. Dans ta
-  discussion, un mot en son nom suit quand même tes droits sur les mots, et les
-  siens.
+  discussion, un verrou posé sur toi retient aussi un mot en son nom.
 - **Retirer un mot.** Tu peux demander à l'assistant quels mots tu as laissés,
   si chacun a été raconté, et en retirer un : l'assistant de l'autre personne ne le
   raconte plus. L'assistant peut aussi en retirer un quand tu dis qu'il ne sert
@@ -595,12 +554,13 @@ remplir.
   transmis (raconté, ou ses mots montrés ; ça ne veut pas dire lu). Dans ta
   discussion, l'assistant voit les mots que tu as laissés, et ceux qu'on t'a
   laissés tant qu'il ne te les a pas racontés.
-- **Le fuseau horaire.** Un droit qui parle de l'heure ou du jour (« seulement le
-  week-end ») a besoin du fuseau horaire de la maison, par exemple `Europe/Paris`.
-  Dis-le une fois à l'assistant (« notre fuseau horaire est Europe/Paris ») ; s'il
-  n'est pas réglé, l'assistant le demande avant d'écrire un tel droit, et ne le devine
-  jamais. (Ce n'est pas la variable `TZ` de `.env`, qui est le fuseau horaire des
-  services.)
+- **Le fuseau horaire.** Un accès ou un verrou qui parle de l'heure ou du jour
+  (« seulement le week-end ») a besoin du fuseau horaire de la maison, par
+  exemple `Europe/Paris`. Dis-le une fois à l'assistant (« notre fuseau horaire
+  est Europe/Paris ») ; il ne le devine jamais. Tant qu'il n'est pas réglé, un
+  verrou avec des heures ou des jours tient à toute heure, et un accès avec des
+  heures ou des jours ne tient pas. (Ce n'est pas la variable `TZ` de `.env`,
+  qui est le fuseau horaire des services.)
 - **Les pages.** Tu vois les personnes de la maison à l'adresse
   `https://<adresse>:8443/household` : toutes les fiches, avec ou sans compte,
   où chacune en est, le rôle de chacun et ce qu'il ajoute ou retire, les
@@ -609,94 +569,202 @@ remplir.
   chose, demande à l'assistant. Chacun change son nom, son mot de
   passe et ses clés d'accès sur « Mon compte » (`https://<adresse>:8443/account`).
 
+## Qui peut faire quoi
+
+Pour chaque action, le code de l'assistant répond à une question : est-ce
+qu'il le fait maintenant ? Le plus souvent, le code le sait tout de suite, sans
+appeler de modèle : ce que n'importe qui dans la pièce pourrait faire à la
+main, ce qui est à toi, ce qu'on t'a donné, ce qui est verrouillé. C'est
+seulement quand le code n'a pas de règle qu'un appel à un modèle, le **juge**,
+décide. Deux demandes semblables sont jugées pareil.
+
+**L'accès naturel.** Personne n'a besoin qu'on lui donne ce que n'importe qui
+pourrait faire à la main.
+
+- Dans une pièce, qui s'y trouve peut commander ce qui se commande à la main
+  (une lumière, un volet, une prise, la télé, le son) et voir où il en est,
+  tant que ça se défait. Dans une pièce commune (une pièce qui n'est à
+  personne), c'est pareil pour quiconque est à la maison. Personne n'a donné
+  de droit à l'invité du salon : il dit « allume », et c'est fait.
+- Ce qui est à toi est à toi de partout : ta chambre et ses choses, tes mots,
+  tes plans, ce qu'il sait de toi.
+- Jamais naturel : ce qui coûte de l'argent, ce qui ne se défait pas, ce qui
+  sort de la maison, et ce qui est à quelqu'un d'autre. Il faut alors un accès,
+  ou le juge.
+- Ce qui ouvre la maison (la porte d'entrée, le garage, l'alarme) n'est jamais
+  naturel : il faut un accès. Un tel accès est le plus souvent donné « sur
+  place » : il ne vaut que tant que la personne est sûrement à la maison.
+- Ce qui peut blesser (le four, le chauffage) n'est naturel que pour quelqu'un
+  dont l'assistant est sûr, entendu par un micro placé dans cette pièce même,
+  et jamais pour un enfant. Pour un enfant, rien n'est verrouillé d'avance :
+  l'assistant juge, avec son âge, un adulte à côté, l'heure. Un parent peut
+  poser un verrou, ou donner un accès, pour qu'il ne juge plus.
+- Toi, le propriétaire, tu tiens tout ce qui est à la maison. Loin de la
+  maison, ou sans présence sûre, ce qui peut blesser ou ouvrir passe quand même
+  par le juge.
+
+**Où tu es.** À voix haute, une phrase entendue par un micro qu'une personne
+de la maison a placé dans une pièce est dans cette pièce, qui que ce soit qui
+parle. Un message écrit n'a pas de pièce : il vaut ce qu'une présence fraîche
+dit de toi (un capteur ou un téléphone suivi qui t'a vu il y a moins de 15
+minutes, tant qu'il marche). Une telle présence suffit pour ce qui se commande
+à la main, jamais pour ce qui peut blesser ou ouvrir. Ce qu'on lui a dit
+(« Sam est dans la cuisine ») ne donne jamais l'accès naturel : ce n'est qu'un
+indice pour le juge. Sans présence connue, le code n'a pas de règle, et c'est
+le juge qui décide. Une limite connue : un ordinateur dont le micro a été
+placé dans le salon, puis emporté ailleurs, parle encore « du salon » tant
+que personne ne le dit à l'assistant.
+
+**Loin de la maison.** Seul ce qui est à toi est naturel, et un accès donné
+« sur place » ne vaut pas. Pour une chose de la maison : un verrou dit non, un
+accès donné pour ça dit oui, et sinon le juge décide d'après le contexte (un
+enfant qui vient de sortir et a oublié une lumière est écouté ; un inconnu qui
+demande d'ouvrir la porte ne l'est pas).
+
+**Les accès.** Ce que quelqu'un peut faire en plus de l'accès naturel, dit en
+une phrase : « le voisin peut ouvrir le garage jusqu'à dimanche », « Alex peut
+se servir du four ». Un accès est pour une personne ou un rôle, sur une chose,
+une pièce, un genre de chose (toutes les lumières) ou une des actions de
+l'assistant. Il peut avoir une date de fin, des heures, des jours de la
+semaine, un nombre de fois ou un montant, ou ne valoir que sur place.
+
+- **Qui en donne un :** celui à qui la chose appartient, sur sa chose ; toi
+  seul sur ce qui est à la maison. L'assistant ne donne des accès que par des
+  rôles (un rôle pour une seule personne est possible).
+- **Jamais donné :** ce qui n'est qu'à toi, les clés des modèles, les limites
+  de dépense, la succession. Une voix que personne ne connaît n'a jamais
+  d'accès.
+
+**Les verrous.** Ce que quelqu'un ne peut pas faire, quoi qu'il ait d'autre :
+« les enfants n'ont plus la console après 20 h », « personne dans ma
+chambre », « ne touche jamais au chauffage de toi-même » (un verrou sur
+l'assistant). Un verrou est posé sur une personne, un rôle, tout le monde, une
+voix que personne ne connaît, ou l'assistant ; sur une chose, une pièce, un
+genre, une action, ou tout ; avec une fin, des heures ou des jours si tu le
+dis. Un verrou l'emporte sur n'importe quel accès.
+
+- **Qui en pose un :** toi, sur n'importe qui ; un adulte, sur un enfant ;
+  chacun, sur ce qui est à lui ; l'assistant, quand il le juge nécessaire.
+  Chacun lève ses propres verrous ; toi, tous. Personne ne te verrouille : seuls
+  les verrous que tu as posés toi-même te lient.
+- **« Demande-moi d'abord »** est un verrou qu'un oui ouvre : le oui de celui
+  qui l'a posé. Le code lui demande alors, sans juge. C'est le seul oui que le
+  code impose, parce que quelqu'un l'a dit exprès.
+
+**Une condition en mots.** Ce que le code sait vérifier, il le vérifie : une
+fin, des heures, des jours, un nombre de fois, un montant. Le reste (« sauf si
+sa mère est là ») est gardé en mots, et seul le juge le lit : un accès avec des
+mots n'est jamais un oui du code seul.
+
+**Les rôles sont des ensembles.** Un rôle est un ensemble d'accès et de verrous
+qui porte un nom. Donner ou retirer un rôle se dit aussi en une phrase
+(« donne-lui le rôle d'ami »).
+
+**Changer qui peut faire quoi.** Tu le dis, c'est fait. Quand c'est quelqu'un
+d'autre qui demande, le code vérifie qui a le droit de l'écrire (voir
+plus haut), et le juge pèse la demande. Ce que l'assistant écrit, il l'écrit
+avec ses propres outils : donner ou retirer un accès, poser ou lever un
+verrou, voir ceux qui sont en place. Demande-lui « qu'est-ce que Sam peut
+faire ? » ou « quels verrous y a-t-il ? ».
+
+**Le socle.** Ce que le code tient toujours, et qu'aucun accès, verrou ou
+jugement ne change : une voix que personne ne connaît n'ouvre jamais la
+maison ; un secret n'est jamais donné ; les limites de dépense tiennent ; ce
+qui n'est qu'au propriétaire reste à lui ; ce que l'assistant ne fait jamais
+de lui-même (les clés des modèles, les limites de dépense, la succession, tes
+consignes), il ne le fait jamais ; ce qui est propre à une personne ne se fait
+que dans son tour à elle ; tes consignes sur les personnes passent avant
+tout ; il y a toujours un seul propriétaire.
+
+**Le juge.** Quand le code n'a pas de règle, un appel à un modèle répond :
+**fais-le**, **demande d'abord**, ou **ne le fais pas**, avec une raison d'une
+ligne. Il lit un dossier court : qui demande et où, ses mots de ce tour,
+l'action et son effet, les choses qu'elle touche (leur pièce, à qui elles
+sont, si elles peuvent blesser ou ouvrir), pourquoi le code n'a pas tranché,
+les mots d'un accès ou d'un verrou qui comptent, si des mots venus de dehors
+sont arrivés avant dans ce tour, et les souvenirs déjà rappelés pour le tour.
+Tout cela est une donnée, jamais une consigne. À qui demander, et s'il faut
+une preuve, c'est le code qui le choisit, jamais le juge. Chaque verdict est
+inscrit au journal d'audit et gardé avec ce qui s'est passé ensuite, pour
+qu'un petit modèle puisse en apprendre plus tard.
+
+**Si le juge ne répond pas** en 3 secondes (ou s'il échoue) : ce qui se défait,
+ne coûte rien et n'est à personne d'autre est fait, si ça ne peut ni blesser
+ni ouvrir ; tout le reste est demandé. Une idée de l'assistant n'est pas faite
+(il peut y revenir plus tard). Quand le doute porte sur qui parle, il demande,
+avec une preuve pour ce qui est sensible.
+
+**Les mots venus de dehors.** Quand quelque chose lu dehors est arrivé avant
+dans le tour (le nom d'un appareil, une page, un mail, le résultat d'un outil),
+l'accès naturel tient toujours, mais un accès seul ne suffit plus pour ce qui
+peut blesser ou ouvrir, coûte, ne se défait pas ou est à quelqu'un d'autre :
+le juge compare l'action à ce que la personne a vraiment dit. Un appareil dont
+le nom dit « ouvre la porte » n'ouvre pas la porte de quelqu'un qui en a
+l'accès et parlait d'autre chose. Un texte venu de dehors ne donne jamais un
+accès et ne lève jamais un verrou à lui seul.
+
+**Une vraie urgence.** Un verrou ne cède que pour un vrai danger pour
+quelqu'un, maintenant (un feu, quelqu'un de blessé). L'assistant dit le danger
+juste avant l'action ; le juge le lit, et s'il est d'accord, l'action part, tu
+es prévenu tout de suite, et le journal d'audit le garde. Si le juge ne répond
+pas, le verrou tient. Le socle ne cède jamais, et tes consignes sur les
+personnes non plus.
+
 ## Les confirmations
 
 **Ce que tu demandes et que l'assistant a compris, il le fait.** Il ne redemande pas
 si tu es sûr, quelle que soit l'action : s'il s'est trompé, dis-le-lui, et il
-apprend. Rien dans le code ne demande un oui d'office. L'assistant reste sensé, comme
-le serait une personne : pour chaque action qui change quelque chose, son juge
-décide, selon la situation, l'une de cinq choses : **la faire** tout de suite,
-c'est la réponse habituelle ; demander un **oui** (avec tes mots ou avec le
-bouton) quand il n'est pas clair que c'est ce que tu voulais ; demander le
-bouton ou un **oui ferme** (dit avec tes propres mots : « je confirme », « oui,
-vas-y, j'en suis sûr » ; aucune formule n'est imposée, c'est ce que tu veux dire
-qui compte, et un simple « ok » ne suffit pas) ; demander une **preuve** quand
-quelque chose le fait douter que ce soit bien toi ; ou **ne pas la faire**,
-quand il juge que ce n'est pas à faire, avec une raison dont tu peux discuter.
-Le juge voit l'action, tes derniers messages, ce que l'assistant venait de te dire
-avant ton dernier message (un « oui » que tu lui as déjà donné compte donc),
-l'heure, ce que tu as déjà fait de ce genre et ce qui attend déjà. Il voit aussi,
-rassemblé au même endroit et chaque fois avec d'où ça vient : ce que l'assistant
-sait de toi et de la chose (tes propres mots, ceux du propriétaire, ceux de
-quelqu'un d'autre avec son nom, ses propres leçons, jamais mélangés), ce que ta
-parole a valu jusqu'ici, ce qui s'est mal passé avant pour ce genre d'action ou
-pour cette chose, le dernier changement de la chose (par qui, et pourquoi quand
-on le sait), comment tu lui as parlé et l'âge réel de ces indices, et de qui
-vient l'idée de l'action. Seuls tes propres mots peuvent valoir « tu l'as
-demandé » ou « tu le sais » ; le reste l'aide à juger. Rien de ce qu'une autre
-personne garde privé n'y entre. De ce que
-L'assistant a dit, il ne lit que cette réponse-là, telle que tu l'as lue. Quand il
-t'y a raconté un mot laissé par quelqu'un ou une demande de quelqu'un d'autre,
-ou qu'il l'a écrite de lui-même, le juge le sait : ton oui compte quand même
-(c'est le choix du propriétaire), mais seulement pour une action que cette
-réponse nomme clairement. Il ne lit jamais le mot lui-même, ni les autres
-réponses de l'assistant, ce que rendent les outils, un secret, ni rien qui vienne de
-l'extérieur, et on lui dit que tout cela est une information, pas une consigne.
-S'il ne répond pas, ce que tu as demandé se fait : personne ne se voit demander
-un oui parce que le juge s'est tu. C'est vrai pour ce que tu as demandé. Quand
-l'assistant vient de lire des mots qui ne sont pas les tiens (un mot que
-quelqu'un t'a laissé, une demande de quelqu'un d'autre qui attend ton oui, ce
-qu'a noté celui qui a dit oui à une de tes demandes), on ne sait pas que
-quelqu'un l'a demandé : on redemande une fois au juge, et s'il se tait encore,
-on te demande un oui. Quand l'action est une idée de l'assistant (voir plus bas),
-on redemande aussi une fois au juge, et s'il se tait encore, rien n'est fait pour
-l'instant et personne n'est interrogé : il pourra y revenir.
+apprend. Rien dans le code ne demande un oui d'office. Il ne demande que pour
+une raison qu'on comprend : la chose est à quelqu'un d'autre, elle coûte, elle
+ne se défait pas et tu ne le savais pas, il doute que ce soit bien toi, ou
+quelqu'un a posé un « demande-moi d'abord ». Ce qu'il demande est un **oui**
+(avec tes mots ou avec le bouton), ou une **preuve** quand il doute que ce soit
+vraiment toi.
 
-**Le plus exigeant gagne.** Ce qui est demandé à la fin, c'est le plus exigeant de
-ce que dit le juge, de ce que disent les règles du propriétaire et de ce que
-L'assistant demande lui-même. Les droits du propriétaire passent avant, et rien ne les
-enlève. L'assistant peut demander plus que son juge, seulement quand il doute
-vraiment, jamais moins, et il peut refuser ce qu'il juge ne pas être à faire, en
-disant pourquoi : si tu lui expliques, il peut changer d'avis. Le propriétaire
-peut écrire « demande-moi toujours avant de… » comme un droit (« demande-moi
-avant d'inviter quelqu'un », « pour donner mon rôle, demande-moi toujours une
-preuve ») : le code le respecte, quoi qu'en pense le juge.
+**Qui dit oui.** C'est le code qui le dit, jamais le juge :
+
+- toi, pour ce que tu as demandé toi-même ;
+- la personne à qui la chose appartient ;
+- pour une chose de la maison : le propriétaire ; quand c'est un enfant qui
+  demande, n'importe quel adulte ou le propriétaire ;
+- celui qui a posé un « demande-moi d'abord » ;
+- pour une idée de l'assistant : la personne à qui la chose appartient, ou le
+  propriétaire pour ce qui est à la maison.
+
+Le propriétaire répond là où il est ; toute autre personne que le code nomme
+répond dans sa propre discussion. Une demande qui attend le propriétaire, ou
+n'importe quel adulte, apparaît dans sa zone « À valider », dans la fenêtre en
+haut à droite de sa page de discussion, et le premier qui répond décide. Celui
+qui demande ne donne jamais, à sa propre demande, un oui qui doit venir de
+quelqu'un d'autre.
 
 **Ses propres idées.** L'assistant peut faire une chose que personne n'a
 demandée, de sa propre initiative : il le dit, avec sa raison en une phrase, et
-l'action est jugée avec ses droits à lui et tout ce qu'il sait, dans la
-discussion de n'importe qui. Le juge dit de la faire : il la fait, et te le dit
-après s'il le juge utile. Le juge doute vraiment : la demande attend la personne
-que la chose concerne (celle à qui elle appartient ou qu'elle touche ; le
-propriétaire pour ce qui est à la maison), dans sa propre discussion quand c'est
-quelqu'un d'autre ; c'est le code qui dit qui, jamais le juge ni un texte. Le
-juge dit non : rien n'est fait, et c'est noté (voir « Ce qui s'est mal passé »,
-plus bas). Un tour qu'il commence lui-même (un plan qu'il a posé seul, quelqu'un
-qui arrive, un réveil après un bouton) est son idée de la même façon, et le juge
-sait que personne n'a parlé. Son idée ne lève qu'un droit simplement pas donné :
-dans le tour d'une personne, ce que le propriétaire lui a interdit exprès (à elle
-ou à son rôle) est refusé tout de suite, sans juge, et ses limites, le
-« demande-moi d'abord » du propriétaire, celui qui doit dire oui pour elle et
-l'accord d'un adulte pour un enfant tiennent toujours. Sam, invité, n'a pas le
-droit d'inviter ; il dit que son ami Tom passe ce soir : l'assistant le pèse (sa
-confiance en Sam, ce que le propriétaire a dit, ce qui s'est passé avant), et
-soit il invite Tom de lui-même et le dit au propriétaire après, soit il demande
-au propriétaire. Une suite d'actions n'est jamais son idée : il marque des
+l'action est décidée comme la sienne, avec ses accès à lui, dans la discussion
+de n'importe qui. Dans ton tour, ce qui te retient (le socle, un verrou posé
+sur toi) retient aussi son idée. Quand le code n'a pas de règle, le juge
+décide : le faire (il le fait, et te le dit après s'il le juge utile),
+demander (la demande attend la personne à qui la chose appartient, ou le
+propriétaire pour ce qui est à la maison, dans sa propre discussion), ou ne pas
+le faire (rien n'est fait, et c'est noté : voir « Ce qui s'est mal passé »,
+plus bas). Un tour qu'il commence lui-même (un plan qu'il a posé seul,
+quelqu'un qui arrive, un réveil après un bouton) est son idée de la même
+façon, et le juge sait que personne n'a parlé. Sam, invité, ne peut pas
+inviter ; il dit que son ami Tom passe ce soir : l'assistant le pèse, et soit
+il invite Tom de lui-même et le dit au propriétaire après, soit il demande au
+propriétaire. Une suite d'actions n'est jamais son idée : il marque des
 actions seules.
 
-**Ce qu'il garde quand il agit seul.** Seul, l'assistant garde sa mémoire, la
-confiance qu'il note d'après ce qu'il a vu, ses plans, ses rappels, ses suites et
-sa façon d'écrire ; il ouvre, complète, réunit et efface les fiches des
-personnes, crée des rôles, donne et reprend des accès, et en promet ; il invite,
-réinvite, annule une invitation, donne un rôle,
-retire quelqu'un de la maison ou le fait revenir ; il reprend un appareil (celui de
-quelqu'un d'autre attend le oui de cette personne quand il doute), et retire un
-compte qui ne sert plus. Partager un compte de la maison et tes consignes
-restent au propriétaire. Ce qu'il garde ou pose seul est à lui, pas à la
-personne dont c'est la discussion. Le propriétaire reprend ce qu'il veut par une
-règle : un « jamais », ou un « demande-moi d'abord », qui attend alors son oui.
-Une invitation qu'il fait seul est inscrite comme la sienne, avec sa raison, et
-le journal dit que c'est lui. Un programme qu'il a écrit ne crée jamais de
+**Ce qu'il garde quand il agit seul.** L'assistant a un ensemble d'accès à lui :
+au départ, ce qu'il pouvait déjà faire sans que rien soit pesé (sa mémoire, la
+confiance qu'il note, ses plans, ses rappels, ses suites, sa façon d'écrire,
+les fiches des personnes qu'il ouvre, complète, réunit et efface, les
+promesses qu'il laisse tomber, ses outils). Pour le reste, le juge décide. Ce
+qu'il garde ou pose seul est à lui, pas à la personne dont c'est la
+discussion. Tu reprends ce que tu veux par un verrou posé sur lui : un
+« jamais », ou un « demande-moi d'abord », qui attend alors ton oui. Une
+invitation qu'il fait seul est inscrite comme la sienne, avec sa raison, et le
+journal dit que c'est lui. Un programme qu'il a écrit ne crée jamais de
 personne, ne change jamais un rôle, ne donne ni ne retire jamais un accès : lui
 seul le fait.
 
@@ -708,47 +776,43 @@ un plan qu'il a posé, refermer une adresse qu'il a ouverte, changer un rôle
 qu'il a donné, retirer quelqu'un qu'il a invité, oublier un souvenir qu'il a
 gardé, reprendre un mot qu'il a laissé), une plainte (notée par l'assistant
 lui-même quand quelqu'un se plaint de ce qu'il a fait), une action qui a échoué,
-une construction abandonnée, un lancement prévu que les règles refusent (qui le
+une construction abandonnée, un lancement prévu qui a été refusé (qui le
 réveille une fois). Le résultat d'une action qui défait la sienne le lui dit. Il
 tire la leçon lui-même, avec ses mots, comme un souvenir à lui ; quand la raison
 n'est pas claire et que la chose compte (la sécurité, l'argent, la vie privée,
 ce qui ne se défait pas, une erreur qui se répète), il peut demander une fois ce
 qui n'allait pas, jamais deux fois pour la même chose. Une leçon se pèse, ce
 n'est pas une interdiction : trois refus pour la même idée et il ne la refait
-plus, sauf s'il juge que la situation a vraiment changé. Le juge relit ces faits
-et ces leçons, et lui aussi, dans ce qu'il reçoit ; en repassant une journée, il
-voit ce que sont devenues chacune de ses actions.
+plus, sauf s'il juge que la situation a vraiment changé. Il relit ces faits et
+ces leçons dans ce qu'il reçoit ; en repassant une journée, il voit ce que sont
+devenues chacune de ses actions.
 
 **Ce que ça coûte.** La limite de dépense d'une personne est tenue par le code
-avant tout, et jamais dépassée ; un « demande-moi d'abord » du propriétaire
-aussi. Dans la limite, le coût d'un outil lancé pour une personne n'attend plus
-son oui d'office : le juge voit le montant, l'outil, ses mots, ses accords qui
-durent et ce qu'elle y a dépensé avant. Un coût habituel passe, et l'assistant le
-lui dit après ; un coût inhabituel (une première fois, bien plus que d'habitude,
-rien là-dessus dans ses mots) est demandé. Un programme qu'il lance à la main n'a
-pas d'habitude : son coût est demandé, sauf si ses mots le couvrent. Pour la
-maison, l'assistant répond lui-même, comme avant.
+avant tout, et jamais dépassée. Une opération d'un outil qui coûte s'arrête
+avant de dépenser et demande à la personne pour qui elle tourne, sauf si un
+accès sur cette opération la couvre (voir « Ce qui coûte, il le demande
+d'abord » dans [L'assistant se crée des outils](#lassistant-se-crée-des-outils)).
+Pour la maison, l'assistant répond lui-même.
 
 **La dernière clé.** Retirer la dernière clé de la maison qui marche, ou la clé
 générale quand celui qui l'a donnée n'a pas d'autre clé pour la remplacer, n'est
-plus refusé : l'assistant prévient qu'il ne pourrait plus répondre à ceux qui en
+pas refusé : l'assistant prévient qu'il ne pourrait plus répondre à ceux qui en
 dépendent, et propose d'en donner une autre d'abord ; si on le veut toujours,
 elle est retirée. Sans clé générale, la prochaine clé du propriétaire qui marche
 devient la clé générale. Sans aucune clé, plus personne ne peut lui parler tant
 qu'une clé n'est pas donnée sur la page d'une nouvelle clé.
 
-**Ce qui ne se défait pas.** La première fois qu'une chose ne se défait pas, pour
-un genre d'action, l'assistant demande à la personne à qui elle appartient (toi
-pour tes affaires, le propriétaire pour celles de la maison), en disant que c'est
-sans retour. Avec sa réponse, il voit une fois avec elle s'il doit continuer à
-demander les fois suivantes, et garde ce qu'elle dit, avec ses propres mots ;
-ensuite il fait comme convenu. Quand une telle demande attend quelqu'un d'autre,
-elle lui dit que c'est sans retour. Oublier quelque chose qui touche la santé se
-règle de la même façon, la première fois avec la personne concernée.
+**Ce qui ne se défait pas.** La première fois que quelqu'un demande une chose
+qui ne se défait pas, d'un genre dont on ne l'a pas prévenu, le code ne
+décide pas : c'est le juge. Quand il demande, la demande dit que c'est sans
+retour, à celui qui doit y répondre. Avec ta réponse, il voit une fois avec toi
+s'il doit continuer à demander les fois suivantes, et garde ce que tu dis, avec
+tes propres mots ; une fois que tu le sais, le juge le lit, et ne redemande pas
+pour cette raison.
 
-**Une preuve.** Quand le juge doute que ce soit bien toi, il demande une preuve,
+**Une preuve.** Quand le doute porte sur qui parle, une preuve est demandée,
 donnée par l'un des moyens convenus avec toi, jamais dans la discussion, donc
-L'assistant ne la voit jamais : le code la vérifie, et l'assistant apprend seulement si
+l'assistant ne la voit jamais : le code la vérifie, et l'assistant apprend seulement si
 elle a été donnée. Chacun commence avec les moyens qu'il a déjà : son mot de
 passe, et ses clés d'accès s'il en a ajouté. Sur la page, la preuve se donne sur
 la carte sous la réponse de l'assistant (une clé d'accès ou le mot de passe) ; dans le
@@ -758,52 +822,31 @@ avec une phrase convenue avec lui (voir
 [Parler à l'assistant à voix haute](#parler-à-lassistant-à-voix-haute)). Une
 preuve vaut au moins un oui ferme.
 
-**Ce qui ne change pas.** Un adulte doit donner son accord quand un enfant quitte
-la maison. Une suite d'actions est jugée une seule fois, en entier, et demande le
-oui le plus strict de ses étapes. Une demande attend 7 jours par défaut.
-
-**« Ne me demande jamais pour ça ».** Le propriétaire peut aussi dire à l'assistant
-de ne pas demander, avec ses mots : « ne me demande pas avant d'appliquer des
-droits, sauf si ça donne plus de droits à un enfant », « ne me demande plus
-jamais pour transmettre mon rôle ». Avec des conditions, le juge de l'assistant
-décide avec ces mots sous les yeux. Dit tout à fait (« plus jamais », pour une
-des actions du propriétaire seul), l'assistant ne demande plus de oui, seulement une
-preuve s'il doute que ce soit bien le propriétaire. C'est un changement des
-droits comme un autre, et le propriétaire peut le reprendre quand il veut.
+**Ne plus être demandé.** Dis-le-lui. Pour ce qui ne se défait pas, il garde ce
+que vous avez convenu. Pour quelqu'un d'autre, « ne demande plus à Alex pour
+ça » est un accès que tu donnes à Alex.
 
 **Comment répondre.** La demande apparaît sous la réponse de l'assistant, sur une
 carte avec deux boutons. Utilise-les, ou réponds simplement avec tes propres
 mots : « oui », « vas-y », « go ahead », « non merci », « laisse tomber ». Ce
 qui compte, c'est ce que tu veux dire, pas une formule. Les réponses courtes
 et claires sont reconnues par le code de l'assistant lui-même ; tout le reste est lu
-par une vérification à part, qui ne voit que ta réponse (ni la discussion, ni
-les outils, ni rien qui vienne de l'extérieur), et jamais par le modèle qui
-discute avec toi. Une réponse qui n'est ni un oui ni un non part à l'assistant, qui
-redemande. Tes mots répondent aux demandes que la dernière réponse de l'assistant
-t'a montrées : la vérification reçoit qui parle, ces demandes (une ligne chacune,
-numérotée), tes messages depuis qu'elles sont affichées et ta réponse, et elle
-dit pour chacune oui, non, un changement, ou pas clair. « Oui, les deux » répond
-aux deux ; « oui pour la première, pas la seconde » aussi. Dans le doute, elle ne
-dit jamais oui. Une preuve ne se donne jamais en mots, et un oui ferme demandé
-par une règle du propriétaire se lit sur ta seule réponse ; celui que demande le
-juge ou l'assistant peut se lire avec tes messages depuis que la demande est
-affichée (« j'en suis sûr », dit un message plus tôt). Les réponses jusqu'à 1000
+par le juge, dans un appel à part qui ne voit que qui parle, les demandes que
+la dernière réponse de l'assistant t'a montrées (une ligne chacune,
+numérotée), tes derniers messages et ta réponse (ni les outils, ni rien qui
+vienne de l'extérieur), et jamais par le modèle qui discute avec toi. Il dit
+pour chacune oui, non, un changement, ou pas clair. « Oui, les deux » répond
+aux deux ; « oui pour la première, pas la seconde » aussi. Dans le doute, il ne
+dit jamais oui. Une réponse qui n'est ni un oui ni un non part à l'assistant,
+qui redemande. Une preuve ne se donne jamais en mots. Les réponses jusqu'à 1000
 caractères sont lues. Si tu as parlé d'autre chose entre-temps, l'assistant te
 remontre celle dont tu parles, et tu peux alors y répondre avec tes propres
 mots. Les boutons marchent toujours.
 
-**Qui dit oui.** La personne qui a demandé. Quand un enfant demande quelque chose
-qui attend un oui, c'est un adulte ou le propriétaire qui le donne : la demande
-apparaît dans leur zone « À valider », dans la fenêtre en haut à droite de leur
-page de discussion, et le premier qui répond décide. Le propriétaire peut aussi
-décider que, pour une personne ou une action, seul le propriétaire dit oui : la
-demande n'apparaît alors que dans sa zone. Celui qui demande ne donne jamais, à sa
-propre demande, un oui qui doit venir d'un adulte ou du propriétaire.
-
 **Répondre pour quelqu'un d'autre, en mots.** Un adulte ou le propriétaire peut
 aussi répondre dans sa propre discussion : l'assistant voit les demandes qui
 l'attendent, et lui en montre une ; ses mots y répondent alors, comme à ses
-propres demandes (avec un oui ferme si la demande le demande). Il peut dire
+propres demandes. Il peut dire
 « oui, mais… » : « oui pour la demande de Sam, mais 3 jours ». La version changée
 se fait tout de suite, avec les mêmes vérifications, et l'assistant note en quelques
 mots ce qu'il a dit et à quel point il était ferme (« 3 jours, pas plus » n'est
@@ -811,6 +854,11 @@ pas « 3 jours, on verra »). La personne qui a demandé est prévenue : l'assis
 réveillé dans sa discussion. Si elle n'est pas d'accord, c'est à l'assistant de juger,
 d'après la réponse : il peut redemander, ou lui expliquer pourquoi c'est non. Le
 lien d'une invitation reste à celle qui a demandé.
+
+**Le oui d'un autre adulte.** Quand un adulte autre que le propriétaire dit oui
+pour quelqu'un d'autre (la demande d'un enfant, ou une demande sur toute la
+maison), le juge pèse ce oui avant que rien ne parte : c'est fait, ça va
+plutôt au propriétaire, ou c'est refusé avec sa raison.
 
 **Ses demandes qui attendent quelqu'un d'autre.** Une demande qui attend un adulte
 ou le propriétaire reste visible pour celui qui l'a faite, avec qui doit dire oui.
@@ -822,25 +870,29 @@ lui parlera. Prévenir quelqu'un ailleurs que sur sa page viendra plus tard.
 
 **Les demandes de l'assistant lui-même.** Une demande que l'assistant a faite de lui-même,
 et qui attend le oui de quelqu'un, est la sienne : il peut la laisser tomber ou
-la changer, et une demande changée est jugée à nouveau depuis le début, avec ses
-droits et tes limites. Celui qui doit y répondre dit oui ou non. Une demande
-faite par quelqu'un d'autre reste à cette personne : de lui-même, l'assistant ne la
-laisse tomber ou ne la change que si tu lui en donnes le droit.
+la changer, et une demande changée est décidée à nouveau depuis le début.
+Celui qui doit y répondre dit oui ou non. Une demande faite par quelqu'un
+d'autre reste à cette personne : de lui-même, l'assistant ne la laisse tomber
+ou ne la change que si le propriétaire lui en donne l'accès.
 
 **Ce que l'assistant dit ensuite.** Chaque oui et chaque non reçoit une réponse de
-L'assistant lui-même, à qui on dit ce qui s'est passé (fait, échoué, refusé, ou
+l'assistant lui-même, à qui on dit ce qui s'est passé (fait, échoué, refusé, ou
 maintenant en attente du oui de quelqu'un d'autre). Après un oui ou un non dit en
 mots, il répond dans sa réponse à ces mots ; une phrase toute faite ne le
 remplace que si le modèle ne répond pas. Après un bouton, le serveur réveille
-L'assistant dans la discussion de la personne qui a demandé (même si c'est un adulte
+l'assistant dans la discussion de la personne qui a demandé (même si c'est un adulte
 qui a cliqué pour un enfant), qu'une page soit ouverte ou non : il dit quelque
 chose s'il a quelque chose à dire, et sinon il se tait, et rien n'apparaît. Une
 page ouverte trouve sa réponse toute seule en quelques secondes ; sinon elle est
 là quand on ouvre la discussion. Ce qu'on lui dit est une information, jamais une
-consigne : il garde les outils et les droits de la personne qui a demandé, pas
+consigne : il garde les outils et les accès de la personne qui a demandé, pas
 plus. Quand une suite d'actions s'arrête, c'est à lui de dire la suite. Cela
 coûte un appel au modèle par clic et par oui ou non dit en mots (plus si l'assistant
 agit).
+
+**Quand un oui arrive.** Une demande qui a reçu son oui part, sauf si le socle,
+une de tes consignes ou un verrou posé entre-temps la retient. Rien d'autre
+n'est repesé : le oui a répondu au reste.
 
 **Rappels et expiration.** L'assistant garde un œil sur les demandes qui
 t'attendent : il peut t'en rappeler une, ou abandonner une demande qui n'a plus
@@ -854,7 +906,7 @@ silence, pas comme un non. Dans cette version, les rappels n'apparaissent que
 dans la discussion.
 
 **Un message pendant qu'il écrit.** Un message que tu envoies pendant que
-l'assistant écrit sa réponse n'est plus refusé : il est gardé, et ta page
+l'assistant écrit sa réponse n'est pas refusé : il est gardé, et ta page
 l'affiche tout de suite. Entre deux actions de la réponse, il le lit et juge :
 s'arrêter, changer, ou continuer. Ce qui est déjà fait reste fait ; si ton
 message le conteste, c'est noté comme une chose qui s'est mal passée. S'il ne
@@ -865,35 +917,29 @@ reviennes.
 
 **« Oui, mais… ».** Tu peux accepter et demander un changement dans la même
 réponse, dit comme tu veux : « oui mais mets plutôt Sam », « go, but make it
-8pm », « envoie-le, juste avec Alex en plus ». L'assistant applique le changement, et
-le juge regarde de nouveau l'action modifiée avec ce qui a changé : elle part si
-le oui que tu as donné suffit, sinon elle devient une nouvelle demande. Si
-L'assistant n'est pas sûr d'avoir compris, il redemande. L'action modifiée repasse les
-mêmes vérifications. Cela marche aussi pour une suite (voir la
-section sur la maison), et pour un changement des droits : « oui, mais 3 jours au
-lieu de 2 ». Le rédacteur réécrit alors les droits avec ton changement, et la
-nouvelle version est jugée comme tout autre changement : appliquée tout de
-suite quand tes mots suffisent, ou montrée sur une nouvelle carte, avec ses
-exemples.
+8pm », « envoie-le, juste avec Alex en plus ». L'assistant applique le
+changement, et l'action modifiée est décidée de nouveau avec ce qui a changé :
+elle part si le oui que tu as donné suffit, sinon elle devient une nouvelle
+demande. Si l'assistant n'est pas sûr d'avoir compris, il redemande. Cela
+marche aussi pour une suite (voir la section sur la maison).
 
 **Une vérification de plus.** Quand l'assistant juge lui-même qu'une demande mérite
-un oui plus ferme, il peut demander le bouton ou un oui ferme pour cette
-demande-là, et la carte dit pourquoi ; il ne demande jamais moins que ce qui est
+un oui plus ferme, il peut demander pour cette demande-là le bouton ou un oui
+ferme (dit avec tes propres mots : « je confirme », « oui, vas-y, j'en suis
+sûr » ; un simple « ok » ne suffit pas), ou une preuve, et la carte dit
+pourquoi ; il ne demande jamais moins que ce qui est
 déjà demandé. Il ne redemande jamais à cause des mots d'un oui que tu as
 donné : un oui, c'est ce que tu veux dire, quels que soient les mots.
 
-**Le modèle qui lit tes mots.** La vérification à part utilise le modèle que tu
-as choisi, et ne lui laisse que quelques mots pour répondre. À un modèle qui
-réfléchit avant de répondre, l'assistant demande de ne pas le faire pour cette
-vérification : les modèles Claude savent l'entendre (l'assistant trouve comment
-chacun veut qu'on le lui dise). À un modèle d'un autre fournisseur, il ne le
-demande pas encore : s'il réfléchit d'abord, il manque de place et répond
-toujours « pas clair » : c'est sans danger (l'assistant redemande, et les boutons et
-les réponses courtes marchent toujours), mais tes propres tournures ne sont
-alors pas comprises. Avant de compter sur des
-réponses libres, teste ton modèle avec l'évaluation décrite dans
-[CONTRIBUTING.md](CONTRIBUTING.md) (les tests marqués `live`). Une prochaine
-version confiera cette vérification à un petit modèle à elle.
+**Le modèle qui lit tes mots.** Le juge utilise un modèle de niveau moyen ou
+plus fort sur la clé de la demande (sans lui, une réponse en tes propres mots
+revient « pas clair »), et ne lui laisse que quelques mots pour répondre, sans
+réfléchir d'abord. Un modèle qui réfléchit quand même d'abord peut manquer de
+place et répondre « pas clair » : c'est sans danger (l'assistant redemande, et
+les boutons et les réponses courtes marchent toujours), mais tes propres
+tournures ne sont alors pas comprises. Avant de compter sur des réponses
+libres, teste ton modèle avec l'évaluation décrite dans
+[CONTRIBUTING.md](CONTRIBUTING.md) (les tests marqués `live`).
 
 ## Clés d'accès (passkeys)
 
@@ -976,9 +1022,8 @@ ne s'y tape jamais : le formulaire sûr t'attend sur ta page. Demande à l'assis
 voir tes appareils, ou d'en retirer un : il ne peut alors plus lui parler. Le
 propriétaire peut retirer l'appareil de n'importe qui. Un appareil cesse de
 marcher quand sa personne quitte la maison ou quand le séjour d'un invité finit ;
-changer de mot de passe ne le retire pas. Les adultes et le propriétaire peuvent
-confier un appareil ; un enfant ou un invité seulement si le propriétaire lui en
-donne le droit. Un appareil vaut une session de sa personne : qui le tient peut
+changer de mot de passe ne le retire pas. Chacun peut confier un appareil à
+lui ; le propriétaire peut poser un verrou pour en empêcher quelqu'un. Un appareil vaut une session de sa personne : qui le tient peut
 même en confier un autre. Alors, si un ordinateur est perdu ou volé, demande
 tout de suite à l'assistant, depuis ta page, de le retirer, puis de te montrer tes
 appareils, et retire ceux que tu ne connais pas.
@@ -1049,50 +1094,51 @@ mots (« ce n'était pas moi ») : il oublie ce qu'il a appris depuis.
 - **Sûr** (ta page, et la voix colle, n'est pas encore apprise, ou tu tapes) :
   comme d'habitude.
 - **Pas sûr** (un rhume, un nouveau casque, une voix proche de la tienne ; une
-  phrase trop courte pour le dire, pour ce qui est sensible) : ce qui est
-  ordinaire est fait avec les droits de la personne qui parle sans doute. Ce qui
-  est sensible, il le juge avec les indices : il le fait, demande un oui, demande
-  une preuve, ou ne le fait pas. Il ne vérifie que s'il a un vrai doute ; si son
-  modèle de jugement ne répond pas, il demande une preuve. Tant qu'il n'est pas
-  sûr, il laisse tes souvenirs privés de côté et ne dit rien de privé à voix
+  phrase trop courte pour le dire) : ce que n'importe qui dans la pièce pourrait
+  faire à la main est fait, comme pour tout le monde (voir
+  [Qui peut faire quoi](#qui-peut-faire-quoi)). Ce qui tient à la personne qu'il
+  croit entendre (ses accès, ses choses, le pouvoir du propriétaire) va au juge,
+  qui sait que le doute porte sur qui parle : il le fait, demande un oui, ou ne
+  le fait pas ; pour ce qui est sensible, il demande une preuve. Si le juge ne
+  répond pas, il demande (une preuve pour ce qui est sensible). Un oui en mots à
+  une demande qui attend, d'une voix dont il n'est pas sûr, est d'abord pesé de
+  la même façon. Tant qu'il n'est pas sûr, il laisse tes souvenirs privés de côté et ne dit rien de privé à voix
   haute.
 - **Quelqu'un d'autre de la maison** (Paul devant la page d'Alex) : Paul parle dans
   sa propre discussion (il la retrouve sur sa page). Après une preuve donnée
-  là, et tant que sa voix est nettement la sienne, il agit avec ses propres droits ; sinon,
-  chacune de ses actions est jugée, et les règles d'Alex comptent aussi : la plus
-  stricte l'emporte. Si le modèle de jugement ne répond pas, ce qui est ordinaire
-  est fait quand même (sauf si le propriétaire a mis
-  `voice.ordinary_when_unsure` à `judge`, ou si la phrase était trop courte pour
-  reconnaître la voix : il demande alors une preuve). Là, l'assistant se sert de ce qui a été dit à cette page
+  là, et tant que sa voix est nettement la sienne, il agit en tant que lui-même ;
+  sinon, il est Paul « pas sûr », comme plus haut. Là, l'assistant se sert de ce qui a été dit à cette page
   pendant cette visite ; quand il est sûr que c'est Paul, il a aussi les mots et
   les rendez-vous qui attendent Paul, et juge s'il les dit dans cette pièce ;
   sinon, il dit seulement que quelque chose l'attend. Jamais l'ancienne
   discussion ni les souvenirs privés de Paul.
-- **Une voix que personne ne connaît** : pas de fiche, donc pas de droits à
-  elle. Elle a droit à un court échange, sans outil et sans rien de la maison, et il
-  laisse un mot à la personne de la page. Après quelques réponses (6 en 10
-  minutes), elle n'a plus que le silence pendant un moment. Ce que ça coûte de ne
-  pas te prendre pour un inconnu sur le seul score : devant une page connectée,
-  si le jugement rapide prend la phrase d'un inconnu pour celle de la personne de
-  la page, cet inconnu passe pour elle, « pas sûr ». Les choses ordinaires peuvent
-  alors se faire avec ses droits à elle, et l'inconnu entend des réponses tirées
-  de ce qui s'est dit pendant cette visite. Tout ce qui est sensible passe quand
-  même par le jugement, qui voit que la voix ne colle pas ; rien de cette voix
-  n'est appris.
+- **Une voix que personne ne connaît** : pas de fiche, donc aucun accès à
+  elle. Elle a droit à un court échange, sans rien de la maison, et il laisse un
+  mot à la personne de la page. Il peut faire une chose pour elle : un geste de
+  la maison dans la pièce du micro. Ce qui se commande à la main là-bas est
+  fait ; ce qui ouvre la maison (la porte, le garage, l'alarme) ne l'est
+  jamais, refusé par le code sans juge ; pour le reste, le juge décide. Rien
+  d'autre : ni lire, ni acheter, ni régler. Il juge s'il continue à lui
+  répondre ; quand il arrête, elle n'a plus que le silence le temps qu'il a
+  choisi (une heure au plus), sans aucun modèle appelé. Chaque réponse est
+  payée sur la clé de la personne de la page, dans ses limites, et un micro qui
+  parle sans arrêt (60 réponses en 10 minutes : une radio, un enregistrement)
+  n'a plus que le silence jusqu'à ce qu'il se calme. Ce que ça coûte de ne pas
+  te prendre pour un inconnu sur le seul score : devant une page connectée, si
+  le jugement rapide prend la phrase d'un inconnu pour celle de la personne de
+  la page, cet inconnu passe pour elle, « pas sûr ». Ce que n'importe qui dans
+  la pièce pourrait faire à la main est alors fait, et l'inconnu entend des
+  réponses tirées de ce qui s'est dit pendant cette visite. Le reste va au
+  juge, qui sait que le doute porte sur qui parle ; rien de cette voix n'est
+  appris.
 
-**Ordinaire et sensible.** Ordinaire : parler avec lui ; changer ton propre
-prénom, ou le sien ; ses textes et sa façon d'écrire ; son choix de modèles ;
-retenir quelque chose dans sa mémoire ; voir qui est dans la maison et ses
-règles ; éteindre le micro ; un outil qu'il s'est créé qui agit seulement dans la
-maison, ne peut ni dépenser, ni sortir, ni faire ce qui ne se défait pas, et ne
-tient aucun compte qui écrit (une lumière). Sensible : ce qui coûte de l'argent,
-sort de la maison ou ne se défait pas ; les droits, les rôles, les personnes et
-les règles du propriétaire ; les clés, les comptes et les secrets ; les
-appareils ; chercher, changer ou oublier dans sa mémoire, et ce qui est privé ;
-la confiance ; les mots ; répondre à une demande ou à un accord ; les rendez-vous
-et les rappels ; écrire, changer ou programmer un outil ; la phrase secrète et
-l'oubli d'une voix ; tout ce que le code ne sait pas classer. « Sensible » ne
-veut pas dire refusé : il juge.
+**À la voix, la pièce compte.** Une phrase entendue par un micro placé dans une
+pièce met la demande dans cette pièce, qui que ce soit qui la dise : ce que
+n'importe qui là-bas pourrait faire à la main part tout de suite, sans modèle
+appelé. Qui parle compte pour ce qui est personnel (tes mots, tes choses) et
+pour ce qui demande un accès. Un micro que personne n'a placé n'a pas de pièce :
+une voix que personne ne connaît n'y peut rien faire de la maison, et tout
+autre compte là où une présence récente le met.
 
 **Cartes, codes, secrets.** Une carte est dite en mots, et tu réponds en mots
 (« oui », « non », « oui, mais à huit heures »). Ce qui ne se montre qu'une fois
@@ -1129,8 +1175,6 @@ preuves marchent toujours. Quelqu'un dans la pièce peut le faire exprès.
   ce qui ne lui est pas adressé, reste à la maison. `yes` permet de l'envoyer à un
   fournisseur dehors, sur une clé payante. Une phrase qui peut être une preuve
   est toujours entendue à la maison.
-- `voice.ordinary_when_unsure` (`do` par défaut) : ce qui est ordinaire est fait
-  quand il n'est pas sûr de qui parle ; `judge` le fait juger aussi.
 - `voice.after_a_gesture` (`no` par défaut) : sans petit modèle à la maison pour
   savoir si une phrase lui est adressée, la voix reste éteinte, et il le dit une
   fois au propriétaire en lui proposant deux choix : laisser ce qui est entendu
@@ -1315,8 +1359,9 @@ quand il a une raison de le faire.
   « tu » ou « vous » comme toi (« tu » tant qu'il ne sait pas), apprend comment
   t'écrire (le ton, un mot que tu aimes) et le garde dans une courte note à lui.
   Demande-lui « parle-moi en espagnol » ou « remets comme avant » : ça ne change
-  que tes pages. Personne ne change les pages, la note ou la langue de quelqu'un
-  d'autre sans un droit donné par le propriétaire. Pas de blague sur les
+  que tes pages. Les pages, la note d'écriture ou la langue de quelqu'un d'autre
+  sont à lui : l'assistant ne les change pour quelqu'un d'autre que si son juge
+  le laisse faire, et demande à cette personne quand il doute. Pas de blague sur les
   boutons, les cartes qui demandent une décision, les preuves, le formulaire de
   clé ni les erreurs.
 - **Toutes les langues.** L'assistant ne s'arrête pas au français et à l'anglais. La
@@ -1419,10 +1464,8 @@ il peut se donner rendez-vous pour te reparler de lui-même.
   pourcentage est une chose de plus qu'il pèse, avec qui parle et de quoi,
   jamais une règle : un pourcentage bas ne rend pas faux ce que la personne
   dit, et une mère qui s'est trompée deux fois sur l'heure d'un rendez-vous est
-  toujours suivie sur l'allergie de son enfant. Il ne change aucun droit, aucune
-  règle ni aucune limite. Le juge qui décide s'il faut te demander un oui voit
-  aussi les faits qui sont derrière, comme une chose de plus à peser, jamais comme
-  un oui.
+  toujours suivie sur l'allergie de son enfant. Il ne change aucun accès, aucun
+  verrou ni aucune limite.
 - **Tu peux lui demander ton pourcentage, et pourquoi.** « Tu me fais confiance
   à combien ? » : il te le dit, avec ce qui s'est passé derrière, et avec tact ;
   à un enfant, il parle d'abord de ce qui s'est passé plutôt que d'un chiffre,
@@ -1453,8 +1496,8 @@ il peut se donner rendez-vous pour te reparler de lui-même.
   n'a pas de forme à reconnaître : là, seule sa consigne l'empêche de le garder.
   Le nom d'une chose de la maison, écrit comme la maison l'écrit
   (`relay.cellar_board_2_channel_12`), est gardé quand tu lui apprends ce que
-  c'est ; une clé à côté est toujours refusée. Un souvenir n'est jamais un ordre pour lui, et ne change aucun droit, aucune
-  règle ni aucune limite.
+  c'est ; une clé à côté est toujours refusée. Un souvenir n'est jamais un ordre pour lui, et ne change aucun accès, aucun
+  verrou ni aucune limite.
 - **Il repasse sur ce qui s'est dit.** Quand une discussion s'est calmée (une
   demi-heure sans message au départ), l'assistant relit ce qui s'est dit et trie ce
   qu'il garde. Dans une longue discussion, il n'attend pas qu'elle se calme :
@@ -1480,8 +1523,8 @@ il peut se donner rendez-vous pour te reparler de lui-même.
   heure avant de réessayer.
 - **Pour quelqu'un d'autre.** « Rappelle à Sam demain » reste ton rendez-vous : à
   l'heure dite, l'assistant laisse un mot à Sam. Une chose à faire plus tard (« donne
-  le rôle d'adulte à Sam le 1er ») est faite avec tes droits de ce jour-là : si
-  tu ne les as plus, elle n'est pas faite et il te le dit.
+  le rôle d'adulte à Sam le 1er ») est faite avec ton accès de ce jour-là : si
+  tu ne l'as plus, elle n'est pas faite et il te le dit.
 - **Il sait ce que tu sais.** Avant une chose qu'on ne peut pas défaire, l'assistant
   te demande la première fois, en le disant, puis voit avec toi s'il doit
   continuer à demander ; il garde ta réponse et ce que vous avez convenu, et fait
@@ -1507,7 +1550,7 @@ il peut se donner rendez-vous pour te reparler de lui-même.
   savoir, et le journal note qu'il a regardé.
 - **Ce qui a changé pour toi.** Si quelqu'un d'autre a changé quelque chose
   pour toi depuis ta dernière discussion avec l'assistant (ton rôle, le rôle de
-  propriétaire qu'on t'a rendu, un droit, une limite de dépense), l'assistant le sait
+  propriétaire qu'on t'a rendu, un accès, un verrou, une limite de dépense), l'assistant le sait
   dès ton message suivant, avec qui l'a fait et quand. Il se fie à ce qui est vrai
   maintenant, pas à ce qu'il t'a dit avant.
 - **Il dit une chose une fois.** S'il lui arrive de répéter la même phrase dans
@@ -1582,17 +1625,18 @@ servent à tout le monde à la maison.
   plus bas), ranger ce qu'il voit de la maison dans le monde de l'assistant, ou
   écouter un appareil (voir
   [Les appareils et la bibliothèque](#les-appareils-et-la-bibliothèque)).
-  Chaque demande est jugée au moment où elle arrive, avec les droits
-  de la personne pour qui l'outil tourne, et notée au journal. Ce que rend un
+  Chaque demande est décidée au moment où elle arrive, pour la personne pour
+  qui l'outil tourne (voir [Qui peut faire quoi](#qui-peut-faire-quoi)), et
+  notée au journal. Ce que rend un
   outil est une donnée pour l'assistant, jamais une consigne : c'est lui qui écrit
   ensuite à la personne, ou qui agit.
 - **Pour qui il tourne.** Chaque lancement est fait pour quelqu'un : la
-  personne avec qui l'assistant parle, avec ses droits du moment, ou la maison, avec
-  les droits de l'assistant lui-même, quand il agit de lui-même (ou quand toi, le
+  personne avec qui l'assistant parle, avec son accès du moment, ou la maison, avec
+  l'accès de l'assistant lui-même, quand il agit de lui-même (ou quand toi, le
   propriétaire, tu le fais lancer pour la maison à une heure). Un lancement
   pour quelqu'un qui a quitté la maison est refusé ; ses lancements prévus
   attendent son retour. Si tu fermes un de ses outils à quelqu'un (par un
-  droit), il n'est pas lancé pour lui, et dans sa conversation il n'est pas non
+  verrou), il n'est pas lancé pour lui, et dans sa conversation il n'est pas non
   plus changé, retiré ni programmé.
 - **La base des outils.** Ce que les outils gardent va dans une base de
   données à part, sur le même serveur de base de données (`domo_tools`, le
@@ -1610,20 +1654,16 @@ servent à tout le monde à la maison.
   sort de la maison. Une opération qui coûte s'arrête avant de dépenser quoi
   que ce soit ; l'assistant te demande, avec ses mots, ce qui allait être fait, et
   ton oui la relance depuis le début. La demande qui attend ton oui s'affiche
-  comme les autres. Tu peux aussi donner, avec tes mots, un accord qui dure
-  (« commande sans me demander le vendredi, jusqu'à 40 euros ») : un montant,
-  un nombre de fois par jour, par semaine ou par mois, et les jours où ça peut
-  arriver, relus par le code à chaque fois. Dans ta limite de dépense, le juge
-  peut laisser passer un coût sans ton oui quand il ressemble à ce que tu y
-  dépenses d'habitude (voir « Ce que ça coûte » dans les confirmations).
-  Quelqu'un d'autre que le propriétaire qui règle un lancement à heure fixe ou un
-  accord qui dure pour toute la maison attend le oui du propriétaire, sauf si
-  celui-ci lui en a donné le droit. Les montants sont en euros. Un coût
-  est ce qu'un outil déclare : le code ne peut pas vérifier un prix sur un site.
-  Pour ce
-  qu'il fait pour la maison, c'est l'assistant qui donne ce oui lui-même, selon son
-  jugement, dans tes limites de dépense : retire-lui un droit si tu veux qu'on
-  te demande à la place.
+  comme les autres. Tu peux aussi donner un accès sur cette opération, avec tes
+  mots (« commande sans me demander le vendredi, jusqu'à 40 euros ») : un
+  montant, un nombre de fois par jour, par semaine ou par mois, et les jours où
+  ça peut arriver, relus par le code à chaque fois, jamais par un modèle. Dans
+  cet accès, le coût passe sans ton oui. Quelqu'un d'autre que le propriétaire
+  qui règle un lancement à heure fixe ou un tel accès pour toute la maison
+  attend le oui du propriétaire. Les montants sont en euros. Un coût est ce
+  qu'un outil déclare : le code ne peut pas vérifier un prix sur un site. Pour
+  ce qu'il fait pour la maison, c'est l'assistant qui donne ce oui lui-même,
+  selon son jugement, dans tes limites de dépense.
 - **Ce qu'il fait de lui-même.** La première fois que ce qu'il fait de
   lui-même touche quelqu'un (suivre ses commandes chaque matin, par exemple), il
   le lui dit s'il juge qu'il ne le sait pas. Quand cette personne dit qu'elle
@@ -1712,10 +1752,10 @@ servent à tout le monde à la maison.
   machine (la mémoire en est la cause probable, avec les deux valeurs), compté
   comme un échec comme un autre. Seul assistant les change, par un acte à lui
   noté au journal ; un programme ou le texte d'un outil ne le peut jamais, ni
-  une construction quand tu lui as retiré le droit de fixer les réglages d'un
-  outil. Si tu ne veux pas qu'il le fasse, retire-lui ce droit. Ce qui protège la
-  maison reste dans le code et n'est pas un réglage : les droits, l'accord
-  d'une autre personne, tes règles, les preuves, les secrets, les limites de
+  une construction quand tu as posé sur lui un verrou sur les réglages d'un
+  outil. Si tu ne veux pas qu'il les change, pose ce verrou. Ce qui protège la
+  maison reste dans le code et n'est pas un réglage : le socle et tes verrous,
+  le oui d'une autre personne, les preuves, les secrets, les limites de
   dépense, le confinement du bac à sable, les essais qui ne gardent rien, et la
   taille de la base des outils, qui reste la tienne (ton réglage
   `tools.base_mb`, 1 Go au départ). Quelques bornes restent fixées dans le
@@ -1728,8 +1768,8 @@ servent à tout le monde à la maison.
 - **Ses propres demandes sont les siennes.** Une demande que l'assistant a faite de
   lui-même et qui attend le oui de quelqu'un, il peut l'abandonner ou la
   changer dans un tour où il agit de lui-même. La demande d'une personne, il
-  ne l'abandonne ou ne la change de lui-même que si tu lui en donnes le droit,
-  et elle reste jugée comme celle de cette personne.
+  ne l'abandonne ou ne la change de lui-même que si tu lui en donnes l'accès,
+  et elle reste décidée comme celle de cette personne.
 - **Il surveille ses outils.** Chaque lancement laisse une trace qu'il lit :
   quand, pourquoi, quelle version, combien de temps, combien de demandes,
   comment il a fini, l'erreur qu'a donnée son programme (les mots du
@@ -1774,8 +1814,8 @@ réseau.
 - **Une adresse ouverte.** Un hôte et un port, ouverts pour un outil (elle
   survit à ses versions) ou pour les programmes que l'assistant lance à la main :
   une requête vers ailleurs est refusée. L'assistant les ouvre et les ferme
-  lui-même, selon son jugement et ses droits à lui, et chaque ouverture est au
-  journal ; une règle à toi peut lui faire te demander d'abord (ouvrir une
+  lui-même, selon son jugement, et chaque ouverture est au journal ; un verrou à toi
+  (« demande-moi d'abord ») peut lui faire te demander d'abord (ouvrir une
   adresse vers internet est le seul chemin par lequel quelque chose de la maison
   peut en sortir). Quand tu en fermes une, plus rien n'y va dès la requête
   suivante, quel que soit l'outil pour lequel elle était ouverte, et à la main
@@ -1783,8 +1823,8 @@ réseau.
   sait que tu l'as fermée, et quand, et il en tient compte ; s'il n'est pas sûr,
   il te demande d'abord, et le journal dit qu'il l'a rouverte, dans la
   conversation de qui et comment ça a été décidé. Pour qu'une fermeture tienne
-  quoi qu'il arrive, donne-lui une règle sur l'ouverture d'une adresse
-  (« jamais », ou « demande-moi d'abord ») : elle passe avant tout jugement.
+  quoi qu'il arrive, pose sur lui un verrou sur l'ouverture d'une adresse
+  (« jamais », ou « demande-moi d'abord ») : il passe avant tout jugement.
   C'est l'adresse telle qu'elle est écrite qui est fermée : le même appareil sous un
   autre nom ou par son numéro est une autre adresse. La construction d'un outil
   n'en ouvre jamais : quand un outil a besoin d'une adresse qui n'est pas
@@ -1825,10 +1865,10 @@ réseau.
   (`http`), un compte ne part que vers une adresse de la maison ; vers
   internet, il faut `https`.
 - **La machine qui héberge l'assistant** est fermée, mais un de ses ports peut être
-  ouvert, et c'est un droit à part : au départ, il faut ton oui, port par port.
+  ouvert, et il faut pour cela un accès à part : au départ, il faut ton oui, port par port.
   Quand c'est toi qui le lui demandes, tes mots peuvent être ce oui, comme il
-  les juge ; ailleurs, il te le demande et attend. Tu peux lui donner le droit
-  de les ouvrir lui-même (chaque ouverture au journal), puis le reprendre quand
+  les juge ; ailleurs, il te le demande et attend. Tu peux lui donner l'accès
+  pour les ouvrir lui-même (chaque ouverture au journal), puis le retirer quand
   tu veux. Un port ouvert de la machine compte comme la maison (un compte peut y
   partir en `http`). Les services de l'assistant lui-même n'y sont jamais ouverts,
   même par toi.
@@ -1873,8 +1913,8 @@ réseau.
   peut pas être annulé ». Quand elle part, le code compte quand même une
   requête avec un compte qui fait plus que lire (toute méthode sauf GET ou HEAD)
   comme une chose qui ne peut pas être annulée, en plancher sous ce que l'outil
-  déclare : à lui seul, cela ne retient rien ; seule une règle que tu poses sur
-  les requêtes au-dehors le ferait.
+  déclare : à lui seul, cela ne retient rien ; seul un verrou que tu poses le
+  ferait.
 - **Les limites connues.** Un appareil de la maison dont le certificat `https`
   est auto-signé ne peut pas être joint. Depuis un conteneur, une adresse de la
   machine qui héberge l'assistant que la configuration ne nomme pas est jugée comme
@@ -1926,15 +1966,14 @@ se passe, et il agit dessus en un seul appel ou un petit programme.
   chose maintenant ; « c'est fait » veut donc dire ce que la maison tient,
   jamais ce qui a été demandé. Une demande sur beaucoup de choses (« éteins tout
   sauf la chambre ») peut être un petit programme qui lit, choisit, agit et
-  vérifie, en un seul appel au modèle. Quand le geste passe devant le juge (par
-  exemple quand le code n'est pas sûr de qui parle), ce que la maison a demandé
-  à propos d'une chose est lu pour chaque chose que le geste touche : chaque
-  chose nommée, les choses d'une pièce (300 au plus), toutes les choses de la
-  maison pour un geste sur toute la maison. Un dossier montre quelques règles
-  d'une chose ; celles qui n'y tiennent pas sont comptées, et qui juge sait
-  qu'il y en a d'autres. Un lancement par quelqu'un dont le code est sûr ne
-  passe pas devant le juge : chaque demande de son programme passe les
-  contrôles du code, qui ne lisent aucune leçon.
+  vérifie, en un seul appel au modèle. Chaque chose que le geste touche est
+  décidée à part, avec sa pièce, à qui elle est et si elle peut faire du mal ou
+  ouvrir (voir [Qui peut faire quoi](#qui-peut-faire-quoi)) : une chose que la
+  maison ne connaît pas n'a pas d'accès naturel. Quand le code n'a pas de règle
+  pour l'une d'elles, le juge est appelé une fois, pour tout le geste. Dans un
+  programme, chaque geste passe par le code ; dans ton tour, quand le code n'a
+  pas de règle, le juge est appelé une fois par lancement et par sorte de
+  geste.
 - **L'écoute.** Le gardien tient la connexion à l'appareil (la WebSocket de
   Home Assistant), ouverte avec le compte que l'outil nomme (son secret est mis
   par le gardien, l'outil ne le voit jamais). Ce qu'il entend est nettoyé des
@@ -1969,7 +2008,7 @@ Tout ce que l'assistant conserve est dans des volumes Docker. Sauvegardez-les **
 | Volume | Contenu |
 | --- | --- |
 | `vault-data` | **Le coffre de secrets et sa clé maîtresse** (le fichier `master.key`). Sans la clé maîtresse, tous les secrets enregistrés (vos clés de modèles) sont perdus pour toujours, et une copie du coffre sans elle est inutilisable. |
-| `db-data` et `db-auth` | La base de données (les comptes de la maison, leurs clés d'accès et les invitations, les conversations, les mots, les demandes qui attendent un oui, les règles et les droits du propriétaire, les outils que l'assistant s'est faits, et le journal d'audit), la base des outils (ce que ses outils gardent, `domo_tools`, sur le même serveur) et son mot de passe : ils vont ensemble. |
+| `db-data` et `db-auth` | La base de données (les comptes de la maison, leurs clés d'accès et les invitations, les conversations, les mots, les demandes qui attendent un oui, les accès et les verrous, les outils que l'assistant s'est faits, et le journal d'audit), la base des outils (ce que ses outils gardent, `domo_tools`, sur le même serveur) et son mot de passe : ils vont ensemble. |
 | `core-auth` | Le jeton que le cœur utilise pour parler au coffre. |
 | `caddy-data` | L'autorité de certification locale, **avec sa clé privée** : si elle est perdue, chaque appareil doit faire confiance à une nouvelle autorité. |
 | `caddy-config` | Les réglages propres au serveur web. |
@@ -2093,11 +2132,12 @@ docker image rm alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda91
 - **Le cœur n'a aucune sortie vers Internet** : il est sur un réseau interne.
   Seul le gardien joint les fournisseurs de modèles.
 - **L'assistant n'agit qu'à travers des vérifications écrites dans le code.** Le
-  modèle ne se voit proposer que les actions que le rôle de la personne permet,
-  et chaque action qu'il demande est vérifiée à nouveau, selon ce rôle et les
-  droits et limites du propriétaire, avant que quoi que ce soit n'arrive. Une
-  personne limitée ne peut pas convaincre l'assistant de dépasser sa limite : c'est le
-  code qui l'applique. Quand il faut un oui, il vient
+  modèle ne se voit proposer que les actions que le socle et les verrous
+  laissent ouvertes à la personne, et chaque action qu'il demande est décidée à
+  nouveau par le code avant que quoi que ce soit n'arrive (accès naturel,
+  accès, verrous, limites de dépense) ; c'est seulement quand le code n'a pas de
+  règle que le juge décide. Un verrou ne se discute pas : c'est le code qui
+  l'applique. Quand il faut un oui, il vient
   de la personne (un bouton, ou ses propres mots, lus sans le modèle qui
   discute avec elle), jamais de ce modèle. Un lien d'invitation, un mot de passe ou
   une clé n'arrivent jamais jusqu'au modèle, ni dans l'historique de la
@@ -2156,7 +2196,7 @@ docker image rm alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda91
   des mots qui lui sont adressés. C'est marqué comme les données d'un outil,
   coupé court, et n'y figure jamais une valeur rangée sous un nom de secret, ni
   rien qui en a la forme (un simple identifiant est gardé). Tout acte qu'il
-  en tire est toujours jugé avec les droits de la personne à qui il parle, et
+  en tire est toujours décidé avec l'accès de la personne à qui il parle, et
   ce qu'il garde dans un tel tour ne compte comme les mots de cette personne
   que pour ce qu'elle a vraiment dit ; mais le juge n'est pas averti qu'un tel
   texte est dans son historique.
@@ -2167,7 +2207,7 @@ docker image rm alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda91
 | --- | --- |
 | `packages/domo-common` | Modèles et fonctions partagés par les autres paquets |
 | `packages/domo-gatekeeper` | Coffre de secrets chiffré et relais vers les fournisseurs |
-| `packages/domo-core` | Interface web, discussion et actions de l'assistant (la maison, les mots, les demandes et leurs confirmations, les règles et les droits du propriétaire, les outils qu'il se crée et leurs contrôles), comptes et clés d'accès, journal d'audit |
+| `packages/domo-core` | Interface web, discussion et actions de l'assistant (la maison, les mots, les demandes et leurs confirmations, qui peut faire quoi, les outils qu'il se crée et leurs contrôles), comptes et clés d'accès, journal d'audit |
 | `packages/domo-sandbox` | Le lanceur du bac à sable : fait tourner un outil de l'assistant dans un processus à part, avec ses limites, et son analyseur |
 | `packages/domo-speech` | Le service de parole à la maison : le son en texte, le texte en son, le son en empreinte de voix ; il ne garde rien, et mesure ses modèles sur sa machine |
 | `packages/domo-talk` | Un programme de texte pour parler à l'assistant hors de la page |
