@@ -46,6 +46,7 @@ from domo_core.access.models import STARTING_ROLES, AccessGrant, AccessLock, Per
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import (
     CLOSED_TO_DOMO,
+    MAKES_SOMEONE_NEW,
     NOT_ON_HIS_OWN,
     OWNER_ONLY_ACTIONS,
     PolicyTables,
@@ -458,7 +459,12 @@ async def gather(
         present = tuple(
             (person, place) for person, place, _ in await _presences(session, named, now)
         )
-    directive = None if who.kind != "person" else await refusal_for(session, actor, action, now)
+    # The owner's "nobody new" binds the assistant's own ideas too (``refusal_for`` reads his
+    # exception, ``exception_of``); a withdrawn or refused record is kept out by the tools.
+    checked = who.kind == "person" or (
+        who.kind == "assistant" and action.action_type in MAKES_SOMEONE_NEW
+    )
+    directive = await refusal_for(session, actor, action, now) if checked else None
     return Question(
         who=who,
         action_type=action.action_type,

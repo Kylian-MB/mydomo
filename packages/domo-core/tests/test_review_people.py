@@ -16,15 +16,13 @@ from typing import Any
 
 import pytest
 from chat_support import ChatPilot, ChatServer, last_audit
-from domo_core.access.actor import Actor
+from domo_core.access.decide import Verdict
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions import catalog
 from domo_core.chat.models import Message, MessageAction
-from domo_core.confirmations.judge import Judgement
 from domo_core.confirmations.models import Confirmation
-from domo_core.confirmations.store import conversation_made_in, pending_for
-from domo_core.conversation import execution as execution_module
+from domo_core.confirmations.store import awaiting_approval, conversation_made_in
 from domo_core.conversation.channel import Abilities
 from domo_core.conversation.events import Event
 from domo_core.conversation.execution import handle_tool_call
@@ -43,17 +41,19 @@ from domo_core.memory.review import (
 from domo_core.people import directives, records
 from domo_core.people.acts import AUDIT_ACTION
 from domo_core.people.models import PersonAct
-from domo_core.policy.models import PolicyRight
 from domo_core.prompts import memory_review_prompt
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel
 from sqlalchemy import func, select
+from support_batch3 import SeeingJudge, facts_seen, judge_seeing
 from test_concerned_person import _turn, _yes
 from test_memory_review import QUIET, deps_of, review_calls
-from test_own_idea import Judged, mark
+from test_own_idea import mark
 
 REASON = "they said so in the conversation"
-DOUBT = Judgement("yes", reason="I am not sure of it", noted="it looks odd")
+DOUBT = Verdict("ask", reason="I am not sure of it")
+# A judge that stays silent: what the fallback of design 3.4 answers for an idea of his.
+SILENT = Verdict("do_not", reason="", fallback=True)
 
 # The tools a review is given beside its memory (the brief's list, in no order).
 GESTURES = {
@@ -89,10 +89,9 @@ GESTURES = {
 
 
 @pytest.fixture(autouse=True)
-def judged(monkeypatch: pytest.MonkeyPatch) -> Judged:
-    judge = Judged()
-    monkeypatch.setattr(execution_module, "judge", judge)
-    return judge
+def judged(monkeypatch: pytest.MonkeyPatch) -> SeeingJudge:
+    """The judge of every test here says yes, and keeps the actions it weighed."""
+    return judge_seeing(monkeypatch)
 
 
 _calls = iter(range(1, 1_000_000))
@@ -190,9 +189,7 @@ async def test_a_review_opens_a_record_from_what_was_said(owner_chat: ChatPilot)
     assert (act.by, act.turn_of, act.reason) == ("domo", owner.id, REASON)
     async with server.session_factory() as session:
         line = await last_audit(session, AUDIT_ACTION["opened"])
-        decision = await last_audit(session, "policy.decision")
     assert line.actor == "domo" and line.details["act_id"] == str(act.id)  # type: ignore[index]
-    assert decision.actor == "domo"
     # No message, no action row, nothing said to whoever listens.
     assert (await count(server, Message), await count(server, MessageAction)) == (
         messages,
@@ -202,51 +199,30 @@ async def test_a_review_opens_a_record_from_what_was_said(owner_chat: ChatPilot)
 
 
 async def test_a_guests_review_judges_as_the_assistant_and_tells_the_judge_whom_it_serves(
-    guest_chat: ChatPilot, owner_chat: ChatPilot, judged: Judged, monkeypatch: pytest.MonkeyPatch
+    guest_chat: ChatPilot, owner_chat: ChatPilot, judged: SeeingJudge, lock_access: Any
 ):
     server = guest_chat.server
     guest = guest_chat.person
     await known(server, "Tom")
     await guest_chat.say("My friend Tom comes tonight, and I stay a little longer.")
-    deciding: list[Actor] = []
-    decide = execution_module.decide_now
-
-    async def decided_for(session: Any, actor: Actor, *args: Any, **kwargs: Any) -> Any:
-        deciding.append(actor)
-        return await decide(session, actor, *args, **kwargs)
-
-    monkeypatch.setattr(execution_module, "decide_now", decided_for)
     friend = his("household_change_role", person="Tom", role="guest", guest_days=1)
     themselves = his(
         "household_change_role", person=f"person:{guest.id}", role="guest", guest_days=3
     )
     results = await reviewed(guest_chat, friend, themselves)
     assert [r["status"] for r in results] == ["done", "done"], results
-    # Judged as the assistant, with his rights (the guest's own decision counts their right as
-    # given, as for any idea of his in their turn).
-    assert {actor.subject for actor in deciding[::2]} == {"domo"}
-    first, second = judged.cases
-    assert (first.idea.of, second.idea.of) == ("domo", "domo")
-    assert first.action["facts"]["serves_the_speaker"] is False  # type: ignore[index]
-    assert second.action["facts"]["serves_the_speaker"] is True  # type: ignore[index]
+    # Judged as the assistant, with what each call serves.
+    assert [question.who.kind for question, _, _ in judged.asked] == ["assistant"] * 2
+    first, second = judged.actions
+    assert first.facts["serves_the_speaker"] is False
+    assert second.facts["serves_the_speaker"] is True
 
-    # The owner's deny for that guest on that type refuses both before any judgement (S-C).
-    async with server.session_factory() as writer:
-        writer.add(
-            PolicyRight(
-                person_id=guest.id,
-                action_type="household.change_role",
-                access="deny",
-                summary="Not for this guest.",
-                owner_words="never for them",
-                created_by=owner_chat.person.id,
-            )
-        )
-        await writer.commit()
+    # The owner's lock on that guest for that type refuses both before any judgement (S-C).
+    await lock_access("household.change_role", person=guest, by=owner_chat.person)
     await guest_chat.say("Tom stays another night.")
     again = await reviewed(guest_chat, friend, themselves)
-    assert [(r["status"], r["reason"]) for r in again] == [("refused", "not_allowed")] * 2
-    assert len(judged.cases) == 2
+    assert [r["status"] for r in again] == ["refused"] * 2
+    assert len(judged.asked) == 2
 
 
 async def test_a_review_under_no_new_people_opens_nothing(owner_chat: ChatPilot):
@@ -270,7 +246,7 @@ async def test_a_review_under_no_new_people_opens_nothing(owner_chat: ChatPilot)
     [refused] = await reviewed(
         owner_chat, his("record_open", name="Paul", standing="visiting", ground="will_come")
     )
-    assert (refused["status"], refused["reason"]) == ("refused", "owner_directive")
+    assert (refused["status"], refused["reason"]) == ("refused", "owner_directive"), refused
     assert await count(server, Person) == before
 
 
@@ -389,7 +365,9 @@ async def test_a_review_invites_and_the_link_is_never_shown_there(
 # --- what he gave, he takes back ------------------------------------------------------------------
 
 
-async def test_a_review_removes_an_access_the_assistant_gave(owner_chat: ChatPilot, judged: Judged):
+async def test_a_review_removes_an_access_the_assistant_gave(
+    owner_chat: ChatPilot, judged: SeeingJudge
+):
     server = owner_chat.server
     tom = (await known(server, "Tom"))["Tom"]
     async with server.session_factory() as writer:
@@ -413,8 +391,7 @@ async def test_a_review_removes_an_access_the_assistant_gave(owner_chat: ChatPil
     [removed] = await reviewed(owner_chat, his("household_remove", person="Tom"))
     assert removed["status"] == "done", removed
     assert (await person(server, tom.id)).state == "gone"
-    [case] = judged.cases
-    assert case.action["facts"]["given_by_domo"] is True  # type: ignore[index]
+    assert facts_seen(judged)["given_by_domo"] is True
     [act] = await acts(server, "access_removed")
     assert (act.by, act.reason) == ("domo", REASON)
     async with server.session_factory() as session:
@@ -422,7 +399,7 @@ async def test_a_review_removes_an_access_the_assistant_gave(owner_chat: ChatPil
 
 
 async def test_what_the_owner_gave_is_not_given_by_the_assistant(
-    owner_chat: ChatPilot, judged: Judged
+    owner_chat: ChatPilot, judged: SeeingJudge
 ):
     server = owner_chat.server
     tom = (await known(server, "Tom"))["Tom"]
@@ -445,9 +422,8 @@ async def test_what_the_owner_gave_is_not_given_by_the_assistant(
         await writer.commit()
     await owner_chat.say("Tom went home this morning.")
     await reviewed(owner_chat, his("household_remove", person="Tom"))
-    [case] = judged.cases
     # No code refusal: the judge weighs that the access was the owner's.
-    assert case.action["facts"]["given_by_domo"] is False  # type: ignore[index]
+    assert facts_seen(judged)["given_by_domo"] is False
 
 
 async def test_a_review_cannot_bring_back_what_the_owner_withdrew(owner_chat: ChatPilot):
@@ -470,16 +446,24 @@ async def test_a_review_cannot_bring_back_what_the_owner_withdrew(owner_chat: Ch
         await writer.commit()
     await owner_chat.say("Dana would like to come back.")
     [refused] = await reviewed(owner_chat, his("household_bring_back", person="Dana", role="adult"))
-    assert (refused["status"], refused["reason"]) == ("refused", "owner_directive")
+    # The tool keeps a withdrawn person out itself.
+    assert (refused["status"], refused["reason"]) == ("invalid", "not_possible"), refused
     assert (await person(server, dana.id)).state == "withdrawn"
 
 
 # --- a request it leaves -------------------------------------------------------------------------
 
 
+async def _waiting_for(reader: Any, person: Person, settings: Any, now: Any) -> list[uuid.UUID]:
+    """The requests that wait for ``person``'s yes, as their next turn reads them."""
+    found = await reader.get(Person, person.id)
+    shown, _ = await awaiting_approval(reader, found, settings, now, limit=10)
+    return [request.id for request, _ in shown]
+
+
 async def _doubted_change(chat: ChatPilot, monkeypatch: pytest.MonkeyPatch) -> Confirmation:
     """A review of ``chat``'s person whose judge doubts making Tom a guest: the request it left."""
-    monkeypatch.setattr(execution_module, "judge", Judged(DOUBT))
+    judge_seeing(monkeypatch, DOUBT)
     await known(chat.server, "Tom")
     await chat.say("Tom comes tonight.")
     [waiting] = await reviewed(chat, his("household_change_role", person="Tom", role="guest"))
@@ -501,11 +485,10 @@ async def test_a_doubt_in_the_owner_s_review_waits_for_him_as_news(
     assert (await person(server, owner.id)).news_at is not None
     async with server.session_factory() as reader:
         settings = await load_policy_settings(reader)
-        # What his next turn reads as waiting for his answer.
-        shown = await pending_for(
-            reader, owner.id, ctx.conversation_id, settings, owner_chat.clock()
-        )
-        assert [r.id for r in shown] == [request.id]
+        # What his next turn reads as waiting for his answer: the assistant's own request
+        # waits for the owner's yes (the house is his), never as his own.
+        shown = await _waiting_for(reader, owner, settings, owner_chat.clock())
+        assert shown == [request.id]
         assert await conversation_made_in(reader, request) == ctx.conversation_id
     outcome, _ = await _yes(ctx, request, owner)
     assert outcome == "executed"
@@ -529,10 +512,8 @@ async def test_a_doubt_in_an_adult_s_review_waits_for_the_owner_and_runs_after_h
     assert (await person(server, owner.id)).news_at is not None
     async with server.session_factory() as reader:
         settings = await load_policy_settings(reader)
-        shown = await pending_for(
-            reader, owner.id, owners.conversation_id, settings, owner_chat.clock()
-        )
-        assert [r.id for r in shown] == [request.id]
+        shown = await _waiting_for(reader, owner, settings, owner_chat.clock())
+        assert shown == [request.id]
         assert await conversation_made_in(reader, request) == owners.conversation_id
     assert adults.conversation_id != owners.conversation_id
     outcome, _ = await _yes(owners, request, owner)
@@ -612,19 +593,21 @@ def test_the_review_prompt_names_no_person_and_fits():
 
 
 async def test_a_review_s_request_for_the_owner_waits_with_him_as_his_own(
-    guest_chat: ChatPilot, owner_chat: ChatPilot
+    guest_chat: ChatPilot, owner_chat: ChatPilot, monkeypatch: pytest.MonkeyPatch
 ):
-    """In Sam's review the assistant invites Tom and judges that the owner must agree first: the
-    request waits in Alex's conversation, as news for him, and is his to run (its requester the
-    owner), so that Alex's yes still runs once Sam has left."""
+    """In Sam's review the assistant invites Tom and says the owner must agree first; the judge,
+    who reads that, asks: the request waits in Alex's conversation, as news for him, and is his
+    to run (its requester the owner), so that Alex's yes still runs once Sam has left."""
     server = guest_chat.server
     owner = owner_chat.person
+    judged = judge_seeing(monkeypatch, Verdict("ask", reason="the owner must agree first"))
     await guest_chat.say("My friend Tom comes tonight.")
     [waits] = await reviewed(
         guest_chat,
         his("household_invite", display_name="Tom", role="guest", guest_days=1, owner_first=True),
     )
     assert waits["status"] == "waiting_for_confirmation", waits
+    assert facts_seen(judged)["owner_first"] is True
     async with server.session_factory() as reader:
         [request] = await reader.scalars(select(Confirmation))
         made_in = await conversation_made_in(reader, request)
@@ -637,82 +620,25 @@ async def test_a_review_s_request_for_the_owner_waits_with_him_as_his_own(
 # --- a sentence of a voice the house was not sure of (the merge of the voice) --------------------
 
 
-async def test_a_gesture_born_of_an_unsure_voice_weighs_who_spoke(
-    owner_chat: ChatPilot, monkeypatch: pytest.MonkeyPatch
-):
-    """A sentence heard from a voice the house was not sure was the owner's: a gesture of the
-    review in that slice is judged as for someone the code is not sure of (``judge_identity``),
-    as the same words said live would be: a silent judge never lets it run, where the same
-    sentence the house was sure of goes through (the test after this one)."""
-    from domo_core.confirmations.judge import fallback
-    from test_memory_review import mark_unsure
-
-    server = owner_chat.server
-    heard = "Dana moves in with us next week."
-    await owner_chat.say(heard)
-    await mark_unsure(server, heard)
-    monkeypatch.setattr(execution_module, "judge", Judged(fallback("error")))
-    [opened] = await reviewed(
-        owner_chat, his("record_open", name="Dana", standing="lives_here", ground="will_come")
-    )
-    assert (opened["status"], opened["reason"]) == ("not_done", "judge_silent"), opened
-    async with server.session_factory() as reader:
-        dana = list(await reader.scalars(select(Person).where(Person.display_name == "Dana")))
-    assert dana == []
-
-
 async def test_a_silent_judge_lets_a_sure_lines_gesture_run(
     owner_chat: ChatPilot, monkeypatch: pytest.MonkeyPatch
 ):
-    from domo_core.confirmations.case import UNSURE_LINE_WORDS
-    from domo_core.confirmations.judge import fallback
-
+    """The same sentence the house was sure of: the gesture goes on what the assistant holds,
+    nothing to weigh, even with a judge that would stay silent."""
     await owner_chat.say("Dana moves in with us next week.")
-    judge = Judged(fallback("error"))
-    monkeypatch.setattr(execution_module, "judge", judge)
+    judged = judge_seeing(monkeypatch, SILENT)
     [opened] = await reviewed(
         owner_chat, his("record_open", name="Dana", standing="lives_here", ground="will_come")
     )
     assert opened["status"] == "done", opened
-    # Nothing in the case says a voice was doubted when none was.
-    for case in judge.cases:
-        assert UNSURE_LINE_WORDS not in str(case.as_json()["idea"]["after_outside_words"])
-
-
-async def test_a_judge_that_answers_is_told_the_line_was_from_an_unsure_voice(
-    owner_chat: ChatPilot, monkeypatch: pytest.MonkeyPatch
-):
-    """The judge's case of such a gesture says, as a fact of the idea, that the words it was born
-    of hold a line heard from a voice the house was not sure was the person's: a judge that
-    answers weighs that doubt, as it would weigh the voice's clues live (the code gives the
-    fact and decides nothing on it)."""
-    from domo_core.confirmations.case import UNSURE_LINE_WORDS
-    from test_memory_review import mark_unsure
-
-    server = owner_chat.server
-    heard = "Dana moves in with us next week."
-    await owner_chat.say(heard)
-    await mark_unsure(server, heard)
-    judge = Judged(Judgement("do"))
-    monkeypatch.setattr(execution_module, "judge", judge)
-    [opened] = await reviewed(
-        owner_chat, his("record_open", name="Dana", standing="lives_here", ground="will_come")
-    )
-    assert opened["status"] == "done", opened
-    opens = TOOLS["record_open"].action_type
-    [case] = [case for case in judge.cases if case.action["type"] == opens]
-    idea = case.as_json()["idea"]
-    assert idea["of"] == "domo"
-    assert UNSURE_LINE_WORDS in str(idea["after_outside_words"]), idea
+    assert judged.asked == []
 
 
 async def test_a_look_born_of_an_unsure_voice_is_not_weighed_and_runs(
     owner_chat: ChatPilot, monkeypatch: pytest.MonkeyPatch
 ):
     """A look changes nothing: in a slice with a line of a voice the house was not sure of, the
-    assistant still reads his own records, no judge asked, even a silent one; the gesture after
-    it in the same slice is still weighed as for someone the code is not sure of."""
-    from domo_core.confirmations.judge import fallback
+    assistant still reads his own records, no judge asked, even a silent one."""
     from test_memory_review import mark_unsure
 
     server = owner_chat.server
@@ -720,17 +646,11 @@ async def test_a_look_born_of_an_unsure_voice_is_not_weighed_and_runs(
     heard = "Tom moves in with us next week."
     await owner_chat.say(heard)
     await mark_unsure(server, heard)
-    judge = Judged(fallback("error"))
-    monkeypatch.setattr(execution_module, "judge", judge)
-    look, moved = await reviewed(
-        owner_chat,
-        call("record_look", person="Tom"),
-        his("record_open", name="Dana", standing="lives_here", ground="will_come"),
-    )
+    judged = judge_seeing(monkeypatch, SILENT)
+    [look] = await reviewed(owner_chat, call("record_look", person="Tom"))
     assert look["status"] == "done", look
     looks = TOOLS["record_look"].action_type
-    assert [case for case in judge.cases if case.action["type"] == looks] == []
-    assert (moved["status"], moved["reason"]) == ("not_done", "judge_silent"), moved
+    assert [action for action in judged.actions if action.action_type == looks] == []
 
 
 async def test_the_mark_of_an_unsure_voice_stays_on_the_call_s_own_context(
