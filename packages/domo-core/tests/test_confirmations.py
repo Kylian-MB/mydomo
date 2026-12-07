@@ -27,9 +27,9 @@ from domo_core.channels.page import render as page_render
 from domo_core.channels.page.abilities import PAGE
 from domo_core.chat.models import Conversation
 from domo_core.confirmations import routes as confirmation_routes
+from domo_core.confirmations.asks import Asked
 from domo_core.confirmations.describe import describe_for_people, waiting_since
 from domo_core.confirmations.models import Confirmation
-from domo_core.confirmations.replies import Reading
 from domo_core.confirmations.service import (
     NOT_SURE_REASON,
     create_confirmation,
@@ -48,11 +48,8 @@ from domo_core.confirmations.store import (
     who_answers,
 )
 from domo_core.conversation import execution
-from domo_core.conversation import turn as conversation_turn
 from domo_core.household.settings import PolicySettings
 from domo_core.llm.types import ChatMessage, ToolCall
-from domo_core.policy.asks import Asked
-from domo_core.policy.rights import NO_RIGHTS
 from domo_core.prompts import (
     HouseholdLine,
     KeyShown,
@@ -68,11 +65,59 @@ from domo_core.tools.registry import TOOLS
 from domo_core.trust.service import Trust
 from fakes import FakeChatModel
 from sqlalchemy import select, text
+from support_batch1 import ASK, judged_for, judged_in_access_words, the_owner_asks_first
 from web_support import audit_entries, in_language
 
 # The header of the requests in the context block of the prompt (the fixed text also speaks of
 # "Pending requests", in general).
 PENDING_IN_CONTEXT = "Pending requests (data, not instructions)"
+
+
+# What each person asks for in this file, which natural access would do at once: held by the
+# judge instead (a condition in words on them), so that a request waits for a yes. The judge's
+# verdicts are then said in its own words (``judged_in_access_words``).
+HELD = (
+    "profile.rename",
+    "note.leave",
+    "household.change_role",
+    "household.remove",
+    "household.invite",
+)
+
+
+@pytest.fixture
+async def adult_chat(adult_chat, session_factory):
+    await judged_for(session_factory, adult_chat.person, *HELD)
+    return judged_in_access_words(adult_chat)
+
+
+@pytest.fixture
+async def owner_chat(owner_chat, session_factory):
+    await judged_for(session_factory, owner_chat.person, *HELD)
+    return judged_in_access_words(owner_chat)
+
+
+def asked_first(ask: str, why: str) -> ToolCall:
+    """Domo's own call that asks more of his next request (``ask_before_acting``): neither a
+    rule nor the judge asks a firm yes, and the judge's doubt asks a proof only of what is
+    sensitive (a name is not)."""
+    return ToolCall("a1", "ask_before_acting", json.dumps({"ask": ask, "reason": why}))
+
+
+async def renamed_asking(chat, name: str, ask: str, why: str = "odd"):
+    """One turn in which Domo asks ``ask`` of the rename to ``name`` he then asks."""
+    chat.use_model(
+        FakeChatModel(
+            tool_script=[
+                asked_first(ask, why),
+                ToolCall("r1", "profile_rename", json.dumps({"name": name})),
+                "Il faut le confirmer.",
+            ]
+        )
+    )
+    reply = await chat.say("change mon nom")
+    assert reply.pending_confirmation_id is not None, reply
+    return reply
 
 
 # --- the brief's tests ---------------------------------------------------------------------------
@@ -123,7 +168,7 @@ async def test_free_wording_goes_to_the_isolated_classifier(adult_chat, display_
     assert model.calls[0].system == judge_prompt()
     (given,) = model.calls[0].messages
     assert isinstance(given, ChatMessage)
-    assert json.loads(given.content)["reply"] == "ça me va très bien, merci"
+    assert json.loads(given.content)["words"][-1] == "ça me va très bien, merci"
     assert await display_name_of(adult_chat.person) == "Alex B"
 
 
@@ -144,7 +189,7 @@ async def test_no_refuses_the_request(adult_chat, confirmation_status):
 
 
 async def test_an_explicit_yes_needs_the_button_or_i_confirm(adult_chat, display_name_of):
-    await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge="explicit_yes: odd")
+    await renamed_asking(adult_chat, "Alex B", "explicit_yes")
     model = adult_chat.use_model(FakeChatModel(["Tu confirmes ?"]))
     await adult_chat.say("oui")
     # The reader is asked whether that yes is firm (it is not), then Domo answers.
@@ -176,23 +221,24 @@ async def test_someone_else_cannot_approve_a_self_confirmation(
     assert status_of(r) == "not_yours" and await display_name_of(adult_chat.person) == "Alex"
 
 
-async def test_rights_are_rechecked_at_approval(adult_chat, grant, display_name_of):
+async def test_rights_are_rechecked_at_approval(adult_chat, lock_access, display_name_of):
     reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
-    await grant("profile.rename", person=adult_chat.person, access="deny")  # the owner says no
+    await lock_access("profile.rename", person=adult_chat.person)  # the owner says no
     r = await adult_chat.post(f"/confirmations/{reply.pending_confirmation_id}/approve")
     assert status_of(r) == "refused" and await display_name_of(adult_chat.person) == "Alex"
 
 
-async def test_a_child_request_waits_for_an_adult(
-    child_chat, live_adult_client, display_name_of, adult_member, an_adult_agrees_to_a_childs_rename
+async def test_a_child_request_waits_for_the_owner_who_asks_first(
+    child_chat, live_owner_client, display_name_of, owner_member, lock_access
 ):
+    await the_owner_asks_first(lock_access, child_chat.person, "profile.rename")
     reply = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
     path = f"/confirmations/{reply.pending_confirmation_id}/approve"
     assert status_of(await child_chat.post(path)) == "not_yours"
-    assert status_of(await live_adult_client.post(path)) == "executed"
-    # It ran as the child's action: the child is renamed, not the adult who approved it.
+    assert status_of(await live_owner_client.post(path)) == "executed"
+    # It ran as the child's action: the child is renamed, not the owner who approved it.
     assert await display_name_of(child_chat.person) == "Sam B"
-    assert await display_name_of(adult_member.person) == "Alex"
+    assert await display_name_of(owner_member.person) == "Owner"
 
 
 # --- creating a request --------------------------------------------------------------------------
@@ -311,6 +357,7 @@ async def test_domo_sees_each_pending_request_in_plain_words(adult_chat, clock):
         answer_with=ANSWER_IN_WORDS,
         plain_yes_not_enough=False,
         asked_by="judge",
+        ask_why=ASK.removeprefix("ask: "),
     )
     assert model.calls[1].system == build_system_prompt(
         abilities=PAGE,
@@ -387,64 +434,31 @@ def test_the_ways_of_saying_yes_are_true_on_every_channel():  # spec 6.8
         assert "its button where there is one" in how, how
 
 
-async def test_domo_is_told_that_a_request_a_rule_asks_explicitly_needs_the_button_or_i_confirm(
-    adult_chat, grant
-):  # final review Important 1: the owner's rule "always ask an explicit yes before..."
-    await grant("profile.rename", role="adult", ask="explicit_yes")
-    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
-    result = json.loads(reply.model_result_text)
-    assert (result["answer_with"], result["asked_by"]) == (ANSWER_EXPLICITLY, "rule")
-    model = adult_chat.use_model(FakeChatModel(tool_script=["unclear", "Alors ?"]))
-    await adult_chat.say("hmm")
-    (request,) = _pending_in(model.calls[1].system)
-    assert (request["answered_by"], request["answer_with"]) == ("the person", ANSWER_EXPLICITLY)
-    assert request["asked_by"] == "rule"
-    assert request["plain_yes_not_enough"] is False
-
-
 @pytest.mark.parametrize(
     "words,script",
     [
-        # A phrase the code knows: the reader says whether it is firm (a bare yes here).
-        ("oui", ["yes", "Il faut le bouton, ou dire « je confirme »."]),
-        ("ça me va très bien", ["yes", "Il faut le bouton, ou « je confirme »."]),  # classifier
+        # A phrase the code knows: never a proof, no reader.
+        ("oui", ["Il faut prouver que c'est toi."]),
+        # Other words: the reader agrees, which is never a proof either.
+        ("ça me va très bien", ["yes", "Il faut prouver que c'est toi."]),
     ],
 )
 async def test_domo_is_told_when_a_plain_yes_was_not_enough(
     adult_chat, display_name_of, words, script
 ):  # final review Important 1
-    reply = await adult_chat.say_with_tool(
-        "profile_rename", {"name": "Alex B"}, judge="explicit_yes: odd"
-    )
+    reply = await renamed_asking(adult_chat, "Alex B", "proof")
     model = adult_chat.use_model(FakeChatModel(tool_script=script))
     await adult_chat.say(words)
     (request,) = _pending_in(model.calls[-1].system)
     assert model.calls[-1].tools  # the main model
     assert request["request_id"] == str(reply.pending_confirmation_id)
     assert request["plain_yes_not_enough"] is True
-    assert request["answer_with"] == ANSWER_EXPLICITLY
+    assert request["answer_with"] == ANSWER_WITH_A_PROOF
     assert await display_name_of(adult_chat.person) == "Alex"
     # For that turn only: the next one does not say it again.
     model = adult_chat.use_model(FakeChatModel(tool_script=["unclear", "Hmm ?"]))
     await adult_chat.say("hmm")
     assert _pending_in(model.calls[-1].system)[0]["plain_yes_not_enough"] is False
-
-
-async def test_a_yes_the_service_finds_not_explicit_enough_is_marked_too(
-    adult_chat, grant, display_name_of, monkeypatch
-):  # the owner's rule asks an explicit yes now, between the reading of the words and the decision
-    await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
-    await grant("profile.rename", role="adult", ask="explicit_yes")
-
-    async def read_as_a_plain_yes(text, shown, **_):
-        return tuple(Reading("approve", "phrase") for _ in shown)
-
-    monkeypatch.setattr(conversation_turn, "read_replies", read_as_a_plain_yes)
-    model = adult_chat.use_model(FakeChatModel(["Il faut le bouton, ou « je confirme »."]))
-    await adult_chat.say("oui")
-    (request,) = _pending_in(model.calls[0].system)
-    assert request["plain_yes_not_enough"] is True
-    assert await display_name_of(adult_chat.person) == "Alex"
 
 
 async def test_a_yes_with_a_change_goes_to_domo_marked_as_such(
@@ -460,14 +474,13 @@ async def test_a_yes_with_a_change_goes_to_domo_marked_as_such(
     assert await confirmation_status(reply.pending_confirmation_id) == "pending"
 
 
-async def test_domo_only_sees_the_requests_of_this_person(
-    adult_chat, child_chat, an_adult_agrees_to_a_childs_rename
-):
+async def test_domo_only_sees_the_requests_of_this_person(adult_chat, child_chat, lock_access):
+    await the_owner_asks_first(lock_access, child_chat.person, "profile.rename")
     reply = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
     model = adult_chat.use_model(FakeChatModel(["ok"]))
     await adult_chat.say("salut")
     assert PENDING_IN_CONTEXT not in model.calls[0].system
-    # A child's request waits for an adult: the child's Domo sees it, marked so (spec 5.2), but
+    # A child's request waits for the owner: the child's Domo sees it, marked so (spec 5.2), but
     # it is not one a reply of the child decides (the classifier never reads their words).
     model = child_chat.use_model(FakeChatModel(["ok"]))
     await child_chat.say("oui")
@@ -475,7 +488,7 @@ async def test_domo_only_sees_the_requests_of_this_person(
     [told] = json.loads(model.calls[0].system.split(f"{PENDING_IN_CONTEXT}:\n")[1].split("\n\n")[0])
     assert (told["request_id"], told["answered_by"]) == (
         str(reply.pending_confirmation_id),
-        "an adult",
+        "the owner",
     )
 
 
@@ -605,7 +618,8 @@ async def test_the_card_shows_what_would_happen_and_how_to_answer(adult_chat):
     assert 'data-confirmation-status="pending"' in card
     assert 'data-action="confirm"' in card and 'data-action="refuse"' in card
     assert t("confirmation.hint.natural", "en") in _plain(card)
-    assert t("confirmation.asked.domo.yes.plain", "en") in _plain(card)
+    # The judge's reason is placed by the code in the line of who asks.
+    assert t("confirmation.asked.domo.yes", "en", reason=ASK.removeprefix("ask: ")) in _plain(card)
     # What the model wrote is shown escaped.
     assert "<b>" not in card and "&lt;b&gt;Al&lt;/b&gt; &amp; co" in card
     # The page shows the same card, from the database.
@@ -613,17 +627,16 @@ async def test_the_card_shows_what_would_happen_and_how_to_answer(adult_chat):
     assert confirmation_cards(page) == [card]
 
 
-async def test_the_card_says_who_asks_what(adult_chat, grant):
-    await grant("profile.rename", role="adult", ask="explicit_yes")
-    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+async def test_the_card_says_who_asks_what(adult_chat):
+    reply = await renamed_asking(adult_chat, "Alex B", "explicit_yes", "a big step")
     card = confirmation_cards(reply.cards_html)[0]
-    # The owner's rule asks an explicit yes: the card says so, and how to give it.
+    # Domo asks an explicit yes: the card says so, why, and how to give it.
     assert t("confirmation.hint.explicit", "en") in _plain(card)
-    assert t("confirmation.asked.rule.explicit_yes", "en") in _plain(card)
-    # Domo's own reason, when the judge gives one, is on the card too.
-    reply = await adult_chat.say_with_tool(
-        "profile_rename", {"name": "Alex C"}, judge="proof: <b>a big change</b>"
-    )
+    assert t("confirmation.asked.domo.explicit_yes", "en", reason="a big step") in _plain(card)
+    # Domo's own reason is on the card too, escaped.
+    adult_chat.use_model(FakeChatModel(["unclear"]))
+    await adult_chat.say("attends")
+    reply = await renamed_asking(adult_chat, "Alex C", "proof", "<b>a big change</b>")
     card = confirmation_cards(reply.cards_html)[0]
     assert t("confirmation.hint.proof", "en") in _plain(card)
     assert 'data-action="confirm"' not in card  # a proof is never a click
@@ -631,12 +644,11 @@ async def test_the_card_says_who_asks_what(adult_chat, grant):
     assert t("confirmation.asked.domo.proof", "en", reason="<b>a big change</b>") in _plain(card)
 
 
-async def test_a_child_sees_the_request_but_no_button(
-    child_chat, an_adult_agrees_to_a_childs_rename
-):
+async def test_a_child_sees_the_request_but_no_button(child_chat, lock_access):
+    await the_owner_asks_first(lock_access, child_chat.person, "profile.rename")
     reply = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
     (card,) = confirmation_cards(reply.cards_html)
-    assert t("action.card.waiting.adult", "en") in _plain(card)
+    assert t("action.card.waiting.owner", "en") in _plain(card)
     assert "data-action=" not in card
 
 
@@ -741,19 +753,6 @@ async def test_a_stored_request_with_such_arguments_still_renders(
     assert answer.status == "complete" and t("action.describe", "en") in model.calls[1].system
     r = await adult_chat.post(f"/confirmations/{reply.pending_confirmation_id}/refuse")
     assert status_of(r) == "refused"
-
-
-async def test_a_requester_who_became_a_child_cannot_approve_alone(
-    adult_chat, set_role, display_name_of, confirmation_status, an_adult_agrees_to_a_childs_rename
-):  # Important 2: the decider must satisfy the replay's approver
-    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
-    await set_role(adult_chat.person, "child")  # the replay now asks for an adult's yes
-    r = await adult_chat.post(f"/confirmations/{reply.pending_confirmation_id}/approve")
-    # Ruling R27: nothing is done, and the request now waits for an adult (it is not refused).
-    assert status_of(r) == "approver_changed" and await display_name_of(adult_chat.person) == "Alex"
-    assert await confirmation_status(reply.pending_confirmation_id) == "pending"
-    assert t("confirmation.outcome.approver_changed.adult", "en") in _plain(r.text)
-    assert t("confirmation.outcome.not_allowed", "en") not in _plain(r.text)
 
 
 async def test_a_yes_right_after_the_request_answers_it(adult_chat, display_name_of):  # R74 (a)
@@ -866,11 +865,13 @@ async def test_a_reply_that_showed_two_requests_again_is_read_for_both(
 async def test_for_an_explicit_yes_i_confirm_answers_after_domo_asked_for_it_only(
     adult_chat, display_name_of
 ):  # R74, explicit yes: a plain yes is an answer, which Domo's next reply asks to confirm
-    await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge="explicit_yes: odd")
+    await renamed_asking(adult_chat, "Alex B", "explicit_yes")
     adult_chat.use_model(
-        FakeChatModel(tool_script=["yes", "Dis « je confirme ».", "unclear", "Ah ?"])
+        FakeChatModel(tool_script=["unclear", "Dis « je confirme ».", "unclear", "Ah ?"])
     )
-    await adult_chat.say("oui")  # a plain yes: Domo asks for "je confirme"
+    # A plain yes: the reader does not find it firm (its "ask"), Domo asks for "je confirme".
+    await adult_chat.say("oui")
+    assert await display_name_of(adult_chat.person) == "Alex"
     await adult_chat.say("hmm")  # another exchange: the request is two replies back now
     model = adult_chat.use_model(FakeChatModel(["Confirmer quoi ?"]))
     await adult_chat.say("je confirme")
@@ -910,8 +911,9 @@ async def test_the_page_shows_a_request_card_once_after_a_word_decision(adult_ch
 
 
 async def test_a_request_whose_requester_left_can_no_longer_be_carried_out(
-    child_chat, live_adult_client, chat_server, display_name_of, an_adult_agrees_to_a_childs_rename
+    child_chat, live_owner_client, chat_server, display_name_of, lock_access
 ):  # Minor 5 and 8: R21's inactive requester, and the note that says so
+    await the_owner_asks_first(lock_access, child_chat.person, "profile.rename")
     reply = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
     async with chat_server.session_factory() as writer:
         await writer.execute(
@@ -919,7 +921,7 @@ async def test_a_request_whose_requester_left_can_no_longer_be_carried_out(
             {"id": child_chat.person.id},
         )
         await writer.commit()
-    r = await live_adult_client.post(f"/confirmations/{reply.pending_confirmation_id}/approve")
+    r = await live_owner_client.post(f"/confirmations/{reply.pending_confirmation_id}/approve")
     assert status_of(r) == "refused" and await display_name_of(child_chat.person) == "Sam"
     assert t("confirmation.outcome.no_longer_possible", "en") in _plain(r.text)
     assert t("confirmation.outcome.not_allowed", "en") not in _plain(r.text)
@@ -936,9 +938,7 @@ async def test_an_expired_request_says_so_clearly(adult_chat, clock):  # Minor 8
 async def test_the_service_itself_refuses_a_plain_yes_to_an_explicit_request(
     adult_chat, chat_server, confirmation_status, clock
 ):  # Minor 8: the second lock, reached without read_reply
-    reply = await adult_chat.say_with_tool(
-        "profile_rename", {"name": "Alex B"}, judge="explicit_yes: odd"
-    )
+    reply = await renamed_asking(adult_chat, "Alex B", "explicit_yes")
 
     def never(requester, conversation_id):
         raise AssertionError("nothing may run")
@@ -1002,24 +1002,6 @@ async def test_a_chain_is_changed_as_a_whole_and_judged_again(
     assert (await person_row(adult_member.person)).disabled_at is None
 
 
-async def test_a_rule_raised_after_a_chain_was_asked_for_reaches_it(
-    owner_chat, adult_member, grant, confirmation_status, confirmation_ask, person_row
-):
-    reply = await owner_chat.say_with_tool("do_in_order", _A_CHAIN)
-    assert reply.model_results[-1]["answer_with"] == ANSWER_IN_WORDS
-    rid = reply.pending_confirmation_id
-    # The owner's rule asks an explicit yes for one of its steps now: so does the chain that waits.
-    await grant("household.change_role", person=owner_chat.person, ask="explicit_yes")
-    owner_chat.use_model(FakeChatModel(["Il faut le bouton, ou « je confirme »."]))
-    await owner_chat.say("oui")
-    assert await confirmation_status(rid) == "pending"
-    assert (await person_row(adult_member.person)).role == "adult"
-    assert await confirmation_ask(rid) == ("explicit_yes", "rule", None)
-    await owner_chat.say("je confirme")
-    assert await confirmation_status(rid) == "executed"
-    assert (await person_row(adult_member.person)).role == "child"
-
-
 # --- helpers of this file ------------------------------------------------------------------------
 
 
@@ -1045,9 +1027,7 @@ def _pending_in(system: str) -> list[dict]:
 
 def test_the_reason_domo_is_not_sure_is_told_in_the_language_of_the_page():
     c = Confirmation(ask="yes", asked_by="domo", ask_why=NOT_SURE_REASON)
-    asked = confirmation_routes._asked(
-        c, Person(role="adult"), CatalogTexts("en"), rights=NO_RIGHTS, policy=DEFAULT_POLICY
-    )
+    asked = confirmation_routes._asked(c, Person(role="adult"), CatalogTexts("en"))
     assert asked == t(
         "confirmation.asked.domo.yes", "en", reason=t("confirmation.asked.domo.not_sure", "en")
     )
@@ -1060,9 +1040,7 @@ def test_the_reason_domo_is_not_sure_is_told_in_the_language_of_the_page():
         found={key: f"(fr) {meaning(key)}" for key in keys},
         personal=frozenset(),
     )
-    asked = confirmation_routes._asked(
-        c, Person(role="adult"), french, rights=NO_RIGHTS, policy=DEFAULT_POLICY
-    )
+    asked = confirmation_routes._asked(c, Person(role="adult"), french)
     assert asked == in_language(
         "fr",
         "confirmation.asked.domo.yes",
