@@ -28,7 +28,7 @@ from domo_core.conversation.prepare import PLAN_MARKER
 from domo_core.household.service import disable
 from domo_core.learning.models import WentWrong
 from domo_core.llm.models import Provider, ProviderModel, new_provider_id
-from domo_core.llm.spending_models import SpendingLimit
+from domo_core.llm.spending_models import ModelCall, SpendingLimit
 from domo_core.llm.types import ChatMessage, JsonObject, ToolCall
 from domo_core.memory.models import Memory
 from domo_core.memory.told import told
@@ -141,6 +141,27 @@ async def add_limit(
         writer.add(limit)
         await writer.commit()
         return limit.id
+
+
+async def add_spent(
+    session_factory: Any, provider_id: str, usd: str, *, person_id: uuid.UUID, at: datetime
+) -> None:
+    """A call of ``person_id`` on the key, settled at ``usd``, made at ``at`` (committed)."""
+    async with session_factory() as writer:
+        writer.add(
+            ModelCall(
+                provider_id=provider_id,
+                person_id=person_id,
+                task="conversation",
+                model_id="example-sonnet-1",
+                status="settled",
+                reserved_usd=Decimal(usd),
+                cost_usd=Decimal(usd),
+                started_at=at,
+                settled_at=at,
+            )
+        )
+        await writer.commit()
 
 
 async def all_keys(chat: Any) -> list[Provider]:
