@@ -1116,3 +1116,13 @@ async def test_catch_ups_are_bounded_by_the_hour_and_none_is_lost(
         assert len(ran_with(sandbox, "heard")) == 5
     # The three asked past the bound went as one.
     assert len(ran_with(sandbox, "sync")) == 3
+    # The wait is never silent: one audit line says it, however many asked meanwhile.
+    async with session_factory() as reader:
+        waits = (
+            await reader.scalars(
+                select(AuditEntry).where(AuditEntry.action == "listen.catch_up_waits")
+            )
+        ).all()
+    [wait] = waits
+    assert wait.actor == "domo"
+    assert wait.details == {"tool": "house", "listen": listen_id, "per_hour": 2}

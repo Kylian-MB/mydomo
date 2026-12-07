@@ -1122,6 +1122,10 @@ def test_a_sync_whose_answer_is_not_the_whole_house_changes_nothing_and_says_so(
         json.dumps({"floors": [{"name": "Up"}], "areas": [], "things": []}),
         json.dumps({"floors": [], "areas": [{"name": "Hall"}], "things": []}),
         json.dumps({"floors": [], "areas": [], "things": [{"name": "Lamp"}, 3]}),
+        # A house with no thing at all: a Home Assistant always lists some (its home zone, the
+        # sun): no house answers so, and it never makes the world forget its things.
+        json.dumps({"floors": [], "areas": [], "things": []}),
+        json.dumps({"floors": [{"id": "up", "name": "Up"}], "areas": [], "things": []}),
     ]
     for body in wrong_bodies:
         home.stub.world_asked.clear()
@@ -1133,6 +1137,28 @@ def test_a_sync_whose_answer_is_not_the_whole_house_changes_nothing_and_says_so(
         # Nothing was begun nor put: the world holds what it held.
         assert [one["do"] for one in home.stub.world_asked] == ["look"], body
         assert home.stub.things == held
+
+
+def test_a_name_over_the_world_s_bound_is_cut_and_said_never_the_whole_sync_lost(home: Home):
+    """One name of 400 characters (the world takes 300 at most) is cut and the result says how
+    many were; one id over the bound cannot be cut (it is the thing): that thing is left out,
+    and said. The rest of the house is synced."""
+    house = app.ha_places()
+    things = [
+        {"id": "light.long", "name": "L" * 400, "state": "on", "class": "", "area": None},
+        {"id": "light." + "x" * 400, "name": "Far", "state": "on", "class": "", "area": None},
+        {"id": "light.plain", "name": "Plain", "state": "off", "class": "", "area": None},
+    ]
+    areas = [{"id": "big", "name": "R" * 400, "floor": None}]
+    body = json.dumps({**house, "floors": [], "areas": areas, "things": things})
+    answering(home, {"floors": {"status": 200, "headers": {}, "body": body}})
+    told = home.call(do="sync")
+    assert "error" not in told
+    assert (told["places"], told["things"]) == (1, 2)
+    assert (told["names_cut"], told["left_out"]) == (2, 1)
+    assert len(home.stub.things["light.long"]["name"]) == 300
+    assert "light.plain" in home.stub.things
+    assert len(home.stub.places["area:big"]["name"]) == 300
 
 
 def test_a_house_with_no_floors_is_synced_with_its_rooms(home: Home):

@@ -77,10 +77,10 @@ class Withdrawn:
     """The last answer given as ``Words`` in this reply no longer stands: what follows replaces
     it. ``kept`` is what stands of the words given so far, from their beginning (the rounds
     before that answer, with the separator after them; empty when that answer was all); the
-    actions given so far stand. A turn gives it once at most, when an answer that said something
-    was done with nothing done was shown back to the assistant and he answers again
-    (``conversation.turn``); nothing was held back before it. A reply said aloud keeps all it
-    said: the voice goes on after it."""
+    actions given so far stand. A turn gives it once for each answer that said something was done
+    with nothing done, shown back to the assistant, that he answers again (twice at most:
+    ``chat.agent.MOST_HANDED_BACK``, ``conversation.turn``); nothing was held back before it.
+    A reply said aloud keeps all it said: the voice goes on after it."""
 
     kept: str = ""
 

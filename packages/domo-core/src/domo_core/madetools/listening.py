@@ -90,6 +90,8 @@ logger = logging.getLogger(__name__)
 HEARD: Final = "listen.heard"
 # The audit line of a listen closed for good.
 CLOSED: Final = "listen.closed"
+# The audit line of a catch-up that waits for its turn (``CATCH_UPS_PER_HOUR`` began this hour).
+CATCH_UP_WAITS: Final = "listen.catch_up_waits"
 AUDIT_EVERY: Final = timedelta(minutes=1)
 # The most events that wait for one trigger's next run: the oldest go first.
 MOST_MERGED: Final = 2_000
@@ -680,15 +682,39 @@ class _Follower:
                 return
 
     async def _turn_to_catch_up(self) -> None:
-        """Back once fewer than ``CATCH_UPS_PER_HOUR`` catch-ups began in the last hour."""
+        """Back once fewer than ``CATCH_UPS_PER_HOUR`` catch-ups began in the last hour. A wait is
+        never silent: one audit line says it (``CATCH_UP_WAITS``) as it begins."""
+        told = False
         while True:
             now = time.monotonic()
             while self._caught and now - self._caught[0] >= _HOUR_SECONDS:
                 self._caught.popleft()
             if len(self._caught) < CATCH_UPS_PER_HOUR:
                 return
+            if not told:
+                told = True
+                await self._audit_the_wait()
             left = self._caught[0] + _HOUR_SECONDS - now
             await asyncio.sleep(min(left, CATCH_UP_RECHECK_SECONDS))
+
+    async def _audit_the_wait(self) -> None:
+        """The audit line of a catch-up that waits for its turn. Never raises: what goes wrong is
+        logged by its kind, and the catch-up waits all the same."""
+        try:
+            async with self.deps.session_factory() as session:
+                await append_audit(
+                    session,
+                    actor=actor_label(domo_actor()),
+                    action=CATCH_UP_WAITS,
+                    details={
+                        "tool": self.held.tool_name,
+                        "listen": str(self.held.id),
+                        "per_hour": CATCH_UPS_PER_HOUR,
+                    },
+                )
+                await session.commit()
+        except Exception as error:
+            logger.info("A catch-up's wait could not be audited (%s)", type(error).__name__)
 
     async def _audited(self) -> None:
         """The audit line of what was heard since the last one, once ``AUDIT_EVERY`` passed; the

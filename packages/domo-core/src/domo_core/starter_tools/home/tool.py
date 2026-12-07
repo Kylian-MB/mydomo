@@ -186,6 +186,9 @@ NO_FLOORS_TEMPLATE = """{%- set ns = namespace(areas=[], things=[]) -%}
 """
 # What a sync says when the house's answer is not the whole house: nothing is changed.
 NOT_THE_HOUSE = "not the whole house"
+# The most characters the world takes in a text (an id, a name): a longer name is cut, a thing
+# or a place whose id is longer is left out (its id is what it is), and the sync says how many.
+MOST_TEXT = 300
 
 
 def quote(text):
@@ -665,9 +668,29 @@ def _whole(house):
         and all(isinstance(one, dict) and one.get("id") not in (None, "") for one in listed)
         for listed in lists
     )
-    if not whole:
+    # A Home Assistant always lists some things (its home zone, the sun): an answer with none is
+    # no house's, and must not make the world forget every thing.
+    if not whole or not house["things"]:
         raise Broken({"error": "home_assistant_answered", "status": 200, "said": NOT_THE_HOUSE})
     return house
+
+
+def _fitted(items, texts):
+    """``items`` as the world takes them: each text of ``texts`` cut to ``MOST_TEXT``, an item
+    whose id is longer left out; and how many were cut, and left out."""
+    kept, cut, left_out = [], 0, 0
+    for item in items:
+        if len(item["id"]) > MOST_TEXT:
+            left_out += 1
+            continue
+        long = [
+            key for key in texts if isinstance(item.get(key), str) and len(item[key]) > MOST_TEXT
+        ]
+        if long:
+            cut += 1
+            item = {**item, **{key: item[key][:MOST_TEXT] for key in long}}
+        kept.append(item)
+    return kept, cut, left_out
 
 
 def sync(base):
@@ -677,10 +700,22 @@ def sync(base):
     begins: a sync that fails half way must not lose it (the next one finds things already)."""
     first = not (_world({"do": "look", "most": 1}) or {}).get("things")
     house = _read_house(base)
-    places = _places_of(house)
-    things = _things_of(house)
+    places, cut, left_out = _fitted(_places_of(house), ("name",))
+    held = {one["id"] for one in places}
+    things, more_cut, more_out = _fitted(_things_of(house), ("name", "source_name", "kind"))
+    for thing in things:
+        if thing["place"] not in held:
+            # Its room was left out: of no known room.
+            thing["place"] = None
+    for place in places:
+        if place["parent"] not in held:
+            place["parent"] = None
     _world({"do": "sync_begin"})
     told = {"places": len(places), "things": len(things), "gone": 0}
+    if cut + more_cut:
+        told["names_cut"] = cut + more_cut
+    if left_out + more_out:
+        told["left_out"] = left_out + more_out
     if first and (places or things):
         try:
             domo.wake(_first_words(places, things))
