@@ -23,7 +23,7 @@ examples, part 3.4).
 """
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -331,7 +331,9 @@ async def keep_verdict(
 
 @dataclass
 class AccessJudge:
-    """The judge of a turn (``access.decide.Judge``): its model, the turn's context."""
+    """The judge of a turn (``access.decide.Judge``): its model, the turn's context. ``pick``:
+    how to find the model when it is first needed (``model`` then ``None``), so that a call the
+    code decides alone asks no model of the picker."""
 
     session: AsyncSession
     model: ChatModel | None
@@ -339,11 +341,14 @@ class AccessJudge:
     now: datetime
     calls: int = 0
     kept: list[UUID] = field(default_factory=list[UUID])
+    pick: Callable[[], Awaitable[ChatModel | None]] | None = None
 
     async def __call__(
         self, question: Question, why: NoRule, action: DescribedAction, case: Case
     ) -> Verdict:
         self.calls += 1
+        if self.model is None and self.pick is not None:
+            self.model, self.pick = await self.pick(), None
         case_json = await dossier(self.session, question, why, action, case, self.context, self.now)
         said = await ask_model(self.model, case_json)
         read = None if said is None else read_verdict(said)

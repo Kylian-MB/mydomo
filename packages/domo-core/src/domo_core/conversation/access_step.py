@@ -175,7 +175,7 @@ async def decided(
         try:
             if isinstance(tool, TouchesThings):
                 things, unknown = await tool.touched(arguments, ctx)
-            model = None if ctx.models is None else await ctx.models.model_for("judge")
+            models = ctx.models
             async with ctx.session_factory() as session:
                 now = ctx.clock()
                 settings = await load_policy_settings(session)
@@ -194,7 +194,9 @@ async def decided(
                     says=describe_for_people(action, arguments, REFERENCE),
                     extra={} if danger is None else {"danger": danger},
                 )
-                judge = AccessJudge(session, model, context, local)
+                judge = AccessJudge(session, None, context, local)
+                # The judge's model is found only if the code leaves the call to him.
+                judge.pick = None if models is None else lambda: models.model_for("judge")
                 outcome = await decide_now(
                     session, asking, action, ctx.policy, judge, now,
                     local_now=local, emergency=danger is not None,
