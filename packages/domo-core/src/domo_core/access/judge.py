@@ -1,0 +1,345 @@
+"""The judge: one model call when the code has no rule (design of step 3, part 3.4).
+
+It answers ``do``, ``ask`` or ``do_not``, with what it doubts (the thing, or who speaks: ``ask
+who``) and one line of reason said to the person. Its prompt is ``prompts/judge.md`` (under
+2 KB). Its dossier is short and built by the code, never copied from what the talking model read:
+who asks and where, their words of the turn, the act and its effect, the things it touches (room,
+whose, whether it harms or opens), why the code did not decide, the words of a grant or a lock
+that count, and the memories already recalled for the turn (no search made again for the judge).
+Everything in it is data.
+
+The same judge reads four other cases, by one line of the dossier (``case``): ``emergency`` (a
+lock that forbids, in a real emergency), ``reply`` (a sentence that answers requests waiting:
+one line per request), ``weigh`` (an adult's yes for someone else, decision 0017) and ``opening``
+(an invitation opened under a directive "unless", ``household.opening``).
+
+When it does not answer in ``JUDGE_SECONDS`` (or fails, or says no verdict), the rule of 3.4
+decides (``fallback``, the owner's answer of 2026-12-06): what is undone, free and nobody else's
+goes; the rest asks; an idea of the assistant's is not done (he comes back to it at his next
+wake); a doubt on who speaks asks a proof; after words from outside, what harms or opens asks.
+Each verdict is audited (``judge.verdict``) and kept in ``access_verdicts`` (the reflex's
+examples, part 3.4).
+"""
+
+import json
+from collections.abc import Mapping, Sequence
+from contextlib import aclosing
+from dataclasses import dataclass, field
+from datetime import datetime
+from functools import cache
+from importlib import resources
+from typing import Final, Literal
+from uuid import UUID
+
+import anyio
+from pydantic import JsonValue
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from domo_core.access.decide import JudgeCase, Verdict
+from domo_core.access.level0 import NoRule, Question
+from domo_core.access.models import AccessVerdict
+from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction
+from domo_core.audit.log import append_audit
+from domo_core.llm.types import ChatChunk, ChatMessage, ChatModel, ModelCallError, ToolCall
+from domo_core.text import is_plain_line
+from domo_core.world.models import Place, Thing
+
+# How long the judge may take before the rule of 3.4 decides (the owner's answer of 2026-12-06).
+JUDGE_SECONDS: Final = 3.0
+# One or two short lines; room for a model that thinks anyway.
+JUDGE_OUTPUT_TOKENS: Final = 500
+MAX_REASON: Final = 200
+_NOTED: Final = "log"
+
+Case = Literal["act", "emergency", "reply", "weigh", "opening"]
+Reply = Literal["do", "ask", "do_not", "change"]
+
+
+@cache
+def judge_prompt() -> str:
+    """The judge's system prompt (``prompts/judge.md``), read once."""
+    path = resources.files("domo_core.prompts").joinpath("judge.md")
+    return path.read_text(encoding="utf-8").strip()
+
+
+def _plain(text: str) -> str:
+    line = text.strip()[:MAX_REASON].rstrip()
+    return line if is_plain_line(line) else ""
+
+
+def read_verdict(text: str) -> tuple[Verdict, str] | None:
+    """The answer read strictly: its first line ``<do|ask|ask who|do_not>: <reason>``, else its
+    last (a model that reasons aloud first); two verdicts that differ: the more careful. With the
+    reason kept for the journal (a ``log:`` line), or ``None``: no verdict."""
+    lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
+    found: list[tuple[Verdict, str]] = []
+    for at in dict.fromkeys((0, len(lines) - 1)) if lines else ():
+        said, _, reason = lines[at].partition(":")
+        word = " ".join(said.casefold().split())
+        after = lines[at + 1] if at + 1 < len(lines) else ""
+        head, colon, rest = after.partition(":")
+        noted = _plain(rest) if colon and head.strip().casefold() == _NOTED else ""
+        reason = _plain(reason)
+        match word:
+            case "do" | "do_not" | "ask":
+                found.append((Verdict(word, "thing", reason), noted or reason))
+            case "ask who":
+                found.append((Verdict("ask", "who", reason), noted or reason))
+            case _:
+                pass
+    if not found:
+        return None
+    order = ("do", "ask", "do_not")
+    return max(found, key=lambda one: (order.index(one[0].verdict), one[0].doubt == "who"))
+
+
+def read_replies(text: str, count: int) -> dict[int, Reply]:
+    """The ``reply`` case: one line per request, ``<n>: do|ask|do_not|change``; a request with
+    no line, or a line read twice, is left out (the code then asks again)."""
+    replies: dict[int, Reply] = {}
+    seen: set[int] = set()
+    for line in text.splitlines():
+        number, colon, word = line.partition(":")
+        if not colon or not number.strip().isdigit():
+            continue
+        n = int(number.strip())
+        said = word.strip().casefold().split(" ")[0] if word.strip() else ""
+        if not 1 <= n <= count or said not in ("do", "ask", "do_not", "change"):
+            continue
+        if n in seen:
+            replies.pop(n, None)
+            continue
+        seen.add(n)
+        replies[n] = said  # type: ignore[assignment]
+    return replies
+
+
+def fallback(question: Question, why: NoRule, case: JudgeCase, *, idea: bool) -> Verdict:
+    """The rule of part 3.4 when the judge is silent (see the module docstring)."""
+    if case == "emergency":
+        return Verdict("do_not", reason="", fallback=True)
+    if idea or question.who.kind == "assistant":
+        return Verdict("do_not", reason="", fallback=True)
+    if why.doubt == "who":
+        return Verdict("ask", "who", fallback=True)
+    effect = question.effect
+    risky = any(thing.danger != "no" for thing in question.things)
+    theirs = question.whose != "other" and all(
+        thing.whose() in (None, question.who.person_id) for thing in question.things
+    )
+    if question.outside_before and risky:
+        return Verdict("ask", fallback=True)
+    free = not (effect.costs or effect.irreversible or effect.outward)
+    if free and theirs and not risky:
+        return Verdict("do", fallback=True)
+    return Verdict("ask", fallback=True)
+
+
+@dataclass(frozen=True)
+class TurnContext:
+    """What the judge reads of the turn, given by the caller: the person's name and language,
+    their words of the turn (oldest first, the last what they say now), the memories already
+    recalled, and the assistant's reason when it is his idea (``idea``)."""
+
+    name: str = ""
+    language: str = "fr"
+    words: Sequence[str] = ()
+    memories: Sequence[str] = ()
+    idea: str | None = None
+    says: str = ""
+    extra: Mapping[str, JsonValue] = field(default_factory=dict[str, JsonValue])
+
+
+def _effect(question: Question) -> dict[str, JsonValue]:
+    effect = question.effect
+    return {
+        "reads": effect.reads,
+        "undoable": effect.undoable,
+        "costs": effect.costs,
+        "leaves_the_house": effect.outward,
+        "told": question.told_irreversible,
+    }
+
+
+async def dossier(
+    session: AsyncSession,
+    question: Question,
+    why: NoRule,
+    action: DescribedAction,
+    case: Case,
+    context: TurnContext,
+    now: datetime,
+) -> dict[str, JsonValue]:
+    """The judge's dossier (see the module docstring), as JSON."""
+    who = question.who
+    places: set[UUID] = {t.place_id for t in question.things if t.place_id is not None}
+    if question.where.place_id is not None:
+        places.add(question.where.place_id)
+    names = {
+        row.id: row.name
+        for row in await session.scalars(select(Place).where(Place.id.in_(places)))
+    } if places else {}  # fmt: skip
+    people: set[UUID] = {
+        p for t in question.things if (p := t.whose()) is not None and p != who.person_id
+    }
+    if question.belongs_to is not None and question.belongs_to != who.person_id:
+        people.add(question.belongs_to)
+    person_names = {
+        row.id: row.display_name
+        for row in await session.scalars(select(Person).where(Person.id.in_(people)))
+    } if people else {}  # fmt: skip
+    rows = {
+        row.id: row
+        for row in await session.scalars(
+            select(Thing).where(Thing.id.in_([t.id for t in question.things]))
+        )
+    } if question.things else {}  # fmt: skip
+    things: list[JsonValue] = []
+    for thing in question.things:
+        row = rows.get(thing.id)
+        whose = thing.whose()
+        things.append({
+            "name": (row.name or row.source_name or row.source_id) if row else str(thing.id),
+            "kind": thing.kind,
+            "room": names.get(thing.place_id) if thing.place_id else None,
+            "whose": "house" if whose is None else (
+                "theirs" if whose == who.person_id else person_names.get(whose, "someone else")
+            ),
+            "harms_or_opens": thing.danger,
+            "no_rule": thing.id in why.things or not why.things,
+        })  # fmt: skip
+    kind = "owner" if who.owner else "adult" if who.adult else "child" if who.child else "guest"
+    case_json: dict[str, JsonValue] = {
+        "case": case,
+        "person": {
+            "name": context.name,
+            "kind": {"someone": "unknown voice", "assistant": "assistant"}.get(who.kind, kind),
+            "unsure": who.unsure,
+        },
+        "language": context.language,
+        "where": {
+            "room": names.get(question.where.place_id) if question.where.place_id else None,
+            "at_home": question.where.at_home,
+            "heard_there": question.where.sure,
+        },
+        "words": list(context.words),
+        "action": {"type": action.action_type, "says": context.says},
+        "effect": _effect(question),
+        "whose": (
+            person_names.get(question.belongs_to, "someone else")
+            if question.whose == "other" and question.belongs_to is not None
+            else question.whose
+        ),
+        "things": things,
+        "why": list(why.why),
+        "rule_words": list(why.words),
+        "outside": question.outside_before,
+        "memories": list(context.memories),
+        "now": now.strftime("%A %Y-%m-%d %H:%M"),
+    }
+    if context.idea is not None:
+        case_json["idea"] = context.idea
+    case_json.update(context.extra)
+    return case_json
+
+
+async def ask_model(model: ChatModel | None, case_json: Mapping[str, JsonValue]) -> str | None:
+    """One call: the dossier under the judge's prompt, no tool, ``JUDGE_SECONDS`` at most; the
+    text it said, or ``None`` (no model, an error, too long, a tool called)."""
+    if model is None:
+        return None
+    pieces: list[str] = []
+    with anyio.move_on_after(JUDGE_SECONDS):
+        try:
+            stream = model.stream(
+                system=judge_prompt(),
+                messages=[ChatMessage("user", json.dumps(case_json, ensure_ascii=False))],
+                max_output_tokens=JUDGE_OUTPUT_TOKENS,
+                think=False,
+            )
+            async with aclosing(stream) as items:
+                async for item in items:
+                    if isinstance(item, ToolCall):
+                        return None
+                    if isinstance(item, ChatChunk):
+                        pieces.append(item.text)
+        except ModelCallError:
+            return None
+        return "".join(pieces)
+    return None
+
+
+async def keep_verdict(
+    session: AsyncSession,
+    *,
+    person_id: UUID | None,
+    action: DescribedAction,
+    case: Case,
+    verdict: Verdict,
+    noted: str,
+) -> AccessVerdict:
+    """Audit the verdict (``judge.verdict``) and keep it in ``access_verdicts``. Flushed."""
+    row = AccessVerdict(
+        person_id=person_id,
+        action_type=action.action_type[:100],
+        case_kind=case,
+        verdict=verdict.verdict,
+        doubt=verdict.doubt,
+        reason=noted[:300],
+        fallback=verdict.fallback,
+    )
+    session.add(row)
+    await session.flush()
+    await append_audit(
+        session,
+        actor="domo" if person_id is None else f"person:{person_id}",
+        action="judge.verdict",
+        details={
+            "action_type": action.action_type,
+            "target": action.target,
+            "case": case,
+            "verdict": verdict.verdict,
+            "doubt": verdict.doubt,
+            "reason": noted,
+            "source": "fallback" if verdict.fallback else "model",
+            "verdict_id": str(row.id),
+        },
+    )
+    return row
+
+
+@dataclass
+class AccessJudge:
+    """The judge of a turn (``access.decide.Judge``): its model, the turn's context."""
+
+    session: AsyncSession
+    model: ChatModel | None
+    context: TurnContext
+    now: datetime
+    calls: int = 0
+    kept: list[UUID] = field(default_factory=list[UUID])
+
+    async def __call__(
+        self, question: Question, why: NoRule, action: DescribedAction, case: JudgeCase
+    ) -> Verdict:
+        self.calls += 1
+        case_json = await dossier(self.session, question, why, action, case, self.context, self.now)
+        said = await ask_model(self.model, case_json)
+        read = None if said is None else read_verdict(said)
+        if read is None:
+            verdict = fallback(question, why, case, idea=self.context.idea is not None)
+            noted = ""
+        else:
+            verdict, noted = read
+        row = await keep_verdict(
+            self.session, person_id=question.who.person_id, action=action, case=case,
+            verdict=verdict, noted=noted,
+        )  # fmt: skip
+        self.kept.append(row.id)
+        return verdict
+
+
+# The first line of the dossier a fake model recognises (``domo_testing.fakes``).
+FIRST_KEY: Final = '{"case": '
