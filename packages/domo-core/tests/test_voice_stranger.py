@@ -12,6 +12,7 @@ from typing import Any, cast
 
 import pytest
 from chat_support import dump
+from domo_core.access.decide import Ask
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
 from domo_core.channels.voice import session as session_module
@@ -28,13 +29,13 @@ from domo_core.channels.voice.stranger import (
 )
 from domo_core.chat.models import Message
 from domo_core.confirmations.models import Confirmation
+from domo_core.conversation import access_step
 from domo_core.conversation.events import Event
 from domo_core.conversation.speaker import Clue, Speaker
 from domo_core.llm.spending_models import ModelCall
 from domo_core.llm.types import ToolCall
 from domo_core.memory.models import Memory
 from domo_core.notes.models import Note
-from domo_core.policy.barrier import Allow
 from domo_core.prompts import stranger_prompt
 from fakes import FakeChatModel
 from sqlalchemy import func, select
@@ -234,14 +235,10 @@ async def test_a_note_is_left_to_the_page_person(house, voice, session_factory, 
     async with session_factory() as reader:
         actors = (
             await reader.execute(
-                sql_text(
-                    "SELECT actor, action FROM audit_log WHERE action LIKE 'note.%' OR "
-                    "action = 'policy.decision'"
-                )
+                sql_text("SELECT actor, action FROM audit_log WHERE action LIKE 'note.%'")
             )
         ).all()
     assert ("domo", "note.left") in actors
-    assert ("domo", "policy.decision") in actors
 
 
 async def test_nothing_of_the_exchange_is_stored_but_the_note(house, voice, session_factory, owner):
@@ -691,14 +688,14 @@ async def test_a_rule_asking_first_keeps_the_word_waiting(
     house, owner, session_factory, monkeypatch
 ):
     h = house()
-    real = stranger_module.decide_now
+    real = access_step.decided
     asks = {"on": True}
 
-    async def decide_now(*args: Any, **kwargs: Any) -> Any:
+    async def decided(*args: Any, **kwargs: Any) -> Any:
         found = await real(*args, **kwargs)
-        return Allow(rule=cast(Any, "ask")) if asks["on"] else found
+        return Ask("yes", "owner") if asks["on"] else found
 
-    monkeypatch.setattr(stranger_module, "decide_now", decide_now)
+    monkeypatch.setattr(access_step, "decided", decided)
     assert await answer(h, owner, "Open the garage.")
     advance(h, EXCHANGE_LASTS)
     await STRANGERS.leave_due()
@@ -869,9 +866,10 @@ def tool_results(h: House) -> str:
 async def test_a_word_of_a_voice_nobody_knows_beside_the_persons_own_words_is_judged(
     house, voice, session_factory, owner
 ):
-    # Final fix wave C (B review I-3): such a word never ALONE causes the voice tools (refused by
-    # code in a turn with no words of the person: test_voice_tools); in a turn where the person
-    # spoke, the judge weighs it, never a refusal by code (here the judge asks a proof).
+    # Such a word never ALONE causes the voice tools (refused by code in a turn with no words of
+    # the person: test_voice_tools); in a turn where the person spoke, access decides it as any
+    # act: what is theirs and undone by a gesture stays natural after words from outside (design
+    # of step 3, part 3.2), never a refusal by code.
     h = house(FakeChatModel(tool_script=[ANSWER, STOP, "Done."]))
     page = h.page(MIC)
     voice.unknown = True
@@ -882,7 +880,7 @@ async def test_a_word_of_a_voice_nobody_knows_beside_the_persons_own_words_is_ju
     assert WORD in calls_of(h)[-2].system
     results = tool_results(h)
     assert REFUSED not in results
-    assert "judge" in results
+    assert '\\"status\\": \\"done\\"' in results
 
 
 async def test_a_word_of_his_own_from_a_known_source_is_weighed_not_refused(
