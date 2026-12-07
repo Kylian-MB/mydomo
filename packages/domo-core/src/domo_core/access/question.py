@@ -435,7 +435,10 @@ async def gather(
         present = tuple(
             (person, place) for person, place, _ in await _presences(session, named, now)
         )
-    directive = None if who.kind != "person" else await refusal_for(session, actor, action, now)
+    # The owner's directives hold for a person and for the assistant alike (``people.directives``:
+    # the assistant never gives back what the owner withdrew); a voice nobody knows is refused
+    # by the base already.
+    directive = None if who.kind == "someone" else await refusal_for(session, actor, action, now)
     return Question(
         who=who,
         action_type=action.action_type,
