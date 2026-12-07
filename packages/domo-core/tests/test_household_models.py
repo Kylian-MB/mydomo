@@ -13,9 +13,8 @@ from domo_core.accounts.models import Person
 from domo_core.accounts.passkey_models import PasskeyChallenge, PasskeyCredential
 from domo_core.chat.models import MessageAction
 from domo_core.confirmations.models import Confirmation
-from domo_core.household.models import Invitation
+from domo_core.household.models import Invitation, PolicySetting
 from domo_core.notes.models import Note
-from domo_core.policy.models import PolicySetting
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
