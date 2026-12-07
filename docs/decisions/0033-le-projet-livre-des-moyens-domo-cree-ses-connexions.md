@@ -84,7 +84,7 @@ autre connexion toute faite n'est livrée.
   les contrôles du code et la vraie relecture, trois fois sur trois. Une fois lancé, cet outil est
   traité exactement comme `home`.
 - Deux limites à cette date : seulement le langage du web (requêtes et écoute WebSocket) ; et un outil
-  que Domo écrit tient en 20 000 caractères au départ, quand `home` en fait 35 000.
+  que Domo écrit tient en 20 000 caractères au départ, quand `home` en fait 37 000.
 - Les cinq étapes restent comme prévu, et ton essai vient à leur fin (décision 0022).
 - Le chantier « Domo crée ses connexions » vient ensuite, avec ce que ton essai aura montré.
 

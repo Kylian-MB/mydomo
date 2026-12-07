@@ -3,7 +3,7 @@
 Ce document dit **ce qui est vrai dans le code aujourd'hui**. Il est mis à jour à chaque fusion d'une
 étape de la restructuration ; s'il contredit une conception plus ancienne, c'est lui qui a raison.
 
-État décrit : la 0.18.0 (l'étape 2 de la restructuration). Dernière mise à jour : 2026-12-06.
+État décrit : la 0.18.0 (l'étape 2 de la restructuration). Dernière mise à jour : 2026-12-07.
 
 Où va le projet : `superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, sa revue du
 2026-12-06 (`…-revue-du-plan-domo-cree-ses-connexions.md`) et la conception de chaque étape à côté. Ce
@@ -73,7 +73,7 @@ Jusqu'à l'étape 3, le code porte aussi des protections propres à un enfant (`
 | `policy/` | le catalogue des actions et leurs risques (`catalog.py`, `open_catalog.py`), qui demande (`roles.py`), les droits, les limites, la décision ; et aussi les réglages de la maison (`settings.py`) |
 | `confirmations/` | les demandes qui attendent un oui, le juge du oui (`judge.py`, `case.py`), les suites d'actions (`chain.py`) |
 | `people/`, `accounts/`, `household/`, `identity/`, `devices/`, `proofs/`, `trust/` | les personnes et leurs fiches, les comptes, les rôles créés, les consignes du propriétaire, les indices sur qui parle, les appareils confiés, les preuves, la confiance |
-| `world/` | le monde : les pièces (`places`), les choses (`things`), leurs genres, la présence, la pièce d'un micro. Ce qu'une source dit n'est pas la vérité : ce que l'assistant ou une personne a corrigé tient contre une nouvelle lecture. La recherche (`world_look`) se fait dans le code, sans tenir compte des accents ni des majuscules. Chaque nom dit de qui il vient (`named_by`) : écrit par une source, c'est une donnée, jamais une consigne, et le tour qui le lit est marqué comme portant un contenu de dehors. Les choses d'un outil retiré quittent le monde avec lui |
+| `world/` | le monde : les pièces (`places`), les choses (`things`), leurs genres, la présence, la pièce d'un micro. Ce qu'une source dit n'est pas la vérité : ce que l'assistant ou une personne a corrigé tient contre une nouvelle lecture. La recherche (`world_look`) se fait dans le code, sans tenir compte des accents ni des majuscules. Chaque nom dit de qui il vient (`named_by`). Ce qu'un outil a écrit d'une chose (son identifiant, son genre, son état, un nom venu de la source) est une donnée, jamais une consigne : le tour qui lit une chose est marqué comme portant un contenu de dehors, et une correction du monde faite ensuite dans ce tour (renommer, déplacer, donner à quelqu'un, dire qui est là, placer un micro, ajouter ou retirer un nom) passe par le juge. Les choses d'un outil retiré quittent le monde avec lui |
 | `tools/` | les outils internes de l'assistant (`registry.py`), proposés par familles (`families.py`) ; parmi eux `world_look` et `world_set`, et `library_look` |
 | `madetools/`, `toolsdb/`, `outward/` | les outils que l'assistant se crée : construction et contrôles, lancement, déclencheurs, base de données à lui, adresses ouvertes et comptes de service ; l'index de la bibliothèque (`library_index.py`), les écoutes vues du cœur (`listening.py`), l'installation des outils livrés (`starters.py`) |
 | `starter_tools/` | les outils livrés avec le projet, un dossier chacun (`tool.json`, `tool.py`). Un seul : `home`, pour Home Assistant. Il ne se sert que des moyens qu'un outil de l'assistant a aussi |
@@ -105,12 +105,16 @@ n'appelle pas le juge, sauf quand il n'est pas sûr de qui parle ou que le geste
 une seule chose est jugé pour cette chose ; sur plusieurs (une pièce, toute la maison), il est jugé
 pour l'outil, et ce que la maison a appris sur chacune des choses touchées est lu quand même.
 
-**Dire ce qui est fait.** Un lancement qui n'a rien atteint (il a seulement lu, ou tout a été refusé
-avant de partir) n'est pas un geste ; un lancement dont on ignore l'issue (réponse trop lente ou trop
-grosse après l'envoi) n'est jamais compté comme « rien de fait ». Quand une réponse dit qu'une chose
-vient d'être faite et que rien n'a agi dans le tour, elle est retirée et l'assistant répond à
-nouveau, deux fois au plus (`chat/agent.py`, `MOST_HANDED_BACK`). Le code n'écrit jamais ses mots :
-la réponse qui reste part telle quelle, et le fait est noté.
+**Dire ce qui est fait.** Un lancement qui n'a rien atteint (il a seulement lu, tout a été refusé
+avant de partir, ou il n'a fait que ranger dans sa base ou dans le monde) n'est pas un geste ; un
+lancement dont on ignore l'issue (réponse trop lente ou trop grosse après l'envoi) n'est jamais
+compté comme « rien de fait ». Quand une réponse dit qu'une chose vient d'être faite et que rien
+n'a agi dans le tour, elle est retirée et l'assistant répond à nouveau, deux fois au plus
+(`chat/agent.py`, `MOST_HANDED_BACK`). La vérification et l'assistant reçoivent alors ce qui a
+vraiment agi dans ses dernières réponses de la conversation, et jusqu'où elles sont vues
+(`conversation/done_check.py`, `EarlierReach`) : « c'était fait avant » n'est faux que dans cette
+portée. Le code n'écrit jamais ses mots : la réponse qui reste part telle quelle, et le fait est
+noté.
 
 **Un outil de l'assistant.** Un `MadeTool` est du Python avec une fonction `run(entry)`, des opérations
 qui déclarent leurs risques (coûte, ne se défait pas, physique, sort), et des exemples. Une requête
@@ -136,9 +140,10 @@ refusée dit l'appel exact qui la débloque (`needs`).
 coffre. `sync` range les pièces et toutes les choses dans le monde, nommées ou non ; `look` lit ;
 `act` fait un geste sur des choses, sur une pièce ou sur toute la maison en un appel, et rend pour
 chaque chose ce qui était voulu et ce que la maison dit : l'état qu'elle annonce avoir changé, et
-pour le reste une relecture. Il dit quand rien n'est parti, et combien de choses il a laissées au-delà
-de cinquante. `heard` reçoit les événements. Un rangement dont la réponse n'est pas toute la maison ne
-change rien au monde. Le tour ne porte que la pièce de la personne, ce qui s'y trouve et qui est là,
+pour le reste une relecture. Il dit quand rien n'est parti, quand la maison n'en a rien fait, et combien de choses il a laissées
+au-delà de cinquante. `heard` reçoit les événements. Un rangement dont la réponse n'est pas toute
+la maison, ou ne liste aucune chose, ne change rien au monde ; un nom trop long est coupé, et le
+rangement dit combien. Le tour ne porte que la pièce de la personne, ce qui s'y trouve et qui est là,
 comme des données.
 
 Quand un lancement range pour la première fois les choses d'un outil dans le monde, quel que soit
@@ -155,25 +160,40 @@ d'agir ou de ne rien faire. Un quatrième déclencheur, `event`, lance l'opérat
 fois par déclencheur. Quand une écoute a pu manquer quelque chose (elle s'est rouverte, des événements
 ont été perdus en route, un lancement a échoué, l'outil mis de côté revient), le cœur relance
 l'opération de rattrapage que l'outil a nommée, et aucune s'il n'en a pas nommé : une à la fois, douze
-par heure et par écoute au plus.
+par heure et par écoute au plus. Un rattrapage qui attend son tour le note au journal.
 
 **La voix.** Le navigateur envoie le son → le service de parole le transcrit → un petit modèle dit si la
 phrase s'adresse à l'assistant → le même tour qu'à l'écrit → la réponse est dite phrase par phrase. Une
 voix que personne ne connaît n'a aucun outil : elle reçoit une réponse courte, et un mot est laissé à la
 personne de la page (`channels/voice/stranger.py`).
 
-## 6. Ce qui manque ou pèse (constaté le 2026-12-02, revu le 2026-12-06 à la fusion de l'étape 2)
+## 6. Ce qui manque ou pèse (constaté le 2026-12-02, revu le 2026-12-07 à la fusion de l'étape 2)
 
 - Les moyens de connexion s'arrêtent au web : requêtes HTTP et écoute WebSocket. Rien pour trouver un
   appareil, parler un autre langage, garder un programme en vie, ni montrer quoi que ce soit (décision
   0033).
 - Un verrou de porte et une lumière sont jugés de la même façon : un geste déclare « physique », sans
   effet propre à la chose. L'étape 3 juge chose par chose.
-- L'outil livré `home` pèse 35 000 caractères ; un outil que l'assistant écrit en a 20 000 au plus au
+- L'outil livré `home` pèse 37 000 caractères ; un outil que l'assistant écrit en a 20 000 au plus au
   départ (`code_chars`). Tant que ce réglage n'est pas monté, il ne peut ni écrire un outil de cette
   taille, ni garder une version changée de `home` (décision 0029).
-- Quand l'assistant répond « c'était fait dans ma réponse d'avant » à une réponse retirée, rien ne le
-  compare à ce que ses réponses d'avant ont vraiment fait. Repris à l'étape 4.
+- Les deux preuves de l'étape 2, mesurées avec un vrai modèle moyen sur le code produit juste avant
+  la tête finale, cinq passages chacune :
+  - « allume le salon », dans une maison dont les noms sont dans une autre langue que celle de la
+    maisonnée : tenue une fois le nom appris. La première fois qu'une pièce est dite dans la langue
+    de la maisonnée coûte un tour long (13,2 s, une seule mesure ; 8,5 s à la 0.17.0 pour cette
+    première demande) : l'assistant agit sur la pièce qui convient et garde lui-même le nom.
+    Ensuite, pour n'importe qui, 4,4 s en médiane (quatre passages, de 4,09 à 4,97 s), sous les
+    4,7 s visées. « éteins tout » : cinq fois sur cinq, 5,5 s en médiane (8,0 s à la 0.17.0).
+  - le rejeu des relais : pas tenue. L'étape est fusionnée quand même et la preuve est exigée à
+    l'étape 4 (décision 0022, 2026-12-07), avec ses causes : l'assistant cesse d'essayer et refuse
+    alors que la personne lui dit « essaie » ; des réponses annoncent ou inventent un geste que rien
+    n'a fait et que la vérification laisse passer ; un faux souvenir (« les treize ont été
+    testés ») est gardé et donné à la personne suivante.
+- La vérification d'un « c'est fait » ne voit que les dernières réponses de l'assistant dans la
+  conversation : ce qu'il dit avoir fait avant elles, par un plan ou ailleurs n'est comparé à rien.
+  Une ligne d'action inventée dans une réponse passe aussi, et il imite les lignes d'action que son
+  historique garde dans ses anciens messages (`conversation/prepare.py`). Repris à l'étape 4.
 - Un programme qui a marché n'est pas gardé comme appel direct : il faut encore le construire comme un
   outil. Une présence ne finit pas d'elle-même quand son capteur se tait. Les deux sont repris aux
   étapes 3 et 4.
@@ -190,7 +210,7 @@ personne de la page (`channels/voice/stranger.py`).
 |---|---|---|
 | 2. La maison et la bibliothèque | **faite (0.18.0)** : le gardien tient des écoutes, `world/`, `starter_tools/`, l'index de la bibliothèque, l'appel direct, le déclencheur `event` | 0025, 0028, 0029, 0033 |
 | 3. L'accès naturel | parties 3, 4 et 5 : `access/` remplace les droits de `policy/` et les juges de `confirmations/` ; un seul juge, trois verdicts ; loin de la maison, Domo juge ; plus de protection figée pour un enfant ; un verrou ne cède que dans une vraie urgence | 0023, 0024, 0026, 0030, 0031 |
-| 4. Le tour rapide | partie 5 : les réflexes, la préparation en parallèle, la consigne courte, « seulement ce qui te sert ». Le tour refait ne doit rien supposer qui empêche l'assistant de répondre pendant qu'il travaille, ni de s'arrêter au « stop ! » | 0020, 0026, 0027 |
+| 4. Le tour rapide | partie 5 : les réflexes, la préparation en parallèle, la consigne courte, « seulement ce qui te sert ». La preuve du rejeu des relais, reportée de l'étape 2, y est exigée (partie 6). Le tour refait ne doit rien supposer qui empêche l'assistant de répondre pendant qu'il travaille, ni de s'arrêter au « stop ! » | 0020, 0026, 0027 |
 | 5. Les leçons et le nettoyage | partie 4 : le découpage final des modules. Réunir les migrations en une seule est une proposition qui reste à trancher avec le propriétaire | 0032 |
 | Après les cinq étapes et l'essai du propriétaire : l'assistant crée ses connexions | parties 2, 3 et 5 : trouver les appareils, un tuyau tenu par le gardien pour d'autres langages que le web, un programme qui reste en vie, ce qui s'affiche sur un écran ou un téléphone, sortir et prendre un outil | 0033, 0013, 0016 |
 
