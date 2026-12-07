@@ -9,7 +9,7 @@ inside (``access.judge``); the caller records the rest.
 
 import logging
 from collections.abc import Sequence
-from typing import Final, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Final, Literal, Protocol, runtime_checkable
 from uuid import UUID
 
 import anyio
@@ -18,15 +18,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
 from domo_core.access.again import held_back
-from domo_core.access.decide import Outcome, decide_now
+from domo_core.access.chain import judge_chain
+from domo_core.access.decide import Approver, Ask, Go, Outcome, Verdict, asked_first, decide_now
 from domo_core.access.judge import JUDGE_SECONDS, AccessJudge, TurnContext
-from domo_core.access.level0 import No
+from domo_core.access.level0 import No, NoRule, Question
 from domo_core.access.question import Asking
 from domo_core.actions.described import DescribedAction
 from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import JsonObject
 from domo_core.memory.models import Memory
+from domo_core.texts.view import REFERENCE
 from domo_core.tools.context import OwnIdea, ToolContext
+
+if TYPE_CHECKING:
+    from domo_core.madetools.access_of import ProgramJudge
+    from domo_core.tools.chain import ChainPlan
 from domo_core.world.models import MicrophonePlace
 
 logger = logging.getLogger(__name__)
@@ -174,3 +180,86 @@ async def decided(
             return "not_read"
     logger.error("Deciding access took too long")
     return "took_too_long"
+
+
+async def chain_decided(
+    ctx: ToolContext, plan: "ChainPlan", actor: Actor, *, idea: OwnIdea | None
+) -> Outcome | Undecided:
+    """Whether a chain whose steps level 0 read (``plan.access``, its refusals already out) runs
+    now: every step goes, ``Go``; an "ask me first" on a step asks its setter; when one step at
+    least has no rule, the judge reads the whole chain once (``access.chain.judge_chain``: one
+    model call for the chain, design of step 3, part 3.8)."""
+    # Here, not at the top: the chain's describing reads the confirmations, which read this.
+    from domo_core.confirmations.describe import describe_chain
+
+    found = plan.access
+    if found.asked is None and found.no_rule is None:
+        return Go("natural")
+    with anyio.move_on_after(_FACTS_SECONDS + JUDGE_SECONDS):
+        try:
+            async with ctx.session_factory() as session:
+                now = ctx.clock()
+                if found.asked is not None:
+                    return await asked_first(session, found.asked, now)
+                assert found.no_rule is not None
+                model = None if ctx.models is None else await ctx.models.model_for("judge")
+                settings = await load_policy_settings(session)
+                local = now.astimezone(settings.time_zone) if settings.time_zone else now
+                asking = await asking_of(
+                    session, ctx, actor, (), in_their_turn=actor.subject != "domo" or ctx.on_his_own
+                )
+                context = TurnContext(
+                    name=_SOMEONE if actor.standing == "unknown" else ctx.person.display_name,
+                    words=_words(ctx),
+                    memories=await _memories(session, sorted(ctx.memories_found)),
+                    idea=None if idea is None else (idea.reason or "his own idea"),
+                    says=describe_chain(plan.arguments, REFERENCE),
+                )
+                judge = AccessJudge(session, model, context, local)
+                outcome = await judge_chain(
+                    session, asking, plan.action, ctx.policy, judge, now, found.no_rule,
+                    local_now=local,
+                )  # fmt: skip
+                await session.commit()
+                return outcome
+        except Exception as error:
+            logger.error("A chain's access could not be decided (%s)", type(error).__name__)
+            return "not_read"
+    logger.error("Deciding a chain's access took too long")
+    return "took_too_long"
+
+
+def chain_approver(ask: Ask) -> Approver:
+    """Whose yes a chain waits for when access asks one: the person themselves, any adult (for a
+    child), or the owner. A chain is never moved to a person named (ruling R34 of 0.12: it waits in
+    the conversation it was asked in): when access names one (whose thing it is, who set "ask me
+    first"), the owner answers in their place (ledger R33)."""
+    if ask.concerned_id is not None and ask.approver != "owner":
+        return "owner"
+    return ask.approver
+
+
+def program_judge(ctx: ToolContext, actor: Actor) -> "ProgramJudge":
+    """The judge of the turn of ``ctx`` for a program's gesture the code has no rule for
+    (``madetools.access_of``): it reads the gesture with the turn's words, keeps its verdict
+    (``access.judge``) and commits it."""
+
+    async def judge(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
+        model = None if ctx.models is None else await ctx.models.model_for("judge")
+        async with ctx.session_factory() as session:
+            now = ctx.clock()
+            settings = await load_policy_settings(session)
+            local = now.astimezone(settings.time_zone) if settings.time_zone else now
+            context = TurnContext(
+                name=_SOMEONE if actor.standing == "unknown" else ctx.person.display_name,
+                words=_words(ctx),
+                memories=await _memories(session, sorted(ctx.memories_found)),
+                says=action.target or "",
+            )
+            verdict = await AccessJudge(session, model, context, local)(
+                question, why, action, "act"
+            )
+            await session.commit()
+            return verdict
+
+    return judge

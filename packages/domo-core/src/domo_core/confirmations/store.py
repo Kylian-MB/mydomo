@@ -47,6 +47,7 @@ from sqlalchemy import and_, func, not_, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import DOMO_SUBJECT_ID, Actor
+from domo_core.access.chain import ChainBasis
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at, is_active
@@ -65,7 +66,6 @@ from domo_core.llm.types import JsonObject
 from domo_core.naming import name_shown
 from domo_core.people import reach
 from domo_core.policy.asks import Ask, Asked, AskedBy, as_ask, as_asked_by
-from domo_core.policy.decision import ChainBasis
 from domo_core.policy.rights import Approver, RightsTable, load_rights
 from domo_core.tools.context import InvalidArguments
 

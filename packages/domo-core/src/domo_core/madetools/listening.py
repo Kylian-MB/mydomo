@@ -69,8 +69,10 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import actor_label, domo_actor
+from domo_core.access.grants import keep_for_trigger
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at
+from domo_core.actions.catalog import MADE_PREFIX
 from domo_core.audit.log import append_audit
 from domo_core.gatekeeper_client import GatekeeperError, ListenLost, OutRefused
 from domo_core.madetools.asks import ListenAsk, out_address
@@ -227,9 +229,11 @@ async def keep_listen(
     )
     arguments: dict[str, object] = {"do": ask.then}
     if own is None:
-        session.add(
-            MadeToolTrigger(tool_id=tool.id, kind="event", listen_id=row.id, arguments=arguments)
-        )
+        own = MadeToolTrigger(tool_id=tool.id, kind="event", listen_id=row.id, arguments=arguments)
+        session.add(own)
+        await session.flush()
+        # The house's: judged now, with the listen; each time it fires, level 0 reads this grant.
+        await keep_for_trigger(session, domo_actor(), own.id, None, f"{MADE_PREFIX}{tool.name}")
     elif own.arguments != arguments:
         own.arguments = arguments
     await session.flush()
@@ -278,6 +282,10 @@ async def event_trigger(
     )
     session.add(trigger)
     await session.flush()
+    # Judged now, as the program's gesture: each time it fires, level 0 alone reads this grant.
+    await keep_for_trigger(
+        session, domo_actor(), trigger.id, for_person_id, f"{MADE_PREFIX}{tool.name}"
+    )
     return trigger
 
 
@@ -631,6 +639,8 @@ class _Follower:
                     for_whom=for_whom,
                     cause="trigger",
                     heard=True,
+                    # Level 0 alone, with the grant the trigger kept when it was set.
+                    trigger_id=trigger.id,
                 )
             except asyncio.CancelledError:
                 raise
@@ -666,6 +676,16 @@ class _Follower:
             self._catch_up_again = False
             self._caught.append(time.monotonic())
             try:
+                async with self.deps.session_factory() as session:
+                    # The listen's own trigger, the house's: its grant lets the catch-up through.
+                    own = await session.scalar(
+                        select(MadeToolTrigger.id).where(
+                            MadeToolTrigger.listen_id == self.held.id,
+                            MadeToolTrigger.kind == "event",
+                            MadeToolTrigger.match.is_(None),
+                            MadeToolTrigger.for_person_id.is_(None),
+                        )
+                    )
                 await launch(
                     self.deps,
                     self.held.tool_id,
@@ -673,6 +693,7 @@ class _Follower:
                     for_whom=HOUSE,
                     cause="trigger",
                     catching_up=True,
+                    trigger_id=own,
                 )
             except asyncio.CancelledError:
                 raise

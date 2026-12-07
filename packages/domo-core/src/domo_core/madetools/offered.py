@@ -66,6 +66,7 @@ from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import MOST_THINGS, Risks
 from domo_core.actions.described import DescribedAction, FactValue
+from domo_core.conversation.access_step import program_judge
 from domo_core.db import SessionFactory
 from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import ToolDefinition
@@ -421,6 +422,8 @@ class MadeToolOffer:
             judged_as_domo=ctx.on_his_own and for_person is None,
             # How sure the code was of who asked it goes with it, to what it launches in turn.
             asked_by=ctx.actor,
+            # The judge of a person's turn, for a gesture the code has no rule for.
+            judge=None if ctx.on_his_own else program_judge(ctx, ctx.actor),
         )
         return said_by(outcome_of(launched), launched, self._name, self._reaches)
 

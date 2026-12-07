@@ -73,7 +73,12 @@ class Asking:
     ``outside_before``: words from outside the household were read before it in the turn.
     ``in_their_turn``: the person asked it themselves, in their own turn (not a step the
     assistant takes for them later). ``things``: the things of the world it touches.
-    ``amount_cents``: what it spends, when it spends."""
+    ``amount_cents``: what it spends, when it spends.
+
+    A step of a chain is decided with the facts of the moment it was asked (``access.chain``):
+    ``where``, where the person was then (in place of where they are now), and ``grant_ids``, the
+    grants given to them themselves that were in force then: one of theirs given since is left
+    out (``None``: every grant in force counts)."""
 
     actor: Actor
     channel: Channel = "written"
@@ -83,6 +88,8 @@ class Asking:
     things: tuple[UUID, ...] = ()
     amount_cents: int | None = None
     unknown_things: bool = False
+    where: Where | None = None
+    grant_ids: frozenset[UUID] | None = None
 
 
 def who_of(actor: Actor, roles: Iterable[UUID] = ()) -> Who:
@@ -229,7 +236,9 @@ async def things_of(session: AsyncSession, ids: Sequence[UUID]) -> tuple[ThingFa
 async def roles_of(session: AsyncSession, person_id: UUID) -> frozenset[UUID]:
     """The roles ``person_id`` holds: the starting role of their record's kind (an adult, a
     child, a guest; the owner none: he has the base), whatever made or changed the record, and
-    the roles given them (``person_roles``, starting ones there aside: the record says those)."""
+    the roles given them (``person_roles``, starting ones there aside: the record says those), and
+    the made role their record carries (``persons.made_role_id``, until it moves to
+    ``person_roles``: ledger R31)."""
     person = await session.get(Person, person_id)
     if person is None:
         return frozenset()
@@ -241,6 +250,8 @@ async def roles_of(session: AsyncSession, person_id: UUID) -> frozenset[UUID]:
     kind = "child" if person.is_child and person.role != "owner" else person.role
     start = STARTING_ROLES.get(kind)
     held: set[UUID] = set(given)
+    if person.made_role_id is not None:
+        held.add(person.made_role_id)
     if start is not None:
         held.add(start)
     return frozenset(held)
@@ -276,11 +287,28 @@ def _as_rule(row: AccessGrant | AccessLock) -> Rule:
     return Rule(kind="lock", ask_first_of=row.ask_first_of, **common)  # type: ignore[arg-type]
 
 
-async def rules_of(session: AsyncSession, who: Who) -> tuple[Rule, ...]:
+def _counts(row: AccessGrant | AccessLock, grant_ids: frozenset[UUID] | None) -> bool:
+    """Whether a grant or a lock in force counts: a lock always; a grant a trigger keeps only
+    when named (its trigger's launch); a grant given to them themselves when no list is given or
+    it is named; any other grant always."""
+    if not isinstance(row, AccessGrant):
+        return True
+    if row.trigger_id is not None:
+        return grant_ids is not None and row.id in grant_ids
+    return (
+        grant_ids is None or row.subject_kind not in ("person", "assistant") or row.id in grant_ids
+    )
+
+
+async def rules_of(
+    session: AsyncSession, who: Who, grant_ids: frozenset[UUID] | None = None
+) -> tuple[Rule, ...]:
     """The grants and locks in force on who asks: on them, their roles and everyone (a person);
     on "someone" and everyone (a voice nobody knows); on the assistant, and everyone's locks
     ("nobody touches the heating" binds his ideas too). Nobody locks the owner: only the locks he
-    set himself bind him."""
+    set himself bind him. ``grant_ids``: the grants given to them themselves that count (a
+    chain's, at its ask; a trigger's, at its launch); one of theirs not among them is left out. A
+    grant a trigger keeps counts only when named."""
     rules: list[Rule] = []
     for table in (AccessLock, AccessGrant):
         if who.kind == "assistant":
@@ -299,7 +327,7 @@ async def rules_of(session: AsyncSession, who: Who) -> tuple[Rule, ...]:
         if who.owner and table is AccessLock:
             query = query.where(table.set_by == f"person:{who.person_id}")
         rows = await session.scalars(query)
-        rules.extend(_as_rule(row) for row in rows)
+        rules.extend(_as_rule(row) for row in rows if _counts(row, grant_ids))
     return tuple(rules)
 
 
@@ -342,7 +370,7 @@ async def gather(
     unknown = asking.unknown_things or len({thing.id for thing in things}) < len(set(asking.things))
     risks = risks_of(action.action_type, policy)
     house_gesture = risks.physical or bool(things)
-    rules = await rules_of(session, who)
+    rules = await rules_of(session, who, asking.grant_ids)
     present: tuple[tuple[UUID, UUID | None], ...] = ()
     if any(rule.present_person is not None for rule in rules):
         named = [rule.present_person for rule in rules if rule.present_person is not None]
@@ -363,7 +391,9 @@ async def gather(
         in_their_turn=asking.in_their_turn,
         house_gesture=house_gesture,
         things=things,
-        where=await where_of(session, asking, who, now),
+        where=asking.where
+        if asking.where is not None
+        else await where_of(session, asking, who, now),
         rules=rules,
         present=present,
         outside_before=asking.outside_before,

@@ -140,6 +140,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import DOMO_SUBJECT_ID, Actor
+from domo_core.access.chain import ChainBasis
 from domo_core.access.decide import Ask as AccessAsk
 from domo_core.access.decide import Go
 from domo_core.access.decide import Stop as AccessStop
@@ -155,8 +156,6 @@ from domo_core.actions.catalog import (
     Risks,
     is_made,
     is_silent,
-    needs_the_judge,
-    warned_since,
 )
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.subjects import concerned_of, keys_of, owner_of_now, subject_of
@@ -171,7 +170,6 @@ from domo_core.confirmations.case import (
     known_of_a_step,
     outside_words,
 )
-from domo_core.confirmations.describe import describe_chain, describe_for_people
 from domo_core.confirmations.judge import (
     Judgement,
     RequestTold,
@@ -181,9 +179,7 @@ from domo_core.confirmations.judge import (
     build_case,
     fallback,
     judge,
-    owner_rule_of,
     planned_step_told,
-    what_to_ask,
 )
 from domo_core.confirmations.steps import PlannedStep, add_steps
 from domo_core.confirmations.store import (
@@ -216,15 +212,11 @@ from domo_core.policy.barrier import (
     Decision,
     NeedsApproval,
     Refuse,
-    given_for_an_idea,
     may_act_weakly,
     record_decision,
-    stricter,
     writes_for_domo,
 )
-from domo_core.policy.decision import ChainBasis, decide_now, doubted
-from domo_core.policy.rights import Approver, load_rights
-from domo_core.texts.view import REFERENCE
+from domo_core.policy.rights import Approver
 
 # From ``tools.context``, not ``tools.registry``: the registry holds the tools that manage
 # requests, which run through this module (``confirmations.service``); and the chain of actions,
@@ -232,9 +224,7 @@ from domo_core.texts.view import REFERENCE
 # here.
 from domo_core.tools.context import (
     MAX_IDEA_REASON_LENGTH,
-    ActsAsDomo,
     AsksItsYes,
-    AsksWhomItsYes,
     BoundsItsOwnSteps,
     InternalTool,
     InvalidArguments,
@@ -282,26 +272,6 @@ class TellsRiskyActs(Protocol):
 RISKY_ACTS_TOLD: Final = (
     "It acts in the house in a way not declared harmless (its own words, data): "
 )
-
-
-def _with_risky_acts(says: str, tool: InternalTool) -> str:
-    """``says``, followed by what the risky acts in the house of ``tool`` say, when it has any."""
-    if not isinstance(tool, TellsRiskyActs) or not (acts := tool.risky_acts()):
-        return says
-    return f"{says} {RISKY_ACTS_TOLD}" + " | ".join(acts)
-
-
-async def _risks_of(tool: InternalTool, actor: Actor) -> Risks | None:
-    """What a call of ``tool`` may reach (``DeclaresRisks``), read only when the code is not sure
-    of who asks (``actor``): someone it is sure of needs no such reading."""
-    if actor.trusted or not isinstance(tool, DeclaresRisks):
-        return None
-    try:
-        return await tool.reach()
-    except Exception as error:
-        # Not known: sensitive.
-        logger.warning("What a tool may reach could not be read (%s)", type(error).__name__)
-        return None
 
 
 # How long a tool may take to describe a call, and then to run it (see ``execute_allowed``).
@@ -948,13 +918,6 @@ def _refused(
 _WHOSE_RIGHTS: Final = {"person": "the person's", "domo": "yours"}
 
 
-def _refused_as(ctx: ToolContext, decision: Refuse, actor: Actor) -> Actor:
-    """Who a refusal is audited under: the person of the turn when it came from their side of an
-    idea of Domo's judged both ways (``Refuse.side``: untrusted, a limit, a deny of the owner's for
-    them), as a deny on purpose is; who the call was judged as (``actor``) otherwise."""
-    return ctx.actor if decision.side == "person" else actor
-
-
 # What the model is told when the judge refused an action (spec 4.6): the person may explain.
 JUDGE_REFUSED_DETAIL: Final = (
     "The assistant judged not to do it: tell the person why, in your own words; if they explain "
@@ -1026,15 +989,6 @@ def not_weighed(tool_name: str, action_type: str) -> ActionRecord:
     )
 
 
-def _a_verdict_needed(action: DescribedAction, plan: "ChainPlan | None") -> bool:
-    """Whether only the judge's verdict lets ``action`` go: itself, or any step of its chain."""
-    if action.verdict_needed:
-        return True
-    return plan is not None and any(
-        step.action is not None and step.action.verdict_needed for step in plan.steps
-    )
-
-
 def rights_say(decision: Allow | NeedsApproval, *, judged_first: bool = False) -> RightsSay:
     """What the barrier said, as the judge reads it: allowed, and whose agreement is needed
     first, if anyone's, with the question a limit asked, and whether that agreement is left to
@@ -1049,40 +1003,6 @@ def rights_say(decision: Allow | NeedsApproval, *, judged_first: bool = False) -
             judge_decides=decision.judge_first and judged_first,
         )
     return RightsSay(allowed=True, needs=None, question=None)
-
-
-def _judged_through(
-    decision: Decision, judgement: Judgement, plan: "ChainPlan | None", asked: Asked | None
-) -> bool:
-    """Whether the judge's verdict spares the agreement the barrier asked (``NeedsApproval``
-    with ``judge_first``: a limit that says "judge", an adult's agreement for a child that only
-    the catalog asks for): a single action (a chain's step asks for it as it says), a ``do`` of
-    the judge's own model (never its fallback) on a case that left it the decision
-    (``Judgement.decided``), and nothing else asked first (an owner's rule still asks, and the
-    agreement with it)."""
-    return (
-        plan is None
-        and isinstance(decision, NeedsApproval)
-        and decision.judge_first
-        and judgement.fallback is None
-        and judgement.verdict == "do"
-        and judgement.decided
-        and asked is None
-    )
-
-
-async def _described_again(
-    tool: InternalTool, arguments: JsonObject, actor: Actor, ctx: ToolContext
-) -> DescribedAction | None:
-    """The call described again by its tool, as it is now, within ``_TOOL_SECONDS``; ``None``
-    when it cannot be (the tool's own run then says why)."""
-    with anyio.move_on_after(_TOOL_SECONDS):
-        try:
-            return await tool.describe(arguments, actor, ctx)
-        except Exception as error:
-            logger.warning("A call could not be described again (%s)", type(error).__name__)
-            return None
-    return None
 
 
 def _silence_warns(action: DescribedAction, plan: "ChainPlan | None") -> bool:
@@ -1113,14 +1033,6 @@ def warned_first(
     return judgement.fallback is not None or (judgement.verdict == "do" and never_ask is not None)
 
 
-def _answers_with_outside_words(ctx: ToolContext) -> bool:
-    """Whether the turn of ``ctx`` answers a message of the person and carries text that is
-    neither theirs nor Domo's (``ToolContext.outside_text``: words told to it, a tool's or a
-    program's output): a judge silent on one of its calls is asked once more before the fallback
-    asks them a yes (audit CNV-2)."""
-    return ctx.reply_message_id is not None and ctx.outside_text
-
-
 # What a correction of the world carries that changes what the house holds true of a thing, a
 # place or someone: a name, a place (a move), an owner, a presence, a microphone's room; and, on a
 # thing or a place, the names it is found by (``_ALIASES``: an alias given or dropped points a
@@ -1128,23 +1040,6 @@ def _answers_with_outside_words(ctx: ToolContext) -> bool:
 _WORLD_CHANGES: Final = ("name", "place", "owner", "here", "microphone")
 _ALIASES: Final = ("names", "drop_names")
 _NAMED_BY_ALIASES: Final = ("thing", "place_name")
-
-
-def _world_changed_after_outside_words(
-    action_type: str, arguments: JsonObject, ctx: ToolContext
-) -> bool:
-    """Whether a correction of the world (``world.set``, of what changes nothing) renames, moves,
-    gives an owner, sets a presence, or gives or drops a thing's or a place's names in a turn
-    that carries outside words
-    (``ToolContext.outside_text``: a name a tool wrote may read as an order): then it is judged
-    like any change, told those words came before (``after_outside_words``)."""
-    if action_type != "world.set" or not ctx.outside_text:
-        return False
-    if any(arguments.get(name) is not None for name in _WORLD_CHANGES):
-        return True
-    return any(arguments.get(name) is not None for name in _NAMED_BY_ALIASES) and any(
-        arguments.get(name) is not None for name in _ALIASES
-    )
 
 
 def _words_of_plans(ctx: ToolContext) -> tuple[str, ...] | None:
@@ -1454,26 +1349,6 @@ async def _ordinary_done_when_unsure(ctx: ToolContext) -> bool:
     return settings.ordinary_when_unsure == "do"
 
 
-def _before_the_doubt(
-    asked: Asked | None,
-    *,
-    rule: Ask | None,
-    raised: tuple[Ask, str] | None,
-    never_ask: NeverAsk | None,
-) -> Asked | None:
-    """``asked``, when the judge asked a proof of a requester the code is not sure of, with what
-    the rules and Domo's raise ask without the judge (at least a yes): a later yes the code is
-    sure of, of the real person, meets that (``before_doubt``, final fix wave, case 10). A proof
-    the rules or Domo ask stays a proof."""
-    if asked is None or asked.ask != "proof" or asked.by != "judge":
-        return asked
-    without = what_to_ask(None, rule=rule, raised=raised, never_ask=never_ask)
-    before = most_demanding("yes", None if without is None else without.ask)
-    if before == "proof":
-        return asked
-    return replace(asked, before_doubt=before)
-
-
 def _proof_when_silent(judgement: Judgement) -> Judgement:
     """A judge that did not answer on who asks, when the code is not sure of them, asks a proof
     (its fallback kept, so the record says it was not the judge's model)."""
@@ -1684,115 +1559,6 @@ async def read_the_person_again(ctx: ToolContext) -> Literal["active", "gone", "
     return "unknown"
 
 
-async def _decide_now(
-    ctx: ToolContext,
-    action: DescribedAction,
-    actor: Actor,
-    *,
-    for_the_person: bool = False,
-    risks: Risks | None = None,
-) -> Decision | Undecided:
-    """The barrier's decision on ``action`` for ``actor``, who the call is judged as
-    (``judged_actor_of``), with the owner's rights and the facts of the moment as they are now
-    (``decide_now``), read in a short transaction of its own; why there is none when they could
-    not be read (``not_read``), or not within ``_CHECK_SECONDS`` (``took_too_long``): nothing may
-    run then.
-
-    ``for_the_person``: an idea Domo marked in a person's turn (ruling R26). The barrier decides
-    for the person of the turn too (``ctx.actor``), a right merely not given counted as given
-    (``barrier.given_for_an_idea``), and the stricter stands (``barrier.stricter``): who speaks
-    must be trusted, and what the owner wrote for them or their role (an approver, "ask me
-    first", a limit) and an adult's agreement for a child still hold. ``risks``: what the
-    operations of a launch declare (``_risks_of``). A call decided as the assistant's own act in
-    a person's turn keeps the doubt on who asked it (``decision.doubted``: ``judge_identity``)."""
-    with anyio.move_on_after(_CHECK_SECONDS):
-        try:
-            async with ctx.session_factory() as session:
-                now = ctx.clock()
-                decision = await decide_now(session, actor, action, ctx.policy, now, risks=risks)
-                if (
-                    actor.subject == "domo"
-                    and not ctx.on_his_own
-                    and not isinstance(decision, Refuse)
-                    and await doubted(session, ctx.actor, action, ctx.policy, risks=risks)
-                ):
-                    # His own act, asked by someone the code is not sure of: the judge weighs
-                    # who asked it, never decided as a sure assistant alone.
-                    decision = replace(decision, judge_identity=True)
-                if not for_the_person:
-                    return decision
-                theirs = given_for_an_idea(
-                    ctx.policy, ctx.actor.role, action.action_type, child=ctx.actor.child
-                )
-                # His side read the owner's directives, with his exception: not again here.
-                person = await decide_now(
-                    session, ctx.actor, action, theirs, now, directives_read=True, risks=risks
-                )
-                return stricter(person, decision)
-        except Exception as error:
-            logger.error("The rights could not be read for a decision (%s)", type(error).__name__)
-            return "not_read"
-    logger.error("Reading the rights for a decision took too long")
-    return "took_too_long"
-
-
-async def _decided_again(
-    ctx: ToolContext,
-    tool: InternalTool,
-    tool_name: str,
-    action: DescribedAction,
-    taken: OwnIdea | None = None,
-) -> Decision | ActionRecord:
-    """Once the judge let ``action`` run, what the barrier says of it now: the person read again
-    (``read_the_person_again``), then ``_decide_now`` for who the call of ``tool`` is judged as
-    now (``judged_actor_of``, with the mark Domo put on it, ``taken``: the person's role read
-    again counts). The judge may take a while, and what changed meanwhile counts
-    before anything runs: someone no longer in the household is ``refused`` (``not_allowed``); a
-    person or rights that cannot be read make it ``failed`` (nothing runs); otherwise the decision
-    of now."""
-    match await read_the_person_again(ctx):
-        case "gone" if needs_them_in_the_household(ctx):
-            logger.warning(
-                "A call of the model was refused: the person left the household while the "
-                "judge answered"
-            )
-            return _refused(tool_name, action.action_type, "not_allowed")
-        case "unknown":
-            return undecided_record(tool_name, action.action_type, "not_read")
-        case "active" | "gone":
-            pass
-    decision = await _decide_now(
-        ctx,
-        action,
-        judged_actor_of(tool, ctx, taken),
-        for_the_person=taken is not None and not ctx.on_his_own,
-        risks=await _risks_of(tool, ctx.actor),
-    )
-    if isinstance(decision, str):
-        return undecided_record(tool_name, action.action_type, decision)
-    return decision
-
-
-async def _their_rights_on(ctx: ToolContext, action_type: str) -> tuple[bool, bool] | Undecided:
-    """What the rights in force say of the person of the turn (``ctx.actor``) on
-    ``action_type``, for an idea of Domo's in their turn: whether the owner denied it to them on
-    purpose (``RightsTable.denied_on_purpose``), and whether they lack it (not allowed for them,
-    ``RightsTable.resolve``). Why there is no answer when the rights could not be read
-    (``not_read``), or not within ``_CHECK_SECONDS`` (``took_too_long``)."""
-    with anyio.move_on_after(_CHECK_SECONDS):
-        try:
-            async with ctx.session_factory() as session:
-                rights = await load_rights(session)
-        except Exception as error:
-            logger.error("The rights could not be read for an idea (%s)", type(error).__name__)
-            return "not_read"
-        denied = rights.denied_on_purpose(ctx.actor, action_type)
-        lacks = not rights.resolve(ctx.actor, action_type, ctx.policy).allowed
-        return denied, lacks
-    logger.error("Reading the rights for an idea took too long")
-    return "took_too_long"
-
-
 async def _with_whole_names(
     tool: InternalTool, tool_name: str, arguments: JsonObject, ctx: ToolContext
 ) -> JsonObject | Undecided:
@@ -1825,52 +1591,32 @@ async def _with_whole_names(
     return "took_too_long"
 
 
-async def _described_and_decided(
-    tool: InternalTool,
-    tool_name: str,
-    arguments: JsonObject,
-    ctx: ToolContext,
-    actor: Actor,
-    *,
-    for_the_person: bool = False,
-) -> "tuple[DescribedAction, Decision, ChainPlan | None] | ActionRecord":
-    """What the call would do and the barrier's decision on it, for ``actor`` (who the call is
-    judged as, ``judged_actor_of``): the
-    tool's description, then ``_decide_now``; or, for a chain (``PlansSteps``), its plan, which
-    describes and decides each of its steps (the plan is the third value, ``None`` for any other
-    tool). Describing or planning may take ``_TOOL_SECONDS``. When nothing can be decided, the
-    record of the call instead: ``invalid`` (with the tool's reason) or ``failed`` (it failed, or
-    took too long; either way nothing happened: describing and planning change nothing)."""
-    if isinstance(tool, PlansSteps):
-        plan: ChainPlan | None = None
-        planning = anyio.move_on_after(_TOOL_SECONDS)
-        with planning:
-            try:
-                plan = await tool.plan(arguments, actor, ctx)
-            except InvalidArguments as error:
-                return invalid_record(
-                    tool_name, tool.action_type, error.code, error.detail, error.setting
-                )
-            except Exception as error:
-                logger.error(
-                    "The tool %s could not plan its steps (%s)", tool_name, type(error).__name__
-                )
-        if plan is None and planning.cancelled_caught:
-            # Planning decides each step: it took too long, and nothing was done.
-            return undecided_record(tool_name, tool.action_type, "took_too_long")
-        if plan is None:
-            return failed_record(tool_name, tool.action_type)
-        return plan.action, plan.decision, plan
-    action = await _described(tool, tool_name, arguments, ctx, actor)
-    if isinstance(action, ActionRecord):
-        return action
-    decision = await _decide_now(
-        ctx, action, actor, for_the_person=for_the_person, risks=await _risks_of(tool, ctx.actor)
-    )
-    if isinstance(decision, str):
-        # Nothing was decided, so nothing ran: the action failed, and may be tried again.
-        return undecided_record(tool_name, action.action_type, decision)
-    return action, decision, None
+async def _chain_planned(
+    tool: PlansSteps, tool_name: str, arguments: JsonObject, ctx: ToolContext, actor: Actor
+) -> "ChainPlan | ActionRecord":
+    """The plan of a chain for ``actor`` (who the call is judged as, ``judged_actor_of``): each of
+    its steps described and through level 0 (``tools.chain.DoInOrder.plan``), within
+    ``_TOOL_SECONDS``. When nothing can be decided, the record of the call instead: ``invalid``
+    (with the tool's reason) or ``failed`` (it failed, or took too long; either way nothing
+    happened: planning changes nothing)."""
+    action_type = cast(InternalTool, tool).action_type
+    plan: ChainPlan | None = None
+    planning = anyio.move_on_after(_TOOL_SECONDS)
+    with planning:
+        try:
+            plan = await tool.plan(arguments, actor, ctx)
+        except InvalidArguments as error:
+            return invalid_record(tool_name, action_type, error.code, error.detail, error.setting)
+        except Exception as error:
+            logger.error(
+                "The tool %s could not plan its steps (%s)", tool_name, type(error).__name__
+            )
+    if plan is None and planning.cancelled_caught:
+        # Planning decides each step: it took too long, and nothing was done.
+        return undecided_record(tool_name, action_type, "took_too_long")
+    if plan is None:
+        return failed_record(tool_name, action_type)
+    return plan
 
 
 async def _described(
@@ -2121,27 +1867,6 @@ async def _the_owner(ctx: ToolContext) -> _Concerned | None:
     return None
 
 
-async def _whose_yes(
-    tool: InternalTool, tool_name: str, arguments: JsonObject, ctx: ToolContext
-) -> Approver | ActionRecord | None:
-    """Whose yes a request of this call waits for, when it is not the person's own
-    (``AsksWhomItsYes``); ``None`` for any other tool. When it cannot be read, or not within
-    ``_CHECK_SECONDS``, the record of the call instead (``undecided_record``): never a request
-    waiting for the usual yes when someone else's may be due (ruling R24), nothing done, and it
-    may be tried again."""
-    if not isinstance(tool, AsksWhomItsYes):
-        return None
-    try:
-        with anyio.fail_after(_CHECK_SECONDS):
-            return await tool.whose_yes(arguments, ctx)
-    except TimeoutError:
-        logger.error("Reading whose yes a call waits for took too long")
-        return undecided_record(tool_name, tool.action_type, "took_too_long")
-    except Exception as error:
-        logger.error("Whose yes a call waits for could not be read (%s)", type(error).__name__)
-        return undecided_record(tool_name, tool.action_type, "not_read")
-
-
 async def _waits_for_a_yes(
     tool: InternalTool, tool_name: str, arguments: JsonObject, ctx: ToolContext
 ) -> WaitsForAYes | ActionRecord | None:
@@ -2161,143 +1886,6 @@ async def _waits_for_a_yes(
     except Exception as error:
         logger.error("The yes a call carries could not be read (%s)", type(error).__name__)
         return undecided_record(tool_name, tool.action_type, "not_read")
-
-
-def _told_after(record: ActionRecord, cost: JsonObject | None) -> ActionRecord:
-    """A run the judge let through without the person's yes for its cost: what the assistant
-    reads says he tells them what was spent (``told_after``, with the amount), never left to a
-    log. Nothing for a call that did not run or failed: what it spent is not known, and a
-    spending that never happened is never announced (its result tells the failure)."""
-    if record.status != "done":
-        return record
-    amount = None if cost is None else cost.get("amount_cents")
-    told: JsonObject = {**record.model_result, "told_after": True, "amount_cents": amount}
-    return replace(record, model_result=told)
-
-
-async def _their_cost_weighed(
-    ctx: ToolContext,
-    reply_id: uuid.UUID | None,
-    tool: InternalTool,
-    tool_name: str,
-    arguments: JsonObject,
-    action: DescribedAction,
-    decision: Allow,
-    waiting_for: WaitsForAYes,
-    *,
-    actor: Actor,
-    idea: OwnIdea | None,
-    taken: OwnIdea | None,
-    idea_reason: str | None,
-) -> ActionRecord:
-    """A call that carries the person's own yes for a cost (``WaitsForAYes.judge_first``), let
-    through by the barrier with no rule of the owner's (spec part 12): their spending limit and
-    any rule of his were applied before the stop existed, so only that plain yes is weighed. The
-    judge reads the cost (``consult_the_judge``, ``cost``): ``do`` runs it now, as a stop the
-    assistant answers himself does, the barrier asked again first, and the result says he tells
-    them what was spent (``_told_after``); ``do_not`` refuses it; any other verdict, and a judge
-    that did not answer (whatever its fallback), waits for their yes as the stop asks, or more
-    when the judge asks more."""
-    says = waiting_for.asked.why or describe_for_people(action, arguments, REFERENCE)
-    judgement = await consult_the_judge(
-        ctx,
-        actor=actor,
-        action=action,
-        says=says,
-        rights=rights_say(decision),
-        owner_rule=owner_rule_of(decision.never_ask),
-        cost=waiting_for.cost,
-        idea=idea,
-        identity_doubted=decision.judge_identity,
-    )
-    # A judge silent on who asks, when the code is not sure of them, asked a proof: it counts.
-    weighed = judgement.fallback is None or decision.judge_identity
-    if weighed and judgement.verdict == "do_not":
-        record = refused_by_the_judge(tool_name, action.action_type, judgement.reason)
-        return await _recorded(
-            ctx,
-            reply_id,
-            record,
-            action=action,
-            decision=decision,
-            judged=judgement,
-            actor=actor,
-            idea_reason=idea_reason,
-            noted=_Noted("judge_refused", "domo", idea is not None, judgement.reason or None),
-        )
-    now: Allow | NeedsApproval = decision
-    if weighed and judgement.verdict == "do":
-        # The judge may take a while: what the barrier says now decides.
-        again = await _decided_again(ctx, tool, tool_name, action, taken)
-        if isinstance(again, ActionRecord):
-            return await _recorded(
-                ctx,
-                reply_id,
-                again,
-                action=action,
-                judged=judgement,
-                actor=actor,
-                idea_reason=idea_reason,
-            )
-        if isinstance(again, Refuse):
-            record = _refused(
-                tool_name, action.action_type, again.reason, limit=again.limit, side=again.side
-            )
-            return await _recorded(
-                ctx,
-                reply_id,
-                record,
-                action=action,
-                decision=again,
-                judged=judgement,
-                actor=_refused_as(ctx, again, actor),
-                idea_reason=idea_reason,
-            )
-        if isinstance(again, Allow) and again.rule is None:
-            ran = await execute_allowed(tool, tool_name, action.action_type, arguments, ctx)
-            record = _told_after(ran, waiting_for.cost)
-            stored = await _recorded(
-                ctx,
-                reply_id,
-                record,
-                action=action,
-                decision=again,
-                judged=judgement,
-                actor=actor,
-                idea_reason=idea_reason,
-            )
-            if stored.action_id is None:
-                logger.error(
-                    "The tool %s was let through for a cost (it ended %s) but the action could "
-                    "not be recorded nor audited: check what it did",
-                    tool_name,
-                    record.status,
-                )
-            return stored
-        # Something now asks more than their plain yes: it waits, as that says.
-        now = again
-    rule = now.rule if isinstance(now, Allow) else None
-    asked = most_demanding_asked(
-        waiting_for.asked,
-        what_to_ask(judgement if weighed else None, rule=rule, raised=None),
-    )
-    return await _waits(
-        ctx,
-        reply_id,
-        tool_name,
-        arguments,
-        action,
-        now,
-        asked,
-        None,
-        judgement,
-        approver_at_least=waiting_for.approver,
-        actor=actor,
-        domo_asks=waiting_for.domo_asks,
-        idea_reason=idea_reason,
-        idea=idea,
-        marked=taken is not None,
-    )
 
 
 async def handle_tool_call(
@@ -2622,7 +2210,6 @@ async def _handled(
     # silent type an idea of his reaches) and is no chain; it is used up once the call is
     # described, whatever becomes of it then.
     marked = ctx.own_idea if _takes_the_mark(tool) else None
-    in_their_turn = marked is not None and not ctx.on_his_own
     # Who the call is judged as: the person, or Domo for his own acts, for an idea he marked and
     # in a turn of his own. The mark lifts only a right not given: in a person's turn the barrier
     # decides for them too (R26), and it never changes who is asked.
@@ -2633,387 +2220,111 @@ async def _handled(
         return await _through_access(
             tool, tool_name, arguments, ctx, reply_id, steps, actor=actor, marked=marked
         )
-    found = await _described_and_decided(
-        tool, tool_name, arguments, ctx, actor, for_the_person=in_their_turn
-    )
+    plan = await _chain_planned(tool, tool_name, arguments, ctx, actor)
     steps.done("decided")
-    if isinstance(found, ActionRecord):
-        # Nothing was decided, so nothing ran, and the mark waits for the next call.
-        return await _recorded(ctx, reply_id, found)
-    action, decision, plan = found
-    taken = ctx.take_own_idea() if marked is not None else None
-    idea = idea_of(ctx, taken)
-    idea_reason = None if idea is None else idea.reason or None
-    if in_their_turn and idea is not None:
-        # The socle first: what the owner denied the person of the turn on purpose is never done
-        # as an idea of Domo's in their turn, and no judge is asked. A right merely not given is
-        # told to the judge.
-        theirs = await _their_rights_on(ctx, action.action_type)
-        if isinstance(theirs, str):
-            # Nothing was decided, so nothing ran: it may be tried again.
-            record = undecided_record(tool_name, action.action_type, theirs)
-            return await _recorded(ctx, reply_id, record, idea_reason=idea_reason)
-        denied, lacks = theirs
-        if denied:
-            # Refused for the person, on the owner's word: audited under them.
-            refusal = Refuse("not_allowed", side="person")
-            record = _refused(tool_name, action.action_type, "not_allowed", side="person")
-            return await _recorded(
-                ctx,
-                reply_id,
-                record,
-                action=action,
-                decision=refusal,
-                actor=ctx.actor,
-                idea_reason=idea_reason,
-            )
-        if lacks:
-            idea = replace(idea, lacks_the_right=True)
-    # What Domo asked for the next action reaches this one, whatever becomes of it: refused or
-    # not done, it is used up, and no other action of the answer inherits it.
-    # A silent action (never shown, never judged) never uses it up: it is meant for a later one.
-    raised = (
-        None
-        if action.action_type in CHANGES_NOTHING or is_silent(action.action_type)
-        else ctx.take_ask_more()
+    if isinstance(plan, ActionRecord):
+        # Nothing was decided, so nothing ran.
+        return await _recorded(ctx, reply_id, plan)
+    return await _chain_through_access(
+        tool, tool_name, arguments, ctx, reply_id, steps, plan=plan, actor=actor
     )
-    if isinstance(decision, Refuse):
-        record = _refused(
-            tool_name,
-            action.action_type,
-            decision.reason,
-            limit=decision.limit,
-            side=decision.side,
-        )
-        if plan is not None and plan.refused_step is not None:
+
+
+async def _chain_through_access(
+    tool: InternalTool,
+    tool_name: str,
+    arguments: JsonObject,
+    ctx: ToolContext,
+    reply_id: uuid.UUID | None,
+    steps: Steps,
+    *,
+    plan: "ChainPlan",
+    actor: Actor,
+) -> ActionRecord:
+    """A chain, planned (each step through level 0: ``tools.chain.DoInOrder.plan``), then decided
+    as a whole (``access_step.chain_decided``: the judge reads it once when one step had no rule):
+    refused with the step that refused it, stored as one request that waits (one yes for all of
+    it), or run (at once, or under a request of its own when it waits for an arrival)."""
+    action = plan.action
+    idea = idea_of(ctx, None)
+    idea_reason = None if idea is None else idea.reason or None
+    # What Domo asked for the next action reaches this one, whatever becomes of it.
+    raised = ctx.take_ask_more()
+    raised_ask, raised_why = (None, None) if raised is None else raised
+    if isinstance(plan.decision, Refuse):
+        record = _refused(tool_name, action.action_type, plan.decision.reason)
+        if plan.refused_step is not None:
             # Which step of the chain refused it, from 1.
             refused: JsonObject = {**record.model_result, "step": plan.refused_step}
             record = replace(record, model_result=refused)
         return await _recorded(
-            ctx,
-            reply_id,
-            record,
-            action=action,
-            decision=decision,
-            actor=_refused_as(ctx, decision, actor),
+            ctx, reply_id, record, action=action, decision=plan.decision, actor=actor,
             idea_reason=idea_reason,
-        )
-    waiting_for = (
-        None if plan is not None else await _waits_for_a_yes(tool, tool_name, arguments, ctx)
-    )
-    steps.done("yes")
-    if isinstance(waiting_for, ActionRecord):
-        return await _recorded(
-            ctx,
-            reply_id,
-            waiting_for,
-            action=action,
-            decision=decision,
-            actor=actor,
-            idea_reason=idea_reason,
-        )
-    if (
-        waiting_for is not None
-        and waiting_for.judge_first
-        and isinstance(decision, Allow)
-        and decision.rule is None
-    ):
-        # The person's own yes for a cost, within their limit: weighed by the judge first.
-        return await _their_cost_weighed(
-            ctx,
-            reply_id,
-            tool,
-            tool_name,
-            arguments,
-            action,
-            decision,
-            waiting_for,
-            actor=actor,
-            idea=idea,
-            taken=taken,
-            idea_reason=idea_reason,
-        )
-    if waiting_for is not None:
-        # Any other call that carries a yes waits for it, never judged (an approver's agreement,
-        # an owner's rule, a proof: the code's, not the judge's to weigh).
-        return await _waits(
-            ctx,
-            reply_id,
-            tool_name,
-            arguments,
-            action,
-            decision,
-            waiting_for.asked,
-            None,
-            None,
-            approver_at_least=waiting_for.approver,
-            actor=actor,
-            domo_asks=waiting_for.domo_asks,
-            idea_reason=idea_reason,
-            idea=idea,
-            marked=taken is not None,
-        )
-    judgement: Judgement | None = None
-    asked: Asked | None = None
-    owners_rule_on_him = False
-    if (
-        needs_the_judge(action.action_type)
-        or decision.judge_identity
-        or _world_changed_after_outside_words(action.action_type, arguments, ctx)
-    ):
-        # The code not sure of who asks (``judge_identity``): the judge weighs it whatever the
-        # type's usual judging, and its silence asks a proof.
-        never_ask = decision.never_ask if plan is None else plan.never_ask
-        says = (
-            describe_for_people(action, arguments, REFERENCE)
-            if plan is None
-            else describe_chain(plan.arguments, REFERENCE)
-        )
-        if plan is None and decision.judge_identity:
-            # Who asks is doubted: what it may do in the house with a risk is told (O1/O3).
-            says = _with_risky_acts(says, tool)
-        # An idea of his is asked of his judge once more when it was silent; still silent, he
-        # does nothing for now and asks nobody (spec part 7). So is a call of a turn that answers
-        # the person but was told words from outside, before the fallback asks them a yes (audit
-        # CNV-2, ruling R6).
-        for _ in range(2 if idea is not None or _answers_with_outside_words(ctx) else 1):
-            judgement = await consult_the_judge(
-                ctx,
-                actor=actor,
-                action=action,
-                says=says,
-                rights=rights_say(decision, judged_first=plan is None),
-                steps=() if plan is None else plan.steps,
-                owner_rule=owner_rule_of(never_ask),
-                idea=idea,
-                identity_doubted=decision.judge_identity,
-            )
-            if judgement.fallback is None:
-                break
-        assert judgement is not None
-        if idea is not None and judgement.fallback is not None:
-            record = judge_silent(tool_name, action.action_type)
-            return await _recorded(
-                ctx,
-                reply_id,
-                record,
-                action=action,
-                decision=decision,
-                judged=judgement,
-                actor=actor,
-                idea_reason=idea_reason,
-            )
-        if judgement.fallback is not None and _a_verdict_needed(action, plan):
-            # Only the judge's verdict lets it go: silent, nothing is done and nobody is asked.
-            record = not_weighed(tool_name, action.action_type)
-            return await _recorded(
-                ctx,
-                reply_id,
-                record,
-                action=action,
-                decision=decision,
-                judged=judgement,
-                actor=actor,
-                idea_reason=idea_reason,
-            )
-        if judgement.verdict == "do_not":
-            record = refused_by_the_judge(tool_name, action.action_type, judgement.reason)
-            return await _recorded(
-                ctx,
-                reply_id,
-                record,
-                action=action,
-                decision=decision,
-                judged=judgement,
-                actor=actor,
-                idea_reason=idea_reason,
-                # A refusal of the judge is a fact (spec 9.1), with the reason that may be said to
-                # the person (the journal alone keeps `noted`: it may tell of someone else).
-                noted=_Noted("judge_refused", "domo", idea is not None, judgement.reason or None),
-            )
-        asked = what_to_ask(
-            judgement,
-            rule=decision.rule if plan is None else plan.rule,
-            raised=raised,
-            never_ask=never_ask,
-        )
-        if decision.judge_identity:
-            asked = _before_the_doubt(
-                asked,
-                rule=decision.rule if plan is None else plan.rule,
-                raised=raised,
-                never_ask=never_ask,
-            )
-        if asked is None and warned_first(judgement, action, plan, never_ask):
-            # What a judge must have weighed first (the last key) never runs on its silence, nor
-            # on a do under the owner's "never ask me" with conditions: a plain yes is asked.
-            # Only his "never ask me" outright (at_all) lets it run.
-            asked = Asked("yes", "judge", None)
-        through = _judged_through(decision, judgement, plan, asked)
-        if plan is None and (isinstance(decision, Allow) or through) and asked is None:
-            # About to run on a decision made before the judge: what the barrier says now
-            # decides. (A chain's runner reads the person and the barrier again at each step.)
-            again = await _decided_again(ctx, tool, tool_name, action, taken)
-            if isinstance(again, ActionRecord):
-                return await _recorded(
-                    ctx,
-                    reply_id,
-                    again,
-                    action=action,
-                    judged=judgement,
-                    actor=actor,
-                    idea_reason=idea_reason,
-                )
-            if isinstance(again, Refuse):
-                record = _refused(
-                    tool_name,
-                    action.action_type,
-                    again.reason,
-                    limit=again.limit,
-                    side=again.side,
-                )
-                return await _recorded(
-                    ctx,
-                    reply_id,
-                    record,
-                    action=action,
-                    decision=again,
-                    judged=judgement,
-                    actor=_refused_as(ctx, again, actor),
-                    idea_reason=idea_reason,
-                )
-            if (
-                through
-                and isinstance(again, NeedsApproval)
-                and isinstance(decision, NeedsApproval)
-                and again.judge_first
-                and (again.approver, again.question) == (decision.approver, decision.question)
-            ):
-                # The agreement the judge was left to decide, still the same: its do spares it.
-                again = Allow(again.rule, again.never_ask)
-            decision = again
-            asked = what_to_ask(
-                judgement,
-                rule=decision.rule,
-                raised=raised,
-                never_ask=decision.never_ask,
-            )
-            if asked is None and action.action_type in WARNED_FACTS:
-                # What the judge weighed must still be what runs: described again, a fact it
-                # must weigh first (the last key) that became true meanwhile asks a plain yes,
-                # for the action as it is now.
-                now_described = await _described_again(tool, arguments, actor, ctx)
-                if now_described is not None and warned_since(
-                    action.action_type, now_described.facts, action.facts
-                ):
-                    action = now_described
-                    asked = Asked("yes", "judge", None)
-    elif plan is None and is_made(action.action_type) and decision.rule is not None:
-        # An owner's rule asks before one of Domo's tools (spec 5.8, final review I2): asked as
-        # he says, with no judge; the request waits and is shown like any other.
-        asked = Asked(decision.rule, "rule", None)
-    elif plan is None and isinstance(decision, Allow) and decision.rule is not None:
-        # The owner's rule on what no judge weighs (a plan, a memory, what he keeps on his own:
-        # ruling R41): asked as he says, whatever the type changes or shows, with what Domo
-        # raised; the request waits and is shown, and it is the owner's rule on him, so the owner
-        # answers it.
-        asked = what_to_ask(None, rule=decision.rule, raised=raised, never_ask=decision.never_ask)
-        owners_rule_on_him = actor.subject == "domo"
+        )  # fmt: skip
+    outcome = await access_step.chain_decided(ctx, plan, actor, idea=idea)
     steps.done("weighed")
-    if isinstance(decision, Allow) and asked is None:
-        if plan is not None and plan.waits > 0:
-            # A chain let through that waits for an arrival keeps a request for the upkeep.
-            record = ActionRecord(tool_name, action.action_type, "done", None, {}, {})
-            return await run_with_a_request(
-                ctx, reply_id, record, plan=plan, tool=tool, tool_name=tool_name, judged=judgement
-            )
-        if action.action_type in JUDGED_WITHIN:
-            # What it carries is judged inside it: Domo's raise goes to that judgement (F15),
-            # and is used up with this call whatever it does.
-            ctx.ask_more = raised
-            try:
-                record = await execute_allowed(tool, tool_name, action.action_type, arguments, ctx)
-            finally:
-                ctx.ask_more = None
-        elif is_made(action.action_type):
-            # A launch of one of his own tools runs on a copy of the context that says who it
-            # was judged as: several launches of one answer run at the same time
-            # (``chat.agent.run_turn``'s ``together``), and none writes it on the turn's. What a
-            # launch marks the turn with (``raise_outside_text``) is shared by every copy.
-            record = await execute_allowed(
-                tool, tool_name, action.action_type, arguments, replace(ctx, judged_as=actor)
-            )
+    if isinstance(outcome, str):
+        # Nothing was decided, so nothing ran: it may be tried again.
+        record = undecided_record(tool_name, action.action_type, outcome)
+        return await _recorded(ctx, reply_id, record, idea_reason=idea_reason)
+    if isinstance(outcome, AccessStop):
+        if outcome.reason == "judge":
+            record = refused_by_the_judge(tool_name, action.action_type, outcome.said)
+            noted = _Noted("judge_refused", "domo", idea is not None, outcome.said or None)
         else:
-            # A tool whose facts a judge must weigh first is told what was judged
-            # (``ToolContext.described_action``): it never runs on a fact that became true since.
-            run_ctx = (
-                replace(ctx, described_action=action)
-                if plan is None and action.action_type in WARNED_FACTS
-                else ctx
-            )
-            # Who it was judged as, while it runs: whom the tool records as having acted.
-            run_ctx.judged_as = actor
-            try:
-                record = await execute_allowed(
-                    tool, tool_name, action.action_type, arguments, run_ctx
-                )
-            finally:
-                run_ctx.judged_as = None
-            if plan is not None and record.confirmation_id is not None:
-                # A chain run at once whose rest waits for someone's agreement, in a request
-                # (``tools.chain``): stored as an action that waits on it, its line following
-                # the request, never saying the chain was done.
-                record = replace(record, status="waiting")
-    else:
-        whose = None if plan is not None else await _whose_yes(tool, tool_name, arguments, ctx)
-        his = isinstance(tool, ActsAsDomo)
-        if isinstance(whose, ActionRecord):
-            return await _recorded(
-                ctx,
-                reply_id,
-                whose,
-                action=action,
-                decision=decision,
-                judged=judgement,
-                actor=actor,
-                idea_reason=idea_reason,
-            )
+            record = _refused(tool_name, action.action_type, _ACCESS_REFUSALS[outcome.reason])
+            noted = None
+        return await _recorded(
+            ctx, reply_id, record, action=action, actor=actor, idea_reason=idea_reason,
+            noted=noted,
+        )  # fmt: skip
+    if isinstance(outcome, AccessAsk) or raised_ask is not None:
+        # One request for the whole chain, one yes: whose the code says (a chain waits here,
+        # ``access_step.chain_approver``), asking the more demanding of what access and Domo ask.
+        approver: Approver = (
+            access_step.chain_approver(outcome) if isinstance(outcome, AccessAsk) else "self"
+        )
+        asks: list[Asked | None] = []
+        if isinstance(outcome, AccessAsk):
+            by: AskedBy = "rule" if outcome.rule_id is not None else "judge"
+            asks.append(Asked(outcome.ask, by, outcome.said or None))
+        if raised_ask is not None:
+            asks.append(Asked(raised_ask, "domo", raised_why))
         return await _waits(
             ctx,
             reply_id,
             tool_name,
             arguments,
             action,
-            decision,
-            asked,
+            NeedsApproval(approver) if approver != "self" else Allow(),
+            most_demanding_asked(*asks),
             plan,
-            judgement,
+            None,
             actor=actor,
-            # Domo's own request for an act of his own (an opening, ruling R24); a person's own
-            # call stays theirs and waits for the person the thing concerns (an account the
-            # owner removed, asked again: Task 27), the tool's approver the least (R71).
-            approver_at_least="owner" if owners_rule_on_him else whose or "self",
-            # The owner's rule on an act of his: his request, the owner's to answer, in the
-            # owner's own turn too (never one nobody may say yes to).
-            domo_asks=(whose is not None and his) or owners_rule_on_him,
-            # ... and replayed in the person's turn, for them, never on his own (R1).
-            in_their_turn=owners_rule_on_him,
-            to_the_concerned=whose is not None and not his,
             idea_reason=idea_reason,
             idea=idea,
-            marked=taken is not None,
         )
+    if plan.waits > 0:
+        # A chain let through that waits for an arrival keeps a request for the upkeep.
+        record = ActionRecord(tool_name, action.action_type, "done", None, {}, {})
+        return await run_with_a_request(
+            ctx, reply_id, record, plan=plan, tool=tool, tool_name=tool_name
+        )
+    # Who it was decided for, while it runs.
+    ctx.judged_as = actor
+    try:
+        record = await execute_allowed(tool, tool_name, action.action_type, arguments, ctx)
+    finally:
+        ctx.judged_as = None
+    if record.confirmation_id is not None:
+        # A chain run at once whose rest waits for someone's yes, in a request (``tools.chain``):
+        # stored as an action that waits on it, its line following the request.
+        record = replace(record, status="waiting")
     steps.done("ran")
     stored = await _recorded(
-        ctx,
-        reply_id,
-        record,
-        action=action,
-        decision=decision,
-        judged=judgement,
-        actor=actor,
+        ctx, reply_id, record, action=action, decision=plan.decision, actor=actor,
         idea_reason=idea_reason,
-    )
+    )  # fmt: skip
     steps.done("recorded")
     if stored.action_id is None and reply_id is not None:
         logger.error(

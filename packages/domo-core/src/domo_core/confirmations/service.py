@@ -175,6 +175,7 @@ from domo_core.access.actor import (
     domo_actor,
 )
 from domo_core.access.again import held_back
+from domo_core.access.chain import ChainBasis
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
@@ -284,7 +285,6 @@ from domo_core.policy.barrier import (
     record_decision,
     writes_for_domo,
 )
-from domo_core.policy.decision import ChainBasis
 from domo_core.policy.rights import Approver, RightsTable, load_rights
 from domo_core.text import is_plain_line
 from domo_core.texts.view import REFERENCE
@@ -4380,7 +4380,7 @@ async def _amend_chain(
         rights=rights_say(decision),
         steps=plan.steps,
         request=request,
-        owner_rule=owner_rule_of(plan.never_ask),
+        owner_rule=None,
         # Its reason goes back to whoever changes it, theirs only when the case is.
         told_to=decider.id,
     )
@@ -4421,11 +4421,11 @@ async def _amend_chain(
         steps=plan.steps,
         new=[match.kind != "kept" for match in matches],
         raised=raised,
-        never_ask=plan.never_ask,
+        never_ask=None,
         yes_already_given=False,
-        chain_rule=plan.chain_rule,
+        chain_rule=None,
     )
-    if given_by_the_change(asked) and warned_first(judgement, plan.action, plan, plan.never_ask):
+    if given_by_the_change(asked) and warned_first(judgement, plan.action, plan, None):
         # A step a judge must weigh first (the last key), on a silent judge: asked again.
         asked = Asked("yes", "judge", None)
     if by_the_rights or not given_by_the_change(asked):

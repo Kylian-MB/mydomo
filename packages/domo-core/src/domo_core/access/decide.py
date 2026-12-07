@@ -19,7 +19,7 @@ Five steps at most and one model call at most (part 7): each answer counts them.
 """
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -160,13 +160,8 @@ async def decide_now(
         case Yes():
             return Go(answer.by, answer.rule_id, steps=count.steps)
         case AskFirst():
-            owner = await owner_of_now(session, now)
             count.step("whom")
-            approver: Approver = "owner" if answer.of == owner else "adult"
-            return Ask(
-                "yes", approver, answer.of, ("ask me first",), rule_id=answer.rule_id,
-                steps=count.steps,
-            )  # fmt: skip
+            return replace(await asked_first(session, answer, now), steps=count.steps)
         case No() if answer.reason == "lock" and emergency:
             verdict = await judge(
                 question, NoRule(("a lock, in an emergency",)), action, "emergency"
@@ -189,13 +184,29 @@ async def decide_now(
     verdict = await judge(question, answer, action, "act")
     count.step("judge")
     count.model_calls += 1
+    outcome = await from_verdict(session, question, answer, verdict, now)
+    if isinstance(outcome, Ask):
+        count.step("whom")
+    return replace(outcome, steps=count.steps, model_calls=count.model_calls)
+
+
+async def asked_first(session: AsyncSession, answer: AskFirst, now: datetime) -> Ask:
+    """An "ask me first" lock: the yes of the one who set it (the owner where he is, anyone else
+    in their own conversation), and nothing else."""
+    owner = await owner_of_now(session, now)
+    approver: Approver = "owner" if answer.of == owner else "adult"
+    return Ask("yes", approver, answer.of, ("ask me first",), rule_id=answer.rule_id)
+
+
+async def from_verdict(
+    session: AsyncSession, question: Question, why: NoRule, verdict: Verdict, now: datetime
+) -> Outcome:
+    """What the judge's ``verdict`` on ``question`` (which the code had no rule for, ``why``)
+    comes to: ``Go``, ``Stop``, or ``Ask`` of whom the code says (part 3.4). Also for a chain,
+    whose steps the judge reads once as a whole (``access.chain``)."""
     if verdict.verdict == "do":
-        return Go("judge", reason=verdict.reason, steps=count.steps, model_calls=count.model_calls)
+        return Go("judge", reason=verdict.reason)
     if verdict.verdict == "do_not":
-        return Stop("judge", verdict.reason, steps=count.steps, model_calls=count.model_calls)
+        return Stop("judge", verdict.reason)
     ask, approver, concerned = await _whom(session, question, verdict.doubt, now)
-    count.step("whom")
-    return Ask(
-        ask, approver, concerned, answer.why, verdict.reason, steps=count.steps,
-        model_calls=count.model_calls,
-    )  # fmt: skip
+    return Ask(ask, approver, concerned, why.why, verdict.reason)

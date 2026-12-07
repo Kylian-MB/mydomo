@@ -96,6 +96,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor, actor_label
+from domo_core.access.grants import keep_for_trigger
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
 from domo_core.actions.catalog import MADE_PREFIX
@@ -1908,6 +1909,10 @@ class MadeToolLaunchWhen:
                 who = person.display_name
             session.add(trigger)
             await session.flush()
+            # Judged now, with this call: each time it fires, level 0 alone reads this grant.
+            await keep_for_trigger(
+                session, ctx.actor, trigger.id, trigger.for_person_id, f"{MADE_PREFIX}{tool.name}"
+            )
             result: JsonObject = {
                 "id": str(trigger.id),
                 "kind": trigger.kind,

@@ -161,8 +161,14 @@ async def fire(deps: LaunchDeps, firings: Sequence[Firing]) -> None:
             for_whom = HOUSE if person is None else ForWhom(person)
             # Its program's requests are answered while it runs; the wakes they ask are given
             # once it ends.
+            # Level 0 alone, with the grant the trigger kept when it was set.
             launched = await launch(
-                deps, firing.tool_id, arguments=firing.arguments, for_whom=for_whom, cause="trigger"
+                deps,
+                firing.tool_id,
+                arguments=firing.arguments,
+                for_whom=for_whom,
+                cause="trigger",
+                trigger_id=firing.trigger_id,
             )
             if _sandbox_down(launched):
                 await _missed(deps, firing, asking)

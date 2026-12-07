@@ -25,6 +25,8 @@ from pydantic import JsonValue
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import domo_actor
+from domo_core.access.grants import keep_for_trigger
 from domo_core.actions.catalog import MADE_PREFIX
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.open_catalog import load_policy
@@ -147,6 +149,10 @@ async def time_trigger(
     )
     session.add(trigger)
     await session.flush()
+    # Judged now, as the program's gesture: each time it fires, level 0 alone reads this grant.
+    await keep_for_trigger(
+        session, domo_actor(), trigger.id, for_person_id, f"{MADE_PREFIX}{tool.name}"
+    )
     return trigger
 
 

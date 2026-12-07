@@ -51,11 +51,11 @@ if TYPE_CHECKING:
     # chain's module, the chat's records and the confirmations' service import this one, the
     # barrier's decision reads the household, whose service imports this one too, and the writing
     # of the texts reads the keys, whose tools import this one.
+    from domo_core.access.chain import ChainBasis
     from domo_core.chat.agent import ActionRecord
     from domo_core.confirmations.service import AmendOutcome, DecideOutcome
     from domo_core.conversation.shelf import Recent, Shelf
     from domo_core.madetools.launch import LaunchDeps
-    from domo_core.policy.decision import ChainBasis
     from domo_core.texts.scheduler import TextWriting
     from domo_core.tools.chain import ChainPlan
 

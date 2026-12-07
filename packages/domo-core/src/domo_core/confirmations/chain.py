@@ -27,33 +27,25 @@ a chain that stopped (``tools.chain.ChainContinue``).
    (``needs_confirmation``);
 1. the step is described again by its tool, with the facts of now (Ruling R6), within
    ``_DESCRIBE_SECONDS``, for the person as the chain judges them
-   (``policy.decision.judged_actor``): a tool that always refuses some situations (handing the
+   (``access.chain.judged_actor``): a tool that always refuses some situations (handing the
    owner's role over by anyone but the owner of now, changing the owner's role) refuses them on
    the facts of now, whatever role the chain remembers. A call its tool no longer accepts, that
    fails or takes too long to describe, or that now describes another type of action, or another
    target than the action stored when the chain was asked for, stops the chain:
    ``no_longer_possible``. A step checked in its turn has no stored action: its target is first
    known now, and the action it is described as now is stored on its row once it is done;
-2. it goes through the barrier: for a request, under the rule of the chain
-   (``policy.decision.decide_in_chain``, with what the request remembers of the one who asked,
-   ``ChainBasis``, and the actions of its steps done so far), for a step as it was asked for
-   (``PlannedStep.with_basis``); a step changed or added when the chain was changed is judged,
-   and described, for the person as they are now (``decide_now``: spec 4.1, last point); for a
-   chain that runs at once, as any call of the person's (``decide_now``), the steps it did so far
-   counting in the history a limit reads. Rights or facts that cannot be read stop the chain
-   before the step runs (``CHECK_FAILED``). A ``Refuse`` stops the chain, with its reason. A
-   ``NeedsApproval`` no yes covers makes the rest of the chain (that step and those after it)
-   wait for the barrier's approver for that step (``waiting``, JDG-9): nothing is dropped. In a
-   request somebody said yes to, the yes of the chain covers the step
-   (``confirmations.store.covers``), unless the barrier now asks for a more demanding approver
-   than the one who said yes (a right changed meanwhile): the request then waits for that yes
-   (Ruling R27), as ``confirmations.service`` reroutes a request, with its steps done so far kept.
-   A chain the judge let through under a request (``decided_via`` ``judge``: nobody said yes to
-   it) waits the same way, asking what the owner's rule on the step asks, else a plain yes of the
-   approver. A chain that runs at once has no request: the run says where it waits
-   (``ChainRun.asked``, ``RestAsked``), and its caller stores the request for its rest
-   (``tools.chain``). The yes of the right person runs the rest, each step again under the
-   barrier; their no ends it;
+2. it reads level 0 again, the base and the locks alone (``access.again.held_back``, design of
+   step 3, part 3.8): the chain was decided as a whole when it was asked for, and its yes, or
+   access letting it through, covers its steps; a lock set since wins. A step as it was asked for
+   (``PlannedStep.with_basis``) is read for the person as the chain judges them
+   (``access.chain.judged_actor``, with what the request remembers of the one who asked,
+   ``ChainBasis``, and the actions of its steps done so far); a step changed or added when the
+   chain was changed, and a step of a chain that runs at once, for the person as they are now.
+   Facts that cannot be read stop the chain before the step runs (``CHECK_FAILED``). A
+   ``Refuse`` stops the chain, with its reason. A step that became one a judge must weigh first
+   since the chain was decided (``newly_warned``) waits for a plain yes: a chain that runs at
+   once has no request, so the run says where it waits (``ChainRun.asked``, ``RestAsked``), and
+   its caller stores the request for its rest (``tools.chain``);
 3. it runs, as a call the barrier allowed (``conversation.execution.execute_allowed``, which
    limits its time), in the context of the one who asked, told the action it was described as now
    (``ToolContext.described_action``) and that it is a step of a chain (``ToolContext.in_a_chain``:
@@ -107,7 +99,7 @@ one that failed and whether it may have acted, and what changed.
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Final, Literal
@@ -117,6 +109,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
+from domo_core.access.again import held_back
+from domo_core.access.chain import ChainBasis, judged_actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import is_made, warned_since
@@ -143,8 +137,6 @@ from domo_core.confirmations.steps import (
 from domo_core.confirmations.store import (
     action_type_of,
     approver_facts,
-    asked_of,
-    covers,
     requester_of,
     warned_one,
 )
@@ -157,15 +149,14 @@ from domo_core.conversation.execution import (
 from domo_core.household.models import Invitation
 from domo_core.household.service import is_open, resolve_invitation
 from domo_core.llm.types import JsonObject
-from domo_core.policy.asks import Asked, most_demanding_asked
 from domo_core.policy.barrier import (
     Allow,
     Decision,
     NeedsApproval,
+    RefusalReason,
     Refuse,
     record_decision,
 )
-from domo_core.policy.decision import ChainBasis, decide_in_chain, decide_now, judged_actor
 from domo_core.policy.rights import Approver, load_rights
 from domo_core.prompts import ChainReport, JustDecided
 from domo_core.text import name_key
@@ -189,6 +180,13 @@ logger = logging.getLogger(__name__)
 _DESCRIBE_SECONDS: Final = 60.0
 _CHECK_SECONDS: Final = 15.0
 _STORE_SECONDS: Final = 15.0
+
+# What a refusal of level 0 is told as (as ``conversation.execution`` tells a call's).
+LEVEL0_REFUSALS: Final[Mapping[str, RefusalReason]] = {
+    "base": "not_allowed",
+    "lock": "not_allowed",
+    "directive": "owner_directive",
+}
 
 # The steps a run does: those still to do, and those a stop left.
 _TO_RUN: Final = frozenset({"planned", "stopped"})
@@ -620,22 +618,6 @@ class _Runner:
         match decision:
             case Refuse(reason=reason, limit=limit):
                 return await self._stop(position, step, reason, audited=audited, limit=limit)
-            case NeedsApproval():
-                if self.request_id is None:
-                    # Nobody said yes to a chain that runs at once: its rest waits for the
-                    # approver's yes, in a request its caller stores (JDG-9).
-                    asked = RestAsked(position, judged, action, decision, tuple(self.done_here))
-                    return self._ran(
-                        "waiting", left=self._left_from(position), need=decision, asked=asked
-                    )
-                if (
-                    self.decider is None
-                    or not self.said_yes
-                    or not await self._covered(self.decider, decision.approver)
-                ):
-                    # No yes covers the step (nobody said one to a chain the judge let through):
-                    # its rest waits for the approver's yes (Ruling R27, JDG-9).
-                    return await self._reroute(position, step, decision, judged, action)
             case Allow():
                 pass
         if newly_warned(action, step):
@@ -798,51 +780,29 @@ class _Runner:
                     return invitation
         return await _open_invitation(session, c, name, now, made_by_the_requester_only=False)
 
-    async def _covered(self, decider: Person, needed: Approver) -> bool:
-        """Whether the yes ``decider`` gave to the chain covers a step that needs the agreement
-        of ``needed`` (``store.covers``), under the rights in force now."""
-        async with self.ctx.session_factory() as session:
-            rights = await load_rights(session)
-        return covers(
-            self.given, needed, decider, self.ctx.person.id, rights=rights, policy=self.ctx.policy
-        )
-
     async def _decided(
         self, actor_now: Actor, action: DescribedAction, basis: ChainBasis | None
-    ) -> tuple[Actor, Decision] | None:
-        """The barrier's decision on the step, and the person as judged: under the rule of the
-        chain with ``basis``, else as any call of theirs now; ``None`` when the rights or the facts
-        could not be read, or not within ``_CHECK_SECONDS`` (nothing may run then)."""
+    ) -> tuple[Actor, Allow | Refuse] | None:
+        """Whether the step runs now, and the person as judged (``access.chain.judged_actor`` with
+        ``basis``, else as they are now): the base and the locks read again
+        (``access.again.held_back``: a lock set since the chain was decided wins, design of step 3,
+        part 3.8), nothing else; ``None`` when the facts could not be read, or not within
+        ``_CHECK_SECONDS`` (nothing may run then)."""
         ctx = self.ctx
+        judged = actor_now if basis is None else judged_actor(actor_now, basis, self.done_actions)
         with anyio.move_on_after(_CHECK_SECONDS):
             try:
                 async with ctx.session_factory() as session:
-                    if basis is None:
-                        decision = await decide_now(
-                            session,
-                            actor_now,
-                            action,
-                            ctx.policy,
-                            ctx.clock(),
-                            unrecorded=tuple(self.unrecorded),
-                        )
-                        return actor_now, decision
-                    return await decide_in_chain(
-                        session,
-                        actor_now,
-                        action,
-                        ctx.policy,
-                        ctx.clock(),
-                        basis=basis,
-                        done=tuple(self.done_actions),
-                    )
+                    held = await held_back(session, judged, action, ctx.policy, ctx.clock())
             except Exception as error:
                 logger.error(
-                    "The rights could not be read for a step of a chain (%s)",
-                    type(error).__name__,
+                    "The facts could not be read for a step of a chain (%s)", type(error).__name__
                 )
                 return None
-        logger.error("Reading the rights for a step of a chain took too long")
+            if held is None:
+                return judged, Allow()
+            return judged, Refuse(LEVEL0_REFUSALS[held.reason])
+        logger.error("Reading the facts for a step of a chain took too long")
         return None
 
     async def _about_to_run(self, position: int) -> None:
@@ -1076,62 +1036,6 @@ class _Runner:
         return self._ran(
             "waiting", left=self._left_from(position), need=need, their_yes=need is None
         )
-
-    async def _reroute(
-        self,
-        position: int,
-        step: PlannedStep,
-        need: NeedsApproval,
-        judged: Actor,
-        action: DescribedAction,
-    ) -> ChainRun:
-        """The yes given to the chain does not cover the step (a more demanding approver is asked
-        for now): its request waits for that yes again (Ruling R27), asking what it asked, with
-        what Domo could not tell when a limit sends it to the owner, and its age; nothing of the
-        yes is kept on it. A chain the judge let through (nobody said yes, it asked nothing) asks
-        what the owner's rule on the step asks (``need.rule``, asked by ``rule``), else a plain yes
-        of the approver. Audited as ``confirmations.service`` reroutes a request (the barrier's
-        decision on the step, then ``confirmation.rerouted``), committed."""
-        assert self.request_id is not None and self.decider is not None
-        with anyio.fail_after(_STORE_SECONDS):
-            async with self.ctx.session_factory() as session:
-                found = await session.execute(
-                    select(Confirmation)
-                    .where(Confirmation.id == self.request_id)
-                    .with_for_update()
-                    .execution_options(populate_existing=True)
-                )
-                c = found.scalar_one_or_none()
-                if c is None or c.status != "executing":
-                    raise LookupError("the request of the chain is not being carried out")
-                before = c.approver_kind
-                c.status = "pending"
-                c.approver_kind = need.approver
-                c.ask_reason = need.question
-                if not self.said_yes:
-                    rule = None if need.rule is None else Asked(need.rule, "rule")
-                    asked = most_demanding_asked(asked_of(c), rule) or Asked("yes", "approver")
-                    c.ask, c.asked_by, c.ask_why = asked.ask, asked.by, asked.why
-                    c.warned = asked.warned
-                c.decided_by = None
-                c.decided_at = None
-                c.decided_via = None
-                c.decided_message_id = None
-                await session.flush()
-                await record_decision(session, judged, action, need, tool_name=step.tool_name)
-                await append_audit(
-                    session,
-                    actor=f"person:{self.decider.id}",
-                    action="confirmation.rerouted",
-                    details={
-                        "confirmation_id": str(c.id),
-                        "action_type": action_type_of(c),
-                        "approver_kind": c.approver_kind,
-                        "before": before,
-                    },
-                )
-                await session.commit()
-        return self._ran("waiting", left=self._left_from(position), need=need)
 
 
 async def _open_invitation(

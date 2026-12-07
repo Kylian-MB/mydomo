@@ -115,12 +115,22 @@ class AccessGrant(_Rule, Base):
         CheckConstraint("used >= 0", name="used_positive"),
         Index("ix_access_grants_person_id", "person_id", postgresql_where=text("ended_at IS NULL")),
         Index("ix_access_grants_role_id", "role_id", postgresql_where=text("ended_at IS NULL")),
+        Index(
+            "ix_access_grants_trigger_id",
+            "trigger_id",
+            postgresql_where=text("trigger_id IS NOT NULL"),
+        ),
     )
 
     amount_cents_at_most: Mapped[int | None]
     times: Mapped[int | None]
     used: Mapped[int] = mapped_column(server_default=text("0"), default=0)
     on_site: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
+    # The trigger this grant is kept for (``madetools.triggers``): it counts for that trigger's
+    # launches alone (``access.question.rules_of``), and goes with it.
+    trigger_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("made_tool_triggers.id", ondelete="CASCADE")
+    )
 
 
 class AccessLock(_Rule, Base):

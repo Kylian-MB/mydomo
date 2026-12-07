@@ -761,7 +761,7 @@ async def test_an_answer_too_slow_is_refused_too_slow(
     async def slow(*args: Any, **kwargs: Any) -> Any:
         await asyncio.sleep(5)
 
-    monkeypatch.setattr(means_module, "decide_now", slow)
+    monkeypatch.setattr(means_module, "program_decision", slow)
 
     async def program(request: RunRequest, ask: FakeAsk) -> Any:
         try:

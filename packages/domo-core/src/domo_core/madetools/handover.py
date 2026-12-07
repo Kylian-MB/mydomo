@@ -41,7 +41,7 @@ import uuid
 from collections.abc import Coroutine, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from domo_common.sandbox_api import JsonObject
 from pydantic import JsonValue
@@ -56,6 +56,9 @@ from domo_core.madetools.means import Chain, WakeFor
 from domo_core.madetools.models import HandRun, LaunchStop, MadeTool, MadeToolRun
 from domo_core.madetools.settings import own_values, span, value
 from domo_core.prompts import ToolWake
+
+if TYPE_CHECKING:
+    from domo_core.madetools.access_of import ProgramJudge
 
 logger = logging.getLogger(__name__)
 
@@ -301,6 +304,7 @@ async def launch_in_a_turn(
     yes: LaunchStop | None = None,
     judged_as_domo: bool = False,
     asked_by: Actor | None = None,
+    judge: "ProgramJudge | None" = None,
 ) -> Launched:
     """Launch ``tool`` for the turn of ``for_person`` (``None``: for the house, in a turn Domo
     acts in on his own, or a yes the owner gave to a stop of the house's; ``judged_as_domo``
@@ -315,8 +319,10 @@ async def launch_in_a_turn(
     (``AskingTool.of_run``) goes the same way, with its own code and arguments
     (``launch.launch_by_hand``: ``arguments`` is not read), told under ``BY_HAND``.
     ``asked_by``: who asked it in the turn, as the barrier saw them: how sure the code was of
-    them travels with the launch (``ForWhom.standing``), for the launches made from inside it."""
-    chain = Chain(turn_waits=True)
+    them travels with the launch (``ForWhom.standing``), for the launches made from inside it.
+    ``judge``: the judge of the person's turn, for a gesture the code has no rule for
+    (``madetools.access_of``)."""
+    chain = Chain(turn_waits=True, judge=judge)
     whom: WakeFor = None if for_person is None else for_person.id
     wakes = deps.wakes
     if wakes is None:

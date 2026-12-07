@@ -98,6 +98,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor, Standing, actor_label, domo_actor
+from domo_core.access.grants import trigger_grant_ids
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
@@ -117,6 +118,7 @@ from domo_core.db import SessionFactory
 from domo_core.household.settings import load_policy_settings
 from domo_core.learning.models import WentWrong
 from domo_core.learning.record import note_went_wrong, reason_code
+from domo_core.madetools.access_of import program_decision
 from domo_core.madetools.launches import record
 from domo_core.madetools.models import (
     OFFERED_PREFIX,
@@ -134,13 +136,13 @@ from domo_core.outward.literal import is_an_address, literal_zone
 from domo_core.outward.service import open_for
 from domo_core.people.sealed import SealedLinks
 from domo_core.policy.barrier import Allow, Refuse, record_decision
-from domo_core.policy.decision import decide_now
 from domo_core.prompts import ToolWake
 from domo_core.sandbox_client import Sandbox, SandboxBusy, SandboxNotHere, SandboxUnavailable
 from domo_core.toolsdb.store import ToolsBase
 
 if TYPE_CHECKING:
     # ``means`` launches tools in turn: it is imported where a launch runs.
+    from domo_core.madetools.access_of import ProgramJudge
     from domo_core.madetools.means import Chain, LaunchScope, Means
 
 logger = logging.getLogger(__name__)
@@ -408,6 +410,7 @@ async def launch(
     sealed: SealedLinks | None = None,
     heard: bool = False,
     catching_up: bool = False,
+    trigger_id: uuid.UUID | None = None,
 ) -> Launched:
     """Launch the tool ``tool_id`` with ``arguments``, for ``for_whom`` (a person, or ``HOUSE``),
     and say what came of it (see the module docstring). ``waited`` says whether a turn waits on
@@ -445,6 +448,8 @@ async def launch(
             judged_as_domo=judged_as_domo,
             heard=heard,
             catching_up=catching_up,
+            judge=None if within is None else within.chain.judge,
+            trigger_id=trigger_id,
         )
         steps.done("judged")
         if isinstance(ready, Launched):
@@ -594,21 +599,24 @@ async def _judged(
     tool_id: uuid.UUID,
     about: uuid.UUID | None,
     quiet: bool = False,
+    judge: "ProgramJudge | None" = None,
+    trigger_id: uuid.UUID | None = None,
 ) -> Launched | None:
-    """The barrier's word on launching the tool ``name`` for ``who``, audited: ``None`` when it
-    may go, else the launch refused (committed). Nobody can say yes outside a turn: what needs it
-    (someone's agreement, or a yes an owner's rule asks before the tool) is refused. A launch a
+    """Access's word on launching the tool ``name`` for ``who`` (``access_of.program_decision``),
+    audited: ``None`` when it may go, else the launch refused (committed). Level 0 alone, no
+    model, but for a tool a program launches in a person's turn (``judge``, the turn's); a
+    trigger's launch reads the grant its trigger keeps (``trigger_id``, ``triggers.grant_of``)
+    among the grants. Nobody can say yes outside a turn: what needs it is refused. A launch a
     trigger made that is refused is no longer silent: it is noted as a fact, and Domo is woken
     once with the reason (``_refusal_noted``); a turn reads its own refusal. ``quiet``: a plain
     allow is not audited (a launch by what a listen heard)."""
     # A launch for the house is judged as Domo's (``domo_actor``): it is the house's.
     action = described(name, for_house=who.subject == "domo")
     policy = await load_policy(session, deps.policy_base)
-    # Who asked it may be someone the code is not sure of (a launch from inside theirs): what the
-    # tool may reach decides whether it is ordinary (ruling T22, round 2).
-    tool = None if who.trusted else await session.get(MadeTool, tool_id)
-    risks = None if tool is None else await reach_of(session, tool)
-    decision = await decide_now(session, who, action, policy, now, risks=risks)
+    grants = None if trigger_id is None else await trigger_grant_ids(session, trigger_id)
+    decision = await program_decision(
+        session, who, action, policy, now, judge=judge, grant_ids=grants
+    )
     goes = isinstance(decision, Allow) and decision.rule is None and not decision.judge_identity
     if not (quiet and goes):
         await record_decision(session, who, action, decision, tool_name=f"{OFFERED_PREFIX}{name}")
@@ -682,6 +690,8 @@ async def _judged_and_counted(
     judged_as_domo: bool = False,
     heard: bool = False,
     catching_up: bool = False,
+    judge: "ProgramJudge | None" = None,
+    trigger_id: uuid.UUID | None = None,
 ) -> "_Ready | Launched":
     """The launch, judged and counted, ready to run, in one transaction; or what came of it when
     it may not run. ``heard``: not counted; ``catching_up``: see ``launch``."""
@@ -723,6 +733,8 @@ async def _judged_and_counted(
                 tool_id=tool.id,
                 about=None if person is None else person.id,
                 quiet=heard,
+                judge=judge,
+                trigger_id=trigger_id,
             )
             if refused is not None:
                 return refused

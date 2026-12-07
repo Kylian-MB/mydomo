@@ -258,3 +258,40 @@ async def start_person(session: AsyncSession, person: Person, by: Actor) -> None
 async def is_starting(session: AsyncSession, role_id: UUID) -> bool:
     row = await session.get(MadeRole, role_id)
     return row is not None and row.starting
+
+
+async def keep_for_trigger(
+    session: AsyncSession,
+    by: Actor,
+    trigger_id: UUID,
+    person_id: UUID | None,
+    action_type: str,
+) -> AccessGrant:
+    """The grant a trigger keeps, written when it is set (design of step 3, part 3.8): its launch
+    (``action_type``, ``made.<name>``) for the person it launches for (``person_id``; ``None``:
+    the house, the assistant's). The setting was decided as any call (``by``'s turn, or the
+    gesture of a program); this grant counts for that trigger's launches alone
+    (``access.question.rules_of``) and goes with it. Flushed."""
+    row = AccessGrant(
+        subject_kind="assistant" if person_id is None else "person",
+        person_id=person_id,
+        scope_kind="type",
+        scope=action_type,
+        reason="kept by its trigger",
+        set_by=actor_label(by),
+        trigger_id=trigger_id,
+        **_bounds(NO_BOUNDS),
+    )
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def trigger_grant_ids(session: AsyncSession, trigger_id: UUID) -> frozenset[UUID]:
+    """The grants in force the trigger keeps (``keep_for_trigger``). Reads only."""
+    found = await session.scalars(
+        select(AccessGrant.id).where(
+            AccessGrant.trigger_id == trigger_id, AccessGrant.ended_at.is_(None)
+        )
+    )
+    return frozenset(found)

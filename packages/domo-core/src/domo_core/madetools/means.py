@@ -8,8 +8,9 @@ it is in its chain (``depth``, the first launch is 0), the chain it belongs to (
 launches it made, the wakes gathered, whether a turn still waits on it) and the tools that lead to
 it (``path``, itself last). Each request is read (``asks.read_ask``; one that is not right is
 refused ``not_valid``), described as an action of its own type and judged by the barrier
-(``policy.decision.decide_now``) with ``scope.actor``, the catalog read once at the launch's first
-request:
+(``madetools.access_of.program_decision``: level 0, and the judge of the person's turn once per
+kind of gesture when the code has no rule) with ``scope.actor``, the catalog read once at the
+launch's first request:
 
 * ``begin`` (``program.begin``, its facts the tool, the operation, the amount and the operation's
   four risks): names one of the tool's declared operations (``LaunchScope.operations``; else
@@ -163,6 +164,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor, actor_label
+from domo_core.access.decide import Verdict
+from domo_core.access.level0 import NoRule, Question
 from domo_core.accounts.actors import is_visiting
 from domo_core.actions.catalog import (
     NO_RISK,
@@ -181,6 +184,7 @@ from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.log import append_audit
 from domo_core.gatekeeper_client import OutRefused
 from domo_core.household.settings import load_policy_settings
+from domo_core.madetools.access_of import ProgramJudge, program_decision
 from domo_core.madetools.asks import (
     ActAsk,
     AskNotRight,
@@ -227,7 +231,6 @@ from domo_core.outward.literal import is_a_host, is_an_address, literal_zone
 from domo_core.outward.service import account_for, open_for, was_removed
 from domo_core.people.sealed import SealedLinks
 from domo_core.policy.barrier import Refuse, record_decision
-from domo_core.policy.decision import decide_now
 from domo_core.policy.program import (
     Go,
     Judged,
@@ -289,6 +292,9 @@ class Chain:
     # The tools of the chain whose launch put their things in the world when it held none of
     # them (``Means.filled_world``): their wakes are followed by the core's sentence on names.
     filled_world: set[str] = field(default_factory=lambda: set[str]())
+    # The judge of the person's turn the chain runs in, for a gesture the code has no rule for
+    # (``access_of``); ``None`` outside a person's turn.
+    judge: ProgramJudge | None = None
 
 
 @dataclass(frozen=True)
@@ -667,6 +673,9 @@ class Means:
         # back by ``end``.
         self._trial: Trial | None = None
         self._ends = AsyncExitStack()
+        # What the judge of the turn said of each kind of gesture of this launch, the code having
+        # no rule for it: asked once per kind (``access_of``).
+        self._said: dict[str, Verdict] = {}
 
     async def end(self) -> None:
         """What the run leaves behind is let go once it ended: a dry run's transaction of the tools'
@@ -843,6 +852,22 @@ class Means:
         begun = NO_RISK if self._begun is None else self._begun.risks
         return begun | minimum_risks(ask, policy)
 
+    def _judge(self) -> ProgramJudge | None:
+        """The judge of the person's turn this launch runs in, asked once per kind of gesture;
+        ``None`` outside a person's turn (``access_of``)."""
+        judge = self._scope.chain.judge
+        if judge is None or self._for_domo:
+            return None
+
+        async def once(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
+            said = self._said.get(action.action_type)
+            if said is None:
+                said = await judge(question, why, action)
+                self._said[action.action_type] = said
+            return said
+
+        return once
+
     async def _judged(
         self, action: DescribedAction, ask: ProgramAsk, *, audited: bool
     ) -> JsonObject | None:
@@ -852,8 +877,8 @@ class Means:
         (``policy.decision``) unless it is a read."""
         async with self._deps.session_factory() as session:
             policy = await self._catalog(session)
-            decision = await decide_now(
-                session, self._scope.actor, action, policy, self._deps.clock()
+            decision = await program_decision(
+                session, self._scope.actor, action, policy, self._deps.clock(), judge=self._judge()
             )
             judged = judge_under_yes(
                 decision,
@@ -1077,13 +1102,14 @@ class Means:
             # declared nor counted twice (the limits read this begin's amount, and what was spent
             # without that declaration).
             before = await self._declared_at(session, place) if spends else None
-            decision = await decide_now(
+            decision = await program_decision(
                 session,
                 self._scope.actor,
                 action,
                 policy,
                 now,
-                spent_leaving_out=None if before is None else before.id,
+                judge=self._judge(),
+                amount_cents=ask.amount_cents,
             )
             zone = (await load_policy_settings(session)).time_zone if spends else None
             # Settled: its cost was let through before, up to that amount, and still stands. One

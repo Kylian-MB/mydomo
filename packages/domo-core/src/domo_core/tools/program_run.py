@@ -51,6 +51,7 @@ from domo_common.sandbox_api import JsonObject
 from domo_core.access.actor import Actor, domo_actor
 from domo_core.actions.catalog import MADE_FACTS_WITHOUT_A_YES, PROGRAM_RUN
 from domo_core.actions.described import DescribedAction, FactValue
+from domo_core.conversation.access_step import program_judge
 from domo_core.llm.types import ToolDefinition
 from domo_core.madetools.checks import BLOCKING
 from domo_core.madetools.handover import AskingTool, launch_in_a_turn
@@ -378,6 +379,8 @@ class ProgramRun:
             yes=yes,
             # How sure the code was of who asked it goes with it, to what it launches in turn.
             asked_by=ctx.actor,
+            # The judge of a person's turn, for a gesture the code has no rule for.
+            judge=None if ctx.on_his_own else program_judge(ctx, ctx.actor),
         )
         outcome = said_by(outcome_of(launched), launched, RUN_BY_HAND, reaches)
         # For the judge: a program run by hand, by its run (it has no name of the household).

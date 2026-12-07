@@ -647,14 +647,14 @@ async def test_a_begin_that_fails_leaves_no_operation_begun(
     """Whatever a begin's fate, a request that follows it is judged under an operation the
     barrier let begin: a begin that could not be answered covers nothing after it."""
     tool = await add_tool(session_factory, "order", ORDER)
-    real = means_module.decide_now
+    real = means_module.program_decision
 
     async def failing(*args: Any, **kwargs: Any) -> Any:
         if args[2].action_type == "program.begin":
             raise RuntimeError("the base went away")
         return await real(*args, **kwargs)
 
-    monkeypatch.setattr(means_module, "decide_now", failing)
+    monkeypatch.setattr(means_module, "program_decision", failing)
     deps = deps_at(session_factory, live_clock, by_program(order=begin_then_write(3250)), [])
     came = await launched(deps, tool.id, dana)
     assert came == Launched("done", ["failed", "no_operation"])
@@ -666,14 +666,14 @@ async def test_a_begin_that_takes_too_long_leaves_no_operation_begun(
     session_factory, live_clock, dana, monkeypatch
 ):
     tool = await add_tool(session_factory, "order", ORDER)
-    real = means_module.decide_now
+    real = means_module.program_decision
 
     async def hanging(*args: Any, **kwargs: Any) -> Any:
         if args[2].action_type == "program.begin":
             await asyncio.sleep(3600)
         return await real(*args, **kwargs)
 
-    monkeypatch.setattr(means_module, "decide_now", hanging)
+    monkeypatch.setattr(means_module, "program_decision", hanging)
     async with session_factory() as writer:
         # The shortest a setting gives: one second.
         await set_house(writer, {"answer_seconds": 1})
@@ -717,14 +717,14 @@ async def test_a_relaunch_never_declares_the_same_money_twice(
 def slowed_decisions(monkeypatch) -> None:
     """Every decision of a program's request takes a moment once read: two begins at once both
     read what was spent before either declares, unless something holds them apart."""
-    real = means_module.decide_now
+    real = means_module.program_decision
 
     async def slow(*args: Any, **kwargs: Any) -> Any:
         decided = await real(*args, **kwargs)
         await asyncio.sleep(0.3)
         return decided
 
-    monkeypatch.setattr(means_module, "decide_now", slow)
+    monkeypatch.setattr(means_module, "program_decision", slow)
 
 
 LIMIT_50 = (

@@ -7,7 +7,7 @@ Domo uses it only when the steps depend on each other: one changes what the next
 calls the tools one by one, as usual.
 
 When the chain is asked for (``DoInOrder.plan``, which ``conversation.execution`` uses in place of
-``describe`` and the barrier's decision):
+``describe`` and access's decision; design of step 3, part 3.8):
 
 * it holds ``MIN_STEPS`` to ``MAX_STEPS`` steps (spec 4.6: a chain counts as one call of an
   answer, whatever its number of steps), each a tool and its arguments, as Domo would call it
@@ -25,19 +25,19 @@ When the chain is asked for (``DoInOrder.plan``, which ``conversation.execution`
   behind its own button on the chain's card, for the one who asked only, and none is shown at
   once (``ToolContext.in_a_chain``, spec 4.5);
 * each step, in order, is described by its tool for the person, with the facts of now, then goes
-  through the barrier (``decide_now``, each in a short transaction of its own). A refused step
-  refuses the whole chain, with its reason and its number (``refused_step``); a step that needs
-  someone else's agreement makes the chain need it;
+  through level 0 alone (``access.chain.step_answer``, each in a short transaction of its own). A
+  ``No`` refuses the whole chain, with its reason and its number (``refused_step``); an "ask me
+  first" makes the chain ask its setter; a step with no rule leaves it to the judge, who reads
+  the whole chain once (``conversation.access_step.chain_decided``: one model call);
 * a step its tool cannot describe now is checked in its turn (its ``action`` is ``None``) only if
   the tool says whom its call acts on (``ActsOn``) and a step before it touches that one: that
   earlier step changes what the tool refuses now ("remove me" while one is still the owner). A
   described step touches its target and the people of its facts (``touched``); a step checked in
   its turn touches whom its tool says it will touch (``tools.context.touched_by``: for the
   hand-over, the giver and the receiver), so that it may be followed in its turn by another
-  ("make Sam an adult, hand Sam my role, then remove me"). Its access is the person's now
-  (``RightsTable.resolve``: a step they may not do refuses the chain), and whose agreement it
-  needs is the barrier's rule (``barrier.approval_needed``). Any other step that cannot be
-  described makes the chain invalid, with the tool's reason and the step's number;
+  ("make Sam an adult, hand Sam my role, then remove me"). Level 0 reads its type alone then
+  (its target is not known yet), and the base and the locks again when it runs. Any other step
+  that cannot be described makes the chain invalid, with the tool's reason and the step's number;
 * a step may wait for someone's arrival (``"after_arrival_of"``: the name of their invitation,
   spec 4.3b): an invitation an earlier step of the chain makes (``household_invite`` with that
   display name, ``household_bring_back`` whose display name, else person, is that name; or a step
@@ -48,49 +48,43 @@ When the chain is asked for (``DoInOrder.plan``, which ``conversation.execution`
   by itself (``ChainPlan.waits`` counts them): a chain that waits for an arrival keeps a request
   for the upkeep to resume, even when nobody is asked a yes
   (``conversation.execution.run_with_a_request``, ``confirmations.arrivals``);
-* then the chain itself goes through the barrier, as one more action (``chain.run``, the
-  members', in the catalog), once its steps are planned: its facts (how many steps, how many
-  checked in their turn, how many wait for an arrival) are known only then. The owner's rights
-  apply to it as to any action: a guest, someone a right denies it to, or whose identity cannot be
-  trusted is refused it (with no step named), a limit of the owner on chains may refuse it or send
-  it to the owner, and a right's approver makes it wait for that agreement, whatever its steps.
+* then the chain itself (``chain.run``), once its steps are planned (its facts are known only
+  then), reads the base and the locks alone (``level0.holds_back``): a lock on chains refuses it,
+  with no step named. What its steps ask is the chain's.
 
-Then the chain's decision (``ChainPlan.decision``): refused by a step or by itself; else the
-agreement of the most demanding of the approvers its steps and itself need (the owner, then an
-adult), with the first question a limit asked; else allowed. The yes-judge then judges the chain
-as a whole (``conversation.execution``, spec 4.2), once: what its request asks is the most
-demanding of the judge's verdict and the owner's rules on its steps and on chains
-(``ChainPlan.rule``); no step asks anything by default. Every step is described once: nothing is
-tried again.
+Then the chain's decision (``ChainPlan.decision``): refused by a step or by itself, else allowed,
+with what level 0 said of its steps as one (``ChainPlan.access``, ``access.chain.together``).
+Every step is described once: nothing is tried again.
 
 The chain's own action (``chain.run``) says how many steps it has, how many are checked in their
 turn and how many wait for an arrival; it acts on nothing in particular, its effect is
 ``permissions`` if a step's is, else its first step's, and it leaves the household if a step does.
-The request remembers the role of the person and the ids of their own rights then
-(``ChainBasis``), for the steps to be judged after the yes (spec 4.3), and keeps as its arguments
-the call with its steps flattened, each with the arrival it waits for (``ChainPlan.arguments``).
+The request remembers the role of the person, where they were and the ids of their own grants then
+(``access.chain.ChainBasis``), for the steps to be judged after the yes (spec 4.3), and keeps as its
+arguments the call with its steps flattened, each with the arrival it waits for
+(``ChainPlan.arguments``).
 
 A chain that waits for its yes may be changed as a whole (spec 4.1,
-``confirmations.service.amend_confirmation``): its steps still to do are planned again, after
-those done (they count in what the steps before touch, in the numbers of the steps and in the
-twenty). A step kept as it was asked for is judged as the chain judges the person (the role it
-remembers, ``policy.decision.decide_in_chain``), and may be one of the tools they were shown then;
-a step changed or added is judged with the role of now (``PlannedStep.with_basis``). With no step
-left described (each checked in its turn), the chain's effect is ``permissions`` when one of its
-steps changes the household, the successors, the rights, the rules or the model's key, else
-``message``.
+``confirmations.service.amend_confirmation``): its steps still to do are planned again, after those
+done (they count in what the steps before touch, in the numbers of the steps and in the twenty). A
+step kept as it was asked for is judged as the chain judges the person (the role it remembers,
+``access.chain.judged_actor``, with where they were and their grants then), and may be one of the
+tools they were shown then; a step changed or added is judged with the role of now
+(``PlannedStep.with_basis``). With no step left described (each checked in its turn), the chain's
+effect is ``permissions`` when one of its steps changes the household, the successors, the rights,
+the rules or the model's key, else ``message``.
 
 Running it (``DoInOrder.execute``): a chain the judge lets through runs at once, its steps taken
 from its arguments again (each still one of the person's tools); a chain that waited runs after the
 yes to its request (``ToolContext.request_id``), its steps taken from their rows, the source of
 truth, under the rule of the chain and the yes of the one who gave it (``ToolContext.approved_by``).
-Both go through ``confirmations.chain.run_steps``, which describes each step again, puts it through
-the barrier, runs it and records it, and stops at the first that fails, or pauses the request at a
-step that waits for an arrival still to come; the outcome says what came of it
-(``confirmations.chain.chain_outcome``). A chain that runs at once and meets a step that needs
-someone's agreement does not stop: its rest waits for that approver's yes, in a request stored for
-it then (``_the_rest_waits``, JDG-9), with its steps done kept done; Domo reads its id
-(``"request_id"``).
+Both go through ``confirmations.chain.run_steps``, which describes each step again, reads the base
+and the locks again (``access.again.held_back``: a lock set meanwhile wins), runs it and records it,
+and stops at the first that fails, or pauses the request at a step that waits for an arrival still
+to come; the outcome says what came of it (``confirmations.chain.chain_outcome``). A chain that runs
+at once and meets a step that became one a judge must weigh first does not stop: its rest waits for
+that approver's yes, in a request stored for it then (``_the_rest_waits``, JDG-9), with its steps
+done kept done; Domo reads its id (``"request_id"``).
 
 ``chain_continue`` (``chain.continue``, the members', judged inside: the rest it carries is judged,
 not the call) takes up a chain that stopped, from the step that failed: only the person's own
@@ -103,31 +97,24 @@ stopped; Domo gives them again changed (``steps``, never those done), or not:
 * the rest, as it is or as Domo gives it, is matched with the steps left
   (``confirmations.replan.match_steps``) and planned again after the steps done
   (``DoInOrder.plan``): a step kept as it was asked for keeps the role the chain remembers, a step
-  changed or added is judged with the role of now (spec 4.1). A step the barrier refuses refuses it
-  (``invalid``, with its number), and nothing changes. The accord the rest needs is the plan's,
-  asked of the barrier now, never copied from the request (spec 5.5.1);
-* the yes-judge judges the rest (spec 4.7), told the request's history
-  (``confirmations.chain.request_told``): when and how its yes was given and by whom, the steps
-  done, the step that failed, why and whether it may have acted (a fact of the code:
-  ``confirmations.chain.failed_step_may_have_acted``), and what changed. Its ``do_not`` leaves the
-  chain as it is, with its reason;
-* what it asks then (``confirmations.judge.ask_after_a_change``, with the yes already given: the
-  owner's rules count for the steps changed or added, F2, and for a step
-  kept only above what that yes gave) and what Domo asks more (``ask_before_acting``): when
-  nothing is asked, and the yes given still covers the accord the plan needs (``store.covers``,
-  from the one who gave it, ``the_one_who_said_yes``, or the person's own when that one is no
-  longer in the household), the rest runs under that yes:
-  the step that failed ``stopped`` again (or the rows left replaced by the plan's steps, with a
-  change), the request ``executing`` again (``chain.continued`` is audited, with how many steps
-  are left), and its steps left run as after the yes, each judged again in its turn; what came of
-  it is recorded as for a yes (``run_under_the_same_yes``, ``confirmations.service.settle``), and
-  its card is the request's;
+  changed or added is judged with the role of now (spec 4.1). A step level 0 refuses refuses it
+  (``invalid``, with its number), and nothing changes;
+* the rest as it was, with nothing Domo asks more (``ask_before_acting``), runs under the yes
+  already given (ledger R33): the step that failed ``stopped`` again, the request ``executing``
+  again (``chain.continued`` is audited, with how many steps are left), and its steps left run as
+  after the yes, each reading the base and the locks again in its turn; what came of it is
+  recorded as for a yes (``run_under_the_same_yes``, ``confirmations.service.settle``), and its
+  card is the request's. A rest changed is decided as a new chain
+  (``conversation.access_step.chain_decided``): the judge's ``do_not`` leaves the chain as it is,
+  with its reason; let through with nothing asked, the change runs under the same yes (the rows
+  left replaced by the plan's steps);
 * otherwise a new request (``confirmations.replan.replace_chain_request``) replaces the chain, one
   yes for all of the rest: it holds the steps done, copied as they are, then the steps left as
   planned, the step that failed and may have acted, kept as it was asked for, marked as one that
   may already have been done (``confirmations.steps.MAYBE_DONE``); it remembers what the chain
   remembered of the one who asked, asks what was found (with who asked it and why), waits for the
-  agreement the plan needs (the person's own when it needs none), and is presented by this turn's
+  yes access asks for (``conversation.access_step.chain_approver``, the person's own when it asks
+  none), and is presented by this turn's
   reply. Domo is told whose yes it waits for and how (``"by"``, ``"answer_with"``), who asked it
   and why (``"asked_by"``, ``"why"``), how many steps are left and whether one may already have
   been done (``"maybe_done"``); ``chain.continued`` is audited with the request it replaced and the
@@ -140,13 +127,26 @@ from collections.abc import Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Final, Literal, cast
+from typing import Final, cast
 
 import anyio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.access.actor import Actor, domo_actor
+from domo_core.access.actor import Actor
+from domo_core.access.chain import (
+    ChainBasis,
+    Steps,
+    basis_of,
+    in_chain,
+    judged_actor,
+    step_answer,
+    together,
+)
+from domo_core.access.decide import Ask as AccessAsk
+from domo_core.access.decide import Go, Stop
+from domo_core.access.level0 import Answer, No, holds_back
+from domo_core.access.question import gather
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
 from domo_core.actions.catalog import (
@@ -160,6 +160,7 @@ from domo_core.actions.described import DescribedAction, Destination, Effect
 from domo_core.audit.log import append_audit
 from domo_core.chat.agent import ActionRecord
 from domo_core.confirmations.chain import (
+    LEVEL0_REFUSALS,
     STEPS_LEFT,
     RestAsked,
     can_be_continued,
@@ -167,19 +168,10 @@ from domo_core.confirmations.chain import (
     failed_step_may_have_acted,
     mark_maybe_done,
     planned_of,
-    request_told,
     run_steps,
     stopped_without_a_request,
     stored_steps,
     waits_again,
-)
-from domo_core.confirmations.describe import describe_chain, step_sentence
-from domo_core.confirmations.judge import (
-    Judgement,
-    ask_after_a_change,
-    audit_judgement,
-    owner_rule_of,
-    planned_step_told,
 )
 from domo_core.confirmations.models import Confirmation, ConfirmationStep
 from domo_core.confirmations.replan import (
@@ -193,21 +185,17 @@ from domo_core.confirmations.replan import (
     step_call,
     unchanged,
 )
-from domo_core.confirmations.service import DecidedVia, settle, what_the_yes_gave
+from domo_core.confirmations.service import DecidedVia, settle
 from domo_core.confirmations.steps import PlannedStep, add_steps, mark_step, steps_of
 from domo_core.confirmations.store import (
-    asked_of,
-    covers,
     create_confirmation,
     how_to_answer,
     is_past_lifetime,
 )
-from domo_core.confirmations.weighing import owes
+from domo_core.conversation.access_step import asking_of, chain_approver, chain_decided
 from domo_core.conversation.execution import (
     JUDGE_REFUSED_DETAIL,
     WHO_SAYS_YES,
-    consult_the_judge,
-    rights_say,
     timed_out_outcome,
 )
 from domo_core.household.models import Invitation
@@ -221,20 +209,10 @@ from domo_core.household.service import (
 from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools.models import OFFERED_PREFIX
-from domo_core.policy.asks import Ask, Asked, NeverAsk, most_demanding
-from domo_core.policy.barrier import (
-    Allow,
-    Decision,
-    NeedsApproval,
-    Refuse,
-    approval_needed,
-    record_decision,
-    stricter,
-)
-from domo_core.policy.decision import ChainBasis, decide_in_chain, decide_now, judged_actor
-from domo_core.policy.rights import Approver, RightsTable, load_rights
+from domo_core.policy.asks import Ask, Asked, AskedBy, most_demanding_asked
+from domo_core.policy.barrier import Allow, NeedsApproval, Refuse, record_decision
+from domo_core.policy.rights import Approver
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH, name_key
-from domo_core.texts.view import REFERENCE
 from domo_core.tools.context import (
     ActsOn,
     InternalTool,
@@ -325,34 +303,27 @@ _STEP_SCHEMA: Final[JsonObject] = {
 class ChainPlan:
     """A chain as planned when it is asked for (see the module docstring).
 
-    ``action`` is the chain's own (``chain.run``), which is stored and audited; ``decision`` the
-    chain's: ``Refuse`` with the reason of the step it refused, numbered from 1 in
-    ``refused_step`` (``None`` when the chain itself was refused); else ``NeedsApproval``, the most
-    demanding agreement its steps and itself need (``_approval``); else ``Allow``. ``steps`` are
-    its steps as planned, ``basis`` what it remembers of the one who asked, and ``arguments`` the
-    call with its steps flattened (``{"steps": [{"tool", "arguments"}, ...]}``), which the request
+    ``action`` is the chain's own (``chain.run``), which is stored; ``decision`` the chain's:
+    ``Refuse`` with the reason of the step level 0 refused, numbered from 1 in ``refused_step``
+    (``None`` when the chain itself was refused: a lock on chains), else ``Allow``. What level 0
+    said of the steps as one is ``access`` (``access.chain.Steps``): an "ask me first" to ask, the
+    steps the code had no rule for (the judge reads the whole chain once,
+    ``conversation.access_step.chain_decided``), or nothing: every step goes. ``steps`` are its
+    steps as planned, ``basis`` what it remembers of the one who asked, and ``arguments`` the call
+    with its steps flattened (``{"steps": [{"tool", "arguments"}, ...]}``), which the request
     stores. For a chain planned again after some of its steps were done, ``steps`` and
-    ``arguments`` are those still to do, and the numbers count the steps done.
-
-    What the judge's verdict meets (``confirmations.judge.what_to_ask``): ``rule``, the most
-    demanding of what the owner's rules ask for its steps and for the chain itself;
-    ``never_ask``, the owner's "not at all" when he said it for
-    every step of the chain (``None`` otherwise). ``waits`` is how many of its steps wait for
-    someone's arrival: a chain that waits keeps a request, even let through. ``chain_rule`` is
-    what the owner's rule on chains asks (the chain's own action, ``chain.run``); each step keeps
-    its own (``PlannedStep.rule``), for what a chain changed or taken up again asks
-    (``confirmations.judge.ask_after_a_change``)."""
+    ``arguments`` are those still to do, and the numbers count the steps done. ``waits`` is how
+    many of its steps wait for someone's arrival: a chain that waits keeps a request, even let
+    through."""
 
     action: DescribedAction
-    decision: Decision
+    decision: Allow | Refuse
     steps: tuple[PlannedStep, ...]
     basis: ChainBasis
     refused_step: int | None
     arguments: JsonObject
-    rule: Ask | None
     waits: int
-    never_ask: NeverAsk | None = None
-    chain_rule: Ask | None = None
+    access: Steps = Steps()
 
     def calls(self) -> list[JsonObject]:
         """The calls of the steps planned, as planned (``arguments``: the people they name by
@@ -655,44 +626,21 @@ def _chain_action(
     )
 
 
-def _approval(needs: Sequence[NeedsApproval]) -> NeedsApproval:
-    """The agreement a chain needs: the most demanding approver its steps and itself need (the
-    owner, then an adult), with the first question a limit asked."""
-    approver: Literal["adult", "owner"] = (
-        "owner" if any(need.approver == "owner" for need in needs) else "adult"
+def _shown_to(actor: Actor, ctx: ToolContext) -> frozenset[str]:
+    """The names of the tools ``actor`` is shown (``tools_for``, on the catalog)."""
+    return frozenset(definition.name for definition in tools_for(actor, ctx.registry, ctx.policy))
+
+
+def _checked_later(step: _Step) -> DescribedAction:
+    """What level 0 reads of a step checked in its turn, whose target is not known yet: its type
+    alone (part 3.8: the base and the locks read it again when it runs)."""
+    return DescribedAction(
+        connector="core",
+        action_type=step.tool.action_type,
+        target=None,
+        effect="message",
+        destination="household",
     )
-    return NeedsApproval(approver, next((need.question for need in needs if need.question), None))
-
-
-def _not_at_all(steps: Sequence[PlannedStep]) -> NeverAsk | None:
-    """The owner's "not at all" for a chain: when he said it for every one of its ``steps``."""
-    if steps and all(step.never_ask is not None and step.never_ask.at_all for step in steps):
-        return NeverAsk(None, at_all=True)
-    return None
-
-
-def _basis_of(actor: Actor, rights: RightsTable) -> ChainBasis:
-    """What a chain remembers of ``actor`` as they are now (``ChainBasis``): their role, and the
-    ids of the rights in force given to them themselves (``rights``)."""
-    return ChainBasis(
-        actor.role,
-        frozenset(right.id for right in rights.rights if right.person_id == actor.person_id),
-    )
-
-
-def _shown_to(actor: Actor, ctx: ToolContext, rights: RightsTable) -> frozenset[str]:
-    """The names of the tools ``actor`` is shown, under ``rights`` (``tools_for``)."""
-    return frozenset(
-        definition.name for definition in tools_for(actor, ctx.registry, ctx.policy, rights=rights)
-    )
-
-
-def _also_domo(step: _Step, ctx: ToolContext) -> bool:
-    """Whether ``step``, asked in a person's turn, is Domo's own act too (a note in his name,
-    ``{"from": "me"}``): what its described action says (``DescribedAction.also_domo``), read
-    from its arguments for a step that cannot be described yet (it names a newcomer)."""
-    as_domo = getattr(step.tool, "as_domo", None)
-    return not ctx.on_his_own and callable(as_domo) and as_domo(step.arguments) is True
 
 
 async def _acts_on_an_earlier_one(
@@ -762,34 +710,31 @@ class DoInOrder:
         """The chain as planned for ``actor`` now (see the module docstring). Raises
         ``InvalidArguments``. It reads only.
 
-        Each step keeps the owner's "never ask me" for it (``PlannedStep.never_ask``), for the
-        judge; the plan says whose agreement the chain needs and what the owner's rules ask
-        (``ChainPlan.rule``).
+        Each step goes through level 0 alone (``access.chain.step_answer``), with the facts of
+        the ask; the chain itself through the base and the locks (a lock on chains). The plan says
+        what level 0 said as one (``ChainPlan.access``): the judge, when one step at least had no
+        rule, reads the whole chain once, later (``conversation.access_step.chain_decided``).
 
         A chain that waits and is changed (``confirmations.service.amend_confirmation``) is
         planned again: ``arguments`` are then its steps still to do, ``done`` the actions of its
         steps already done, in order (they count in what the steps before touch, and in the
         numbers of the steps and the twenty), and ``basis`` what the chain remembers of the one who
         asked. ``kept`` says, for each step, whether it is kept as it was asked for: such a step is
-        judged under the rule of the chain (``decide_in_chain``, with ``basis`` and ``done``; one
-        checked in its turn with the access of the person as the chain judges them,
-        ``judged_actor``), a step changed or added with the role of now (``decide_now``: spec 4.1,
-        last point), and each step keeps that (``PlannedStep.with_basis``). Without ``kept``, a
-        new chain: every step is judged with the role of now, and keeps the rule of the chain for
-        its run.
+        decided with the facts the chain remembers (``basis``: the person as ``judged_actor``
+        makes them, where they were, their grants then), a step changed or added with the facts
+        of now (spec 4.1, last point), and each step keeps that (``PlannedStep.with_basis``).
+        Without ``kept``, a new chain: every step is decided with the facts of now, which it
+        remembers for its run.
 
         The people the steps name are given their whole names as ``speaker`` names them: the
         person whose words the steps are (an approver who changes the chain, whose nicknames
         count, ``household.service.resolve_person``), the person of ``ctx`` by default."""
-        async with ctx.session_factory() as session:
-            rights = await load_rights(session)
-        shown = _shown_to(actor, ctx, rights)
+        shown = _shown_to(actor, ctx)
         if basis is not None:
             # A chain planned again may hold the tools the person was shown as the chain
-            # remembers them: the barrier judges each step below, with the role the chain
-            # remembers for a step kept as it was asked for, and with the role of now for any
-            # other (which refuses it, with its number, if that role may not do it).
-            shown |= _shown_to(judged_actor(actor, basis, done), ctx, rights)
+            # remembers them: level 0 decides each step below, with the facts the chain
+            # remembers for a step kept as it was asked for, and with those of now for any other.
+            shown |= _shown_to(judged_actor(actor, basis, done), ctx)
         before = len(done)
         steps = await _with_whole_names(
             _steps_from(arguments, ctx.registry, shown, done=before),
@@ -800,7 +745,12 @@ class DoInOrder:
         )
         if kept is not None and len(kept) != len(steps):
             raise ValueError("a chain planned again says, for each of its steps, if it is kept")
-        remembered = _basis_of(actor, rights) if basis is None else basis
+        now = ctx.clock()
+        async with ctx.session_factory() as session:
+            asking = await asking_of(session, ctx, actor, (), in_their_turn=True)
+            remembered = await basis_of(session, asking, now) if basis is None else basis
+            settings = await load_policy_settings(session)
+        local = now.astimezone(settings.time_zone) if settings.time_zone else now
         planned: list[PlannedStep] = []
         described: list[DescribedAction] = []
         # Whom and what the steps before touch (those done included): a described step touches
@@ -810,10 +760,9 @@ class DoInOrder:
         for action in done:
             touched_so_far |= touched(action)
         invited = _invited_by(done)
-        # What the barrier said of each step, and of the chain itself (what the owner's rules ask
-        # comes with each), and the agreements they need.
-        decided: list[Allow | NeedsApproval] = []
-        needs: list[NeedsApproval] = []
+        # What level 0 said of each step, in order, the chain's own last.
+        answers: list[Answer] = []
+        numbers: list[int] = []
         checked = 0
         waits = 0
 
@@ -834,7 +783,6 @@ class DoInOrder:
                 basis=remembered,
                 refused_step=number,
                 arguments=_arguments_of(steps),
-                rule=None,
                 waits=waits,
             )
 
@@ -849,14 +797,14 @@ class DoInOrder:
                 after_a_wait = True
                 waits += 1
             with_basis = True if kept is None else kept[index]
-            # A step kept as it was asked for is judged as the chain judges the person, under the
-            # rule of the chain (``in_chain``: what it remembers of them); any other with the role
-            # of now.
-            in_chain = basis if kept is not None and with_basis else None
-            judged = actor if in_chain is None else judged_actor(actor, in_chain, done)
+            # A step kept as it was asked for is decided with the facts the chain remembers
+            # (``in_chain``); any other with those of now.
+            remembers = basis if kept is not None and with_basis else None
+            judged = actor if remembers is None else judged_actor(actor, remembers, done)
+            step_asking = in_chain(replace(asking, actor=judged), remembers)
             try:
                 action = await step.tool.describe(
-                    step.arguments, judged, ctx if in_chain is None else replace(ctx, actor=judged)
+                    step.arguments, judged, ctx if remembers is None else replace(ctx, actor=judged)
                 )
             except InvalidArguments as error:
                 # After a wait, the step may name the newcomer, who does not exist yet: it is
@@ -867,49 +815,26 @@ class DoInOrder:
                     raise InvalidArguments(
                         error.code, f"step {number}: {error.detail or error.code}"
                     ) from None
-                # Checked in its turn: the person's access now (as the chain judges them, for a
-                # step kept as it was asked for), and whose agreement it needs (the barrier's
-                # rule, ``approval_needed``); its limit is read in its turn.
-                action_type = step.tool.action_type
-                resolved = rights.resolve(judged, action_type, ctx.policy)
+                # Checked in its turn: level 0 on its type now (its target is not known yet).
                 checked += 1
                 touched_so_far |= await touched_by(step.tool, step.arguments, actor, ctx)
                 planned.append(
                     PlannedStep(
                         step.name,
-                        action_type,
+                        step.tool.action_type,
                         step.arguments,
                         None,
                         with_basis=with_basis,
                         after_arrival_of=step.after,
-                        never_ask=resolved.never_ask,
-                        rule=resolved.ask,
                     )
                 )
-                if not resolved.allowed:
-                    return refused(Refuse("not_allowed"), number)
-                need = approval_needed(judged, resolved, action_type)
-                checked_here: Allow | NeedsApproval = need or Allow(
-                    resolved.ask, resolved.never_ask
-                )
-                if _also_domo(step, ctx):
-                    # His own act too (a note in his name): judged for him as well, as the
-                    # described step is (``decide_now``), the stricter standing (ruling R34).
-                    his = rights.resolve(domo_actor(), action_type, ctx.policy)
-                    his_side: Decision = (
-                        Refuse("not_allowed")
-                        if not his.allowed
-                        else approval_needed(domo_actor(), his, action_type)
-                        or Allow(his.ask, his.never_ask)
-                    )
-                    combined = stricter(checked_here, his_side)
-                    if isinstance(combined, Refuse):
-                        return refused(combined, number)
-                    checked_here = combined
-                    need = combined if isinstance(combined, NeedsApproval) else None
-                if need is not None:
-                    needs.append(need)
-                decided.append(checked_here)
+                async with ctx.session_factory() as session:
+                    _, answer = await step_answer(
+                        session, step_asking, _checked_later(step), ctx.policy, now,
+                        local_now=local,
+                    )  # fmt: skip
+                answers.append(answer)
+                numbers.append(number)
                 continue
             if isinstance(step.tool, NeverAStep):
                 # A call that is never a step (an opening that takes the owner's yes, ruling R19):
@@ -918,12 +843,9 @@ class DoInOrder:
                 if why is not None:
                     raise InvalidArguments("invalid", f"step {number}: {why}")
             async with ctx.session_factory() as session:
-                if in_chain is not None:
-                    _, decision = await decide_in_chain(
-                        session, actor, action, ctx.policy, ctx.clock(), basis=in_chain, done=done
-                    )
-                else:
-                    decision = await decide_now(session, actor, action, ctx.policy, ctx.clock())
+                _, answer = await step_answer(
+                    session, step_asking, action, ctx.policy, now, local_now=local
+                )
             described.append(action)
             touched_so_far |= touched(action)
             planned.append(
@@ -934,48 +856,33 @@ class DoInOrder:
                     action,
                     with_basis=with_basis,
                     after_arrival_of=step.after,
-                    never_ask=None if isinstance(decision, Refuse) else decision.never_ask,
-                    rule=None if isinstance(decision, Refuse) else decision.rule,
                 )
             )
-            match decision:
-                case Refuse():
-                    return refused(decision, number)
-                case NeedsApproval():
-                    needs.append(decision)
-                    decided.append(decision)
-                case Allow():
-                    decided.append(decision)
-        # The chain itself, last: its facts (how many steps are checked in their turn, how many
-        # wait) are known only now, and a limit of the owner on chains reads them. The agreement it
-        # needs counts, and so does what a rule of the owner on chains asks.
+            answers.append(answer)
+            numbers.append(number)
+            if isinstance(answer, No):
+                return refused(Refuse(LEVEL0_REFUSALS[answer.reason]), number)
+        # The chain itself, last: a lock on chains, or the base, holds it back (its steps are what
+        # the judge reads, when one has no rule).
         chain = chain_action()
         async with ctx.session_factory() as session:
-            own = await decide_now(session, actor, chain, ctx.policy, ctx.clock())
-        match own:
-            case Refuse():
-                return refused(own, None)
-            case NeedsApproval():
-                needs.append(own)
-                decided.append(own)
-            case Allow():
-                decided.append(own)
-        rules: list[Ask | None] = [told.rule for told in decided]
-        # Not sure of who asks: the doubt of any step, or of the chain itself, is the chain's.
-        doubted = any(told.judge_identity for told in decided)
+            question = await gather(session, asking, chain, ctx.policy, now, local)
+        held = holds_back(question)
+        if held is not None:
+            return refused(Refuse(LEVEL0_REFUSALS[held.reason]), None)
+        found = together(answers)
+        if found.refused is not None:
+            at, no = found.refused
+            return refused(Refuse(LEVEL0_REFUSALS[no.reason]), numbers[at])
         return ChainPlan(
             action=chain,
-            decision=replace(_approval(needs), judge_identity=doubted)
-            if needs
-            else Allow(judge_identity=doubted),
+            decision=Allow(),
             steps=tuple(planned),
             basis=remembered,
             refused_step=None,
             arguments=_arguments_of(steps),
-            rule=most_demanding(*rules),
             waits=waits,
-            never_ask=_not_at_all(planned),
-            chain_rule=own.rule,
+            access=found,
         )
 
     async def describe(
@@ -990,7 +897,12 @@ class DoInOrder:
         guessed."""
         if ctx.request_id is None:
             steps = await _steps_now(arguments, ctx)
-            run = await run_steps(ctx, steps, basis=None, request_id=None, decider=None)
+            # Its steps are read as the person was when they asked, a moment ago: what the chain
+            # itself changes of them (handing the owner's role over) never stops its next steps.
+            async with ctx.session_factory() as session:
+                asking = await asking_of(session, ctx, ctx.actor, (), in_their_turn=True)
+                basis = await basis_of(session, asking, ctx.clock())
+            run = await run_steps(ctx, steps, basis=basis, request_id=None, decider=None)
             outcome = chain_outcome(run, total=len(steps), at_once=True)
             if run.asked is None:
                 return outcome
@@ -1026,13 +938,11 @@ class DoInOrder:
 async def _steps_now(arguments: JsonObject, ctx: ToolContext) -> list[PlannedStep]:
     """The steps of a chain that runs at once, from its arguments, each still one of the tools the
     person is shown now (``_steps_from``); each is described when its turn comes."""
-    async with ctx.session_factory() as session:
-        rights = await load_rights(session)
     return [
         PlannedStep(
             step.name, step.tool.action_type, step.arguments, None, after_arrival_of=step.after
         )
-        for step in _steps_from(arguments, ctx.registry, _shown_to(ctx.actor, ctx, rights))
+        for step in _steps_from(arguments, ctx.registry, _shown_to(ctx.actor, ctx))
     ]
 
 
@@ -1137,7 +1047,7 @@ async def _the_rest_waits(
     with anyio.fail_after(_STORE_SECONDS):
         async with ctx.session_factory() as session:
             now = ctx.clock()
-            rights = await load_rights(session)
+            who = await asking_of(session, ctx, asked.judged, (), in_their_turn=True)
             c = await create_confirmation(
                 session,
                 requester=ctx.actor,
@@ -1155,7 +1065,7 @@ async def _the_rest_waits(
                 message_id=ctx.domo_message_id,
                 now=now,
                 question=question,
-                chain_basis=_basis_of(asked.judged, rights),
+                chain_basis=await basis_of(session, who, now),
                 by_domo=ctx.on_his_own,
             )
             await add_steps(session, c.id, planned)
@@ -1302,17 +1212,16 @@ async def _under_the_same_yes(
     *,
     decider: Person,
     plan: ChainPlan,
-    judged: Judgement,
     changed: list[JsonObject] | None,
 ) -> UnderTheSameYes:
     """The chain ``c`` (locked) taken up again under the yes already given, whose yes is
-    ``decider``'s (``the_one_who_said_yes``), once the judge let its rest as planned now
-    (``plan``) go on (``judged``): as it is (``changed`` is ``None``), the step that failed
+    ``decider``'s (``the_one_who_said_yes``), once access let its rest as planned now
+    (``plan``) go on: as it is (``changed`` is ``None``), the step that failed
     ``stopped`` again (it runs first, judged again in its turn); or changed (``changed``, the calls
     Domo gave for the rest), the steps of the plan replacing the rows left, after the steps
     done, while its whole call and its action become those of the change (``amended_arguments``,
-    ``action``: its card says what it was before). The request is ``executing`` again; the judge's
-    verdict and ``chain.continued`` (how many steps are left) are audited, last; committed."""
+    ``action``: its card says what it was before). The request is ``executing`` again;
+    ``chain.continued`` (how many steps are left) is audited, last; committed."""
     done = [row for row in rows if row.status == "done"]
     if changed is not None:
         for row in rows:
@@ -1334,9 +1243,6 @@ async def _under_the_same_yes(
         tool_name=c.tool_name,
     )
     # Last, just before the commit.
-    await audit_judgement(
-        session, actor=ctx.actor, tool_name=c.tool_name, action=plan.action, judgement=judged
-    )
     await append_audit(
         session,
         actor=f"person:{ctx.person.id}",
@@ -1425,34 +1331,28 @@ async def _the_rest_planned(
     *,
     raised: tuple[Ask, str] | None,
 ) -> UnderTheSameYes | ToolOutcome:
-    """The rest of the chain ``c`` (locked) planned again for the person of now and judged again
-    (spec 4.4, 4.7). The steps left as they are (``changed`` is ``None``), or the calls Domo
-    gives for them (``changed``), matched with the steps left (``replan.match_steps``: kept,
-    changed or added), are planned after the steps done (``DoInOrder.plan``: a step kept as it
-    was asked for, by the person the chain remembers, is judged under the rule of the chain, any
-    other with the role of now). The plan's ``InvalidArguments`` come back as they are, and a step
-    the barrier refuses refuses it (``invalid``, with its number); nothing changes then.
+    """The rest of the chain ``c`` (locked) planned again for the person of now (spec 4.4, 4.7).
+    The steps left as they are (``changed`` is ``None``), or the calls Domo gives for them
+    (``changed``), matched with the steps left (``replan.match_steps``: kept, changed or added),
+    are planned after the steps done (``DoInOrder.plan``: each step through level 0, a step kept
+    as it was asked for with the facts the chain remembers, any other with those of now). The
+    plan's ``InvalidArguments`` come back as they are, and a step level 0 refuses refuses it
+    (``invalid``, with its number); nothing changes then.
 
-    Then the yes-judge judges the rest (its steps told one by one), with the request's history
-    (``confirmations.chain.request_told``: its yes, its steps done, the step that failed, why and
-    whether it may have acted, and what changed, nothing when the rest is as it was). Its
-    ``do_not`` leaves the chain as it is (``"chain": "not_continued"``, with the judge's reason).
-    What it asks then is ``judge.ask_after_a_change`` with the yes already given (it covers what
-    it was given to: the owner's rules count for the steps changed or
-    added, and for a step kept only when they ask more than that yes gave,
-    ``service.what_the_yes_gave``) and what Domo ``raised``. When nothing is asked and the yes
-    given still covers the accord the rest needs (the barrier's now, never copied:
-    ``store.covers``, from the one who said yes, ``the_one_who_said_yes``), the rest goes on under
-    that yes (``_under_the_same_yes``).
+    The rest as it was, with nothing Domo ``raised``, goes on under the yes already given
+    (``_under_the_same_yes``): that yes was given to these steps, and each reads the base and the
+    locks again when it runs (ledger R33). A rest changed is decided as a new chain
+    (``access_step.chain_decided``: the judge reads it once when one of its steps has no rule).
+    The judge's ``do_not`` leaves the chain as it is (``"chain": "not_continued"``, with its
+    reason); when access lets it go and Domo raised nothing, the change runs under the yes given.
 
     Otherwise it is a new request that replaces ``c`` (``replan.replace_chain_request``: its steps
     done copied, then the rest as planned, the step that failed and may have acted, given as it was
     asked for, marked as one that may already have been done, ``MAYBE_DONE``), presented by this
-    turn's reply. It waits for the agreement the plan needs (the person's own yes when it needs
-    none: it is never copied from ``c``), and asks what was found (a plain yes of whoever answers
-    it when nothing was: the accord alone). What Domo reads says whose yes it waits for, how it
-    is given, who asked it and why. The judge's verdict and ``chain.continued`` are audited, then
-    committed."""
+    turn's reply. It waits for the yes access asks for (``access_step.chain_approver``; the
+    person's own when it asks none), and asks the more demanding of what access and Domo asked (a
+    plain yes of whoever answers it when nothing was). What Domo reads says whose yes it waits
+    for, how it is given, who asked it and why. ``chain.continued`` is audited, then committed."""
     done = [row for row in rows if row.status == "done"]
     left = [row for row in rows if row.status in STEPS_LEFT]
     calls = [call_of(row) for row in left] if changed is None else changed
@@ -1486,34 +1386,21 @@ async def _the_rest_planned(
             "invalid",
             refused if plan.refused_step is None else f"step {plan.refused_step}: {refused}",
         )
-
-    # The judge, with the request's history (nothing changes when the rest is as it was).
     as_it_was = changed is None or unchanged(left, calls)
-    told = [planned_step_told(step) for step in plan.steps]
-    request = await request_told(
-        session,
-        c,
-        before=() if as_it_was else [step_sentence(row, REFERENCE) for row in left],
-        after=() if as_it_was else [step.says for step in told],
-        now=now,
-    )
-    judgement = await consult_the_judge(
-        ctx,
-        actor=judged_actor_of(DoInOrder(), ctx),
-        action=plan.action,
-        says=describe_chain(plan.arguments, REFERENCE),
-        rights=rights_say(decision),
-        steps=plan.steps,
-        request=request,
-        owner_rule=owner_rule_of(plan.never_ask),
-    )
-    if judgement.verdict == "do_not":
-        # Last, just before the commit: the chain stays as it was.
-        await audit_judgement(
-            session, actor=ctx.actor, tool_name=c.tool_name, action=plan.action, judgement=judgement
+    decider = await the_one_who_said_yes(session, c, ctx.person, now)
+    if as_it_was and raised is None:
+        return await _under_the_same_yes(
+            session, c, rows, failed, ctx, now, decider=decider, plan=plan, changed=None
         )
+    outcome = await chain_decided(ctx, plan, judged_actor_of(DoInOrder(), ctx), idea=None)
+    if isinstance(outcome, str):
+        raise NothingDoneInTime("deciding the rest of the chain failed: nothing was done")
+    if isinstance(outcome, Stop):
+        # Last, just before the commit: the chain stays as it was.
         await session.commit()
-        reason = judgement.reason
+        reason = outcome.said
+        if outcome.reason != "judge":
+            raise InvalidArguments("invalid", f"refused ({LEVEL0_REFUSALS[outcome.reason]})")
         return ToolOutcome(
             "done",
             {
@@ -1525,32 +1412,7 @@ async def _the_rest_planned(
             {"key": "action.card.refused.judge", "params": {"reason": reason}, "reason": "judge"},
             confirmation_id=c.id,
         )
-    decider = await the_one_who_said_yes(session, c, ctx.person, now)
-    covered = isinstance(decision, Allow) or covers(
-        c.approver_kind,
-        decision.approver,
-        decider,
-        c.requester_id,
-        rights=await load_rights(session),
-        policy=ctx.policy,
-    )
-    asked = ask_after_a_change(
-        judgement,
-        old_ask=asked_of(c),
-        steps=plan.steps,
-        new=[match.kind != "kept" for match in matches],
-        raised=raised,
-        never_ask=plan.never_ask,
-        yes_already_given=True,
-        yes_gave=what_the_yes_gave(via_of(c)),
-    )
-    # A rest changed that still needs someone else's agreement is never run on the yes given to
-    # the chain before: that yes was weighed for its steps (``confirmations.weighing``), and the
-    # new request's yes is weighed in its turn. A rest as it was goes on under it.
-    weighed_for_other_steps = (
-        not as_it_was and isinstance(decision, NeedsApproval) and owes(c, decider)
-    )
-    if asked is None and covered and not weighed_for_other_steps:
+    if isinstance(outcome, Go) and raised is None:
         return await _under_the_same_yes(
             session,
             c,
@@ -1560,11 +1422,16 @@ async def _the_rest_planned(
             now,
             decider=decider,
             plan=plan,
-            judged=judgement,
             changed=None if as_it_was else calls,
         )
-
-    approver: Approver = decision.approver if isinstance(decision, NeedsApproval) else "self"
+    approver: Approver = "self"
+    asks: list[Asked | None] = []
+    if isinstance(outcome, AccessAsk):
+        approver = chain_approver(outcome)
+        by: AskedBy = "rule" if outcome.rule_id is not None else "judge"
+        asks.append(Asked(outcome.ask, by, outcome.said or None))
+    if raised is not None:
+        asks.append(Asked(raised[0], "domo", raised[1]))
     new = await replace_chain_request(
         session,
         c,
@@ -1573,8 +1440,8 @@ async def _the_rest_planned(
         calls=[*(call_of(row) for row in done), *calls],
         done=done,
         approver=approver,
-        asked=asked or Asked("yes", "approver", None),
-        question=decision.question if isinstance(decision, NeedsApproval) else None,
+        asked=most_demanding_asked(*asks) or Asked("yes", "approver", None),
+        question=None,
         message_id=ctx.domo_message_id,
         now=now,
     )
@@ -1592,9 +1459,6 @@ async def _the_rest_planned(
     if new.ask_why is not None:
         told_to_domo["why"] = new.ask_why
     # Last, just before the commit.
-    await audit_judgement(
-        session, actor=ctx.actor, tool_name=c.tool_name, action=plan.action, judgement=judgement
-    )
     await append_audit(
         session,
         actor=f"person:{ctx.person.id}",

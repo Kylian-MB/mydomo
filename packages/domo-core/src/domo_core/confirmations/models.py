@@ -60,8 +60,8 @@ class Confirmation(Base):
 
     A chain of actions (``do_in_order``, spec 4) is one request: its ``action`` is the chain's
     (``chain.run``), its steps are rows of their own (``ConfirmationStep``), and ``chain_basis`` is
-    what it remembers of the one who asked, their role and their own rights then
-    (``policy.decision.ChainBasis.as_json``). It is set for a chain and for nothing else: that is
+    what it remembers of the one who asked, their role, where they were and their grants then
+    (``access.chain.ChainBasis.as_json``). It is set for a chain and for nothing else: that is
     how a request is known to be one.
 
     A request Domo made on his own (``by_domo``, Task 9: a turn a launch for the house woke
