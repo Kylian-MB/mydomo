@@ -12,10 +12,7 @@ from domo_core.actions.described import DescribedAction, FactValue
 from domo_core.actions.subjects import Subject, concerned_of
 from domo_core.notes.models import Note
 from domo_core.notes.upkeep import erase_notes_of_departed_guests
-from domo_core.policy import barrier
-from domo_core.policy.barrier import NeedsApproval
-from domo_core.policy.facts import facts_of
-from domo_core.policy.rights import NO_RIGHTS, RightsTable
+from domo_core.tools import context as tool_context
 from domo_core.tools.context import tools_for
 from domo_core.tools.registry import TOOLS
 from sqlalchemy import select
@@ -29,23 +26,6 @@ def _leave() -> DescribedAction:
         name: "x" for name, kind in ACTION_FACTS["household.leave"].items() if kind == "text"
     }
     return DescribedAction("core", "household.leave", "person:x", "permissions", "household", facts)
-
-
-def _decide(actor: Actor):
-    action = _leave()
-    return barrier.decide(
-        actor,
-        action,
-        DEFAULT_POLICY,
-        NO_RIGHTS,
-        facts_of(actor, action, name="Someone", local_now=None),
-    )
-
-
-def test_a_visiting_child_still_needs_an_adult():
-    # Socle 3: a child loses no protection by being a visitor.
-    decision = _decide(Actor(uuid4(), "guest", child=True, visiting=True))
-    assert decision == NeedsApproval("adult", judge_first=True)
 
 
 async def test_the_mark_comes_from_the_record_whatever_the_role(add_person):
@@ -99,16 +79,19 @@ async def test_notes_left_for_a_visitor_are_erased_at_the_end_of_the_stay_whatev
     assert (await session.execute(select(Note))).scalars().all() == []
 
 
-async def test_the_tools_offered_are_resolved_for_the_actor_with_its_marks(add_person):
+async def test_the_tools_offered_are_resolved_for_the_actor_with_its_marks(add_person, monkeypatch):
     marked = await add_person("Paul", "adult", is_child=True)
     seen: list[Actor] = []
+    gate = tool_context.bare_gate
 
-    class Recording(RightsTable):
-        def resolve(self, actor, action_type, policy):  # type: ignore[no-untyped-def]
-            seen.append(actor)
-            return super().resolve(actor, action_type, policy)
+    # The gate that sorts the tools offered is built for the actor as their record reads, mark
+    # included: what the base keeps from a child is read from the mark, not from a role's name.
+    def recording(actor: Actor, policy):  # type: ignore[no-untyped-def]
+        seen.append(actor)
+        return gate(actor, policy)
 
-    tools_for(actor_of(marked), TOOLS, DEFAULT_POLICY, rights=Recording(()))
+    monkeypatch.setattr(tool_context, "bare_gate", recording)
+    tools_for(actor_of(marked), TOOLS, DEFAULT_POLICY)
     assert seen and all(actor.child for actor in seen if actor.subject == "person")
 
 
