@@ -293,16 +293,28 @@ async def test_a_wake_that_cannot_run_is_told_to_the_page(
 # --- giving it as a proof ---------------------------------------------------------------------
 
 
-def asks_a_proof() -> FakeChatModel:
-    """A model that renames the person, which the judge holds for a proof."""
+# The assistant asks a proof himself before his next call: the person's own rename is natural
+# access (it goes at once, no judge), and the judge asks a proof only for a sensitive act with a
+# doubt on who speaks (design of step 3, part 3.4).
+PROOF_FIRST = ToolCall(
+    "p1", "ask_before_acting", json.dumps({"ask": "proof", "reason": "it does not sound like you"})
+)
+
+
+def asks_a_proof(judge: str = "proof: not sure") -> FakeChatModel:
+    """A model that renames the person, asking a proof first."""
     return FakeChatModel(
-        tool_script=[ToolCall("c1", "profile_rename", '{"name": "Alex B"}'), "Say your phrase."],
-        judge="proof: not sure",
+        tool_script=[
+            PROOF_FIRST,
+            ToolCall("c1", "profile_rename", '{"name": "Alex B"}'),
+            "Say your phrase.",
+        ],
+        judge=judge,
     )
 
 
 async def a_proof_is_asked(v: Voice, session_factory, owner: Person) -> Confirmation:
-    """The person agreed a phrase, then asked something the judge holds for a proof, by voice."""
+    """The person agreed a phrase, then asked by voice what the assistant holds for a proof."""
     async with session_factory() as writer:
         await agree(writer, owner.id, "spoken_phrase", proposed_by="person", now=v.clock())
         await writer.commit()
@@ -600,7 +612,9 @@ async def test_in_a_window_nothing_is_heard_outside_even_when_nothing_at_home_ca
 ):
     await add_key(session_factory, owner, (*CHAT_MODELS, "whisper-1"), home=False, general=True)
     await set_setting(HEAR_OUTSIDE_KEY, "yes")
-    v = make_voice(asks_a_proof())
+    # Heard outside, his voice is unsure: his acts reach the judge, who lets them go; the proof
+    # is the assistant's own ask (a judge's proof on this plain act would ask a plain yes).
+    v = make_voice(asks_a_proof(judge="do"))
     await a_proof_is_asked(v, session_factory, owner)
     v.service.routes.clear()
     # The window is open: what is said may be the phrase, and is heard at home or not at all.
