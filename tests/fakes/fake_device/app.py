@@ -1111,9 +1111,11 @@ class Handler(BaseHTTPRequestHandler):
             if kind == "ping":
                 socket.send_json({"id": number, "type": "pong"})
             elif kind == "subscribe_events" and isinstance(number, int):
-                socket.send_json({"id": number, "type": "result", "success": True, "result": None})
+                # Listening before it says so, as Home Assistant does: a change made as soon as
+                # the result is read is told (told first, a change could fall between the two).
                 with _subscribers_lock:
                     _subscribers.append((socket, number))
+                socket.send_json({"id": number, "type": "result", "success": True, "result": None})
                 if CHATTER > 0:
                     threading.Thread(
                         target=_chatter, args=(socket, number, CHATTER), daemon=True

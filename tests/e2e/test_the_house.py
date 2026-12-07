@@ -167,6 +167,8 @@ OWN_CODE = (
     '    {"send": {"type": "auth", "access_token": "$secret"}},\n'
     '    {"expect": {"type": "auth_ok"}},\n'
     '    {"send": {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}},\n'
+    # Open once the house says it listens: a change right after the listen opens is heard.
+    '    {"expect": {"id": 1, "type": "result"}},\n'
     "]\n"
     'KEEP = {"id": "event.data.entity_id", "state": "event.data.new_state.state"}\n'
     "\n"

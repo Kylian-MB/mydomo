@@ -748,6 +748,18 @@ def test_the_websocket_speaks_the_auth_and_subscribe_dance(ha: int):
             early.recv(timeout=0.3)
 
 
+def test_a_subscription_listens_before_its_result_is_read(ha: int):
+    """The result of ``subscribe_events`` comes once the subscription listens: a change made right
+    after it is read is told (a reset told before the subscription was kept was lost, and the
+    test below waited for an event that never came)."""
+    with subscribed(ha) as connection:
+        with app._subscribers_lock:  # pyright: ignore[reportPrivateUsage]
+            listening = [number for _, number in app._subscribers]  # pyright: ignore[reportPrivateUsage]
+        assert listening == [1]
+        connection.send(json.dumps({"id": 2, "type": "ping"}))
+        assert ws_received(connection) == {"id": 2, "type": "pong"}
+
+
 def test_a_reset_is_heard_as_changed_now(ha: int):
     """What a reset changes is told as Home Assistant tells a change: as of now. Told with the
     fixed moment of a reset (days ago), it was older than the first sync, which stamps the world
