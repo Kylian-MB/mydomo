@@ -27,9 +27,10 @@ from domo_core.access.judge import JUDGE_SECONDS, AccessJudge, Case, TurnContext
 from domo_core.access.level0 import No, NoRule, Question
 from domo_core.access.question import Asking, gather
 from domo_core.actions.described import DescribedAction
-from domo_core.household.settings import load_policy_settings
+from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.llm.types import JsonObject
 from domo_core.memory.models import Memory
+from domo_core.naming import name_shown
 from domo_core.texts.view import REFERENCE
 from domo_core.tools.context import OwnIdea, ToolContext
 
@@ -76,6 +77,17 @@ async def _memories(session: AsyncSession, ids: Sequence[UUID]) -> tuple[str, ..
         return ()
     rows = await session.scalars(select(Memory.content).where(Memory.id.in_(ids)).limit(_MEMORIES))
     return tuple(rows)
+
+
+def _named(ctx: ToolContext, actor: Actor, settings: PolicySettings) -> str:
+    """The name the judge reads for who acts: a voice nobody knows is nobody of the house, never
+    the page's person; in a turn he acts in on his own, the assistant himself (by the house's name
+    for him), never the person whose conversation he acts in."""
+    if actor.standing == "unknown":
+        return _SOMEONE
+    if actor.subject == "domo" and ctx.on_his_own:
+        return name_shown(None, settings.house_domo_name)
+    return ctx.person.display_name
 
 
 def _words(ctx: ToolContext) -> tuple[str, ...]:
@@ -163,8 +175,7 @@ async def decided(
                     unknown_things=unknown,
                 )  # fmt: skip
                 context = TurnContext(
-                    # A voice nobody knows is nobody of the house: never the page's person.
-                    name=_SOMEONE if actor.standing == "unknown" else ctx.person.display_name,
+                    name=_named(ctx, actor, settings),
                     words=_words(ctx),
                     memories=await _memories(session, sorted(ctx.memories_found)),
                     idea=None if idea is None else (idea.reason or "his own idea"),
@@ -211,7 +222,7 @@ async def judged_once(
                 asking = await asking_of(session, ctx, actor, (), in_their_turn=True)
                 question = await gather(session, asking, action, ctx.policy, now, local)
                 context = TurnContext(
-                    name=_SOMEONE if actor.standing == "unknown" else ctx.person.display_name,
+                    name=_named(ctx, actor, settings),
                     words=_words(ctx),
                     memories=await _memories(session, sorted(ctx.memories_found)),
                     says=says,
@@ -256,7 +267,7 @@ async def chain_decided(
                     session, ctx, actor, (), in_their_turn=actor.subject != "domo" or ctx.on_his_own
                 )
                 context = TurnContext(
-                    name=_SOMEONE if actor.standing == "unknown" else ctx.person.display_name,
+                    name=_named(ctx, actor, settings),
                     words=_words(ctx),
                     memories=await _memories(session, sorted(ctx.memories_found)),
                     idea=None if idea is None else (idea.reason or "his own idea"),
@@ -298,7 +309,7 @@ def program_judge(ctx: ToolContext, actor: Actor) -> "ProgramJudge":
             settings = await load_policy_settings(session)
             local = now.astimezone(settings.time_zone) if settings.time_zone else now
             context = TurnContext(
-                name=_SOMEONE if actor.standing == "unknown" else ctx.person.display_name,
+                name=_named(ctx, actor, settings),
                 words=_words(ctx),
                 memories=await _memories(session, sorted(ctx.memories_found)),
                 says=action.target or "",

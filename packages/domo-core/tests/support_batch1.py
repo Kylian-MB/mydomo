@@ -8,11 +8,13 @@ condition dite en mots"). The fake model's judge then answers what the test scri
 """
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from chat_support import ChatPilot
+from domo_common.sandbox_api import RunRequest
 from domo_core.access import grants as access_grants
 from domo_core.access.grants import Bounds, On
 from domo_core.access.models import AccessLock
@@ -23,6 +25,10 @@ from domo_core.llm.models import Provider, ProviderModel, new_provider_id
 from domo_core.llm.router import Route
 from domo_core.llm.spending import reserve
 from domo_core.llm.spending_models import ModelCall, SpendingLimit
+from domo_core.madetools.models import ActionKind, MadeTool, MadeToolVersion
+from domo_core.madetools.service import fingerprint
+from fakes import FakeAsk, FakeSandbox
+from pydantic import JsonValue
 from sqlalchemy import select
 
 # The words of such a lock: only the judge reads them.
@@ -183,3 +189,88 @@ async def try_reserve(
         )
         await session.commit()
     return reserved
+
+
+# --- tools Domo made (as ``test_madetools_handover`` and ``test_madetools_in_turn`` make them,
+# which this batch does not import: another batch rewrites them) --------------------------------
+
+TOOL_PARAMETERS: dict[str, Any] = {"type": "object", "properties": {"n": {"type": "integer"}}}
+# The operation every test tool declares unless told otherwise, and its beginning: every request
+# of a program but a read follows one.
+OPERATIONS: dict[str, Any] = {"run": {"says": "Does what it does.", "risks": []}}
+BEGIN: dict[str, Any] = {"do": "begin", "operation": "run"}
+# A fake program: what it gives back, from its request and the channel of its requests.
+Program = Callable[[RunRequest, FakeAsk], Awaitable[JsonValue]]
+
+
+def code_of(name: str) -> str:
+    return f"# {name}\ndef run(entry):\n    return None\n"
+
+
+def name_of(request: RunRequest) -> str:
+    """The tool a run is of: its code starts with its name."""
+    return request.code.split("\n", 1)[0].removeprefix("# ")
+
+
+async def add_tool(
+    session_factory: Any, name: str, operations: dict[str, Any] | None = None
+) -> MadeTool:
+    """A ready tool ``name`` (Domo's), its version and its kind, declaring ``operations``
+    (``OPERATIONS`` by default); committed."""
+    async with session_factory() as writer:
+        tool = MadeTool(
+            name=name,
+            description=f"Does {name}.",
+            parameters=TOOL_PARAMETERS,
+            operations=OPERATIONS if operations is None else operations,
+        )
+        writer.add(tool)
+        await writer.flush()
+        version = MadeToolVersion(
+            tool_id=tool.id,
+            fingerprint=fingerprint(code_of(name)),
+            code=code_of(name),
+            state="ready",
+        )
+        writer.add(version)
+        await writer.flush()
+        tool.current_version_id = version.id
+        writer.add(
+            ActionKind(
+                action_type=f"made.{name}",
+                description=f"Launch {name}.",
+            )
+        )
+        await writer.commit()
+        return tool
+
+
+def by_program(**programs: Program) -> FakeSandbox:
+    """A sandbox that runs, for each tool, its program (a tool not named gives back nothing)."""
+
+    async def program(request: RunRequest, ask: FakeAsk) -> JsonValue:
+        found = programs.get(name_of(request))
+        return None if found is None else await found(request, ask)
+
+    return FakeSandbox(program=program)
+
+
+def waking(*contents: JsonValue, result: JsonValue = None) -> Program:
+    """A program that wakes Domo with each of ``contents``, then gives back ``result``."""
+
+    async def program(request: RunRequest, ask: FakeAsk) -> JsonValue:
+        await ask(BEGIN)
+        for content in contents:
+            await ask({"do": "wake", "content": content})
+        return result
+
+    return program
+
+
+async def offered_in_a_turn(chat: ChatPilot) -> tuple[set[str], str]:
+    """The tools a turn of ``chat`` offers the model, and its system prompt."""
+    first = len(chat.server.calls)
+    await chat.say("hello")
+    main = [call for call in chat.server.calls[first:] if call.tools]
+    assert main, "the turn offered no tool"
+    return {tool.name for tool in main[0].tools}, main[0].system

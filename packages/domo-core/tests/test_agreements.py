@@ -20,8 +20,7 @@ from domo_core.madetools.launch import HOUSE, launch
 from domo_core.texts.view import CatalogTexts
 from fakes import FakeChatModel
 from sqlalchemy import select
-from test_madetools_handover import add_tool, by_program, waking
-from test_madetools_in_turn import offered_in_a_turn
+from support_batch1 import add_tool, by_program, offered_in_a_turn, waking
 
 ORDER: dict[str, Any] = {
     "order": {"says": "Order the pizzas of the week.", "risks": ["costs"]},
@@ -106,10 +105,10 @@ async def test_a_guest_keeps_one_for_themselves(guest_chat: ChatPilot, session_f
 
 
 async def test_who_may_not_launch_a_tool_keeps_no_agreement_on_it(
-    adult_chat: ChatPilot, session_factory, grant
+    adult_chat: ChatPilot, session_factory, lock_access
 ):
     await add_tool(session_factory, "order", ORDER)
-    await grant("made.order", person=adult_chat.person, access="deny")
+    await lock_access("made.order", person=adult_chat.person)
     reply = await adult_chat.say_with_tool("agreement_keep", FRIDAYS, judge="do")
     assert reply.actions == [
         {"tool": "agreement_keep", "status": "invalid", "reason": "not_possible"}
@@ -216,19 +215,17 @@ async def test_domo_keeps_one_for_the_house_in_a_turn_of_his_own(
     # The judge's case is his own: his name, nobody's words, never the owner's.
     [judged] = model.judge_calls()
     case = json.loads(str(judged.messages[0].content))  # type: ignore[union-attr]
-    assert case["person"] == {"name": "Domo", "role": "adult"}
+    assert case["person"] == {"name": "Domo", "kind": "assistant", "unsure": False}
     assert case["words"] == []
     async with session_factory() as reader:
         decided = [
             entry
             for entry in (
-                await reader.scalars(
-                    select(AuditEntry).where(AuditEntry.action == "policy.decision")
-                )
+                await reader.scalars(select(AuditEntry).where(AuditEntry.action == "judge.verdict"))
             ).all()
             if entry.details["action_type"] == "agreement.keep"
         ]
-    assert [(entry.actor, entry.details["decision"]) for entry in decided] == [("domo", "allow")]
+    assert [entry.details["verdict"] for entry in decided] == ["do"]
     # An adult's, in a turn of theirs, waits for the owner's yes (ruling R17).
     reply = await adult_chat.say_with_tool(
         "agreement_keep", {**FRIDAYS, "for": "house"}, judge="do"
