@@ -119,6 +119,10 @@ def test_every_table_is_declared_on_the_shared_base():
         "microphone_places",
         # The ways of a request (migration 0085).
         "request_ways",
+        "access_grants",
+        "access_locks",
+        "person_roles",
+        "access_verdicts",
     }
 
 

@@ -70,6 +70,7 @@ MODEL_MODULES = (
     "domo_core.learning.models",
     "domo_core.people.models",
     "domo_core.world.models",
+    "domo_core.access.models",
 )
 
 # What the application hands out to open a database session (``async with factory() as session``).

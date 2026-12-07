@@ -79,7 +79,9 @@ class MadeRole(Base):
     __table_args__ = (
         CheckConstraint("char_length(name) BETWEEN 1 AND 40", name="name_length"),
         CheckConstraint("base IN ('adult', 'child', 'guest')", name="base_values"),
-        CheckConstraint("name_key NOT IN ('owner', 'adult', 'child', 'guest')", name="name_free"),
+        CheckConstraint(
+            "starting OR name_key NOT IN ('owner', 'adult', 'child', 'guest')", name="name_free"
+        ),
         CheckConstraint(author_rule("created_by"), name="created_by_format"),
         CheckConstraint("char_length(reason) BETWEEN 1 AND 300", name="reason_length"),
         Index(
@@ -96,6 +98,8 @@ class MadeRole(Base):
     base: Mapped[BaseRole]
     created_by: Mapped[str]
     reason: Mapped[str]
+    # One of the three starting roles (``access.models.STARTING_ROLES``): never removed.
+    starting: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
     deleted_at: Mapped[datetime | None]
 

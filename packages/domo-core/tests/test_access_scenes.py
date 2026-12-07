@@ -1,0 +1,324 @@
+"""Level 0 read as scenes of a house (design of step 3, parts 3.2 and 3.7).
+
+Each test is one sentence of the design: who asks, where, what, and what the code answers alone.
+Pure: no database, no clock, no model.
+"""
+
+from datetime import datetime
+from uuid import UUID, uuid4
+
+from domo_core.access.level0 import (
+    READS,
+    AskFirst,
+    Effect,
+    No,
+    NoRule,
+    Question,
+    Rule,
+    ThingFacts,
+    Where,
+    Who,
+    Yes,
+    decide,
+)
+
+LIVING = uuid4()
+KITCHEN = uuid4()
+HALL = uuid4()
+OFFICE = uuid4()
+GARAGE = uuid4()
+
+OWNER = Who("person", uuid4(), owner=True, adult=True)
+ALEX = Who("person", uuid4(), adult=True)
+SAM = Who("person", uuid4(), child=True)
+GUEST = Who("person", uuid4())
+SOMEONE = Who("someone")
+ASSISTANT = Who("assistant")
+
+LIVING_LIGHT = ThingFacts(uuid4(), "light", LIVING, by_hand=True, danger="no")
+FRONT_DOOR = ThingFacts(uuid4(), "lock", HALL, by_hand=True, danger="opens")
+GARAGE_DOOR = ThingFacts(uuid4(), "garage_door", GARAGE, by_hand=True, danger="opens")
+OVEN = ThingFacts(uuid4(), "oven", KITCHEN, by_hand=True, danger="harms")
+CONSOLE = ThingFacts(uuid4(), "media_player", LIVING, by_hand=True, danger="no")
+OFFICE_LIGHT = ThingFacts(
+    uuid4(), "light", OFFICE, by_hand=True, danger="no", place_owner=OWNER.person_id
+)
+
+TURN = Effect()  # a gesture that is undone
+EVENING = datetime(2026, 12, 7, 21, 0)  # a Monday
+SUNDAY = datetime(2026, 12, 13, 10, 0)
+NEXT_MONDAY = datetime(2026, 12, 14, 10, 0)
+
+
+def _in(place: UUID, *, sure: bool = True) -> Where:
+    return Where(place, at_home=True, sure=sure)
+
+
+def _ask(who: Who, *things: ThingFacts, **facts: object) -> Question:
+    base: dict[str, object] = {
+        "who": who,
+        "action_type": "home.act",
+        "effect": TURN,
+        "whose": "house",
+        "house_gesture": True,
+        "things": things,
+        "now": EVENING,
+    }
+    base.update(facts)
+    return Question(**base)  # type: ignore[arg-type]
+
+
+def _grant(scope_kind: str, scope: str, **bounds: object) -> Rule:
+    return Rule(uuid4(), "grant", scope_kind, scope, **bounds)  # type: ignore[arg-type]
+
+
+def _lock(scope_kind: str, scope: str, **bounds: object) -> Rule:
+    return Rule(uuid4(), "lock", scope_kind, scope, **bounds)  # type: ignore[arg-type]
+
+
+# --- a voice nobody knows ---------------------------------------------------------------------
+
+
+def test_a_voice_nobody_knows_lights_the_living_room_it_stands_in() -> None:
+    assert decide(_ask(SOMEONE, LIVING_LIGHT, where=_in(LIVING))) == Yes("natural")
+
+
+def test_a_voice_nobody_knows_never_opens_the_door() -> None:
+    answer = decide(_ask(SOMEONE, FRONT_DOOR, where=_in(HALL)))
+    assert isinstance(answer, No) and answer.reason == "base"
+
+
+def test_a_voice_nobody_knows_does_not_read_the_messages() -> None:
+    question = Question(SOMEONE, "messages.read", READS, whose="person", where=_in(LIVING))
+    answer = decide(question)
+    assert isinstance(answer, No) and answer.reason == "base"
+
+
+def test_a_voice_nobody_knows_and_the_oven_goes_to_the_judge() -> None:
+    answer = decide(_ask(SOMEONE, OVEN, where=_in(KITCHEN)))
+    assert isinstance(answer, NoRule) and answer.doubt == "who"
+
+
+# --- natural access ---------------------------------------------------------------------------
+
+
+def test_a_person_at_home_lights_a_common_room_from_another() -> None:
+    assert decide(_ask(ALEX, LIVING_LIGHT, where=_in(KITCHEN))) == Yes("natural")
+
+
+def test_someone_elses_room_is_not_natural() -> None:
+    answer = decide(_ask(ALEX, OFFICE_LIGHT, where=_in(LIVING)))
+    assert isinstance(answer, NoRule) and answer.why == ("someone else's",)
+
+
+def test_the_owner_lights_his_own_office_from_anywhere() -> None:
+    assert decide(_ask(OWNER, OFFICE_LIGHT, where=_in(LIVING))) == Yes("natural")
+
+
+def test_nobody_known_where_goes_to_the_judge() -> None:
+    answer = decide(_ask(ALEX, LIVING_LIGHT))
+    assert isinstance(answer, NoRule) and answer.why == ("where they are is not known",)
+
+
+def test_the_door_is_never_natural_even_standing_next_to_it() -> None:
+    answer = decide(_ask(ALEX, FRONT_DOOR, where=_in(HALL)))
+    assert isinstance(answer, NoRule)
+
+
+def test_an_adult_in_the_kitchen_turns_the_oven_on() -> None:
+    assert decide(_ask(ALEX, OVEN, where=_in(KITCHEN))) == Yes("natural")
+
+
+def test_a_presence_a_thing_perceived_does_not_open_what_harms() -> None:
+    answer = decide(_ask(ALEX, OVEN, where=_in(KITCHEN, sure=False)))
+    assert isinstance(answer, NoRule)
+
+
+def test_what_costs_is_never_natural() -> None:
+    answer = decide(_ask(ALEX, LIVING_LIGHT, where=_in(LIVING), effect=Effect(costs=True)))
+    assert isinstance(answer, NoRule)
+
+
+# --- a child ----------------------------------------------------------------------------------
+
+
+def test_a_child_alone_and_the_oven_goes_to_the_judge() -> None:
+    answer = decide(_ask(SAM, OVEN, where=_in(KITCHEN)))
+    assert isinstance(answer, NoRule) and answer.doubt == "thing"
+
+
+def test_a_child_may_use_the_oven_while_a_parent_is_in_the_room() -> None:
+    grant = _grant("thing", str(OVEN.id), present_person=ALEX.person_id, present_where="room")
+    alone = _ask(SAM, OVEN, where=_in(KITCHEN), rules=(grant,))
+    with_parent = _ask(
+        SAM, OVEN, where=_in(KITCHEN), rules=(grant,), present=((ALEX.person_id, KITCHEN),)
+    )
+    assert isinstance(decide(alone), NoRule)
+    assert decide(with_parent) == Yes("grant", grant.id)
+
+
+def test_a_lock_on_the_console_after_eight() -> None:
+    lock = _lock("thing", str(CONSOLE.id), hours=(20 * 60, 7 * 60))
+    evening = _ask(SAM, CONSOLE, where=_in(LIVING), rules=(lock,))
+    afternoon = _ask(
+        SAM, CONSOLE, where=_in(LIVING), rules=(lock,), now=datetime(2026, 12, 7, 16, 0)
+    )
+    assert decide(evening) == No("lock", lock.id)
+    assert decide(afternoon) == Yes("natural")
+
+
+def test_a_lock_lifts_while_a_parent_is_there() -> None:
+    lock = _lock("thing", str(CONSOLE.id), present_person=ALEX.person_id, present_where="house")
+    alone = _ask(SAM, CONSOLE, where=_in(LIVING), rules=(lock,))
+    parent_home = _ask(
+        SAM, CONSOLE, where=_in(LIVING), rules=(lock,), present=((ALEX.person_id, KITCHEN),)
+    )
+    assert decide(alone) == No("lock", lock.id)
+    assert decide(parent_home) == Yes("natural")
+
+
+# --- a guest and a neighbour ------------------------------------------------------------------
+
+
+def test_a_guest_before_a_locked_office() -> None:
+    door = ThingFacts(uuid4(), "lock", OFFICE, by_hand=True, danger="opens")
+    lock = _lock("place", str(OFFICE))
+    answer = decide(_ask(GUEST, door, where=_in(OFFICE), rules=(lock,)))
+    assert answer == No("lock", lock.id)
+
+
+def test_a_neighbour_opens_the_garage_until_sunday() -> None:
+    neighbour = Who("person", uuid4())
+    grant = _grant("thing", str(GARAGE_DOOR.id), until=datetime(2026, 12, 14, 0, 0))
+    sunday = _ask(neighbour, GARAGE_DOOR, where=_in(GARAGE), rules=(grant,), now=SUNDAY)
+    monday = _ask(neighbour, GARAGE_DOOR, where=_in(GARAGE), rules=(grant,), now=NEXT_MONDAY)
+    assert decide(sunday) == Yes("grant", grant.id)
+    assert isinstance(decide(monday), NoRule)
+
+
+def test_a_grant_on_site_holds_only_at_home() -> None:
+    grant = _grant("thing", str(GARAGE_DOOR.id), on_site=True)
+    at_home = _ask(ALEX, GARAGE_DOOR, where=_in(GARAGE), rules=(grant,))
+    away = _ask(ALEX, GARAGE_DOOR, rules=(grant,))
+    assert decide(at_home) == Yes("grant", grant.id)
+    assert isinstance(decide(away), NoRule)
+
+
+def test_a_grant_counts_its_times() -> None:
+    grant = _grant("thing", str(GARAGE_DOOR.id), times=2, used=2)
+    assert isinstance(decide(_ask(ALEX, GARAGE_DOOR, rules=(grant,))), NoRule)
+
+
+def test_a_grant_with_words_goes_to_the_judge_with_them() -> None:
+    grant = _grant("thing", str(GARAGE_DOOR.id), words="only for the bicycles")
+    answer = decide(_ask(ALEX, GARAGE_DOOR, rules=(grant,)))
+    assert isinstance(answer, NoRule) and answer.words == ("only for the bicycles",)
+
+
+# --- what the presence says -------------------------------------------------------------------
+
+
+def test_an_old_presence_gives_nothing() -> None:
+    # ``access.question`` leaves a stale presence out: the request comes from nowhere.
+    answer = decide(_ask(ALEX, LIVING_LIGHT, where=Where()))
+    assert isinstance(answer, NoRule)
+
+
+def test_a_written_message_without_a_presence_goes_to_the_judge() -> None:
+    answer = decide(_ask(ALEX, LIVING_LIGHT, where=Where()))
+    assert isinstance(answer, NoRule) and answer.why == ("where they are is not known",)
+
+
+# --- ask me first, the owner, the assistant ---------------------------------------------------
+
+
+def test_ask_me_first_asks_the_one_who_set_it() -> None:
+    lock = _lock("thing", str(LIVING_LIGHT.id), ask_first_of=OWNER.person_id)
+    answer = decide(_ask(ALEX, LIVING_LIGHT, where=_in(LIVING), rules=(lock,)))
+    assert answer == AskFirst(OWNER.person_id, lock.id)  # type: ignore[arg-type]
+
+
+def test_ask_me_first_does_not_ask_the_one_who_set_it() -> None:
+    lock = _lock("thing", str(LIVING_LIGHT.id), ask_first_of=OWNER.person_id)
+    assert decide(_ask(OWNER, LIVING_LIGHT, where=_in(LIVING), rules=(lock,))) == Yes("natural")
+
+
+def test_a_lock_on_the_assistant() -> None:
+    lock = _lock("kind", "light")
+    answer = decide(_ask(ASSISTANT, LIVING_LIGHT, rules=(lock,)))
+    assert answer == No("lock", lock.id)
+
+
+def test_the_assistant_keeps_his_own_book_without_asking() -> None:
+    question = Question(ASSISTANT, "memory.write", TURN, whose="assistant")
+    assert decide(question) == Yes("assistant")
+
+
+def test_the_assistant_never_does_what_is_closed_to_him() -> None:
+    question = Question(ASSISTANT, "persons.create", TURN, whose="house", closed_to_assistant=True)
+    assert isinstance(decide(question), No)
+
+
+def test_the_owner_alone() -> None:
+    question = Question(ALEX, "household.rename", TURN, whose="house", owner_only=True)
+    assert decide(question) == No("base", said="it is the owner's alone")
+    owner = Question(OWNER, "household.rename", TURN, whose="house", owner_only=True)
+    assert decide(owner) == Yes("owner")
+
+
+def test_the_owner_is_asked_once_before_what_cannot_be_undone() -> None:
+    gone = Effect(undoable=False)
+    untold = Question(OWNER, "memory.forget_all", gone, whose="person")
+    told = Question(OWNER, "memory.forget_all", gone, whose="person", told_irreversible=True)
+    assert isinstance(decide(untold), NoRule)
+    assert decide(told) == Yes("owner")
+
+
+def test_a_directive_on_a_person_refuses() -> None:
+    question = Question(ALEX, "messages.send", TURN, whose="person", directive_refused=True)
+    assert decide(question) == No("directive")
+
+
+# --- words from outside -----------------------------------------------------------------------
+
+
+def test_words_from_outside_before_the_garage_go_to_the_judge() -> None:
+    grant = _grant("thing", str(GARAGE_DOOR.id))
+    after_mail = _ask(ALEX, GARAGE_DOOR, rules=(grant,), outside_before=True)
+    without = _ask(ALEX, GARAGE_DOOR, rules=(grant,))
+    assert isinstance(decide(after_mail), NoRule)
+    assert decide(without) == Yes("grant", grant.id)
+
+
+def test_words_from_outside_leave_natural_access_alone() -> None:
+    question = _ask(ALEX, LIVING_LIGHT, where=_in(LIVING), outside_before=True)
+    assert decide(question) == Yes("natural")
+
+
+# --- a voice the house is unsure of -----------------------------------------------------------
+
+
+def test_an_unsure_voice_lights_the_room_it_stands_in() -> None:
+    unsure = Who("person", ALEX.person_id, adult=True, unsure=True)
+    assert decide(_ask(unsure, LIVING_LIGHT, where=_in(LIVING))) == Yes("natural")
+
+
+def test_an_unsure_voice_and_the_door_doubts_who_speaks() -> None:
+    unsure = Who("person", ALEX.person_id, adult=True, unsure=True)
+    grant = _grant("thing", str(FRONT_DOOR.id))
+    answer = decide(_ask(unsure, FRONT_DOOR, where=_in(HALL), rules=(grant,)))
+    assert isinstance(answer, NoRule) and answer.doubt == "who"
+
+
+# --- several things ---------------------------------------------------------------------------
+
+
+def test_several_things_the_strictest_wins() -> None:
+    lock = _lock("thing", str(CONSOLE.id))
+    both = _ask(ALEX, LIVING_LIGHT, CONSOLE, where=_in(LIVING), rules=(lock,))
+    assert decide(both) == No("lock", lock.id)
+
+
+def test_several_things_go_to_the_judge_with_the_ones_without_a_rule() -> None:
+    answer = decide(_ask(ALEX, LIVING_LIGHT, OFFICE_LIGHT, where=_in(LIVING)))
+    assert isinstance(answer, NoRule) and answer.things == (OFFICE_LIGHT.id,)

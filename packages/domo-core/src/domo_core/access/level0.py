@@ -1,0 +1,459 @@
+"""Level 0: whether the assistant does it now, by code alone (design of step 3, part 3.2).
+
+``decide`` is pure: it reads the facts of a request (``Question``), gathered beforehand
+(``access.question``), and answers ``Yes``, ``No``, ``AskFirst`` (an "ask me first" lock: the
+code knows whom to ask) or ``NoRule`` (the judge answers, ``access.decide``). No I/O, no clock of
+its own: a scene reads as a sentence and is tested alone.
+
+In this order:
+
+1. the base, which never yields: a voice nobody knows ("someone") may only make a gesture of the
+   house, and never one that opens it; what is the owner's alone; what the assistant never does
+   of himself; what is a person's own, outside their turn; the owner's directives on people;
+2. the locks: on the person, a role they hold, everyone, "someone" or the assistant, for a type,
+   a thing, a place or a kind. A lock wins: ``No``. One with words (a condition the code cannot
+   check) is ``NoRule`` with its words: only the judge says the exception holds. "Ask me first"
+   is ``AskFirst``, unless the one who set it asks;
+3. natural access: reading, or a gesture that is undone, on a thing commanded by hand in the
+   person's room, or in a common room while they are at home; or what is the person's own,
+   wherever they are. Never what costs, what cannot be undone or what is someone else's; for a
+   child, never what harms or opens; for what harms or opens, only with a sure presence;
+4. the grants: on a type, a thing, a place or a kind, with an end, hours, an amount, a number of
+   times; one given "on site" only while the person is surely at home. Words on a grant are
+   ``NoRule``: the judge reads them;
+5. otherwise ``NoRule``.
+
+Two refinements of 3 and 4. Words from outside before the act in the turn (``outside_before``):
+natural access holds, but a grant alone no longer passes what harms or opens, costs, cannot be
+undone or is someone else's (``NoRule``: the judge compares the act with the person's own words).
+A voice the house is unsure of: what is natural for anyone in the room goes; what holds to the
+person it seems to be (their grant, their thing, the owner's power) is ``NoRule`` with the doubt
+on who speaks.
+
+An act on several things is decided thing by thing (``decide``): a ``No`` refuses it, an
+``AskFirst`` asks, a ``NoRule`` goes to the judge with every such thing, and only when every thing
+is ``Yes`` does it go.
+"""
+
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Final, Literal
+from uuid import UUID
+
+from domo_core.access.marks import Danger
+
+Whose = Literal["person", "house", "other", "assistant"]
+WhoKind = Literal["person", "someone", "assistant"]
+ScopeKind = Literal["type", "thing", "place", "kind", "all"]
+SubjectKind = Literal["person", "role", "everyone", "someone", "assistant", "trigger"]
+
+
+@dataclass(frozen=True)
+class Effect:
+    """What an act does: it only reads (``reads``), or it changes something, which is undone or
+    not (``undoable``); whether it costs, and whether it leaves the house (``outward``)."""
+
+    reads: bool = False
+    undoable: bool = True
+    costs: bool = False
+    outward: bool = False
+
+    @property
+    def irreversible(self) -> bool:
+        return not self.reads and not self.undoable
+
+
+READS: Final = Effect(reads=True)
+
+
+@dataclass(frozen=True)
+class Who:
+    """Who asks. ``kind``: a person of the house, "someone" (a voice nobody knows) or the
+    assistant of himself. ``unsure``: the house doubts which person it is (a voice not surely
+    recognised, or heard at someone else's page). ``roles``: the ids of the roles they hold."""
+
+    kind: WhoKind
+    person_id: UUID | None = None
+    owner: bool = False
+    adult: bool = False
+    child: bool = False
+    unsure: bool = False
+    roles: frozenset[UUID] = frozenset()
+
+
+@dataclass(frozen=True)
+class ThingFacts:
+    """A thing the act touches, as the world holds it. ``owner`` and ``place_owner``: whose the
+    thing and its room are (``None``: the house's; a room of nobody's is common)."""
+
+    id: UUID
+    kind: str
+    place_id: UUID | None
+    by_hand: bool
+    danger: Danger
+    owner: UUID | None = None
+    place_owner: UUID | None = None
+
+    def whose(self) -> UUID | None:
+        return self.owner if self.owner is not None else self.place_owner
+
+
+@dataclass(frozen=True)
+class Where:
+    """Where the request comes from. ``place_id``: the room (the microphone's that heard the
+    sentence, or a fresh presence's); ``at_home``: somewhere in the house, freshly; ``sure``: a
+    presence the code trusts for what harms or opens (a voice heard at a placed microphone), not
+    one a thing perceived."""
+
+    place_id: UUID | None = None
+    at_home: bool = False
+    sure: bool = False
+
+
+NOWHERE: Final = Where()
+
+
+@dataclass(frozen=True)
+class Rule:
+    """A grant or a lock as level 0 reads it (``access.models``). ``scope`` names a type, a thing
+    (its id), a place (its id) or a kind, by ``scope_kind``. ``until``, ``hours`` (minutes of the
+    day, from and to, wrapping past midnight) and ``weekdays`` (0 Monday to 6 Sunday) bound when it
+    holds; ``amount_cents_at_most`` and ``times`` (with ``used``, counted beforehand) how much.
+    ``present_person`` with ``present_where`` (``room`` or ``house``): a grant holds only when
+    that person is there; a lock holds unless they are. ``words``: what the code cannot check,
+    read by the judge alone. ``ask_first_of``: an "ask me first" lock, opened by that person's yes.
+    ``on_site``: a grant that holds only while the person is surely at home."""
+
+    id: UUID
+    kind: Literal["grant", "lock"]
+    scope_kind: ScopeKind
+    scope: str = ""
+    until: datetime | None = None
+    hours: tuple[int, int] | None = None
+    weekdays: frozenset[int] | None = None
+    amount_cents_at_most: int | None = None
+    times: int | None = None
+    used: int = 0
+    present_person: UUID | None = None
+    present_where: Literal["room", "house"] | None = None
+    words: str | None = None
+    ask_first_of: UUID | None = None
+    on_site: bool = False
+    set_by: UUID | None = None
+
+
+@dataclass(frozen=True)
+class Question:
+    """The facts of one request (``access.question`` gathers them). ``rules``: the grants and the
+    locks that apply to who asks (theirs, their roles', everyone's, "someone"'s, the assistant's,
+    a trigger's), already chosen by subject. ``present``: where the people of the house are
+    (fresh presences: a person to a room), for a rule's condition. ``now`` is the household's
+    local time. ``told_irreversible``: the person already knows this cannot be undone
+    (``memory.told``)."""
+
+    who: Who
+    action_type: str
+    effect: Effect = READS
+    whose: Whose = "person"
+    belongs_to: UUID | None = None
+    quiet: bool = False
+    owner_only: bool = False
+    closed_to_assistant: bool = False
+    person_proper: bool = False
+    in_their_turn: bool = True
+    house_gesture: bool = False
+    things: tuple[ThingFacts, ...] = ()
+    where: Where = NOWHERE
+    rules: tuple[Rule, ...] = ()
+    present: tuple[tuple[UUID, UUID | None], ...] = ()
+    outside_before: bool = False
+    directive_refused: bool = False
+    told_irreversible: bool = False
+    amount_cents: int | None = None
+    now: datetime | None = None
+
+
+@dataclass(frozen=True)
+class Yes:
+    by: Literal["owner", "natural", "grant", "assistant"]
+    rule_id: UUID | None = None
+
+
+@dataclass(frozen=True)
+class No:
+    reason: Literal["base", "lock", "directive"]
+    rule_id: UUID | None = None
+    said: str = ""
+
+
+@dataclass(frozen=True)
+class AskFirst:
+    """An "ask me first" lock: ``of`` is whom to ask (the one who set it)."""
+
+    of: UUID
+    rule_id: UUID
+
+
+@dataclass(frozen=True)
+class NoRule:
+    """The code has no rule: the judge answers. ``why`` says why the code did not decide, in
+    short words for the judge's case; ``words`` are those of a grant or a lock that count;
+    ``doubt``: what the judge doubts, the thing or who speaks; ``things``: the things it is about
+    (an act on several things)."""
+
+    why: tuple[str, ...] = ()
+    words: tuple[str, ...] = ()
+    doubt: Literal["thing", "who"] = "thing"
+    things: tuple[UUID, ...] = ()
+    lock_ids: tuple[UUID, ...] = field(default=())
+
+
+Answer = Yes | No | AskFirst | NoRule
+
+
+# --- the rules' conditions ----------------------------------------------------------------------
+
+
+def _in_time(rule: Rule, now: datetime | None) -> bool:
+    if rule.until is not None and (now is None or now >= rule.until):
+        return False
+    if rule.weekdays is not None and (now is None or now.weekday() not in rule.weekdays):
+        return False
+    if rule.hours is not None:
+        if now is None:
+            return False
+        minute = now.hour * 60 + now.minute
+        start, end = rule.hours
+        inside = start <= minute < end if start <= end else minute >= start or minute < end
+        if not inside:
+            return False
+    return True
+
+
+def _present(rule: Rule, question: Question) -> bool:
+    """Whether the person a rule's condition names is where it says (``present_where``)."""
+    for person, place in question.present:
+        if person != rule.present_person:
+            continue
+        if rule.present_where == "house":
+            return True
+        return place is not None and place == question.where.place_id
+    return False
+
+
+def _covers(rule: Rule, question: Question, thing: ThingFacts | None) -> bool:
+    match rule.scope_kind:
+        case "all":
+            return True
+        case "type":
+            return rule.scope == question.action_type
+        case "thing":
+            return thing is not None and rule.scope == str(thing.id)
+        case "place":
+            return thing is not None and rule.scope == str(thing.place_id)
+        case "kind":
+            return thing is not None and rule.scope == thing.kind
+
+
+def _lock_holds(rule: Rule, question: Question) -> bool:
+    if not _in_time(rule, question.now):
+        return False
+    return not (rule.present_person is not None and _present(rule, question))
+
+
+def _grant_holds(rule: Rule, question: Question) -> bool:
+    if not _in_time(rule, question.now):
+        return False
+    if rule.present_person is not None and not _present(rule, question):
+        return False
+    if rule.on_site and not (question.where.at_home and question.where.sure):
+        return False
+    if rule.times is not None and rule.used >= rule.times:
+        return False
+    return not (
+        rule.amount_cents_at_most is not None
+        and (question.amount_cents or 0) > rule.amount_cents_at_most
+    )
+
+
+# --- one decision -----------------------------------------------------------------------------
+
+
+def _base(question: Question) -> No | None:
+    who = question.who
+    if question.directive_refused:
+        return No("directive")
+    if who.kind == "someone":
+        if not question.house_gesture:
+            return No("base", said="a voice the house does not know may only use the house")
+        if any(thing.danger == "opens" for thing in question.things):
+            return No("base", said="a voice the house does not know does not open the house")
+    if question.owner_only and not who.owner:
+        return No("base", said="it is the owner's alone")
+    if who.kind == "assistant" and question.closed_to_assistant:
+        return No("base", said="the assistant never does it of himself")
+    if question.person_proper and (who.kind != "person" or not question.in_their_turn):
+        return No("base", said="it is the person's own, in their turn only")
+    return None
+
+
+def _locked(question: Question, thing: ThingFacts | None) -> Answer | None:
+    words: list[str] = []
+    ids: list[UUID] = []
+    for rule in question.rules:
+        if rule.kind != "lock" or not _covers(rule, question, thing):
+            continue
+        if not _lock_holds(rule, question):
+            continue
+        if rule.ask_first_of is not None:
+            if rule.ask_first_of == question.who.person_id:
+                continue
+            return AskFirst(rule.ask_first_of, rule.id)
+        if rule.words:
+            words.append(rule.words)
+            ids.append(rule.id)
+            continue
+        return No("lock", rule.id)
+    if words:
+        return NoRule(("a lock with a condition in words",), tuple(words), lock_ids=tuple(ids))
+    return None
+
+
+def _natural_thing(question: Question, thing: ThingFacts) -> bool:
+    who, where, effect = question.who, question.where, question.effect
+    if effect.costs or effect.irreversible or effect.outward:
+        return False
+    mine = who.person_id is not None and thing.whose() == who.person_id
+    if thing.whose() is not None and not mine:
+        return False
+    if thing.danger == "opens":
+        # What opens the house is held by a key ("on site"), never by being there (part 3.2).
+        return False
+    if thing.danger == "harms" and (
+        who.kind != "person" or who.child or who.unsure or not where.sure
+    ):
+        return False
+    if mine and not who.unsure:
+        return True
+    if not thing.by_hand and not effect.reads:
+        return False
+    if thing.place_id is not None and thing.place_id == where.place_id:
+        return True
+    common = thing.place_owner is None
+    return common and where.at_home and who.kind != "someone"
+
+
+def _natural(question: Question) -> bool:
+    """Natural access for an act that touches no thing of the world: what is the person's own,
+    read or undone, or quiet (never weighed: the assistant's bookkeeping of what is theirs)."""
+    who, effect = question.who, question.effect
+    if who.kind != "person" or who.unsure:
+        return False
+    if question.whose not in ("person", "assistant"):
+        return False
+    if question.quiet:
+        return True
+    return not (effect.costs or effect.irreversible or effect.outward)
+
+
+def _sensitive(question: Question, thing: ThingFacts | None) -> bool:
+    """What a grant alone no longer passes after words from outside (part 3.2)."""
+    effect = question.effect
+    if effect.costs or effect.irreversible or question.whose == "other":
+        return True
+    if thing is not None:
+        theirs = thing.whose()
+        return thing.danger != "no" or (theirs is not None and theirs != question.who.person_id)
+    return False
+
+
+def _granted(question: Question, thing: ThingFacts | None) -> Answer | None:
+    words: list[str] = []
+    for rule in question.rules:
+        if rule.kind != "grant" or not _covers(rule, question, thing):
+            continue
+        if not _grant_holds(rule, question):
+            continue
+        if rule.words:
+            words.append(rule.words)
+            continue
+        return Yes("grant", rule.id)
+    if words:
+        return NoRule(("a grant with a condition in words",), tuple(words))
+    return None
+
+
+def _one(question: Question, thing: ThingFacts | None) -> Answer:
+    """The decision for one thing the act touches, or for the act itself (``thing`` ``None``)."""
+    locked = _locked(question, thing)
+    if locked is not None:
+        return locked
+    who = question.who
+    if thing is not None and _natural_thing(question, thing):
+        return Yes("natural")
+    if thing is None and _natural(question):
+        return Yes("natural")
+    if who.kind == "someone":
+        return NoRule(("a voice the house does not know",), doubt="who")
+    if who.kind == "assistant" and question.whose == "assistant":
+        return Yes("assistant")
+    if who.kind == "assistant" and question.quiet and question.whose != "other":
+        return Yes("assistant")
+    if question.effect.irreversible and not question.told_irreversible:
+        return NoRule(("it cannot be undone and they were not told",))
+    sensitive = _sensitive(question, thing)
+    if question.outside_before and sensitive:
+        return NoRule(("words from outside came before it in the turn",))
+    if who.unsure:
+        return NoRule(("the house is not sure who speaks",), doubt="who")
+    theirs = None if thing is None else thing.whose()
+    someone_elses = question.whose == "other" or (theirs is not None and theirs != who.person_id)
+    if who.owner and not someone_elses:
+        return Yes("owner")
+    granted = _granted(question, thing)
+    if granted is not None:
+        return granted
+    why = "someone else's" if someone_elses else "no grant covers it"
+    if thing is not None and question.where == NOWHERE:
+        why = "where they are is not known"
+    return NoRule((why,))
+
+
+def _together(answers: Iterable[tuple[ThingFacts | None, Answer]]) -> Answer:
+    """One answer for an act on several things: the strictest."""
+    asked: AskFirst | None = None
+    no_rule: list[tuple[ThingFacts | None, NoRule]] = []
+    last: Answer = Yes("natural")
+    for thing, answer in answers:
+        match answer:
+            case No():
+                return answer
+            case AskFirst():
+                asked = asked or answer
+            case NoRule():
+                no_rule.append((thing, answer))
+            case Yes():
+                last = answer
+    if asked is not None:
+        return asked
+    if no_rule:
+        why = tuple(dict.fromkeys(w for _, rule in no_rule for w in rule.why))
+        words = tuple(dict.fromkeys(w for _, rule in no_rule for w in rule.words))
+        doubt: Literal["thing", "who"] = (
+            "who" if any(rule.doubt == "who" for _, rule in no_rule) else "thing"
+        )
+        things = tuple(thing.id for thing, _ in no_rule if thing is not None)
+        locks = tuple(dict.fromkeys(i for _, rule in no_rule for i in rule.lock_ids))
+        return NoRule(why, words, doubt, things, locks)
+    return last
+
+
+def decide(question: Question) -> Answer:
+    """Whether the assistant does it now, by code alone (see the module docstring)."""
+    refused = _base(question)
+    if refused is not None:
+        return refused
+    if not question.things:
+        return _one(question, None)
+    return _together((thing, _one(question, thing)) for thing in question.things)

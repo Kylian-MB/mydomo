@@ -96,6 +96,11 @@ ALL_TABLES = {
     "microphone_places",
     # The ways of a request (0085).
     "request_ways",
+    # Access: grants, locks, the roles a person holds, the judge's verdicts (0087).
+    "access_grants",
+    "access_locks",
+    "person_roles",
+    "access_verdicts",
 }
 # The tables of iteration 1a: what the database holds one revision before the household.
 TABLES_OF_1A = {

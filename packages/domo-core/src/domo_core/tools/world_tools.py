@@ -9,7 +9,7 @@ is named ``<tool>:<id>``, the reference Domo acts on it with, through that tool.
 ``world_set`` corrects one target per call: a thing (its name, other names, room, whose it is), a
 place (its name, other names, the place that holds it), a microphone of a voice turn (``"this"``:
 its room), a kind of thing (the words of the house's language for it), or who is where. What it
-sets on a thing or a place is kept over a new sync (``locked``). A call that names no target,
+sets on a thing or a place is kept over a new sync (``pinned``). A call that names no target,
 several, or something that does not exist answers a plain reason the model reads, never an
 exception: Domo judges what to do with it. Only the form of the arguments is the model's mistake
 (``InvalidArguments``).

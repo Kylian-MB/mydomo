@@ -1,7 +1,7 @@
 """The tables of the world (spec 3.5): places, things, the kinds of things and presence.
 
 A source (a system of the house, through a tool) is not the truth: it tells what it sees, and Domo
-or a person corrects it. A field somebody corrected is named in ``locked`` and a later sync never
+or a person corrects it. A field somebody corrected is named in ``pinned`` and a later sync never
 writes it again. A thing or a place a source stops listing is not deleted: it gets ``gone_at``. A
 tool's own things are the rows with its ``tool_id``; a place of no tool (``tool_id`` null) is one
 somebody named."""
@@ -37,7 +37,7 @@ class Place(Base):
     __tablename__ = "places"
     __table_args__ = (
         CheckConstraint("jsonb_typeof(names) = 'array'", name="names_is_an_array"),
-        CheckConstraint("jsonb_typeof(locked) = 'array'", name="locked_is_an_array"),
+        CheckConstraint("jsonb_typeof(pinned) = 'array'", name="pinned_is_an_array"),
         Index(
             "uq_places_tool_id_source_id",
             "tool_id",
@@ -55,7 +55,11 @@ class Place(Base):
     )
     tool_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("made_tools.id"))
     source_id: Mapped[str | None]
-    locked: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    # Whose room it is (null: a common room); a person or the assistant says it, never a tool.
+    owner_person_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("persons.id", ondelete="SET NULL")
+    )
+    pinned: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     # The last sync that listed it (a sync that does not list it again gives it ``gone_at``).
     seen_at: Mapped[datetime | None]
     gone_at: Mapped[datetime | None]
@@ -75,7 +79,8 @@ class Thing(Base):
     __table_args__ = (
         CheckConstraint("jsonb_typeof(names) = 'array'", name="names_is_an_array"),
         CheckConstraint("jsonb_typeof(can) = 'array'", name="can_is_an_array"),
-        CheckConstraint("jsonb_typeof(locked) = 'array'", name="locked_is_an_array"),
+        CheckConstraint("harms_or_opens IN ('no', 'harms', 'opens')", name="harms_or_opens_values"),
+        CheckConstraint("jsonb_typeof(pinned) = 'array'", name="pinned_is_an_array"),
         CheckConstraint(
             f"state IS NULL OR char_length(state::text) <= {STATE_MAX_BYTES}",
             name="state_length",
@@ -98,7 +103,11 @@ class Thing(Base):
     can: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     state: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     state_at: Mapped[datetime | None]
-    locked: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    # The thing's own marks, over its kind's (``access.marks``): commanded by hand, and whether it
+    # can harm or open the house. Null: the kind's. A person or the assistant sets them.
+    by_hand: Mapped[bool | None]
+    harms_or_opens: Mapped[str | None]
+    pinned: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     seen_at: Mapped[datetime | None]
     gone_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())

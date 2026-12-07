@@ -97,7 +97,7 @@ async def test_a_sync_keeps_what_domo_or_a_person_set(session):
     [thing] = looked.things
     assert (thing.name, thing.place, thing.owner) == ("Reading light", "Living room", "Ada")
     row = (await things_of(session, tool))[0]
-    assert set(row.locked) == {"name", "place", "owner"}
+    assert set(row.pinned) == {"name", "place", "owner"}
     # What was not corrected still follows the source.
     await service.apply(
         session, tool.id,

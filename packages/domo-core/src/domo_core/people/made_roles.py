@@ -477,6 +477,7 @@ async def unused(session: AsyncSession, *, before: datetime, now: datetime) -> l
         select(MadeRole)
         .where(
             MadeRole.deleted_at.is_(None),
+            MadeRole.starting.is_(False),
             MadeRole.created_at < before,
             ~carried.exists(),
             ~promised.exists(),
@@ -516,7 +517,7 @@ async def all_roles(session: AsyncSession) -> list[MadeRole]:
     """The made roles in use, oldest first."""
     result = await session.scalars(
         select(MadeRole)
-        .where(MadeRole.deleted_at.is_(None))
+        .where(MadeRole.deleted_at.is_(None), MadeRole.starting.is_(False))
         .order_by(MadeRole.created_at, MadeRole.id)
     )
     return list(result)

@@ -2,7 +2,7 @@
 and a thing is found by its words (spec 3.5).
 
 The code bounds what a tool does: ``apply`` only ever writes rows of the tool it is given, and no
-field named in a row's ``locked`` is written by a source. Everything else is Domo's to judge:
+field named in a row's ``pinned`` is written by a source. Everything else is Domo's to judge:
 nothing here refuses a correction."""
 
 import json
@@ -100,20 +100,20 @@ class Applied:
 
 
 # Whose a name of the world is: the source's, as a system of the house wrote it (outside words), or
-# the household's, as a person or Domo gave it (a correction, ``locked``).
+# the household's, as a person or Domo gave it (a correction, ``pinned``).
 type NamedBy = Literal["source", "household"]
 
 
 def place_named_by(row: Place) -> NamedBy:
     """Whose ``row``'s name is: the household's when nobody's tool made the place, or somebody
     renamed it; the source's otherwise."""
-    return "household" if row.tool_id is None or "name" in row.locked else "source"
+    return "household" if row.tool_id is None or "name" in row.pinned else "source"
 
 
 def thing_named_by(row: Thing) -> NamedBy:
     """Whose the name ``row`` is shown by is: the household's when somebody named it (a sync never
     writes it again), the source's otherwise."""
-    return "household" if "name" in row.locked else "source"
+    return "household" if "name" in row.pinned else "source"
 
 
 @dataclass(frozen=True)
@@ -238,7 +238,7 @@ async def apply(
     now: datetime,
 ) -> Applied:
     """Puts what a tool saw in the world. It only writes rows of ``tool_id``, by ``(tool_id,
-    source_id)``; a field named in a row's ``locked`` is never written; a state only moves
+    source_id)``; a field named in a row's ``pinned`` is never written; a state only moves
     forward in time, from a moment ``AHEAD_AT_MOST`` past ``now`` at most."""
     latest = now + AHEAD_AT_MOST
     things = [
@@ -277,11 +277,11 @@ async def _upsert_places(
         row = rows.get(place.source_id)
         if row is None:
             row = Place(
-                tool_id=tool_id, source_id=place.source_id, name=place.name, names=[], locked=[]
+                tool_id=tool_id, source_id=place.source_id, name=place.name, names=[], pinned=[]
             )
             session.add(row)
             rows[place.source_id] = row
-        if "name" not in row.locked:
+        if "name" not in row.pinned:
             row.name = place.name
         row.seen_at = now
         if row.gone_at is not None:
@@ -291,7 +291,7 @@ async def _upsert_places(
     for place in seen:
         row = rows[place.source_id]
         parent = rows.get(place.parent_source_id) if place.parent_source_id else None
-        if "parent" not in row.locked:
+        if "parent" not in row.pinned:
             row.parent_id = parent.id if parent is not None and parent is not row else None
     await session.flush()
     return rows
@@ -313,14 +313,14 @@ async def _upsert_things(
         row = rows.get(thing.source_id)
         if row is None:
             row = Thing(
-                tool_id=tool_id, source_id=thing.source_id, kind=thing.kind, names=[], locked=[]
+                tool_id=tool_id, source_id=thing.source_id, kind=thing.kind, names=[], pinned=[]
             )
             session.add(row)
             rows[thing.source_id] = row
-        locked = row.locked
-        if "name" not in locked and thing.name is not None:
+        pinned = row.pinned
+        if "name" not in pinned and thing.name is not None:
             row.name = thing.name
-        if "place" not in locked:
+        if "place" not in pinned:
             place = place_rows.get(thing.place_source_id) if thing.place_source_id else None
             row.place_id = place.id if place is not None else None
         row.source_name = thing.source_name
@@ -773,8 +773,8 @@ def _names_kept(
 
 
 def _lock(row: Place | Thing, field: str) -> None:
-    if field not in row.locked:
-        row.locked = [*row.locked, field]
+    if field not in row.pinned:
+        row.pinned = [*row.pinned, field]
 
 
 async def _place_named(
@@ -803,7 +803,7 @@ async def _place_named(
             return row
     if not make:
         return None
-    row = Place(name=name.strip(), tool_id=None, names=[], locked=[], changed_at=now)
+    row = Place(name=name.strip(), tool_id=None, names=[], pinned=[], changed_at=now)
     session.add(row)
     await session.flush()
     return row
@@ -821,7 +821,7 @@ async def set_thing(
     by: str,
     now: datetime,
 ) -> ThingSeen:
-    """Corrects a thing, given by its ``ref``: what is set is locked, so a later sync keeps it.
+    """Corrects a thing, given by its ``ref``: what is set is pinned, so a later sync keeps it.
     ``place`` is a place by name (made, as a place of no tool, when it does not exist); ``owner``
     a person's id, or ``"house"``. ``by`` is who corrects (the caller's record: the world keeps
     the correction, not the author)."""
@@ -874,7 +874,7 @@ async def set_place(
     by: str,
     now: datetime,
 ) -> Place:
-    """Corrects a place, given by its name or identifier: what is set is locked."""
+    """Corrects a place, given by its name or identifier: what is set is pinned."""
     row = await _place_named(session, name_or_id, make=False, now=now)
     if row is None:
         raise NoSuchPlace(name_or_id)
