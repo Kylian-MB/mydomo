@@ -118,7 +118,7 @@ from domo_core.confirmations.store import paused_chains_of, pending_for_others
 from domo_core.confirmations.weighing import owner_judge
 from domo_core.conversation.changes import changes_for
 from domo_core.conversation.channel import Abilities, Listener
-from domo_core.conversation.done_check import EARLIER_TYPES
+from domo_core.conversation.done_check import EARLIER_TYPES, EarlierReach
 from domo_core.conversation.kept import KeptMessages
 from domo_core.conversation.seen import (
     SEEN_ACTIONS,
@@ -1342,16 +1342,20 @@ async def prepare_turn(
             and any(action.seen is not None for action in actions.get(message.id, ()))
         ]
 
+        with_seen = {reply_id for reply_id, _lengths in acted}
+
         def told_within(
             history_chars: int,
-        ) -> tuple[list[ChatMessage], bool, tuple[str, ...]]:
+        ) -> tuple[list[ChatMessage], bool, tuple[str, ...], EarlierReach]:
             """The conversation as the model is shown it, for a history of ``history_chars``
             characters: the replies whose action lines tell what each act was on and what it
             gave are the newest that kept something of an action, within a share of those
             characters (``detailed_lines``). And whether one of those detailed lines shows what
             a program gave (``ToolContext.history_shows_tool_data``). And the types of what he
             did in those replies, the newest first, but a launch of his tools that acted on
-            nothing (``Prepared.earlier``: types only)."""
+            nothing (``Prepared.earlier``: types only), and how far that reaches
+            (``Prepared.earlier_reach``: his newest replies up to the first whose acts are not
+            detailed)."""
             detailed = detailed_lines(acted, chars=history_chars // SEEN_HISTORY_SHARE)
             earlier = tuple(
                 dict.fromkeys(
@@ -1362,6 +1366,15 @@ async def prepare_turn(
                     if action.status == "done" and not left_nothing(action.summary)
                 )
             )[:EARLIER_TYPES]
+            # His newest replies whose acts are all told: each detailed, or with no act kept.
+            replies, since = 0, None
+            for message in reversed(before):
+                if message.role != "assistant":
+                    continue
+                if message.id in with_seen and message.id not in detailed:
+                    break
+                replies, since = replies + 1, message.created_at
+            reach = EarlierReach(replies, since)
             tool_data = any(
                 action.seen.get("from_tool") is True and bool(action.seen.get("gave"))
                 for reply_id, last in detailed.items()
@@ -1397,10 +1410,10 @@ async def prepare_turn(
             elif expiring is not None:
                 # A request is about to lapse: the same.
                 conversation.append(ChatMessage("user", EXPIRY_MARKER))
-            return merge_consecutive_roles(conversation), tool_data, earlier
+            return merge_consecutive_roles(conversation), tool_data, earlier, reach
 
         settings = deps.settings
-        told, shows_tool_data, earlier = told_within(settings.max_history_chars)
+        told, shows_tool_data, earlier, reach = told_within(settings.max_history_chars)
         history = select_history(told, max_chars=settings.max_history_chars)
         # The key of the request, and what the person is told of the money (read again at every
         # turn: what was spent changes with each call).
@@ -1431,7 +1444,7 @@ async def prepare_turn(
             if history_chars < settings.max_history_chars:
                 # A shorter history of his choosing: the detail of his acts is weighed again
                 # against it, or one busy reply would leave the history empty.
-                told, shows_tool_data, earlier = told_within(history_chars)
+                told, shows_tool_data, earlier, reach = told_within(history_chars)
                 history = select_history(told, max_chars=history_chars)
             max_output_tokens = bounded(
                 chosen.output_tokens, least=MIN_OUTPUT_TOKENS, most=settings.max_output_tokens
@@ -1918,6 +1931,7 @@ async def prepare_turn(
         together_at_once=at_once,
         spoken=request.abilities.spoken,
         earlier=earlier,
+        earlier_reach=reach,
         began=began,
     )
     return Turn(deps, prepared)

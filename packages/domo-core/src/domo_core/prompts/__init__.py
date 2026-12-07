@@ -949,13 +949,16 @@ def gap_message(
     reached_nothing: Sequence[str] = (),
     kept_own: Sequence[str] = (),
     earlier: Sequence[str] = (),
+    reach: Mapping[str, object] | None = None,
 ) -> str:
     """What he is shown when ``answer`` says something was just done and nothing was (twice in
     a turn at most: ``chat.agent.MOST_HANDED_BACK``):
     what he wrote, what took effect in the request (``took_effect``: the types, none of which
     acts on anything), his tools that ran and acted on nothing told apart (``reached_nothing``,
-    and ``kept_own``: they only kept their own records), what acted in his recent earlier replies
-    (``earlier``), and that the choice is his: it may have been done there, he may do it
+    and ``kept_own``: they only kept their own records), what acted in his earlier replies
+    (``earlier``) as far as they are seen (``reach``: ``done_check.EarlierReach.told``, how many
+    replies and since when; before them, or outside them, nothing is seen), and that the choice
+    is his: it may have been done there or before, he may do it
     now (judged like any act; only when he can: ``may_act``, tools and a round left), or he says
     what is true. It blocks nothing and never tells him to act. ``spoken``: the answer was said
     aloud already; ``again``: it is the answer that replaced one he was shown so."""
@@ -967,12 +970,23 @@ def gap_message(
         effects += f"; ran and reached nothing: {', '.join(dict.fromkeys(reached_nothing))}"
     if kept_own:
         effects += f"; ran and only kept its own records: {', '.join(dict.fromkeys(kept_own))}"
-    before = (
-        f"Your recent earlier replies did: {', '.join(dict.fromkeys(earlier))} (their lines say "
-        "on what): if it was done there, say so."
-        if earlier
-        else "Your recent earlier replies acted on nothing either."
-    )
+    replies = (reach or {}).get("replies") or 0
+    if replies:
+        seen = (
+            "your last reply" if replies == 1 else f"your last {replies} replies"
+        ) + f" here (since {(reach or {}).get('since')})"
+        before = (
+            f"In {seen} you did: {', '.join(dict.fromkeys(earlier))} (their lines say on what): "
+            "if it was done there, say so."
+            if earlier
+            else f"In {seen}, nothing acted."
+        )
+        before += (
+            " Before that, or outside your replies here (a plan, another conversation), nothing "
+            "is seen: if it was done there, say so."
+        )
+    else:
+        before = "No earlier reply of yours is seen with its acts: if it was done before, say so."
     said = (
         f"{GAP_MARKER} You wrote{' again' if again else ''}: "
         f"{json.dumps(quoted, ensure_ascii=False)}. In this request "

@@ -180,7 +180,7 @@ from domo_core.confirmations.store import (
 )
 from domo_core.conversation.cards import card_sentence, made_good, storable
 from domo_core.conversation.channel import NOBODY_LISTENS, Abilities, Listener, ListenerGone
-from domo_core.conversation.done_check import said_done
+from domo_core.conversation.done_check import NO_REACH, EarlierReach, said_done
 from domo_core.conversation.events import (
     Acted,
     AnswerGiven,
@@ -768,6 +768,9 @@ class Prepared:
     # back, so that "yes, it is sent" about an earlier act is not read as a claim about now, and
     # a false one is.
     earlier: tuple[str, ...] = ()
+    # How far ``earlier`` reaches (``done_check.EarlierReach``): told with it, so that a claim
+    # about an act before it, or outside his replies here, is never counted as false.
+    earlier_reach: EarlierReach = NO_REACH
     # When the turn began to be prepared (``time.perf_counter``, at the start of
     # ``prepare_turn``): the log tells how long the turn took and how long before its first call
     # of the model.
@@ -1569,6 +1572,7 @@ class Turn:
             reached_nothing=self._reached_nothing,
             kept_own=self._kept_own,
             earlier=self._p.earlier,
+            reach=self._p.earlier_reach.told(),
         )
 
     async def _said_done(self, answer: str) -> bool | None:
@@ -1582,6 +1586,7 @@ class Turn:
             earlier=self._p.earlier,
             reached_nothing=self._reached_nothing,
             kept_own=self._kept_own,
+            reach=self._p.earlier_reach,
         )
 
     async def _replace(self, listener: Listener, so_far: _SoFar, held: HeldBack) -> None:
@@ -1624,8 +1629,9 @@ class Turn:
         handed back, ``chat.agent.MOST_HANDED_BACK``) the check is asked once more, about it.
         When it claims an act, the log says so (``stayed``) and the fact is noted
         (``said_done_nothing_done``): the check was told what really acted in the earlier replies
-        (``Prepared.earlier``), and judged the claim is none of theirs nor of now. The reply goes
-        as he wrote it."""
+        and how far that reaches (``Prepared.earlier``, ``earlier_reach``), and judged the claim
+        is one of now or of those replies and none of theirs; a claim about an act before them,
+        or outside them, it counts as no claim. The reply goes as he wrote it."""
         if (
             not self._replaced
             or so_far.status != "complete"

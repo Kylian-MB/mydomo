@@ -26,6 +26,8 @@ import logging
 import re
 from collections.abc import Sequence
 from contextlib import aclosing
+from dataclasses import dataclass
+from datetime import datetime
 from functools import cache
 from importlib import resources
 from typing import Final, Protocol
@@ -51,6 +53,27 @@ CHECK_OUTPUT_TOKENS: Final = 8
 EARLIER_TYPES: Final = 20
 
 _FIRST_WORD: Final = re.compile(r"[^a-z]*([a-z]+)")
+
+
+@dataclass(frozen=True)
+class EarlierReach:
+    """How far ``earlier`` reaches: his last ``replies`` replies of this conversation, the oldest
+    of them written at ``since``; every act of those replies is told in ``earlier``. Nothing
+    before them, nor what was done outside them (a plan, another conversation, his own turns),
+    is seen: a claim about it is never counted as false."""
+
+    replies: int = 0
+    since: datetime | None = None
+
+    def told(self) -> dict[str, object]:
+        """As the check and the hand-back read it: the number of replies, and since when (UTC,
+        to the minute)."""
+        if not self.replies or self.since is None:
+            return {"replies": 0}
+        return {"replies": self.replies, "since": self.since.strftime("%Y-%m-%d %H:%M UTC")}
+
+
+NO_REACH: Final = EarlierReach()
 
 
 class CheckModels(Protocol):
@@ -89,6 +112,7 @@ def asked_of(
     earlier: Sequence[str],
     reached_nothing: Sequence[str] = (),
     kept_own: Sequence[str] = (),
+    reach: EarlierReach = NO_REACH,
 ) -> str:
     """The one user message of the question: a JSON object (data, whatever it says). The
     launches of his tools that ran in this turn and acted on nothing are told apart, only when
@@ -98,6 +122,7 @@ def asked_of(
         "answer": shown_of(answer),
         "acted": _distinct(acted, EARLIER_TYPES),
         "earlier": _distinct(earlier, EARLIER_TYPES),
+        "earlier_reach": reach.told(),
     }
     if reached_nothing:
         given["reached_nothing"] = _distinct(reached_nothing, EARLIER_TYPES)
@@ -123,6 +148,7 @@ async def ask(
     earlier: Sequence[str],
     reached_nothing: Sequence[str] = (),
     kept_own: Sequence[str] = (),
+    reach: EarlierReach = NO_REACH,
 ) -> bool | None:
     """One call of ``model`` with the question, unbounded in time (``said_done`` bounds it): its
     word as ``read_word`` reads it; ``None`` when the model calls a tool. Raises
@@ -139,6 +165,7 @@ async def ask(
                     earlier=earlier,
                     reached_nothing=reached_nothing,
                     kept_own=kept_own,
+                    reach=reach,
                 ),
             )
         ],
@@ -162,14 +189,16 @@ async def said_done(
     earlier: Sequence[str],
     reached_nothing: Sequence[str] = (),
     kept_own: Sequence[str] = (),
+    reach: EarlierReach = NO_REACH,
     within: float | None = None,
 ) -> bool | None:
     """Whether ``answer`` says the assistant has just done something that is not among ``acted``
     (the types of the actions that took effect in this turn), given ``earlier`` (the types of what
-    acted in his earlier replies) and the launches of this turn that acted on nothing, told apart
-    (``asked_of``): ``True``, ``False``, or ``None`` when nothing can be read (see
-    the module docstring). Never raises for what went wrong with the call, and never takes more
-    than ``within`` seconds (``CHECK_SECONDS`` by default). A blank answer asks nothing."""
+    acted in his earlier replies, as far as ``reach`` goes) and the launches of this turn that
+    acted on nothing, told apart (``asked_of``): ``True``, ``False``, or ``None`` when nothing
+    can be read (see the module docstring). Never raises for what went wrong with the call, and
+    never takes more than ``within`` seconds (``CHECK_SECONDS`` by default). A blank answer asks
+    nothing."""
     if not answer.strip():
         return None
     with anyio.move_on_after(CHECK_SECONDS if within is None else within):
@@ -185,6 +214,7 @@ async def said_done(
                 earlier=earlier,
                 reached_nothing=reached_nothing,
                 kept_own=kept_own,
+                reach=reach,
             )
         except ModelCallError as error:
             logger.info("The check of an answer could not be had (%s)", error.kind)

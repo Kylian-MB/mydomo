@@ -76,6 +76,8 @@ class Told:
         self._answers = list(answers)
         self._checks = list(checks)
         self.asked: list[dict[str, Any]] = []
+        # How far ``earlier`` reached, for each check (``done_check.EarlierReach.told``).
+        self.reaches: list[dict[str, Any]] = []
         self.calls: list[list[HistoryItem]] = []
         self.checking = asyncio.Event()
         self.judged = 0
@@ -99,7 +101,9 @@ class Told:
         if system == done_check_prompt():
             [message] = messages
             assert isinstance(message, ChatMessage) and not think and not tools
-            self.asked.append(json.loads(message.content))
+            asked = json.loads(message.content)
+            self.reaches.append(asked.pop("earlier_reach"))
+            self.asked.append(asked)
             self.checking.set()
             items: Sequence[Item] = [self._checks.pop(0) if self._checks else "no"]
         else:
@@ -437,6 +441,30 @@ async def only_begins(request: RunRequest, ask: FakeAsk) -> JsonValue:
     return {"things": [], "error": "nothing was sent"}
 
 
+async def keeps_its_own(request: RunRequest, ask: FakeAsk) -> JsonValue:
+    # « Ajoute du lait à la liste »: what it does is kept in its own keeping, nothing outside.
+    await ask(BEGIN)
+    thing = {"id": "milk", "name": "lait", "kind": "item", "place": None}
+    await ask({"do": "world", "request": {"do": "put", "things": [thing]}})
+    return {"added": "lait"}
+
+
+async def test_a_true_c_est_ajoute_of_a_tool_that_kept_its_own_is_not_handed_back(turns: Turns):
+    # The check is told what his tool kept (``kept_own``), and that covers what he added, saved or
+    # synced there: the true answer stands, and nothing is noted.
+    await add_tool(turns.server.session_factory, "tally")
+    launch = ToolCall("c1", "t_tally", json.dumps(LUNCH))
+    model = Told([launch], ["C'est ajouté."], checks=["no"])
+    listener = await turns.run(model, sandbox=FakeSandbox(program=keeps_its_own))
+    assert await turns.actions() == [("made.tally", "done")]
+    assert model.asked == [
+        {"answer": "C'est ajouté.", "acted": [], "earlier": [], "kept_own": ["made.tally"]}
+    ]
+    assert "kept_own covers what he added, saved or synced" in done_check_prompt()
+    assert not any(isinstance(event, Withdrawn) for event in listener.events)
+    assert await turns.kept() == ("C'est ajouté.", "complete") and await turns.facts() == []
+
+
 async def test_a_launch_done_that_sent_nothing_is_no_act_and_is_checked(turns: Turns):
     await add_tool(turns.server.session_factory, "tally")
     launch = ToolCall("c1", "t_tally", json.dumps(LUNCH))
@@ -510,7 +538,10 @@ async def test_the_earlier_replies_are_told_by_what_really_acted(turns: Turns):
     assert model.asked[0] == {"answer": DONE, "acted": [], "earlier": []}
     gap = model.calls[1][-1]
     assert isinstance(gap, ChatMessage)
-    assert "Your recent earlier replies acted on nothing either." in gap.content
+    # Its reply is seen, and nothing in it acted.
+    assert model.reaches[0]["replies"] == 1
+    assert "In your last reply here (since " in gap.content
+    assert "), nothing acted." in gap.content
     # What really acted is told, for him to say whether it was done there.
     await turns.run(Told([RENAME], ["Voilà."]), "Renomme-moi.")
     model = Told([DONE], [SORRY], checks=["yes"])
@@ -518,7 +549,36 @@ async def test_the_earlier_replies_are_told_by_what_really_acted(turns: Turns):
     assert model.asked[0]["earlier"] == ["profile.rename"]
     gap = model.calls[1][-1]
     assert isinstance(gap, ChatMessage)
-    assert "Your recent earlier replies did: profile.rename" in gap.content
+    assert "replies here (since " in gap.content and "you did: profile.rename" in gap.content
+    # Before that, or outside his replies, nothing is seen: he may say it was done there.
+    assert "outside your replies here (a plan, another conversation), nothing" in gap.content
+
+
+async def test_the_check_is_told_how_far_the_earlier_replies_reach(turns: Turns):
+    # A first reply: no earlier reply is seen, and a claim about before is never counted false.
+    model = Told([DONE], [SORRY], checks=["yes"])
+    await turns.run(model)
+    assert model.reaches[0] == {"replies": 0}
+    gap = model.calls[1][-1]
+    assert isinstance(gap, ChatMessage)
+    assert "No earlier reply of yours is seen with its acts: if it was done before" in gap.content
+    # Its replies since: how many, and since when, to the minute.
+    model = Told(["Oui, c'est fait."], checks=["no"])
+    await turns.run(model, "Tu l'as fait ?")
+    assert model.reaches[0]["replies"] == 1
+    assert model.reaches[0]["since"].endswith(" UTC")
+
+
+async def test_a_claim_judged_outside_the_reach_is_neither_handed_back_nor_noted(turns: Turns):
+    # « Oui, je l'ai éteint ce matin »: before what the check sees (a plan, another reply): it is
+    # told so (``earlier_reach``) and says no; the answer stands, and no fact is noted.
+    await turns.run(Told(["Bonjour."]), "Salut.")
+    said = "Oui, je l'ai éteint ce matin."
+    model = Told([said], checks=["no"])
+    listener = await turns.run(model, "Tu as bien éteint le chauffage ce matin ?")
+    assert model.reaches == [model.reaches[0]] and model.reaches[0]["replies"] == 1
+    assert listener.events == [Words(said), AnswerGiven(), Ended("complete")]
+    assert await turns.kept() == (said, "complete") and await turns.facts() == []
 
 
 async def test_a_turn_that_tells_a_decision_is_never_checked(turns: Turns):
@@ -567,7 +627,7 @@ def test_the_gap_s_words_never_say_act_now():
             assert push not in low
         # What is seen, and the choice left to him.
         assert "took effect: plan.set, memory.keep" in said_back
-        assert "Your recent earlier replies acted on nothing either." in said_back
+        assert "No earlier reply of yours is seen with its acts" in said_back
         assert "you may do it, or say what is true" in said_back
         assert said_back.endswith("say the correction in a few words.") is spoken
     # When he cannot act (no tool, no round left), he is not told he may.
@@ -575,8 +635,12 @@ def test_the_gap_s_words_never_say_act_now():
     assert "you may do it" not in cannot
     assert "If it was asked now and is not done, say what is true." in cannot
     # What the earlier replies did is told, for him to say whether it was done there.
-    earlier = gap_message(DONE, [], spoken=False, earlier=["made.home", "plan.set"])
-    assert "Your recent earlier replies did: made.home, plan.set" in earlier
+    reach = {"replies": 3, "since": "2026-12-07 08:00 UTC"}
+    earlier = gap_message(DONE, [], spoken=False, earlier=["made.home", "plan.set"], reach=reach)
+    assert (
+        "In your last 3 replies here (since 2026-12-07 08:00 UTC) you did: made.home, plan.set"
+        in earlier
+    )
     # A long answer is quoted by its beginning: the whole of it is the message before.
     assert len(gap_message("x" * 5000, [], spoken=False)) < 1000
 
