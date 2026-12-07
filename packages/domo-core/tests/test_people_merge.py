@@ -13,14 +13,15 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from domo_core.access.decide import Verdict
+from domo_core.access.models import AccessGrant, AccessLock
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person, WebSession
 from domo_core.accounts.sessions import is_active
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.subjects import owner_of_now
-from domo_core.audit.log import append_audit
-from domo_core.chat.models import MessageAction
-from domo_core.confirmations.judge import fallback
+from domo_core.chat.models import Conversation, Message, MessageAction
+from domo_core.confirmations.asks import Asked
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.store import create_confirmation
 from domo_core.conversation.execution import handle_tool_call
@@ -42,10 +43,9 @@ from domo_core.people.directives import set_directive
 from domo_core.people.models import MadeRole, OwnerDirective, PersonAct, PersonLink, RecordMerge
 from domo_core.people.reach import known_records
 from domo_core.plans.models import Plan
-from domo_core.policy.asks import Asked
-from domo_core.policy.models import PolicyRight
 from domo_core.trust.models import TrustFact
 from sqlalchemy import func, select
+from support_batch3 import facts_seen, judge_seeing
 from test_concerned_person import _judge, _people, _turn
 from test_own_idea import LIVE, mark
 
@@ -494,14 +494,13 @@ async def test_the_same_mistakes_undone_by_the_owner_are_found_by_what_undoes_hi
         done = await run(ctx, reply_id, one)
         assert done.status == "done", done.model_result
         assert "undoes" in done.model_result
-    # His judge let the merge and the access through too: those also leave a wrong verdict.
+    # Each undoing is a fact; a judge's verdict is no longer tied to the action it let through
+    # (step 3), so no wrong verdict is noted beside them.
     facts = await _went_wrong(session_factory)
     assert sorted((fact.kind, fact.action_type) for fact in facts) == [
         ("undone", "people.erase"),
         ("undone", "people.mistake"),
         ("undone", "people.split"),
-        ("wrong_verdict", "people.mistake"),
-        ("wrong_verdict", "people.split"),
     ]
     undone = [fact for fact in facts if fact.kind == "undone"]
     assert sorted((fact.action_type, fact.by_person_id, fact.of_domo) for fact in undone) == [
@@ -526,12 +525,29 @@ async def test_a_mistaken_access_is_removed_at_once_and_the_owner_is_owed_the_st
     people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     _judge(monkeypatch)
     ids = await _his_three_acts(session_factory, people)
+    # What the friend did while the access was open is read from the actions done in their
+    # conversation: one note left.
     async with session_factory() as writer:
-        await append_audit(
-            writer,
-            actor=f"person:{ids['given']}",
-            action="policy.decision",
-            details={"action_type": "note.leave", "decision": "allow", "tool": "note_leave"},
+        theirs = Conversation(person_id=ids["given"])
+        writer.add(theirs)
+        await writer.flush()
+        reply = Message(
+            conversation_id=theirs.id,
+            role="assistant",
+            content="",
+            status="complete",
+            provenance="model",
+        )
+        writer.add(reply)
+        await writer.flush()
+        writer.add(
+            MessageAction(
+                message_id=reply.id,
+                tool_name="note_leave",
+                action_type="note.leave",
+                status="done",
+                summary={},
+            )
         )
         await writer.commit()
     later = LIVE + timedelta(minutes=45)
@@ -638,7 +654,7 @@ async def test_two_records_with_an_account_each_are_merged_on_his_own_and_the_ow
         ctx, reply_id, mark(WHY), _merge_call(people["Dana"], people["Sam"], reason=WHY)
     )
     assert done.status == "done", done.model_result
-    assert len(judged.cases) == 1
+    assert len(judged.asked) == 1
     await _closed(session_factory, people["Sam"])
     assert notified == [people["Alex"].id]
     async with session_factory() as reader:
@@ -786,14 +802,25 @@ async def test_a_directive_the_kept_record_had_before_the_merge_stays_its_own(se
 # --- what collides: the stricter wins ------------------------------------------------------------
 
 
-def _right(person: Person, access: str, owner: Person) -> PolicyRight:
-    return PolicyRight(
+def _grant(person: Person, owner: Person) -> AccessGrant:
+    return AccessGrant(
+        subject_kind="person",
         person_id=person.id,
-        action_type="note.leave",
-        access=access,
-        summary=f"{person.display_name} {access}.",
-        owner_words="so",
-        created_by=owner.id,
+        scope_kind="type",
+        scope="note.leave",
+        reason=f"{person.display_name} may leave notes",
+        set_by=f"person:{owner.id}",
+    )
+
+
+def _lock(person: Person, owner: Person) -> AccessLock:
+    return AccessLock(
+        subject_kind="person",
+        person_id=person.id,
+        scope_kind="type",
+        scope="note.leave",
+        reason=f"{person.display_name} may not leave notes",
+        set_by=f"person:{owner.id}",
     )
 
 
@@ -808,7 +835,7 @@ def _limit(provider: Provider, person: Person, amount: int, owner: Person) -> Sp
     )
 
 
-async def test_the_stricter_right_limit_and_place_stay_in_force_on_the_kept_record(
+async def test_the_locks_the_stricter_limit_and_place_stay_in_force_on_the_kept_record(
     session, add_person
 ):
     alex = await add_person("Alex", "owner")
@@ -823,7 +850,9 @@ async def test_the_stricter_right_limit_and_place_stay_in_force_on_the_kept_reco
     )
     session.add(provider)
     await session.flush()
-    allow, deny = _right(dana, "allow", alex), _right(tom, "deny", alex)
+    # Dana's grant and Tom's lock both move to her record: a lock is read before a grant
+    # (``access.level0``), so the stricter binds her without the code choosing between them.
+    allow, deny = _grant(dana, alex), _lock(tom, alex)
     ours, theirs = _limit(provider, dana, 10, alex), _limit(provider, tom, 5, alex)
     session.add_all(
         [
@@ -839,14 +868,9 @@ async def test_the_stricter_right_limit_and_place_stay_in_force_on_the_kept_reco
 
     trace = await merged(session, dana, tom)
 
-    in_force = (
-        await session.scalars(
-            select(PolicyRight).where(
-                PolicyRight.person_id == dana.id, PolicyRight.revoked_at.is_(None)
-            )
-        )
-    ).all()
-    assert [right.access for right in in_force] == ["deny"]
+    for row in (allow, deny):
+        await session.refresh(row)
+    assert (allow.person_id, deny.person_id) == (dana.id, dana.id)
     limits = (
         await session.scalars(select(SpendingLimit).where(SpendingLimit.person_id == dana.id))
     ).all()
@@ -857,8 +881,8 @@ async def test_the_stricter_right_limit_and_place_stay_in_force_on_the_kept_reco
     await merge.split(session, trace, by="domo", reason=SPLIT, turn_of=None, now=NOW)
     for row in (allow, deny, ours):
         await session.refresh(row)
-    assert (allow.person_id, allow.revoked_at) == (dana.id, None)
-    assert (deny.person_id, deny.revoked_at) == (tom.id, None)
+    assert (allow.person_id, allow.ended_at) == (dana.id, None)
+    assert (deny.person_id, deny.ended_at) == (tom.id, None)
     assert ours.amount == Decimal(10)
     places = await list_successors(session, NOW)
     assert [(place.rank, place.name) for place in places] == [(1, "Tom"), (2, "Dana")]
@@ -867,8 +891,8 @@ async def test_the_stricter_right_limit_and_place_stay_in_force_on_the_kept_reco
 async def test_a_merge_into_the_owner_s_record_binds_him_with_nothing_of_the_other(
     session, add_person
 ):
-    """Paul, child-marked, with a deny and a spending limit, taken for a second record of Alex:
-    Alex keeps no child mark, no deny and no limit of Paul's."""
+    """Paul, child-marked, with a lock and a spending limit, taken for a second record of Alex:
+    Alex keeps no child mark, no lock and no limit of Paul's."""
     alex = await add_person("Alex", "owner")
     paul = await add_person("Paul", "child")
     provider = Provider(
@@ -880,7 +904,7 @@ async def test_a_merge_into_the_owner_s_record_binds_him_with_nothing_of_the_oth
     )
     session.add(provider)
     await session.flush()
-    deny, limit = _right(paul, "deny", alex), _limit(provider, paul, 5, alex)
+    deny, limit = _lock(paul, alex), _limit(provider, paul, 5, alex)
     session.add_all([deny, limit])
     await session.flush()
 
@@ -893,7 +917,7 @@ async def test_a_merge_into_the_owner_s_record_binds_him_with_nothing_of_the_oth
     assert (deny.person_id, limit.person_id) == (paul.id, paul.id)
     await merge.split(session, trace, by="domo", reason=SPLIT, turn_of=None, now=NOW)
     await session.refresh(deny)
-    assert (deny.person_id, deny.revoked_at) == (paul.id, None)
+    assert (deny.person_id, deny.ended_at) == (paul.id, None)
 
 
 async def test_a_split_gives_an_access_back_only_through_the_single_door(session, add_person):
@@ -966,7 +990,7 @@ async def test_a_split_that_gives_an_access_back_is_judged_with_what_it_gives(
     session_factory, monkeypatch
 ):
     people = await _tom_merged_into_sam_then_sam_removed(session_factory)
-    judged = _judge(monkeypatch)
+    judged = judge_seeing(monkeypatch)
     ctx, reply_id, _ = await _turn(session_factory, people["Dana"], said="Sam and Tom are two.")
     done = await run(
         ctx,
@@ -975,9 +999,7 @@ async def test_a_split_that_gives_an_access_back_is_judged_with_what_it_gives(
         call("records_split", person=f"person:{people['Sam'].id}", reason=SPLIT),
     )
     assert done.status == "done", done.model_result
-    [case] = judged.cases
-    facts = case.action["facts"]
-    assert isinstance(facts, dict)
+    facts = facts_seen(judged)
     assert facts["gives_access_back"] is True
     assert facts["removed_since_merge"] is True
     assert (facts["role"], facts["made_role"], facts["days_left"]) == ("adult", None, None)
@@ -988,7 +1010,8 @@ async def test_a_split_that_gives_an_access_back_is_judged_with_what_it_gives(
 
 async def test_a_split_his_judge_is_silent_on_is_left_undone(session_factory, monkeypatch):
     people = await _tom_merged_into_sam_then_sam_removed(session_factory)
-    _judge(monkeypatch, fallback("no_model", they_asked=False))
+    # Silent, the judge leaves the assistant's idea undone (design 3.4).
+    _judge(monkeypatch, Verdict("do_not", reason="", fallback=True))
     ctx, reply_id, _ = await _turn(session_factory, people["Dana"], said="Sam and Tom are two.")
     done = await run(
         ctx,
@@ -1483,7 +1506,7 @@ async def _withdrawn(session: Any, alex: Person, person: Person, at: datetime) -
 
 async def test_the_owner_s_split_never_lifts_his_withdrawal(session_factory, monkeypatch):
     """Alex withdrew Tom; the assistant had wrongly merged Tom into Sam; Alex says "split them":
-    Tom's record is back, without access, the withdrawal stands, and the facts say so."""
+    Tom's record is back, without access, and the withdrawal stands."""
     people = await _people(session_factory, ("Alex", "owner"))
     async with session_factory() as writer:
         alex = await writer.get(Person, people["Alex"].id)
@@ -1499,10 +1522,8 @@ async def test_the_owner_s_split_never_lifts_his_withdrawal(session_factory, mon
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"], said="Split them.")
     done = await run(ctx, reply_id, call("records_split", person=f"person:{sam.id}"))
     assert done.status == "done", done.model_result
-    [case] = judged.cases
-    facts = case.action["facts"]
-    assert isinstance(facts, dict)
-    assert (facts["gives_access_back"], facts["owner_withdrew"]) == (False, True)
+    # The owner holds every grant of the house: his own split goes without a judge (R5).
+    assert judged.asked == []
     async with session_factory() as reader:
         back = await reader.get(Person, tom.id)
         assert back is not None and back.merged_into_id is None and not is_active(back, LIVE)
@@ -1514,7 +1535,7 @@ async def test_a_withdrawal_set_on_the_kept_record_since_the_merge_is_told_and_k
 ):
     """Tom (with an access) merged into Sam, who had one too; Alex then withdrew Sam: it binds
     both. Alex splits: Tom comes back without access, under the withdrawal, Sam's access stays
-    gone, and the facts say so."""
+    gone."""
     people = await _people(session_factory, ("Alex", "owner"))
     async with session_factory() as writer:
         alex = await writer.get(Person, people["Alex"].id)
@@ -1532,11 +1553,8 @@ async def test_a_withdrawal_set_on_the_kept_record_since_the_merge_is_told_and_k
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"], said="Split them.")
     done = await run(ctx, reply_id, call("records_split", person=f"person:{sam.id}"))
     assert done.status == "done", done.model_result
-    [case] = judged.cases
-    facts = case.action["facts"]
-    assert isinstance(facts, dict)
-    assert (facts["gives_access_back"], facts["owner_withdrew"]) == (False, True)
-    assert facts["kept_access_back"] is False
+    # The owner holds every grant of the house: his own split goes without a judge (R5).
+    assert judged.asked == []
     async with session_factory() as reader:
         back = await reader.get(Person, tom.id)
         assert back is not None and back.merged_into_id is None and not is_active(back, LIVE)

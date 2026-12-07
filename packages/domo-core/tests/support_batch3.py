@@ -5,10 +5,14 @@ whatever state the others are in."""
 from typing import Any
 
 import pytest
-from access_support import invite, judge_with, people_of, requests_of, turn_of
+from access_support import FakeJudge, invite, judge_with, people_of, requests_of, turn_of
 from domo_core.access.decide import Verdict
+from domo_core.access.judge import TurnContext
+from domo_core.access.level0 import NoRule, Question
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.models import Confirmation
+from domo_core.conversation import access_step
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.llm.models import Provider
 from domo_core.tools.context import ToolContext
@@ -46,3 +50,40 @@ BOILER = {
     "private": False,
     "core": False,
 }
+
+
+class SeeingJudge(FakeJudge):
+    """The shared judge of a test, which also keeps the actions it was asked about: the facts a
+    tool gives its judge (what a split gives back, whom a record serves) are read there, and the
+    shared ``FakeJudge`` keeps only the question, why and the case."""
+
+    def __init__(self, *verdicts: Verdict) -> None:
+        super().__init__(*verdicts)
+        self.actions: list[DescribedAction] = []
+
+    async def judge(
+        self, question: Question, why: NoRule, action: DescribedAction, case: str
+    ) -> Verdict:
+        self.actions.append(action)
+        return await super().judge(question, why, action, case)
+
+
+def judge_seeing(monkeypatch: pytest.MonkeyPatch, *verdicts: Verdict) -> SeeingJudge:
+    """As ``access_support.judge_with``, with a judge that keeps the actions it was asked about."""
+    fake = SeeingJudge(*verdicts)
+
+    class _Judge:
+        def __init__(self, session: Any, model: Any, context: TurnContext, now: Any) -> None:
+            fake.contexts.append(context)
+
+        async def __call__(self, *args: Any) -> Verdict:
+            return await fake.judge(*args)
+
+    monkeypatch.setattr(access_step, "AccessJudge", _Judge)
+    return fake
+
+
+def facts_seen(judge: SeeingJudge, action_type: str | None = None) -> dict[str, Any]:
+    """The facts of the one action the judge was asked about (of ``action_type`` when given)."""
+    [action] = [a for a in judge.actions if action_type in (None, a.action_type)]
+    return dict(action.facts)
