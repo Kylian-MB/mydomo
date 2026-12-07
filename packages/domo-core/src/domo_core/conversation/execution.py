@@ -141,6 +141,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import DOMO_SUBJECT_ID, Actor
 from domo_core.access.decide import Ask as AccessAsk
+from domo_core.access.decide import Go
 from domo_core.access.decide import Stop as AccessStop
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
@@ -2366,6 +2367,12 @@ async def _through_access(
         else ctx.take_ask_more()
     )
     raised_ask, raised_why = (None, None) if raised is None else raised
+    # The real danger Domo said for this action (``emergency``), as ``ask_more``.
+    danger = (
+        None
+        if action.action_type in CHANGES_NOTHING or is_silent(action.action_type)
+        else ctx.take_emergency()
+    )
     if actor.subject == "domo" and not ctx.on_his_own and ctx.actor.subject == "person":
         # His act or his idea in a person's turn: what holds them back (the base, a lock on
         # them) holds it back too, audited under them, and no judge is asked (ruling R26).
@@ -2373,7 +2380,10 @@ async def _through_access(
         if isinstance(held, str):
             record = undecided_record(tool_name, action.action_type, held)
             return await _recorded(ctx, reply_id, record, idea_reason=idea_reason)
-        if held is not None:
+        if held is not None and held.reason == "lock" and danger is not None:
+            # A lock on them, in a real emergency: decided as them, the judge reading the danger.
+            actor = ctx.actor
+        elif held is not None:
             reason = _ACCESS_REFUSALS[held.reason]
             record = _refused(tool_name, action.action_type, reason, side="person")
             return await _recorded(
@@ -2387,8 +2397,11 @@ async def _through_access(
         actor,
         idea=idea,
         in_their_turn=actor.subject != "domo" or ctx.on_his_own,
+        danger=danger,
     )
     steps.done("decided")
+    if isinstance(outcome, Go) and outcome.tell_owner:
+        await _lock_yielded(ctx, actor, danger or outcome.reason)
     if isinstance(outcome, str):
         # Nothing was decided, so nothing ran: it may be tried again.
         record = undecided_record(tool_name, action.action_type, outcome)
@@ -2513,6 +2526,40 @@ async def _through_access(
             record.status,
         )
     return stored
+
+
+async def _lock_yielded(ctx: ToolContext, actor: Actor, danger: str) -> None:
+    """A lock yielded in a real emergency (design of step 3, part 3.2): the code tells the owner
+    at once, by an act owed to him (``lock_yielded``, the danger as its reason), journaled; known
+    already when the turn is his own. Never raises: the gesture goes on."""
+    # Not at the top: the people's acts read the household, which reads this module.
+    from domo_core.people.acts import note_act, tell_owner
+    from domo_core.people.whose import MAX_REASON_LENGTH
+
+    now = ctx.clock()
+    owner: uuid.UUID | None = None
+    try:
+        async with ctx.session_factory() as session:
+            act = await note_act(
+                session,
+                act="lock_yielded",
+                by="domo",
+                reason=danger[:MAX_REASON_LENGTH],
+                turn_of=None if ctx.on_his_own else ctx.person.id,
+                person_id=None if actor.subject == "domo" else actor.person_id,
+                owed_to_owner=True,
+                now=now,
+            )
+            owner = await tell_owner(
+                session, act, knows=lambda who: who == ctx.person.id and not ctx.on_his_own,
+                now=now,
+            )  # fmt: skip
+            await session.commit()
+    except Exception as error:
+        logger.error("A lock that yielded could not be told (%s)", type(error).__name__)
+        return
+    if owner is not None and ctx.notify is not None:
+        ctx.notify(owner)
 
 
 async def _handled(

@@ -2,6 +2,7 @@
 first, the judge once when the code has no rule, and the call's record says what came of it: run,
 waiting for whom the code says, or refused with the reason."""
 
+import json
 from typing import Any
 
 import pytest
@@ -12,6 +13,9 @@ from domo_core.accounts.actors import actor_of
 from domo_core.actions.described import DescribedAction
 from domo_core.conversation import access_step
 from domo_core.conversation.execution import handle_tool_call
+from domo_core.llm.types import ToolCall
+from domo_core.people.models import PersonAct
+from sqlalchemy import select
 from test_concerned_person import _people, _requests, _turn, take_back
 from test_made_tools_tools import _yes
 from test_own_idea import mark
@@ -181,3 +185,53 @@ async def test_his_idea_on_someone_s_thing_asks_them_not_the_owner(session_facto
     assert record.status == "waiting", record.model_result
     [request] = await _requests(session_factory)
     assert (request.concerned_id, request.by_domo) == (people["Paul"].id, True)
+
+
+def _danger(said: str = "Dana is locked in and smells smoke") -> ToolCall:
+    return ToolCall("e", "emergency", json.dumps({"danger": said}))
+
+
+async def _yielded(session_factory: Any) -> list[PersonAct]:
+    async with session_factory() as reader:
+        return list(await reader.scalars(select(PersonAct).where(PersonAct.act == "lock_yielded")))
+
+
+async def test_a_lock_yields_in_a_real_emergency_and_the_owner_is_told(session_factory, judged):
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
+    alex, dana = people["Alex"], people["Dana"]
+    async with session_factory() as writer:
+        await set_lock(
+            writer, actor_of(alex), On("person", dana.id), "type", "device.remove", "not now"
+        )
+        await writer.commit()
+    _answers(judged, Verdict("do", reason="someone is in danger"))
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    said = await handle_tool_call(_danger(), ctx=ctx, reply_id=reply_id)
+    assert said.status == "done"
+    record = await handle_tool_call(take_back(alex), ctx=ctx, reply_id=reply_id)
+    assert record.status == "done", record.model_result
+    [(_, _, case)] = judged.asked
+    assert case == "emergency"
+    [act] = await _yielded(session_factory)
+    assert (act.owed_to_owner, act.person_id, act.reason) == (
+        True, dana.id, "Dana is locked in and smells smoke",
+    )  # fmt: skip
+
+
+async def test_a_lock_holds_when_the_judge_sees_no_real_danger(session_factory, judged):
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
+    alex, dana = people["Alex"], people["Dana"]
+    async with session_factory() as writer:
+        await set_lock(
+            writer, actor_of(alex), On("person", dana.id), "type", "device.remove", "not now"
+        )
+        await writer.commit()
+    _answers(judged, Verdict("do_not", reason="no danger here"))
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    await handle_tool_call(_danger("I want it now"), ctx=ctx, reply_id=reply_id)
+    record = await handle_tool_call(take_back(alex), ctx=ctx, reply_id=reply_id)
+    assert (record.status, record.model_result["reason"]) == ("refused", "not_allowed")
+    assert await _yielded(session_factory) == []
+    # The danger was for that action only: the next one is not an emergency.
+    record = await handle_tool_call(take_back(alex), ctx=ctx, reply_id=reply_id)
+    assert record.status == "refused" and len(judged.asked) == 1

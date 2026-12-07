@@ -23,6 +23,7 @@ from domo_core.tools.confirmation_tools import (
     ConfirmationExpire,
     ConfirmationRemind,
     ConfirmationRequireExplicit,
+    Emergency,
 )
 from domo_core.tools.context import InternalTool, InvalidArguments, tools_for
 from domo_core.tools.delivery_tools import DeliveryLook
@@ -158,6 +159,7 @@ _TOOLS: tuple[InternalTool, ...] = (
     ConfirmationAmend(),
     AskBeforeActing(),
     ActOnMyOwn(),
+    Emergency(),
     AskingAgreed(),
     PolicyShow(),
     PolicyUpdate(),

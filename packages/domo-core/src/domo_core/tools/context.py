@@ -373,6 +373,8 @@ class ToolContext:
     ``own_idea`` is what Domo marked as his own idea for the next action he calls in this answer
     (``act_on_my_own``): that action is judged with his own rights and what he knows. The next
     call that changes something takes it (``take_own_idea``), used up or not, as ``ask_more``.
+    ``emergency`` is the real danger Domo said for the next action (``emergency``): a lock on it may
+    then yield if the judge says so, and the owner is told at once (``take_emergency``).
     ``turn_reason`` is why Domo began this turn himself, when he did (``None`` otherwise): what he
     does there is his idea (``idea_of``). ``judged_as`` is, while a call runs, who it was judged
     as (``judged_actor_of``: Domo for an idea of his), set by whoever runs it and set back after
@@ -436,6 +438,7 @@ class ToolContext:
     launch_deps: "LaunchDeps | None" = None
     on_his_own: bool = False
     own_idea: OwnIdea | None = None
+    emergency: str | None = None
     turn_reason: str | None = None
     judged_as: Actor | None = None
     # What was kept aside in the conversation and what it did lately (``conversation.shelf``);
@@ -535,6 +538,11 @@ class ToolContext:
         """What Domo asked for the next action (the ask and his reason), and forget it."""
         raised, self.ask_more = self.ask_more, None
         return raised
+
+    def take_emergency(self) -> str | None:
+        """The danger Domo said for the next action, and forget it."""
+        taken, self.emergency = self.emergency, None
+        return taken
 
     def take_own_idea(self) -> OwnIdea | None:
         """What Domo marked as his own idea for the next action, and forget it."""

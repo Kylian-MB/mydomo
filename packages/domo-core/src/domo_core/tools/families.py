@@ -45,6 +45,7 @@ CORE: Final[frozenset[str]] = frozenset(
         "memory_search",
         "plan_set",
         "act_on_my_own",
+        "emergency",
         "ask_before_acting",
         "do_in_order",
         "chain_continue",

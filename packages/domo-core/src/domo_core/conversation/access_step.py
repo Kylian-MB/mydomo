@@ -134,9 +134,10 @@ async def decided(
     *,
     idea: OwnIdea | None,
     in_their_turn: bool = True,
-    emergency: bool = False,
+    danger: str | None = None,
 ) -> Outcome | Undecided:
-    """Whether the call runs now (see the module docstring)."""
+    """Whether the call runs now (see the module docstring); ``danger``: the real danger Domo
+    said for it (``emergency``), which the judge reads when a lock forbids it."""
     things: tuple[UUID, ...] = ()
     unknown = False
     with anyio.move_on_after(_FACTS_SECONDS + JUDGE_SECONDS):
@@ -159,11 +160,12 @@ async def decided(
                     memories=await _memories(session, sorted(ctx.memories_found)),
                     idea=None if idea is None else (idea.reason or "his own idea"),
                     says=action.target or "",
+                    extra={} if danger is None else {"danger": danger},
                 )
                 judge = AccessJudge(session, model, context, local)
                 outcome = await decide_now(
                     session, asking, action, ctx.policy, judge, now,
-                    local_now=local, emergency=emergency,
+                    local_now=local, emergency=danger is not None,
                 )  # fmt: skip
                 await session.commit()
                 return outcome

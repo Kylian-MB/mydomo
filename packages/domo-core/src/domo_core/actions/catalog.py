@@ -234,6 +234,7 @@ _KNOWN: Final[tuple[str, ...]] = (
     # Domo saying that his next action is his own idea changes nothing by itself: that action is
     # judged with his own rights.
     "confirmation.own_idea",
+    "confirmation.emergency",
     # What a person agreed about being asked again before what cannot be undone: changes nothing
     # in the household, and is never shown.
     "confirmation.agree_asking",
@@ -441,6 +442,9 @@ LEARNING_ACTIONS: Final = frozenset({"learning.note", "learning.asked"})
 # What a person agreed with Domo about being asked again before an action that cannot be undone,
 # after their answer to one, theirs alone (Task 26): everyone's, a guest's too, and his.
 ASKING_AGREED: Final = "confirmation.agree_asking"
+# Domo saying a real danger for his next action (``tools.confirmation_tools.Emergency``): changes
+# nothing by itself.
+EMERGENCY: Final = "confirmation.emergency"
 # The tools Domo makes, in anyone's turn (0.10.0, spec 5.5): they are all his, any of them
 # may be changed, removed, looked at or timed in anyone's turn, and their bounds are his settings
 # (2026-11-21, spec 12.1: ``tools.settings`` for the house, ``tool.set`` for one tool), and he keeps
@@ -630,7 +634,7 @@ _EVERYONES_ACTIONS: Final = (
     | AGREEMENT_ACTIONS
     | VOICE_ACTIONS
     | {MANNER_NOTE}
-    | {"confirmation.own_idea", ASKING_AGREED}
+    | {"confirmation.own_idea", EMERGENCY, ASKING_AGREED}
     | {"models.think_more"}
     | {"shelf.look", "tools.open"}
     # What the assistant knows of a person, and forgetting it, asked by that person (the tools
@@ -1069,6 +1073,7 @@ CHANGES_NOTHING: frozenset[str] = frozenset(
         "confirmation.require_explicit",
         "confirmation.ask_before",
         "confirmation.own_idea",
+        EMERGENCY,
         ASKING_AGREED,
         HOUSE_SET,
         CHILD_AGREE,
@@ -1659,7 +1664,7 @@ NOT_WEAKLY: Final[frozenset[str]] = (
     # ``confirmation.own_idea``, is not a yes);
     | (
         {action_type for action_type in _KNOWN if action_type.startswith("confirmation.")}
-        - {"confirmation.own_idea"}
+        - {"confirmation.own_idea", "confirmation.emergency"}
     )
     | AGREEMENT_ACTIONS
     | {"chain.run", "chain.continue"}
@@ -1702,6 +1707,7 @@ WEAKLY_FINE: Final[frozenset[str]] = frozenset(
         "learning.note",
         "learning.asked",
         "confirmation.own_idea",
+        "confirmation.emergency",
         # Of the voice: stopping to listen, and Domo's own note on how someone speaks.
         "voice.stop_listening",
         MANNER_NOTE,

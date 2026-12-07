@@ -105,7 +105,7 @@ def test_a_plain_turn_declares_the_core_and_his_tools_only():
     plain = declared([*ALLOWED, HOUSE], opened=(), needs=())
 
     assert names(plain) == [*(name for name in TOOLS if name in CORE), "t_house"]
-    assert len(plain) == len(CORE) + 1 == 23
+    assert len(plain) == len(CORE) + 1 == 24
     assert all(tool.stable for tool in plain)
     # Against about 133 000 characters for the whole registry: a budget, raised knowingly.
     assert weight(plain) < CORE_WEIGHT_BUDGET

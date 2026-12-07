@@ -114,6 +114,7 @@ async def test_the_model_only_sees_tools_allowed_for_the_role(guest_chat):
         "note_told",
         "note_show",
         "act_on_my_own",
+        "emergency",
         "asking_agreed",
         # The link of an invitation that waits for them (one they made with a right to invite),
         # asked for in words: the tool shows only theirs.

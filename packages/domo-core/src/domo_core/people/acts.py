@@ -62,6 +62,7 @@ AUDIT_ACTION: Final[Mapping[Act, str]] = {
     "joining_stopped": "people.joining_stopped",
     "invitation_cancelled": "people.invitation_cancelled",
     "owner_rule_removed": "people.owner_rule_removed",
+    "lock_yielded": "people.lock_yielded",
 }
 
 

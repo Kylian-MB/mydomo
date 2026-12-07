@@ -14,6 +14,8 @@
   as it is (the result says so: ``"already"``);
 * ``ask_before_acting``: ask more than the judge would (a yes, an explicit yes or a proof) for the
   next action Domo calls in the same answer; never less, and never what the judge refused;
+* ``emergency``: say a real danger to someone now, for the next action Domo calls (a lock on it
+  may yield if the judge agrees; the owner is told at once).
 * ``act_on_my_own``: say that the next action Domo calls in the same answer is his own idea,
   judged with his own rights and what he knows (``conversation.execution.handle_tool_call``);
 * ``asking_agreed``: after the person answered something that could not be undone, keep what
@@ -50,6 +52,7 @@ import uuid
 from typing import Final, cast
 
 from domo_core.access.actor import Actor
+from domo_core.actions.catalog import EMERGENCY
 from domo_core.actions.described import DescribedAction
 from domo_core.chat.agent import ActionRecord
 from domo_core.confirmations.service import (
@@ -342,6 +345,57 @@ class AskBeforeActing:
             "done",
             {"applies_to": "the next action you call in this answer"},
             {"key": "action.card.done.confirmation.ask_before", "params": {}},
+        )
+
+
+class Emergency:
+    """Say a real danger to someone now, for the next action (design of step 3, part 3.2)."""
+
+    _ARGUMENTS: Final = frozenset({"danger"})
+
+    definition = ToolDefinition(
+        name="emergency",
+        description=(
+            "A real danger to someone now (fire, someone hurt): say it just before the action that "
+            "meets it. A lock on it may then yield if your judge agrees; it is reported."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {"danger": {"type": "string", "maxLength": MAX_IDEA_REASON_LENGTH}},
+            "required": ["danger"],
+            "additionalProperties": False,
+        },
+    )
+    action_type = EMERGENCY
+
+    def _read(self, arguments: JsonObject) -> str:
+        if frozenset(arguments) != self._ARGUMENTS:
+            raise InvalidArguments("invalid", "give exactly danger")
+        danger = arguments["danger"]
+        if not isinstance(danger, str) or not danger.strip():
+            raise InvalidArguments("invalid", "danger is one sentence")
+        if len(danger) > MAX_IDEA_REASON_LENGTH:
+            raise InvalidArguments("too_long", f"danger is {MAX_IDEA_REASON_LENGTH} characters")
+        return danger.strip()
+
+    async def describe(
+        self, arguments: JsonObject, actor: Actor, ctx: ToolContext
+    ) -> DescribedAction:
+        self._read(arguments)
+        return DescribedAction(
+            connector="core",
+            action_type=self.action_type,
+            target=None,
+            effect="own_requests",
+            destination="household",
+        )
+
+    async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
+        ctx.emergency = self._read(arguments)
+        return ToolOutcome(
+            "done",
+            {"applies_to": "the next action you call in this answer"},
+            {"key": "action.card.done.confirmation.own_idea", "params": {}},
         )
 
 

@@ -692,8 +692,10 @@ class Card:
 # the world (step 2: ``world_look`` and ``world_set``, about 1 650 characters, their schemas kept
 # bare: the code checks lengths). Raised by 500 for the library (step 2: ``library_look``, 455
 # characters, the one way to a tool's sheet; its words could not lose that many and still say
-# when to call a tool directly and when to write one program).
-CORE_WEIGHT_BUDGET = 43_500
+# when to call a tool directly and when to write one program). Raised by 300 for the emergency
+# (step 3: ``emergency``, 243 characters: a lock yields only when he says a danger, and in a danger
+# no family is opened first).
+CORE_WEIGHT_BUDGET = 43_800
 
 
 def dump(item: HistoryItem) -> dict[str, Any]:
