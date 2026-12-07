@@ -17,15 +17,15 @@ from typing import Any
 import pytest
 from chat_support import an_actor
 from domo_core.access.actor import Actor, domo_actor
+from domo_core.access.decide import Verdict
+from domo_core.access.gate import bare_gate, gate_of
+from domo_core.access.grants import NotAllowed
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import DEFAULT_POLICY, OWNER_ONLY_ACTIONS, is_silent
-from domo_core.actions.described import DescribedAction
 from domo_core.actions.subjects import Subject, concerned_of, subject_of
 from domo_core.audit.models import AuditEntry
-from domo_core.confirmations.judge import Judgement
 from domo_core.confirmations.service import decide_confirmation, requester_context
-from domo_core.conversation import execution as execution_module
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.db import SessionFactory
 from domo_core.household.service import disable
@@ -35,9 +35,6 @@ from domo_core.madetools.triggers import _claim_due  # pyright: ignore[reportPri
 from domo_core.notes.models import Note
 from domo_core.outward.models import DOMO, OpenAddress, ServiceAccount
 from domo_core.outward.service import PLACE, account_for, ask_account, open_for, remove_account
-from domo_core.policy.barrier import Allow, Refuse, decide
-from domo_core.policy.models import PolicyRight
-from domo_core.policy.rights import Right, RightsTable, load_rights
 from domo_core.tools.context import (
     ActsAsDomo,
     AsksItsYes,
@@ -48,12 +45,14 @@ from domo_core.tools.context import (
 )
 from domo_core.tools.registry import TOOLS, tools_for
 from sqlalchemy import delete, select, update
-from test_concerned_person import DOUBT, _judge, _people, _requests, _turn
+from support_batch2 import judge_seeing
+from test_concerned_person import DOUBT, _people, _requests, _turn
 from test_made_tools_tools import add_tool, household
 from test_outward_service import FakeGatekeeper
 from test_own_idea import LIVE
 
 NOW = datetime(2030, 1, 7, 9, 0, tzinfo=UTC)
+DO = Verdict("do")
 ORIGIN = "https://domo.example.com/"
 OUTWARD_TOOLS = (
     "address_open",
@@ -300,9 +299,8 @@ async def test_a_port_of_the_host_takes_the_owner_s_yes_or_his_words(
     # A port of the host is an address of the house (spec 13.10), whatever its name.
     assert (action.facts["zone"], action.facts["outward"]) == ("house", False)
     assert action.destination == "household"
-    async with session_factory() as session:
-        rights = await load_rights(session)
-    assert isinstance(decide(domo_actor(), action, DEFAULT_POLICY, rights, {}), Allow)
+    # Access lets the assistant open an address: what holds it is the tool's own yes.
+    assert bare_gate(domo_actor(), DEFAULT_POLICY).open(action.action_type)
     # In the owner's own turn it is judged on his words (R23): no yes of the code's.
     assert await tool.waits_for(ON_HOST, owner) is None  # type: ignore[attr-defined]
     # A request run without his own yes on it opens nothing.
@@ -351,29 +349,18 @@ async def test_a_port_of_the_host_the_owner_closed_is_still_the_right_s_case(
     )
 
 
-async def test_with_the_right_of_the_owner_domo_opens_a_port_of_the_host_on_his_own(
-    session_factory: SessionFactory,
+async def test_with_the_grant_of_the_owner_domo_opens_a_port_of_the_host_on_his_own(
+    session_factory: SessionFactory, give_access: Any
 ):
     alex, _, _, _ = await household(session_factory)
-    async with session_factory() as writer:
-        writer.add(
-            PolicyRight(
-                for_domo=True,
-                action_type="net.open_host",
-                access="allow",
-                summary="The assistant opens the ports of his own machine.",
-                owner_words="you may open the ports of your machine",
-                created_by=alex.id,
-            )
-        )
-        await writer.commit()
+    await give_access("net.open_host", subject="assistant", by=alex)
     tool = TOOLS["address_open"]
     alone = context(alex, session_factory, on_his_own=True)
     action = await tool.describe(ON_HOST, alone.actor, alone)
     assert action.action_type == "net.open_host"
     async with session_factory() as session:
-        rights = await load_rights(session)
-    assert isinstance(decide(domo_actor(), action, DEFAULT_POLICY, rights, {}), Allow)
+        gate = await gate_of(session, domo_actor(), DEFAULT_POLICY, NOW, in_their_turn=False)
+    assert gate.granted("net.open_host")
     assert await tool.waits_for(ON_HOST, alone) is None  # type: ignore[attr-defined]
     await tool.execute(ON_HOST, alone)
     (row,) = await rows(session_factory)
@@ -689,21 +676,18 @@ async def test_a_child_removes_an_account_of_their_own_and_no_other(
     await run("account_remove", context(dana, session_factory), **{"name": "lights", "for": "me"})
 
 
-async def test_sharing_a_house_account_is_the_owner_s_alone():
-    # Not on the default rights only: no right gives it to anyone else, nor to Domo.
+async def test_sharing_a_house_account_is_the_owner_s_alone(
+    session_factory: SessionFactory, give_access: Any
+):
+    # The base, never a grant: nobody gives it to anyone else, nor to Domo.
     assert "account.share" in OWNER_ONLY_ACTIONS
-    rights = (
-        Right(uuid.uuid4(), None, "adult", "account.share", "allow", None, None, None, None, "s"),
-        Right(
-            uuid.uuid4(), None, None, "account.share", "allow", None, None, None, None, "s", True
-        ),
-    )
-    given = RightsTable(rights)
-    action = DescribedAction("core", "account.share", "account:lights", "secrets", "household")
+    alex, _, dana, _ = await household(session_factory)
+    for to_whom in ({"person": dana}, {"role": "adult"}, {"subject": "assistant"}):
+        with pytest.raises(NotAllowed):
+            await give_access("account.share", by=alex, **to_whom)
     for who in (Actor(uuid.uuid4(), "adult"), domo_actor()):
-        assert isinstance(decide(who, action, DEFAULT_POLICY, given, {}), Refuse)
-    owner = Actor(uuid.uuid4(), "owner")
-    assert isinstance(decide(owner, action, DEFAULT_POLICY, given, {}), Allow)
+        assert not bare_gate(who, DEFAULT_POLICY).open("account.share"), who.role
+    assert bare_gate(Actor(uuid.uuid4(), "owner"), DEFAULT_POLICY).open("account.share")
 
 
 async def test_who_leaves_has_their_timed_launches_and_accounts_wait_and_get_them_back(
@@ -895,13 +879,13 @@ async def test_a_removed_house_account_asked_by_dana_is_judged_with_removed_by_o
     people = await _house(session_factory)
     gatekeeper = FakeGatekeeper()
     await _removed_by_alex(session_factory, people["Alex"], gatekeeper)
-    judged = _judge(monkeypatch, Judgement("do"))
+    judged = judge_seeing(monkeypatch, DO)
     ctx, reply_id = await _in_turn(session_factory, people["Dana"], gatekeeper)
     record = await handle_tool_call(_call("account_ask", ACCOUNT), ctx=ctx, reply_id=reply_id)
     assert record.status == "done", record.model_result
     # Judged, the owner's removal told to the judge.
-    [case] = judged.cases
-    facts = case.action["facts"]  # type: ignore[index]
+    [action] = judged.actions
+    facts = action.facts
     assert facts["removed_by_owner"] is True
     assert facts["removed_on"] == LIVE.astimezone(UTC).date().isoformat()
 
@@ -912,7 +896,7 @@ async def test_let_through_it_opens_the_form_again(
     people = await _house(session_factory)
     gatekeeper = FakeGatekeeper()
     await _removed_by_alex(session_factory, people["Alex"], gatekeeper)
-    _judge(monkeypatch, Judgement("do"))
+    judge_seeing(monkeypatch, DO)
     ctx, reply_id = await _in_turn(session_factory, people["Dana"], gatekeeper, origin=ORIGIN)
     record = await handle_tool_call(_call("account_ask", ACCOUNT), ctx=ctx, reply_id=reply_id)
     assert record.status == "done", record.model_result
@@ -930,18 +914,19 @@ async def test_doubted_it_waits_for_the_owner(
     alex, dana = people["Alex"], people["Dana"]
     gatekeeper = FakeGatekeeper()
     await _removed_by_alex(session_factory, alex, gatekeeper)
-    _judge(monkeypatch, DOUBT)
+    judge_seeing(monkeypatch, DOUBT)
     ctx, reply_id = await _in_turn(session_factory, dana, gatekeeper)
     record = await handle_tool_call(_call("account_ask", ACCOUNT), ctx=ctx, reply_id=reply_id)
     assert record.status == "waiting", record.model_result
     [request] = [r for r in await _requests(session_factory) if r.tool_name == "account_ask"]
-    # Dana's own request, waiting for the owner's yes: the house's thing, he answers for it.
-    assert (request.concerned_id, request.by_domo, request.requester_id) == (
-        alex.id,
+    # Dana's own request, waiting for the owner's yes where he is: the house's thing, he
+    # answers for it.
+    assert (request.approver_kind, request.by_domo, request.requester_id) == (
+        "owner",
         False,
         dana.id,
     )
-    assert record.model_result["who"] == "Alex"
+    assert record.model_result["by"] == "the owner"
     assert await _live_accounts(session_factory) == []
     assert await _yes_of(ctx, request.id, alex) == "executed"
     [account] = await _live_accounts(session_factory)
@@ -955,119 +940,55 @@ async def test_on_his_own_it_is_judged_too(
     alex = people["Alex"]
     gatekeeper = FakeGatekeeper()
     await _removed_by_alex(session_factory, alex, gatekeeper)
-    judged = _judge(monkeypatch, Judgement("do"))
+    judged = judge_seeing(monkeypatch, DO)
     alone, reply_id = await _in_turn(
         session_factory, alex, gatekeeper, on_his_own=True, reply_message_id=None
     )
     asked = _call("account_ask", {**ACCOUNT, "giver": "Dana", "note": WORDS})
     record = await handle_tool_call(asked, ctx=alone, reply_id=reply_id)
     assert record.status == "done", record.model_result
-    [case] = judged.cases
-    assert case.action["facts"]["removed_by_owner"] is True  # type: ignore[index]
+    [action] = judged.actions
+    assert action.facts["removed_by_owner"] is True
     [account] = await _live_accounts(session_factory)
     assert account.given_by == people["Dana"].id
 
 
-async def test_an_owner_s_deny_on_account_ask_refuses_before_the_judge(
-    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+async def test_an_owner_s_lock_on_account_ask_refuses_before_the_judge(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch, lock_access: Any
 ):
     people = await _house(session_factory)
     alex, dana = people["Alex"], people["Dana"]
     gatekeeper = FakeGatekeeper()
     await _removed_by_alex(session_factory, alex, gatekeeper)
-    async with session_factory() as writer:
-        writer.add(
-            PolicyRight(
-                person_id=dana.id,
-                action_type="account.ask",
-                access="deny",
-                summary="Dana asks for no account.",
-                owner_words="Dana ne demande aucun compte",
-                created_by=alex.id,
-            )
-        )
-        await writer.commit()
-    judged = _judge(monkeypatch, Judgement("do"))
+    await lock_access("account.ask", person=dana, by=alex)
+    judged = judge_seeing(monkeypatch, DO)
     ctx, reply_id = await _in_turn(session_factory, dana, gatekeeper)
     record = await handle_tool_call(_call("account_ask", ACCOUNT), ctx=ctx, reply_id=reply_id)
     assert record.status == "refused"
-    assert judged.cases == [] and await _live_accounts(session_factory) == []
+    assert judged.actions == [] and await _live_accounts(session_factory) == []
 
 
-async def test_an_adult_s_agreement_from_a_right_never_replaces_the_owner_s_yes(
-    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
-):
-    # Fix round 1 (ruling R71): the owner the tool names stays the least approver of a removed
-    # house account asked again, even when a right asks an adult's agreement for Dana.
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "adult"))
-    alex, dana, tom = people["Alex"], people["Dana"], people["Tom"]
-    gatekeeper = FakeGatekeeper()
-    await _removed_by_alex(session_factory, alex, gatekeeper)
-    async with session_factory() as writer:
-        writer.add(
-            PolicyRight(
-                person_id=dana.id,
-                action_type="account.ask",
-                access="allow",
-                approver="adult",
-                summary="Dana asks for an account with an adult's agreement.",
-                owner_words="Dana demande un compte avec l'accord d'un adulte",
-                created_by=alex.id,
+def _removed_meanwhile(session_factory: SessionFactory, owner: Person) -> Any:
+    """What the owner does while the judge weighs: he gives the house account ``lights`` and
+    removes it in the meantime, so what the judge weighed is no longer what would run."""
+
+    async def meanwhile() -> None:
+        async with session_factory() as writer:
+            made = await ask_account(
+                writer,
+                FakeGatekeeper(),  # type: ignore[arg-type]
+                name="lights",
+                person_id=None,
+                giver=owner,
+                hosts=[("192.168.1.20", 8123)],
+                place=PLACE.validate_python(TOKEN),
+                by=str(owner.id),
+                form=None,
             )
-        )
-        await writer.commit()
-    _judge(monkeypatch, DOUBT)
-    ctx, reply_id = await _in_turn(session_factory, dana, gatekeeper)
-    record = await handle_tool_call(_call("account_ask", ACCOUNT), ctx=ctx, reply_id=reply_id)
-    assert record.status == "waiting", record.model_result
-    [request] = [r for r in await _requests(session_factory) if r.tool_name == "account_ask"]
-    assert request.approver_kind == "owner"
-    # Another adult's yes does not open it again.
-    outcome, _ = await decide_confirmation(
-        session_factory=session_factory,
-        confirmation_id=request.id,
-        decider=tom,
-        approve=True,
-        via="button",
-        reply_message_id=None,
-        ctx_factory=requester_context(ctx),
-        registry=ctx.registry,
-        policy=DEFAULT_POLICY,
-        now=LIVE,
-    )
-    assert outcome != "executed"
-    assert await _live_accounts(session_factory) == []
-    assert await _yes_of(ctx, request.id, alex) == "executed"
-    assert len(await _live_accounts(session_factory)) == 1
+            await remove_account(writer, account=made.account, by=str(owner.id), now=LIVE)
+            await writer.commit()
 
-
-class _RemovedWhileJudged:
-    """A judge that answers ``do``, while the owner gives the house account ``lights`` and removes
-    it in the meantime: what it weighed is no longer what runs."""
-
-    def __init__(self, session_factory: SessionFactory, owner: Person) -> None:
-        self.cases: list[Any] = []
-        self._session_factory = session_factory
-        self._owner = owner
-
-    async def __call__(self, model: object, case: Any, **_: object) -> Judgement:
-        self.cases.append(case)
-        if len(self.cases) == 1:
-            async with self._session_factory() as writer:
-                made = await ask_account(
-                    writer,
-                    FakeGatekeeper(),  # type: ignore[arg-type]
-                    name="lights",
-                    person_id=None,
-                    giver=self._owner,
-                    hosts=[("192.168.1.20", 8123)],
-                    place=PLACE.validate_python(TOKEN),
-                    by=str(self._owner.id),
-                    form=None,
-                )
-                await remove_account(writer, account=made.account, by=str(self._owner.id), now=LIVE)
-                await writer.commit()
-        return Judgement("do")
+    return meanwhile
 
 
 async def test_a_removal_by_the_owner_while_it_was_judged_is_never_run_unweighed(
@@ -1077,11 +998,12 @@ async def test_a_removal_by_the_owner_while_it_was_judged_is_never_run_unweighed
     # runs: it is asked again with that removal, never opened on what nobody weighed.
     people = await _house(session_factory)
     gatekeeper = FakeGatekeeper()
-    judged = _RemovedWhileJudged(session_factory, people["Alex"])
-    monkeypatch.setattr(execution_module, "judge", judged)
+    judged = judge_seeing(
+        monkeypatch, DO, before=_removed_meanwhile(session_factory, people["Alex"])
+    )
     ctx, reply_id = await _in_turn(session_factory, people["Dana"], gatekeeper)
     record = await handle_tool_call(_call("account_ask", ACCOUNT), ctx=ctx, reply_id=reply_id)
-    assert judged.cases[0].action["facts"]["removed_by_owner"] is False
+    assert judged.actions[0].facts["removed_by_owner"] is False
     assert record.status != "done", record.model_result
     assert await _live_accounts(session_factory) == []
 
@@ -1149,7 +1071,7 @@ async def test_on_his_own_he_removes_an_account_judged_do_and_it_is_shown_as_his
     gatekeeper = FakeGatekeeper()
     owners, _ = await _in_turn(session_factory, alex, gatekeeper)
     await run("account_ask", owners, **ACCOUNT)
-    judged = _judge(monkeypatch, Judgement("do"))
+    judged = judge_seeing(monkeypatch, DO)
     alone, reply_id = await _in_turn(
         session_factory, alex, gatekeeper, on_his_own=True, reply_message_id=None
     )
@@ -1159,8 +1081,8 @@ async def test_on_his_own_he_removes_an_account_judged_do_and_it_is_shown_as_his
     # Shown like his other own acts: a card under his reply, judged as his.
     assert record.card == {"key": "action.card.done.account.remove", "params": {"name": "lights"}}
     assert record.action_id is not None
-    [case] = judged.cases
-    assert case.action["type"] == "account.remove"
+    [action] = judged.actions
+    assert action.action_type == "account.remove"
     assert await _live_accounts(session_factory) == []
     (entry,) = await audit(session_factory, "outward.account_removed")
     assert entry.actor == "domo" and entry.details["by_owner"] is False
@@ -1176,7 +1098,7 @@ async def test_on_his_own_a_doubted_removal_waits_for_whom_the_account_belongs_t
     await run("account_ask", owners, **ACCOUNT)
     danas, _ = await _in_turn(session_factory, dana, gatekeeper)
     await run("account_ask", danas, **{**ACCOUNT, "name": "music", "for": "me"})
-    _judge(monkeypatch, DOUBT)
+    judge_seeing(monkeypatch, DOUBT)
     for arguments in (
         {"name": "lights", "for": "house"},
         {"name": "music", "for": "person", "of": "Dana"},
@@ -1189,10 +1111,10 @@ async def test_on_his_own_a_doubted_removal_waits_for_whom_the_account_belongs_t
         )
         assert record.status == "waiting", record.model_result
     asked = [r for r in await _requests(session_factory) if r.tool_name == "account_remove"]
-    # The house's waits for the owner, Dana's own for Dana.
-    assert {r.arguments["name"]: r.concerned_id for r in asked} == {
-        "lights": alex.id,
-        "music": dana.id,
+    # The house's waits for the owner where he is, Dana's own for Dana in her conversation.
+    assert {r.arguments["name"]: (r.approver_kind, r.concerned_id) for r in asked} == {
+        "lights": ("owner", None),
+        "music": ("self", dana.id),
     }
     assert len(await _live_accounts(session_factory)) == 2
 
@@ -1205,13 +1127,13 @@ async def test_on_his_own_sharing_a_house_account_is_still_refused(
     gatekeeper = FakeGatekeeper()
     owners, _ = await _in_turn(session_factory, alex, gatekeeper)
     await run("account_ask", owners, **ACCOUNT)
-    judged = _judge(monkeypatch, Judgement("do"))
+    judged = judge_seeing(monkeypatch, DO)
     alone, reply_id = await _in_turn(
         session_factory, alex, gatekeeper, on_his_own=True, reply_message_id=None
     )
     sharing = _call("account_share", {"name": "lights", "guests": True})
     record = await handle_tool_call(sharing, ctx=alone, reply_id=reply_id)
-    assert record.status == "refused" and judged.cases == []
+    assert record.status == "refused" and judged.actions == []
 
 
 # --- the facts the subject rules read come from the real tools ----------------------------------

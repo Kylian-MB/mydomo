@@ -26,7 +26,6 @@ from domo_core.madetools.models import MadeTool, MadeToolTrigger
 from domo_core.madetools.risks import read_operations
 from domo_core.madetools.settings import SETTINGS, set_for_tool, set_house
 from fakes import FakeAsk, FakeRefused, FakeSandbox
-from pydantic import JsonValue
 from sqlalchemy import func, select
 from test_madetools_handover import BEGIN, OPERATIONS, add_tool, by_program, deps_of, ran
 from test_madetools_yes import ORDER, Shop, stops
@@ -294,7 +293,7 @@ async def test_answer_seconds_is_read_from_the_settings(
     async def slow(*args: Any, **kwargs: Any) -> Any:
         await asyncio.sleep(5)
 
-    monkeypatch.setattr(means_module, "decide_now", slow)
+    monkeypatch.setattr(means_module, "program_decision", slow)
 
     async def program(request: RunRequest, ask: FakeAsk) -> Any:
         try:
@@ -428,32 +427,8 @@ async def test_rows_and_the_statement_time_are_read_from_the_settings(
 # --- the socle holds, whatever the settings ------------------------------------------------------
 
 
-async def test_with_every_setting_huge_a_spending_limit_still_stops_a_begin(
-    session_factory, live_clock, dana, grant
-):
-    await house(session_factory, **ALL_HUGE)
-    tool = await add_tool(session_factory, "order", ORDER)
-    await grant(
-        "program.begin",
-        person=dana,
-        limit='action.facts.amount_cents != null && action.facts.amount_cents > 100 ? "refuse" '
-        ': "allow"',
-    )
-    shop = Shop()
-
-    async def program(request: RunRequest, ask: FakeAsk) -> JsonValue:
-        try:
-            return await shop(request, ask)
-        except FakeRefused as refused:
-            return refused.reason
-
-    deps = deps_of(session_factory, live_clock, by_program(order=program), [])
-    assert (await launched(deps, tool, dana)).result == "limit"
-    assert shop.ordered == 0
-
-
-async def test_with_every_setting_huge_a_right_still_refuses(
-    session_factory, live_clock, dana, grant
+async def test_with_every_setting_huge_a_lock_still_refuses(
+    session_factory, live_clock, dana, lock_access
 ):
     await house(session_factory, **ALL_HUGE)
 
@@ -468,7 +443,7 @@ async def test_with_every_setting_huge_a_right_still_refuses(
         return None
 
     tool = await add_tool(session_factory, "writes")
-    await grant("program.base.write", person=dana, access="deny")
+    await lock_access("program.base.write", person=dana)
     deps = deps_of(session_factory, live_clock, by_program(writes=writes), [])
     assert (await launched(deps, tool, dana)).result == "not_allowed"
 

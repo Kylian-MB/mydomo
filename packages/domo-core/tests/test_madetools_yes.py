@@ -24,12 +24,10 @@ from chat_support import ChatPilot, ChatServer
 from conftest import FakeClock
 from domo_common.i18n import t
 from domo_common.sandbox_api import JsonObject, RunRequest
-from domo_core.access.actor import Actor, domo_actor
 from domo_core.access.models import AccessGrant
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import DEFAULT_POLICY, Risks
-from domo_core.actions.described import DescribedAction
 from domo_core.actions.open_catalog import load_policy
 from domo_core.channels.turns import app_turn_deps
 from domo_core.confirmations.describe import describe_type
@@ -45,10 +43,10 @@ from domo_core.madetools.launch import HOUSE, ForWhom, LaunchDeps, Launched, lau
 from domo_core.madetools.means import STOPPED, Chain, LaunchScope, Means
 from domo_core.madetools.models import DeclaredSpending, LaunchStop
 from domo_core.madetools.offered import READ_AS, STOPPED_NEXT, offer_named, outcome_of
+from domo_core.madetools.outcome import STOPPED_FOR_A_YES
 from domo_core.madetools.risks import OperationsNotRight, read_operations
 from domo_core.madetools.settings import set_house
 from domo_core.madetools.yes import take_yes
-from domo_core.policy.facts import STOPPED_FOR_A_YES, decision_facts
 from domo_core.prompts import ToolWake
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import InvalidArguments, ToolContext
@@ -56,6 +54,7 @@ from domo_core.tools.registry import TOOLS
 from fakes import FakeAsk, FakeChatModel, FakeRefused, FakeSandbox, is_judge_call
 from pydantic import JsonValue
 from sqlalchemy import select
+from support_batch2 import without_starting_grant
 from test_madetools_handover import Woken, add_tool, all_audit, audit_of, by_program, deps_of
 
 ORDER: dict[str, Any] = {
@@ -402,43 +401,14 @@ async def test_a_house_operation_that_costs_wakes_the_owner_and_an_owners_house_
     assert spent.grant_id is not None
 
 
-async def test_an_owners_limit_reads_the_amount_and_what_was_spent(
-    session_factory, live_clock, dana, grant
+async def test_for_the_house_an_owners_ask_me_first_waits_for_the_owner(
+    session_factory, live_clock, alex, lock_access, end_access
 ):
-    tool = await add_tool(session_factory, "order", ORDER)
-    await keep_agreement(session_factory, tool.id, dana, times=10, per="month")
-    await grant(
-        "program.begin",
-        person=dana,
-        limit=(
-            "action.facts.amount_cents != null && "
-            'action.facts.amount_cents + spent.month > 10000 ? "refuse" : "allow"'
-        ),
-    )
-    shop = Shop(price=4000)
-
-    async def program(request: RunRequest, ask: FakeAsk) -> JsonValue:
-        try:
-            return await shop(request, ask)
-        except FakeRefused as refused:
-            return refused.reason
-
-    deps = deps_at(session_factory, live_clock, by_program(order=program), [])
-    # 40 then 80 euros this month: through; 120 would be past the owner's 100.
-    assert (await launched(deps, tool.id, dana)).result == 1
-    assert (await launched(deps, tool.id, dana)).result == 2
-    assert (await launched(deps, tool.id, dana)).result == "limit"
-    assert [s.amount_cents for s in await spending(session_factory)] == [4000, 4000]
-
-
-async def test_for_the_house_an_owners_rule_waits_for_the_owner_and_a_limit_reads_its_spending(
-    session_factory, live_clock, alex, grant, revoke_right
-):
-    # Carried questions (1) and (2): the owner's "always ask" on a right of Domo's waits for the
-    # owner's yes, a person's; a limit on a right of Domo's reads what was spent for the house.
+    # Carried question (1): the owner's "ask me first" on the assistant's begins waits for the
+    # owner's yes, a person's, even where a house agreement covers the cost.
     tool = await add_tool(session_factory, "order", ORDER)
     await keep_agreement(session_factory, tool.id, alex, for_person_id=None, times=10)
-    rule = await grant("program.begin", for_domo=True, ask="yes")
+    rule = await lock_access("program.begin", subject="assistant", ask_me_first=True)
     shop = Shop()
     woken: Woken = []
     deps = deps_at(session_factory, live_clock, by_program(order=shop), woken)
@@ -446,31 +416,14 @@ async def test_for_the_house_an_owners_rule_waits_for_the_owner_and_a_limit_read
     [stop] = await stops(session_factory)
     assert (stop.for_person_id, stop.why, stop.approver, stop.ask) == (
         None,
-        "owner_rule",
+        "approval",
         "owner",
         "yes",
     )
     assert woken == [(alex.id, [ToolWake("order", needs_yes(stop))])]
-    await revoke_right(rule)
-    await grant(
-        "program.begin",
-        for_domo=True,
-        limit=(
-            "action.facts.amount_cents != null && "
-            'action.facts.amount_cents + spent.week > 5000 ? "refuse" : "allow"'
-        ),
-    )
-
-    async def program(request: RunRequest, ask: FakeAsk) -> JsonValue:
-        try:
-            return await shop(request, ask)
-        except FakeRefused as refused:
-            return refused.reason
-
-    deps = deps_at(session_factory, live_clock, by_program(order=program), woken)
-    assert (await launched(deps, tool.id, None)).result == 1
-    # 32.50 more for the house this week would be past its 50 euros.
-    assert (await launched(deps, tool.id, None)).result == "limit"
+    # Lifted, the agreement lets the house's order through.
+    await end_access(rule)
+    assert (await launched(deps, tool.id, None)).status == "done"
     [spent] = await spending(session_factory)
     assert (spent.for_person_id, spent.amount_cents) == (None, 3250)
 
@@ -496,8 +449,8 @@ async def test_a_dry_run_never_stops_declares_or_wakes(session_factory, live_clo
     }
     assert await stops(session_factory) == [] and await spending(session_factory) == []
     assert scope.chain.wakes == {}
-    # Not judged with Dana's rights, and nothing written in the audit as an act.
-    assert await audit_of(session_factory, "policy.decision", STOPPED) == []
+    # Nothing written in the audit as a stop.
+    assert await audit_of(session_factory, STOPPED) == []
 
 
 # --- a yes in a turn -----------------------------------------------------------------------------
@@ -529,13 +482,9 @@ async def test_a_yes_call_waits_and_is_shown_and_the_judge_never_reads_the_outpu
         "domo",
     )
     assert result["why"] == ORDER["order"]["says"]
-    # Shown, as any request that waits; the judge weighed her cost first (Task 24) and asked
-    # her yes (the pilots' judge answers a yes), with the amount and what it does, never the
-    # program's output.
+    # Shown, as any request that waits: the code asks it for what costs (design of step 3,
+    # part 3.8).
     assert reply.pending_confirmation_id is not None
-    [weighed] = [call for call in chat_server.calls if is_judge_call(call.system)]
-    case = json.loads(str(weighed.messages[0].content))
-    assert (case["cost"]["amount_cents"], case["cost"]["operation"]) == (3250, "order")
     # Any other argument with it is refused: the stop's own arguments are used.
     mixed = await adult_chat.say_with_tool("t_order", {"yes_for": str(stop.id), "n": 9})
     assert mixed.actions == [{"tool": "t_order", "status": "invalid", "reason": "invalid"}]
@@ -586,52 +535,41 @@ def shop_then(*asked: dict[str, Any], operation: str = "order", price: int = 325
     return program
 
 
-async def test_a_self_yes_on_a_cost_does_not_lift_an_adults_approval(
-    session_factory, live_clock, dana, grant
+async def test_a_self_yes_on_a_cost_does_not_lift_an_owners_approval(
+    session_factory, live_clock, dana, lock_access
 ):
     tool = await add_tool(session_factory, "order", ORDER)
     deps = deps_at(session_factory, live_clock, by_program(order=shop_then(WRITE)), [])
     await launched(deps, tool.id, dana)
     [cost] = await stops(session_factory)
     assert (cost.why, cost.approver) == ("costs", "self")
-    await grant("program.base.write", person=dana, approver="adult")
+    # The owner's "ask me first" on her writes: an approval of the owner's.
+    await lock_access("program.base.write", person=dana, ask_me_first=True)
     yes = await taken(session_factory, cost.id, tool.id, dana)
-    # Her own yes answers the cost, never the adult's approval her write needs: it stops again.
+    # Her own yes answers the cost, never the owner's approval her write needs: it stops again.
     assert (await launched(deps, tool.id, dana, yes)).status == "stopped"
     [_, again] = await stops(session_factory)
-    assert (again.why, again.approver, again.ask) == ("approval", "adult", "yes")
-
-
-async def test_a_self_yes_on_a_cost_does_not_lift_an_owners_proof(
-    session_factory, live_clock, dana, grant
-):
-    tool = await add_tool(session_factory, "order", ORDER)
-    deps = deps_at(session_factory, live_clock, by_program(order=shop_then(WRITE)), [])
-    await launched(deps, tool.id, dana)
-    [cost] = await stops(session_factory)
-    await grant("program.base.write", person=dana, ask="proof")
-    yes = await taken(session_factory, cost.id, tool.id, dana)
-    assert (await launched(deps, tool.id, dana, yes)).status == "stopped"
-    [_, again] = await stops(session_factory)
-    assert (again.why, again.approver, again.ask) == ("owner_rule", "self", "proof")
+    assert (again.why, again.approver, again.ask) == ("approval", "owner", "yes")
 
 
 async def test_a_yes_that_answered_the_stronger_ask_lets_the_weaker_through(
-    session_factory, live_clock, dana, grant
+    session_factory, live_clock, dana, lock_access
 ):
     tool = await add_tool(session_factory, "order", ORDER)
     program = shop_then(WRITE, {"do": "wake", "content": "ok"}, operation="follow")
     woken: Woken = []
     deps = deps_at(session_factory, live_clock, by_program(order=program), woken)
-    await grant("program.base.write", person=dana, ask="proof")
-    await grant("program.wake", person=dana, ask="yes")
+    # Her writes wait for the owner's yes; a wake has no rule left, outside a turn: her own yes.
+    await lock_access("program.base.write", person=dana, ask_me_first=True)
+    await without_starting_grant(session_factory, "adult", "program.wake")
     await launched(deps, tool.id, dana)
-    [proof] = await stops(session_factory)
-    assert (proof.why, proof.ask, proof.operation) == ("owner_rule", "proof", "follow")
-    yes = await taken(session_factory, proof.id, tool.id, dana)
+    [approval] = await stops(session_factory)
+    assert (approval.why, approval.approver, approval.operation) == ("approval", "owner", "follow")
+    yes = await taken(session_factory, approval.id, tool.id, dana)
     woken.clear()
     came = await launched(deps, tool.id, dana, yes)
-    # The write passes the barrier (the base is not there) and the wake asks no more than a proof.
+    # The write passes access (the base is not there) and the wake asks no more than the
+    # owner's yes.
     assert came == Launched("done", ["no_base", None])
     assert len(await stops(session_factory)) == 1
     assert woken == [(dana.id, [ToolWake("order", "ok")])]
@@ -724,11 +662,11 @@ async def test_a_begin_of_more_than_the_columns_hold_is_refused_cleanly(
 
 
 async def test_a_relaunch_never_declares_the_same_money_twice(
-    session_factory, live_clock, dana, grant
+    session_factory, live_clock, dana, lock_access
 ):
     tool = await add_tool(session_factory, "order", ORDER)
     await keep_agreement(session_factory, tool.id, dana, times=10)
-    await grant("program.base.write", person=dana, approver="adult")
+    await lock_access("program.base.write", person=dana, ask_me_first=True)
     deps = deps_at(session_factory, live_clock, by_program(order=shop_then(WRITE)), [])
     # Declared under the agreement, then stopped at the write for an adult's agreement.
     assert (await launched(deps, tool.id, dana)).status == "stopped"
@@ -753,12 +691,6 @@ def slowed_decisions(monkeypatch) -> None:
     monkeypatch.setattr(means_module, "program_decision", slow)
 
 
-LIMIT_50 = (
-    "action.facts.amount_cents != null && "
-    'action.facts.amount_cents + spent.week > 5000 ? "refuse" : "allow"'
-)
-
-
 def noting(program: Any) -> Any:
     async def noted(request: RunRequest, ask: FakeAsk) -> JsonValue:
         try:
@@ -769,32 +701,15 @@ def noting(program: Any) -> Any:
     return noted
 
 
-async def test_two_begins_at_once_never_pass_the_owners_limit(
-    session_factory, live_clock, dana, grant, monkeypatch
+async def test_two_slow_begins_at_once_never_pass_an_agreement_twice(
+    session_factory, live_clock, dana, monkeypatch
 ):
     tool = await add_tool(session_factory, "order", ORDER)
-    await keep_agreement(session_factory, tool.id, dana, times=10)
-    await grant("program.begin", person=dana, limit=LIMIT_50)
+    await keep_agreement(session_factory, tool.id, dana, times=1)
     slowed_decisions(monkeypatch)
     deps = deps_at(session_factory, live_clock, by_program(order=noting(Shop())), [])
     both = await asyncio.gather(launched(deps, tool.id, dana), launched(deps, tool.id, dana))
-    assert sorted(str(came.result) for came in both) == ["1", "limit"]
-    assert len(await spending(session_factory)) == 1
-
-
-async def test_a_yes_relaunch_and_a_begin_at_once_never_pass_the_owners_limit(
-    session_factory, live_clock, dana, grant, monkeypatch
-):
-    tool = await add_tool(session_factory, "order", ORDER)
-    deps = deps_at(session_factory, live_clock, by_program(order=noting(Shop())), [])
-    await launched(deps, tool.id, dana)
-    [stop] = await stops(session_factory)
-    yes = await taken(session_factory, stop.id, tool.id, dana)
-    await keep_agreement(session_factory, tool.id, dana, times=10)
-    await grant("program.begin", person=dana, limit=LIMIT_50)
-    slowed_decisions(monkeypatch)
-    both = await asyncio.gather(launched(deps, tool.id, dana, yes), launched(deps, tool.id, dana))
-    assert sorted(str(came.result) for came in both) == ["1", "limit"]
+    assert sorted(came.status for came in both) == ["done", "stopped"]
     assert len(await spending(session_factory)) == 1
 
 
@@ -819,28 +734,6 @@ async def test_a_turn_that_waits_reads_the_stop_and_nobody_is_woken(
     )
     # The turn tells it: no wake asks the person a second time.
     assert woken == []
-
-
-async def test_an_owners_limit_on_the_tool_reads_the_amount_of_a_yes(
-    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, grant
-):
-    dana = adult_chat.person
-    tool = await add_tool(session_factory, "order", ORDER)
-    deps = deps_at(session_factory, chat_server.clock, by_program(order=Shop()), [])
-    await launched(deps, tool.id, dana)
-    [stop] = await stops(session_factory)
-    await grant(
-        "made.order",
-        person=dana,
-        limit=(
-            "action.facts.amount_cents != null && action.facts.amount_cents > 3000"
-            ' ? "refuse" : "allow"'
-        ),
-    )
-    reply = await adult_chat.say_with_tool("t_order", {"yes_for": str(stop.id)})
-    assert reply.actions == [{"tool": "t_order", "status": "refused", "reason": "limit"}]
-    # A launch that carries no yes has no amount: the limit lets it through.
-    assert (await launched(deps, tool.id, dana)).status == "stopped"
 
 
 async def waiting_request(chat: ChatPilot, stop: LaunchStop) -> uuid.UUID:
@@ -886,28 +779,28 @@ async def test_a_yes_by_the_button_runs_the_stored_call_and_takes_the_yes(
     assert used.yes_used_at is not None
 
 
-async def test_a_proof_stop_is_answered_by_the_proof_and_a_no_leaves_the_yes(
+async def test_an_owners_stop_is_answered_by_the_owners_yes_and_a_no_leaves_the_yes(
     adult_chat: ChatPilot,
     chat_server: ChatServer,
     session_factory,
-    grant,
+    lock_access,
     tool_context: ToolContext,
 ):
-    dana = adult_chat.person
+    dana, owner = adult_chat.person, tool_context.person
     tool = await add_tool(session_factory, "order", ORDER)
     await keep_agreement(session_factory, tool.id, dana, times=10)
-    await grant("program.begin", person=dana, ask="proof")
+    await lock_access("program.begin", person=dana, ask_me_first=True)
     shop = Shop()
     deps = deps_at(session_factory, chat_server.clock, by_program(order=shop), [])
     await launched(deps, tool.id, dana)
     [stop] = await stops(session_factory)
-    assert (stop.why, stop.ask) == ("owner_rule", "proof")
+    assert (stop.why, stop.approver) == ("approval", "owner")
     # A no: nothing ran, and the yes is still to give.
     refused = await waiting_request(adult_chat, stop)
     outcome, _ = await decide_confirmation(
         session_factory=session_factory,
         confirmation_id=refused,
-        decider=dana,
+        decider=owner,
         approve=False,
         via="button",
         reply_message_id=None,
@@ -918,20 +811,19 @@ async def test_a_proof_stop_is_answered_by_the_proof_and_a_no_leaves_the_yes(
     )
     assert outcome == "refused" and shop.ordered == 0
     assert (await stops(session_factory))[0].yes_used_at is None
-    # The proof runs it, through the stored call, once.
-    proved = await waiting_request(adult_chat, stop)
+    # The owner's yes runs it, through the stored call, once.
+    agreed = await waiting_request(adult_chat, stop)
     outcome, record = await decide_confirmation(
         session_factory=session_factory,
-        confirmation_id=proved,
-        decider=dana,
+        confirmation_id=agreed,
+        decider=owner,
         approve=True,
-        via="proof",
+        via="button",
         reply_message_id=None,
         ctx_factory=deciders(tool_context, deps, session_factory),
         registry=TOOLS,
         policy=await policy_of(session_factory),
         now=chat_server.clock(),
-        means="password",
     )
     assert outcome == "executed" and shop.ordered == 1, record
     [used] = await stops(session_factory)
@@ -958,44 +850,32 @@ async def relaunched_until_done(
     return await stops(session_factory)
 
 
-async def test_an_approval_and_a_rule_on_one_request_are_asked_together(
-    session_factory, live_clock, dana, grant
+async def test_her_own_yes_on_the_begin_and_an_approval_on_a_write_finish_in_two_yeses(
+    session_factory, live_clock, dana, lock_access
 ):
     tool = await add_tool(session_factory, "order", ORDER)
-    await grant("program.base.write", person=dana, approver="adult", ask="explicit_yes")
-    program = shop_then(WRITE, operation="follow")
-    deps = deps_at(session_factory, live_clock, by_program(order=program), [])
-    [stop] = await relaunched_until_done(session_factory, deps, tool.id, dana, most=2)
-    # One stop asks the strongest of both: an adult's explicit yes.
-    assert (stop.approver, stop.ask) == ("adult", "explicit_yes")
-
-
-async def test_a_proof_on_the_begin_and_an_approval_on_a_write_finish_in_two_yeses(
-    session_factory, live_clock, dana, grant
-):
-    tool = await add_tool(session_factory, "order", ORDER)
-    await grant("program.begin", person=dana, ask="proof")
-    await grant("program.base.write", person=dana, approver="adult")
+    # A begin has no rule left (her own yes, outside a turn); her writes wait for the owner.
+    await without_starting_grant(session_factory, "adult", "program.begin")
+    await lock_access("program.base.write", person=dana, ask_me_first=True)
     program = shop_then(WRITE, operation="follow")
     deps = deps_at(session_factory, live_clock, by_program(order=program), [])
     first, second = await relaunched_until_done(session_factory, deps, tool.id, dana, most=2)
-    assert (first.approver, first.ask) == ("self", "proof")
-    # The second asks what the write needs and no more: the proof stays answered at its place.
-    assert (second.approver, second.ask) == ("adult", "yes")
+    assert (first.why, first.approver) == ("owner_rule", "self")
+    # The second asks what the write needs and no more: her yes stays answered at its place.
+    assert (second.why, second.approver) == ("approval", "owner")
 
 
-async def test_a_settled_relaunch_counts_its_money_once_in_the_owners_limit(
-    session_factory, live_clock, dana, grant
+async def test_a_settled_relaunch_counts_its_money_once_in_its_agreement(
+    session_factory, live_clock, dana, lock_access
 ):
     tool = await add_tool(session_factory, "order", ORDER)
-    await keep_agreement(session_factory, tool.id, dana, times=10)
-    await grant("program.begin", person=dana, limit=LIMIT_50)
-    await grant("program.base.write", person=dana, approver="adult")
+    await keep_agreement(session_factory, tool.id, dana, times=1)
+    await lock_access("program.base.write", person=dana, ask_me_first=True)
     deps = deps_at(session_factory, live_clock, by_program(order=shop_then(WRITE)), [])
     assert (await launched(deps, tool.id, dana)).status == "stopped"
     [stop] = await stops(session_factory)
     yes = await taken(session_factory, stop.id, tool.id, dana)
-    # 32.50 spent once: the relaunch is within the 50 euros of the week.
+    # 32.50 spent once: the relaunch is still the week's one time.
     assert (await launched(deps, tool.id, dana, yes)).status == "done"
     assert [s.amount_cents for s in await spending(session_factory)] == [3250]
 
@@ -1164,60 +1044,34 @@ async def test_a_loop_of_three_ends_after_three_yeses(session_factory, live_cloc
     assert sorted(s.amount_cents for s in await spending(session_factory)) == [100, 200, 300]
 
 
-async def test_a_write_rule_inside_a_repeated_operation_ends(
-    session_factory, live_clock, dana, grant
-):
+async def test_a_write_rule_inside_a_repeated_operation_ends(session_factory, live_clock, dana):
     tool = await add_tool(session_factory, "order", ORDER)
-    await grant("program.base.write", person=dana, ask="explicit_yes")
+    # A write has no rule left: her own yes, outside a turn.
+    await without_starting_grant(session_factory, "adult", "program.base.write")
     program = program_of(begin("follow"), WRITE, begin("follow"), WRITE)
     deps = deps_at(session_factory, live_clock, by_program(order=noting(program)), [])
     assert len(await relaunched_until_done(session_factory, deps, tool.id, dana, most=2)) == 2
 
 
 async def test_each_begin_of_a_repeated_operation_is_declared_once_for_its_own_amount(
-    session_factory, live_clock, dana, grant
+    session_factory, live_clock, dana, lock_access
 ):
     tool = await add_tool(session_factory, "order", ORDER)
     await keep_agreement(session_factory, tool.id, dana, times=10)
-    await grant("program.base.write", person=dana, approver="adult")
+    await lock_access("program.base.write", person=dana, ask_me_first=True)
     program = program_of(begin("order", 100), begin("order", 50), WRITE)
     deps = deps_at(session_factory, live_clock, by_program(order=noting(program)), [])
     await relaunched_until_done(session_factory, deps, tool.id, dana, most=1)
     assert sorted(s.amount_cents for s in await spending(session_factory)) == [50, 100]
 
 
-async def test_a_settled_begin_shows_its_real_amount_to_the_limits_and_the_audit(
-    session_factory, live_clock, dana, grant
+async def test_a_settled_begin_counts_in_the_week_it_is_let_through(
+    session_factory, dana, lock_access
 ):
-    tool = await add_tool(session_factory, "order", ORDER)
-    await keep_agreement(session_factory, tool.id, dana, times=10)
-    await grant("program.base.write", person=dana, approver="adult")
-    deps = deps_at(session_factory, live_clock, by_program(order=noting(shop_then(WRITE))), [])
-    assert (await launched(deps, tool.id, dana)).status == "stopped"
-    [stop] = await stops(session_factory)
-    # A cap on one order, set between the runs: the relaunch sees the order's own amount.
-    await grant(
-        "program.begin",
-        person=dana,
-        limit="action.facts.amount_cents != null && action.facts.amount_cents > 3000"
-        ' ? "refuse" : "allow"',
-    )
-    yes = await taken(session_factory, stop.id, tool.id, dana)
-    assert (await launched(deps, tool.id, dana, yes)).result == "limit"
-    begins = [
-        e.details["facts"]["amount_cents"]
-        for e in await audit_of(session_factory, "policy.decision")
-        if e.details["action_type"] == "program.begin"
-    ]
-    assert begins == [3250, 3250]
-
-
-async def test_a_settled_begin_counts_in_the_week_it_is_let_through(session_factory, dana, grant):
     clock = FakeClock(FRIDAY)
     tool = await add_tool(session_factory, "order", ORDER)
     await keep_agreement(session_factory, tool.id, dana, times=10)
-    await grant("program.base.write", person=dana, approver="adult")
-    await grant("program.begin", person=dana, limit=LIMIT_50)
+    await lock_access("program.base.write", person=dana, ask_me_first=True)
     deps = deps_at(session_factory, clock, by_program(order=noting(shop_then(WRITE))), [])
     assert (await launched(deps, tool.id, dana)).status == "stopped"
     [stop] = await stops(session_factory)
@@ -1255,18 +1109,19 @@ async def decided_by(
     return outcome
 
 
-async def test_a_joined_stop_is_an_adults_and_the_childs_own_yes_never_runs_it(
+async def test_a_joined_stop_is_an_approval_and_the_childs_own_yes_never_runs_it(
     adult_chat: ChatPilot,
     child_chat: ChatPilot,
     chat_server: ChatServer,
     session_factory,
-    grant,
+    lock_access,
     tool_context: ToolContext,
 ):
-    dana, paul = adult_chat.person, child_chat.person
+    dana, paul, owner = adult_chat.person, child_chat.person, tool_context.person
     tool = await add_tool(session_factory, "order", ORDER)
-    # One request that needs both: an adult's approval, and the yes of what costs.
-    await grant("program.begin", person=paul, approver="adult")
+    # One request that needs both: an approval (Dana's "ask me first", answered by the owner in
+    # a program: ``madetools.access_of``), and the yes of what costs.
+    await lock_access("program.begin", person=paul, by=dana, ask_me_first=True)
     shop = Shop()
     deps = deps_at(session_factory, chat_server.clock, by_program(order=shop), [])
     decided = partial(
@@ -1278,29 +1133,29 @@ async def test_a_joined_stop_is_an_adults_and_the_childs_own_yes_never_runs_it(
     )
     await launched(deps, tool.id, paul)
     [both] = await stops(session_factory)
-    # Joined: asked of an adult, as an approval.
-    assert (both.why, both.approver) == ("approval", "adult")
+    # Joined: asked of the owner, as an approval.
+    assert (both.why, both.approver) == ("approval", "owner")
     request = await waiting_request(child_chat, both)
-    # Paul's own yes does not run it; Dana's does.
+    # Paul's own yes does not run it; the owner's does.
     assert await decided(paul, request) != "executed"
     assert shop.ordered == 0
-    assert await decided(dana, request) == "executed"
+    assert await decided(owner, request) == "executed"
     assert shop.ordered == 1
     assert len(await stops(session_factory)) == 1
 
 
-async def test_after_an_adults_approval_a_childs_cost_is_his_own_and_an_adults_stop_never_is(
+async def test_after_an_approval_a_childs_cost_is_his_own_and_an_approval_never_is(
     adult_chat: ChatPilot,
     child_chat: ChatPilot,
     chat_server: ChatServer,
     session_factory,
-    grant,
+    lock_access,
     tool_context: ToolContext,
 ):
-    dana, paul = adult_chat.person, child_chat.person
+    dana, paul, owner = adult_chat.person, child_chat.person, tool_context.person
     tool = await add_tool(session_factory, "order", ORDER)
-    await grant("program.base.write", person=paul, approver="adult")
-    # Each write passes the barrier, then the base, which is not there, refuses it.
+    await lock_access("program.base.write", person=paul, by=dana, ask_me_first=True)
+    # Each write passes access, then the base, which is not there, refuses it.
     program = program_of(begin("follow"), WRITE, begin("order", 3250), WRITE)
     deps = deps_at(session_factory, chat_server.clock, by_program(order=program), [])
     decided = partial(
@@ -1312,44 +1167,44 @@ async def test_after_an_adults_approval_a_childs_cost_is_his_own_and_an_adults_s
     )
     await launched(deps, tool.id, paul)
     [first] = await stops(session_factory)
-    assert (first.why, first.approver) == ("approval", "adult")
-    # Dana agrees: the run gets to the order, which costs.
-    assert await decided(dana, await waiting_request(child_chat, first)) == "executed"
+    assert (first.why, first.approver) == ("approval", "owner")
+    # The owner agrees: the run gets to the order, which costs.
+    assert await decided(owner, await waiting_request(child_chat, first)) == "executed"
     [_, cost] = await stops(session_factory)
     # The cost is Paul's own to answer: the approval given before it is not asked again.
     assert (cost.why, cost.approver) == ("costs", "self")
     assert await decided(paul, await waiting_request(child_chat, cost)) == "executed"
     [_, _, approval] = await stops(session_factory)
-    # The write after the order is another request of an adult: Paul's own yes never runs it.
-    assert (approval.why, approval.approver) == ("approval", "adult")
+    # The write after the order is another approval: Paul's own yes never runs it.
+    assert (approval.why, approval.approver) == ("approval", "owner")
     request = await waiting_request(child_chat, approval)
     assert await decided(paul, request) != "executed"
     assert (await stops(session_factory))[-1].yes_used_at is None
-    assert await decided(dana, request) == "executed"
+    assert await decided(owner, request) == "executed"
     assert [stop.yes_approver for stop in await stops(session_factory)] == [
-        "adult",
+        "owner",
         "self",
-        "adult",
+        "owner",
     ]
 
 
-async def test_a_childs_own_yes_on_its_cost_never_lifts_an_adults_approval_after_it(
+async def test_a_childs_own_yes_on_its_cost_never_lifts_an_approval_after_it(
     child_chat: ChatPilot,
     chat_server: ChatServer,
     session_factory,
-    grant,
+    lock_access,
     tool_context: ToolContext,
     add_member,
 ):
     paul = child_chat.person
     tool = await add_tool(session_factory, "order", ORDER)
-    await grant("program.base.write", person=paul, approver="adult")
+    await lock_access("program.base.write", person=paul, ask_me_first=True)
     deps = deps_at(session_factory, chat_server.clock, by_program(order=shop_then(WRITE)), [])
     policy = await policy_of(session_factory)
     await launched(deps, tool.id, paul)
     [cost] = await stops(session_factory)
     assert (cost.why, cost.approver) == ("costs", "self")
-    # Paul says yes to his own order: the write after it still needs an adult.
+    # Paul says yes to his own order: the write after it still needs the owner.
     outcome, _ = await decide_confirmation(
         session_factory=session_factory,
         confirmation_id=await waiting_request(child_chat, cost),
@@ -1364,48 +1219,10 @@ async def test_a_childs_own_yes_on_its_cost_never_lifts_an_adults_approval_after
     )
     assert outcome == "executed"
     [_, approval] = await stops(session_factory)
-    assert (approval.why, approval.approver) == ("approval", "adult")
+    assert (approval.why, approval.approver) == ("approval", "owner")
 
 
 # --- fix round 4 ---------------------------------------------------------------------------------
-
-
-async def test_one_request_counts_once_in_the_tools_history_however_many_stops_it_went_through(
-    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, grant
-):
-    dana = adult_chat.person
-    await add_tool(session_factory, "order", ORDER)
-    chat_server.sandbox = by_program(order=program_of(begin("order", 100), begin("order", 200)))
-    await grant(
-        "made.order",
-        person=dana,
-        limit='history.day < 2 ? "allow" : "refuse"',
-        summary="Two uses a day.",
-    )
-
-    async def request() -> None:
-        """One request of Dana's, through its two stops, to its end."""
-        known = len(await stops(session_factory))
-        reply = await adult_chat.say_with_tool("t_order", dict(ARGUMENTS))
-        assert reply.actions == [{"tool": "t_order", "status": "done"}]
-        # The turn is told plainly that the launch stopped and what is asked, not that it failed.
-        [told] = reply.model_results
-        assert (told["status"], told["launch"]) == ("done", "stopped")
-        assert told["result"]["reason"] == "needs_yes"
-        for _ in range(2):
-            stop = (await stops(session_factory))[-1]
-            asked = await adult_chat.say_with_tool("t_order", {"yes_for": str(stop.id)})
-            assert asked.actions == [{"tool": "t_order", "status": "waiting"}]
-            # A relaunch that stops again is no failure, and no use either.
-            assert (await adult_chat.confirm_last(asked)).status == "executed"
-        assert len(await stops(session_factory)) == known + 2
-
-    # Two requests, three launches each: two uses, and the limit lets both through whole.
-    await request()
-    await request()
-    third = await adult_chat.say_with_tool("t_order", dict(ARGUMENTS))
-    assert third.actions == [{"tool": "t_order", "status": "refused", "reason": "limit"}]
-    assert len(await stops(session_factory)) == 4
 
 
 def test_a_launch_stopped_for_a_yes_is_told_as_such_and_one_stopped_for_nothing_is_no_success():
@@ -1438,12 +1255,12 @@ class Priced:
 
 
 async def test_a_settled_begin_carried_into_a_new_week_counts_in_its_agreements_times_there(
-    session_factory, dana, grant
+    session_factory, dana, lock_access
 ):
     clock = FakeClock(FRIDAY)
     tool = await add_tool(session_factory, "order", ORDER)
     await keep_agreement(session_factory, tool.id, dana, times=1)
-    await grant("program.base.write", person=dana, approver="adult")
+    await lock_access("program.base.write", person=dana, ask_me_first=True)
     deps = deps_at(session_factory, clock, by_program(order=Priced(3250)), [])
     # Week 1: the order passes under the agreement, and the run stops at its write.
     assert (await launched(deps, tool.id, dana)).status == "stopped"
@@ -1468,12 +1285,12 @@ async def test_a_settled_begin_carried_into_a_new_week_counts_in_its_agreements_
 
 
 async def test_a_settled_begin_carried_into_a_free_week_passes_under_its_agreement(
-    session_factory, dana, grant
+    session_factory, dana, lock_access
 ):
     clock = FakeClock(FRIDAY)
     tool = await add_tool(session_factory, "order", ORDER)
     await keep_agreement(session_factory, tool.id, dana, times=1)
-    await grant("program.base.write", person=dana, approver="adult")
+    await lock_access("program.base.write", person=dana, ask_me_first=True)
     deps = deps_at(session_factory, clock, by_program(order=Priced(3250)), [])
     assert (await launched(deps, tool.id, dana)).status == "stopped"
     [waiting] = await stops(session_factory)
@@ -1489,11 +1306,11 @@ async def test_a_settled_begin_carried_into_a_free_week_passes_under_its_agreeme
 
 
 async def test_a_settled_begin_at_a_lower_amount_lowers_what_is_declared(
-    session_factory, live_clock, dana, grant
+    session_factory, live_clock, dana, lock_access
 ):
     tool = await add_tool(session_factory, "order", ORDER)
     await keep_agreement(session_factory, tool.id, dana, times=10)
-    await grant("program.base.write", person=dana, approver="adult")
+    await lock_access("program.base.write", person=dana, ask_me_first=True)
     shop = Priced(3250)
     deps = deps_at(session_factory, live_clock, by_program(order=shop), [])
     assert (await launched(deps, tool.id, dana)).status == "stopped"
@@ -1507,10 +1324,10 @@ async def test_a_settled_begin_at_a_lower_amount_lowers_what_is_declared(
 
 
 async def test_a_begin_whose_amount_grew_asks_its_own_yes_and_replaces_what_was_declared(
-    session_factory, live_clock, dana, grant
+    session_factory, live_clock, dana, lock_access
 ):
     tool = await add_tool(session_factory, "order", ORDER)
-    await grant("program.base.write", person=dana, approver="adult")
+    await lock_access("program.base.write", person=dana, ask_me_first=True)
     shop = Priced(100)
     deps = deps_at(session_factory, live_clock, by_program(order=shop), [])
 
@@ -1532,12 +1349,12 @@ async def test_a_begin_whose_amount_grew_asks_its_own_yes_and_replaces_what_was_
     assert (grown.why, grown.amount_cents) == ("costs", 150)
     assert [s.amount_cents for s in await spending(session_factory)] == [100]
     # Her yes for 1.50 lets the order through: the ledger holds what was let through last for
-    # that begin, and nothing of before. The adult's approval was for a write of an order of
+    # that begin, and nothing of before. The owner's approval was for a write of an order of
     # 1 euro: it is asked again for this one.
     assert (await answered()).status == "stopped"
     assert [s.amount_cents for s in await spending(session_factory)] == [150]
     again = (await stops(session_factory))[-1]
-    assert (again.why, again.approver, again.amount_cents) == ("approval", "adult", 150)
+    assert (again.why, again.approver, again.amount_cents) == ("approval", "owner", 150)
     assert (await answered()).status == "done"
     assert [s.amount_cents for s in await spending(session_factory)] == [150]
 
@@ -1599,12 +1416,6 @@ async def test_a_house_operation_that_costs_wakes_domo_alone_and_his_yes_runs_it
     # The money is declared for the house, never for the owner.
     [spent] = await spending(session_factory)
     assert (spent.for_person_id, spent.amount_cents, spent.grant_id) == (None, 3250, None)
-    decided = [
-        entry
-        for entry in await audit_of(session_factory, "policy.decision")
-        if entry.details["action_type"] == "made.order"
-    ]
-    assert {entry.actor for entry in decided} == {"domo"}
 
 
 async def test_domo_never_answers_a_house_stop_that_asks_a_person(
@@ -1612,19 +1423,19 @@ async def test_domo_never_answers_a_house_stop_that_asks_a_person(
     owner_chat: ChatPilot,
     adult_chat: ChatPilot,
     session_factory,
-    grant,
+    lock_access,
     tool_context: ToolContext,
 ):
-    # Task 9 (c): the owner's rule on a right of Domo's asks the owner. Domo never counts as
-    # the adult or the owner who agrees, nor gives a proof: his yes waits for the owner.
+    # Task 9 (c): the owner's "ask me first" on the assistant asks the owner. Domo never counts
+    # as the owner who agrees: his yes waits for the owner.
     tool = await add_tool(session_factory, "order", ORDER)
-    await grant("program.begin", for_domo=True, ask="explicit_yes")
+    await lock_access("program.begin", subject="assistant", ask_me_first=True)
     shop = Shop()
     chat_server.sandbox = by_program(order=shop)
     owner_chat.use_model(AnswersItsStop("order"))
     await launched_for_the_house(chat_server, tool.id)
     [stop] = await stops(session_factory)
-    assert (stop.for_person_id, stop.approver, stop.ask) == (None, "owner", "explicit_yes")
+    assert (stop.for_person_id, stop.approver, stop.ask) == (None, "owner", "yes")
     assert shop.ordered == 0 and stop.yes_used_at is None
     # It waits, in the owner's conversation, as Domo's request, for the owner's yes (R16).
     [waiting] = await requests_of(session_factory)
@@ -1634,7 +1445,7 @@ async def test_domo_never_answers_a_house_stop_that_asks_a_person(
         waiting.requester_id,
         waiting.approver_kind,
         waiting.ask,
-    ) == ("pending", True, owner_chat.person.id, "owner", "explicit_yes")
+    ) == ("pending", True, owner_chat.person.id, "owner", "yes")
     deps = made_tool_deps(app_turn_deps(chat_server.app))
     decided = partial(
         decide_confirmation,
@@ -1658,59 +1469,3 @@ async def test_domo_never_answers_a_house_stop_that_asks_a_person(
     assert used.yes_used_at is not None and used.yes_approver == "owner"
     [spent] = await spending(session_factory)
     assert (spent.for_person_id, spent.amount_cents) == (None, 3250)
-    # One request, counted once, in the house's history alone (M2): never in the owner's.
-    decided = [
-        entry
-        for entry in await audit_of(session_factory, "policy.decision")
-        if entry.details["action_type"] == "made.order"
-    ]
-    assert {entry.actor for entry in decided} == {"domo"}
-    async with session_factory() as reader:
-        order = DescribedAction("core", "made.order", None, "self_profile", "household")
-        now = chat_server.clock()
-        his = await decision_facts(reader, domo_actor(), order, now, None)
-        theirs = await decision_facts(
-            reader, Actor(owner_chat.person.id, "owner"), order, now, None
-        )
-    assert his["history"] == {"day": 1, "week": 1, "month": 1}
-    assert theirs["history"] == {"day": 0, "week": 0, "month": 0}
-
-
-async def test_a_house_stop_for_an_adult_is_answered_by_another_adult(
-    chat_server: ChatServer,
-    owner_chat: ChatPilot,
-    adult_chat: ChatPilot,
-    session_factory,
-    grant,
-    tool_context: ToolContext,
-):
-    # Fix round 1 (R16): an adult's agreement asked for the house is any adult's to give, the
-    # owner's included; Domo is the one who asks, never the one who agrees.
-    tool = await add_tool(session_factory, "order", ORDER)
-    await grant("program.begin", for_domo=True, approver="adult")
-    shop = Shop()
-    chat_server.sandbox = by_program(order=shop)
-    owner_chat.use_model(AnswersItsStop("order"))
-    await launched_for_the_house(chat_server, tool.id)
-    [stop] = await stops(session_factory)
-    assert (stop.for_person_id, stop.approver) == (None, "adult")
-    [waiting] = await requests_of(session_factory)
-    assert (waiting.by_domo, waiting.approver_kind) == (True, "adult")
-    deps = made_tool_deps(app_turn_deps(chat_server.app))
-    outcome, record = await decide_confirmation(
-        session_factory=session_factory,
-        confirmation_id=waiting.id,
-        decider=adult_chat.person,
-        approve=True,
-        via="button",
-        reply_message_id=None,
-        ctx_factory=deciders(tool_context, deps, session_factory),
-        registry=TOOLS,
-        policy=await policy_of(session_factory),
-        now=chat_server.clock(),
-    )
-    assert outcome == "executed" and shop.ordered == 1, record
-    [used] = await stops(session_factory)
-    assert used.yes_approver == "adult"
-    [spent] = await spending(session_factory)
-    assert spent.for_person_id is None

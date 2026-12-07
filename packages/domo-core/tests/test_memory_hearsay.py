@@ -16,11 +16,7 @@ from chat_support import ChatPilot
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import DEFAULT_POLICY
-from domo_core.actions.described import DescribedAction
-from domo_core.actions.subjects import Subject
 from domo_core.audit.models import AuditEntry
-from domo_core.confirmations.case import gather
-from domo_core.memory.embedder import NO_EMBEDDER
 from domo_core.memory.models import Memory
 from domo_core.memory.service import SAID_BY_YOU
 from domo_core.prompts import build_system_prompt
@@ -171,26 +167,6 @@ async def test_what_alex_says_of_himself_and_of_the_boiler_is_never_marked(
     assert "needs no confirmation" in reply.model_result_text
 
 
-async def judge_reads(chat: ChatPilot) -> list[str]:
-    """What the yes-judge reads as the own words of the person of ``chat`` about pine nuts (the
-    ``remembered`` of their case)."""
-    async with chat.server.session_factory() as session:
-        case = await gather(
-            session,
-            about=chat.person.id,
-            private_of=chat.person.id,
-            action=DescribedAction("core", "household.invite", None, "permissions", "household"),
-            subject=Subject(None, chat.person.id),
-            says="pine nuts",
-            extra_query=None,
-            embedder=NO_EMBEDDER,
-            zone=None,
-            now=datetime.now(UTC),
-            start_trust=50,
-        )
-    return [line.content for line in case.remembered]
-
-
 async def test_alexs_correction_with_his_own_words_makes_it_his(
     adult_chat: ChatPilot, child_chat: ChatPilot
 ):
@@ -206,14 +182,13 @@ async def test_alexs_correction_with_his_own_words_makes_it_his(
     assert memory.confirmed_at is not None
     line = line_of(await context_of(adult_chat), memory_id)
     assert line["said_by"] == SAID_BY_YOU and "unconfirmed" not in line
-    assert "Alex loves pine nuts." in await judge_reads(adult_chat)
 
 
 async def test_alexs_correction_without_his_words_is_confirmed_but_not_his(
     adult_chat: ChatPilot, child_chat: ChatPilot
 ):
     """IMPORTANT 3 of the review: without the checked passage of his message, a rewrite never
-    makes Sam's word Alex's own words, which his yes-judge would read."""
+    makes Sam's word Alex's own words."""
     memory_id = await kept(child_chat, PINE_NUTS, "Alex")
     before = await the_memory(adult_chat, memory_id)
     reply = await adult_chat.say_with_tool(
@@ -226,7 +201,6 @@ async def test_alexs_correction_without_his_words_is_confirmed_but_not_his(
     assert memory.origin == "others_words" and before.origin == "own_words"
     line = line_of(await context_of(adult_chat), memory_id)
     assert line["said_by"] == "Sam" and "unconfirmed" not in line
-    assert "Alex loves pine nuts." not in await judge_reads(adult_chat)
 
 
 async def test_the_search_marks_it_too(adult_chat: ChatPilot, child_chat: ChatPilot):

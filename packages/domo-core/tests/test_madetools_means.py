@@ -90,12 +90,6 @@ def refusal_of(error: FakeRefused) -> JsonObject:
     return {"refused": error.reason}
 
 
-async def made_decisions(session_factory) -> list[Any]:
-    """The barrier's decisions on the launches of tools (``made.*``), in order."""
-    decisions = await audit_of(session_factory, "policy.decision")
-    return [e for e in decisions if str(e.details["action_type"]).startswith("made.")]
-
-
 # --- reading a request ---------------------------------------------------------------------------
 
 
@@ -196,8 +190,8 @@ async def test_a_house_launch_has_no_corner(session_factory, live_clock, tools_b
     assert (await launched(deps, tool, None)).result == {"refused": "no_corner"}
 
 
-async def test_an_owners_deny_on_writes_refuses_the_write_only(
-    session_factory, live_clock, tools_base, dana, grant
+async def test_an_owners_lock_on_writes_refuses_the_write_only(
+    session_factory, live_clock, tools_base, dana, lock_access
 ):
     async def both(request: RunRequest, ask: FakeAsk) -> Any:
         said: JsonObject = {}
@@ -214,17 +208,11 @@ async def test_an_owners_deny_on_writes_refuses_the_write_only(
         return said
 
     tool = await add_tool(session_factory, "both")
-    await grant("program.base.write", person=dana, access="deny")
+    await lock_access("program.base.write", person=dana)
     deps = deps_of(session_factory, live_clock, by_program(both=both), [], tools_base=tools_base)
     came = await launched(deps, tool, dana)
     assert came.result == {"write": "not_allowed", "read": [{"one": 1}]}
-    decisions = await audit_of(session_factory, "policy.decision")
-    write = [entry for entry in decisions if entry.details["action_type"] == "program.base.write"]
-    assert [(entry.actor, entry.details["decision"]) for entry in write] == [
-        (f"person:{dana.id}", "refuse")
-    ]
-    # A read is judged but not audited one by one: it is counted with the launch.
-    assert not [entry for entry in decisions if entry.details["action_type"] == "program.base.read"]
+    # A read is judged but not written one by one: it is counted with the launch.
     [entry] = await audit_of(session_factory, LAUNCHED)
     assert (entry.details["requests"], entry.details["reads"]) == (3, 1)
 
@@ -294,15 +282,11 @@ async def test_a_tool_asks_another_and_gets_its_result(session_factory, live_clo
     # B ran for the same person, judged as made.b for her, and may not wait for a place.
     assert sandbox.runs[1].entry["for"] == "Dana"
     assert sandbox.runs[1].wait_for_a_place is False
-    decisions = await made_decisions(session_factory)
-    assert [(e.actor, e.details["action_type"]) for e in decisions] == [
-        (f"person:{dana.id}", "made.a"),
-        (f"person:{dana.id}", "made.b"),
-    ]
+    # Both launches are written for her (the barrier's own lines are gone with the old rights).
     entries = await audit_of(session_factory, LAUNCHED)
-    assert [(e.details["tool"], e.details["cause"]) for e in entries] == [
-        ("b", "tool"),
-        ("a", "trigger"),
+    assert [(e.details["tool"], e.details["cause"], e.actor) for e in entries] == [
+        ("b", "tool", f"person:{dana.id}"),
+        ("a", "trigger", f"person:{dana.id}"),
     ]
 
 
@@ -404,7 +388,7 @@ async def test_act_does_a_program_action_and_refuses_any_other(session_factory, 
 
 
 async def test_a_program_never_times_a_tool_closed_to_whom_it_runs_for(
-    session_factory, live_clock, dana, grant
+    session_factory, live_clock, dana, lock_access
 ):
     at = (live_clock() + timedelta(hours=3)).replace(microsecond=0)
 
@@ -423,7 +407,7 @@ async def test_a_program_never_times_a_tool_closed_to_whom_it_runs_for(
 
     own = await add_tool(session_factory, "own")
     await add_tool(session_factory, "closed")
-    await grant("made.closed", person=dana, access="deny")
+    await lock_access("made.closed", person=dana)
     deps = deps_of(session_factory, live_clock, by_program(own=acts), [])
     assert (await launched(deps, own, dana)).result == {"refused": "not_possible"}
     async with session_factory() as reader:
@@ -613,11 +597,11 @@ async def test_too_deep_and_its_own_path_are_audited(session_factory, live_clock
 
 
 async def test_a_tool_launched_by_another_passes_its_own_barrier(
-    session_factory, live_clock, dana, grant
+    session_factory, live_clock, dana, lock_access
 ):
     a = await add_tool(session_factory, "a")
     await add_tool(session_factory, "b")
-    await grant("made.b", person=dana, access="deny")
+    await lock_access("made.b", person=dana)
     sandbox = by_program(a=asking_each("b"))
     deps = deps_of(session_factory, live_clock, sandbox, [])
     assert (await launched(deps, a, dana)).result == ["not_allowed"]
@@ -625,11 +609,12 @@ async def test_a_tool_launched_by_another_passes_its_own_barrier(
 
 
 async def test_a_nested_launch_that_needs_someones_agreement_is_refused_needs_agreement(
-    session_factory, live_clock, dana, grant
+    session_factory, live_clock, dana, lock_access
 ):
     a = await add_tool(session_factory, "a")
     await add_tool(session_factory, "b")
-    await grant("made.b", person=dana, approver="owner")
+    # The owner's "ask me first" on Dana's launches of b: the owner's yes opens it.
+    await lock_access("made.b", person=dana, ask_me_first=True)
     sandbox = by_program(a=asking_each("b"))
     deps = deps_of(session_factory, live_clock, sandbox, [])
     # Nobody is asked from a program: the launch is not made.
@@ -659,18 +644,19 @@ async def test_a_sandbox_lost_in_the_middle_of_a_run_never_says_nothing_ran(
     assert await launched(deps, down, dana) == Launched("failed", {"reason": SANDBOX_DOWN})
 
 
-async def test_an_owners_always_ask_on_a_tool_is_never_passed_outside_a_turn(
-    session_factory, live_clock, dana, grant
+async def test_an_owners_ask_me_first_on_a_tool_is_never_passed_outside_a_turn(
+    session_factory, live_clock, dana, lock_access
 ):
     # Final review I2: nobody can say yes outside a turn, so what a rule asks is not made.
     a = await add_tool(session_factory, "a")
     await add_tool(session_factory, "b")
-    await grant("made.b", person=dana, ask="yes")
+    await lock_access("made.b", person=dana, ask_me_first=True)
     sandbox = by_program(a=asking_each("b"))
     deps = deps_of(session_factory, live_clock, sandbox, [])
     assert (await launched(deps, a, dana)).result == ["needs_agreement"]
     assert ran(sandbox) == ["a"]
-    await grant("made.a", person=dana, ask="explicit_yes")
+    # The same rule on the launched tool itself refuses its launch by a trigger.
+    await lock_access("made.a", person=dana, ask_me_first=True)
     came = await launched(deps, a, dana)
     assert (came.status, came.result) == ("refused", {"reason": "needs_confirmation"})
     assert ran(sandbox) == ["a"]
@@ -712,12 +698,12 @@ async def test_later_more_than_a_year_ahead_is_refused(session_factory, live_clo
 
 
 async def test_a_dry_run_judges_nothing_and_launches_nothing(
-    session_factory, live_clock, dana, grant
+    session_factory, live_clock, dana, lock_access
 ):
     a = await add_tool(session_factory, "a")
     await add_tool(session_factory, "b")
     await add_tool(session_factory, "closed")
-    await grant("made.closed", person=dana, access="deny")
+    await lock_access("made.closed", person=dana)
     sandbox = by_program()
     scope = LaunchScope(
         tool_name="a",
@@ -751,8 +737,7 @@ async def test_a_dry_run_judges_nothing_and_launches_nothing(
     # would be (its bound is refused alike).
     assert sandbox.runs == []
     assert scope.chain.launches == 3
-    assert await made_decisions(session_factory) == []
-    assert await audit_of(session_factory, "policy.decision", means_module.TOOL_REFUSED) == []
+    assert await audit_of(session_factory, LAUNCHED, means_module.TOOL_REFUSED) == []
 
 
 async def test_an_answer_too_slow_is_refused_too_slow(

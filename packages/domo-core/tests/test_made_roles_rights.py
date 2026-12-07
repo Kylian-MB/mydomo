@@ -11,11 +11,14 @@ from typing import Any
 
 import domo_core
 import pytest
+from access_support import invite, judge_with, mark
 from domo_core.access.actor import Actor, domo_actor
+from domo_core.access.decide import Verdict
+from domo_core.access.gate import Gate, Gates, gate_of
+from domo_core.access.models import STARTING_ROLES, AccessGrant, AccessLock
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person
 from domo_core.actions.catalog import (
-    ALLOWED_ACTIONS,
     CHANGES_NOTHING,
     DEFAULT_POLICY,
     DOMO_ACTIONS,
@@ -33,35 +36,22 @@ from domo_core.actions.catalog import (
 )
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.subjects import HOUSE, SUBJECT_RULES, UNDOES, concerned_of, subject_of
-from domo_core.confirmations.case import IdeaTold, _who_may_agree, build_case
-from domo_core.confirmations.judge import Judgement
-from domo_core.confirmations.service import may_decide
-from domo_core.confirmations.store import create_confirmation
-from domo_core.confirmations.who_agrees import may_agree_for_a_child
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.llm.types import JsonObject, ToolCall, ToolDefinition
-from domo_core.people.made_roles import AboveTheCeiling, RoleNameTaken, change, create
-from domo_core.people.models import MadeRole, RoleAccess
-from domo_core.policy.asks import Asked
-from domo_core.policy.barrier import Refuse, approval_needed, decide, given_for_an_idea
-from domo_core.policy.models import PolicyRight
-from domo_core.policy.rights import NO_RIGHTS, load_rights
-from domo_core.policy.rights_drafts import Draft, Example, RightChange
-from domo_core.policy.rights_writer import check_draft
+from domo_core.people.made_roles import AboveTheCeiling, RoleNameTaken, change, create, delete
+from domo_core.people.models import MadeRole
 from domo_core.tools.context import ToolContext, ToolOutcome, tools_for
 from domo_core.tools.registry import TOOLS
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from support_batch2 import action_of, call, facts
 from test_concerned_person import _people, _turn
-from test_judge import ALLOWED, NOTHING_GATHERED
-from test_judge_case import NOW, _keep, case_of
-from test_own_idea import REASON, _actions, _ctx, _household, _judge, invite, mark
-from test_rights_writer import context as writer_context
-from test_undone import action_of, call, facts
+from test_own_idea import REASON, _actions, _ctx, _household
 
 SOURCE = Path(domo_core.__file__).parent
 WHEN = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
 WHY = "Tom's neighbour waters the plants"
+NOW = datetime(2030, 1, 1, 12, 0, tzinfo=UTC)
 
 # The types of this plan, and how each is shown and judged (the brief's table).
 NEW_TYPES = (
@@ -158,17 +148,63 @@ async def made_role(
     )
 
 
-async def owner_right(session: AsyncSession, owner: Person, action_type: str, **parts: Any) -> None:
+def _subject(person: Person | None, role: str | None, assistant: bool) -> dict[str, Any]:
+    if assistant:
+        return {"subject_kind": "assistant"}
+    if person is not None:
+        return {"subject_kind": "person", "person_id": person.id}
+    assert role is not None
+    return {"subject_kind": "role", "role_id": STARTING_ROLES[role]}
+
+
+async def owner_grant(
+    session: AsyncSession,
+    owner: Person,
+    action_type: str,
+    *,
+    person: Person | None = None,
+    role: str | None = None,
+) -> None:
+    """The owner's grant of ``action_type`` to ``person`` or a starting ``role`` (flushed)."""
     session.add(
-        PolicyRight(
-            action_type=action_type,
-            summary="The owner's rule.",
-            owner_words="as I say",
-            created_by=owner.id,
-            **parts,
+        AccessGrant(
+            **_subject(person, role, False),
+            scope_kind="type",
+            scope=action_type,
+            reason="The owner's rule.",
+            set_by=f"person:{owner.id}",
         )
     )
     await session.flush()
+
+
+async def owner_lock(
+    session: AsyncSession,
+    owner: Person,
+    action_type: str,
+    *,
+    person: Person | None = None,
+    role: str | None = None,
+    assistant: bool = False,
+) -> None:
+    """The owner's lock of ``action_type`` on ``person``, a starting ``role`` or the assistant
+    (flushed)."""
+    session.add(
+        AccessLock(
+            **_subject(person, role, assistant),
+            scope_kind="type",
+            scope=action_type,
+            reason="The owner's rule.",
+            set_by=f"person:{owner.id}",
+        )
+    )
+    await session.flush()
+
+
+async def gate(session: AsyncSession, actor: Actor, policy: PolicyTables = DEFAULT_POLICY) -> Gate:
+    """What the base, the grants and the locks give ``actor`` now (``open``: nothing keeps a type
+    from them; ``granted``: a grant holds on it too)."""
+    return await gate_of(session, actor, policy, NOW)
 
 
 async def with_account(session: AsyncSession, person: Person) -> Person:
@@ -185,15 +221,16 @@ async def with_account(session: AsyncSession, person: Person) -> Person:
 async def test_a_made_role_adds_and_removes_from_its_base(session, add_person):
     role = await made_role(session, "neighbour", allow=("note.leave",), deny=("models.step_up",))
     tom = await add_person("Tom", "guest", standing="visiting", made_role_id=role.id)
-    rights = await load_rights(session)
+    sam = await add_person("Sam", "guest", standing="visiting")
     actor = actor_of(tom)
     assert actor.made_role == role.id
-    assert rights.resolve(actor, "note.leave", DEFAULT_POLICY).allowed
-    assert not rights.resolve(actor, "models.step_up", DEFAULT_POLICY).allowed
-    # Without the role, the guest's base decides both.
-    plain = replace(actor, made_role=None)
-    assert not rights.resolve(plain, "note.leave", DEFAULT_POLICY).allowed
-    assert rights.resolve(plain, "models.step_up", DEFAULT_POLICY).allowed
+    his = await gate(session, actor)
+    assert his.granted("note.leave")
+    assert not his.open("models.step_up")
+    # Without the role, the guest's starting bundle decides both.
+    plain = await gate(session, actor_of(sam))
+    assert not plain.granted("note.leave")
+    assert plain.open("models.step_up")
 
 
 @pytest.mark.parametrize("action_type", sorted(ROLE_CEILING))
@@ -207,26 +244,6 @@ async def test_the_ceiling_holds_at_write(session, action_type):
 async def test_a_type_the_catalog_does_not_know_is_no_access(session):
     with pytest.raises(ValueError):
         await made_role(session, "neighbour", allow=("garden.water",))
-
-
-async def test_the_ceiling_holds_at_read(session, add_person):
-    role = MadeRole(
-        name="neighbour", name_key="neighbour", base="guest", created_by="domo", reason=WHY
-    )
-    session.add(role)
-    await session.flush()
-    above = ("rights.apply", "household.invite", "spending.limit", "key.remove")
-    session.add_all(
-        RoleAccess(role_id=role.id, action_type=action_type, access="allow")
-        for action_type in (*above, "note.leave")
-    )
-    tom = await add_person("Tom", "guest", made_role_id=role.id)
-    rights = await load_rights(session)
-    # A base that gives none of them: only the role's rows could.
-    bare = PolicyTables(KNOWN_ACTIONS, {**ALLOWED_ACTIONS, "guest": frozenset()})
-    for action_type in above:
-        assert not rights.resolve(actor_of(tom), action_type, bare).allowed, action_type
-    assert rights.resolve(actor_of(tom), "note.leave", bare).allowed
 
 
 async def test_the_owner_role_is_never_created_nor_copied(session):
@@ -243,170 +260,53 @@ async def test_a_made_role_s_name_is_taken_once(session):
         await made_role(session, "neighbour")
 
 
-async def test_a_role_never_opens_an_adult_thing_to_a_child(session, add_person):
+async def test_a_grant_to_the_adults_never_reaches_a_child_marked_adult(session, add_person):
     alex = await add_person("Alex", "owner")
-    role = await made_role(session, "big brother", base="adult", allow=("device.entrust",))
-    paul = await add_person("Paul", "adult", is_child=True, made_role_id=role.id)
-    # The owner's rule for every adult does not reach him either.
-    await owner_right(session, alex, "device.entrust", role="adult", access="allow")
+    paul = await add_person("Paul", "adult", is_child=True)
+    # The owner's grant to every adult does not reach him: he holds the child's starting role.
+    await owner_grant(session, alex, "device.entrust", role="adult")
     actor = actor_of(paul)
-    assert actor.child and actor.made_role == role.id
-    assert not (await load_rights(session)).resolve(actor, "device.entrust", DEFAULT_POLICY).allowed
-    # The owner opens it to Paul himself: allowed, and an adult still agrees first.
-    await owner_right(session, alex, "device.entrust", person_id=paul.id, access="allow")
-    resolved = (await load_rights(session)).resolve(actor, "device.entrust", DEFAULT_POLICY)
-    assert resolved.allowed
-    needed = approval_needed(actor, resolved, "device.entrust")
-    assert needed is not None and needed.approver == "adult"
-    # Unless his right says he agrees for himself.
-    old = await session.scalar(select(PolicyRight).where(PolicyRight.person_id == paul.id))
-    assert old is not None
-    old.revoked_at = WHEN
-    await session.flush()
-    session.add(
-        PolicyRight(
-            action_type="device.entrust",
-            person_id=paul.id,
-            access="allow",
-            approver="self",
-            summary="Paul entrusts on his own.",
-            owner_words="Paul may",
-            created_by=alex.id,
-        )
-    )
-    await session.flush()
-    resolved = (await load_rights(session)).resolve(actor, "device.entrust", DEFAULT_POLICY)
-    assert resolved.allowed and approval_needed(actor, resolved, "device.entrust") is None
+    assert actor.child
+    assert not (await gate(session, actor)).granted("device.entrust")
+    # The owner opens it to Paul himself: granted (whether it goes then is access's, no adult's
+    # yes fixed in code).
+    await owner_grant(session, alex, "device.entrust", person=paul)
+    assert (await gate(session, actor)).granted("device.entrust")
 
 
 async def test_the_owners_rule_on_the_base_role_beats_the_made_role(session, add_person):
     alex = await add_person("Alex", "owner")
     role = await made_role(session, "neighbour", allow=("note.leave",))
     tom = await add_person("Tom", "guest", made_role_id=role.id)
-    await owner_right(session, alex, "note.leave", role="guest", access="deny")
-    rights = await load_rights(session)
-    assert not rights.resolve(actor_of(tom), "note.leave", DEFAULT_POLICY).allowed
+    await owner_lock(session, alex, "note.leave", role="guest")
+    assert not (await gate(session, actor_of(tom))).open("note.leave")
 
 
 async def test_a_deleted_role_gives_nothing(session, add_person):
     role = await made_role(session, "neighbour", allow=("note.leave",))
     tom = await add_person("Tom", "guest", made_role_id=role.id)
-    role.deleted_at = WHEN
-    await session.flush()
-    rights = await load_rights(session)
-    assert not rights.resolve(actor_of(tom), "note.leave", DEFAULT_POLICY).allowed
+    assert (await gate(session, actor_of(tom))).granted("note.leave")
+    await delete(session, role, by="domo", reason=WHY, now=WHEN)
+    assert not (await gate(session, actor_of(tom))).granted("note.leave")
 
 
-async def test_a_made_role_s_access_offers_its_tool(session, add_person):
-    role = await made_role(session, "neighbour", allow=("note.leave",))
+async def test_a_made_role_s_lock_hides_its_tool(session, add_person):
+    # The list offers what nothing keeps from them; a role that denies a type keeps its tool out.
+    role = await made_role(session, "neighbour", deny=("note.leave",))
     tom = await add_person("Tom", "guest", made_role_id=role.id)
-    rights = await load_rights(session)
-    offered = {tool.name for tool in tools_for(actor_of(tom), TOOLS, DEFAULT_POLICY, rights=rights)}
-    assert "note_leave" in offered
-    elder = await made_role(session, "elder", base="adult", allow=("device.entrust",))
-    paul = await add_person("Paul", "adult", is_child=True, made_role_id=elder.id)
-    rights = await load_rights(session)
-    offered = {
-        tool.name for tool in tools_for(actor_of(paul), TOOLS, DEFAULT_POLICY, rights=rights)
-    }
-    assert "device_entrust" not in offered
+    sam = await add_person("Sam", "guest")
+
+    async def offered(person: Person) -> set[str]:
+        gates = Gates(await gate(session, actor_of(person)), await gate(session, domo_actor()))
+        return {
+            tool.name for tool in tools_for(actor_of(person), TOOLS, DEFAULT_POLICY, gates=gates)
+        }
+
+    assert "note_leave" not in await offered(tom)
+    assert "note_leave" in await offered(sam)
 
 
 # --- who may agree for a child -------------------------------------------------------------------
-
-
-async def test_who_may_agree_for_a_child_is_a_fact_not_a_name(session, add_person):
-    alex = await add_person("Alex", "owner")
-    paul = await add_person("Paul", "child")
-    godmother = await made_role(session, "godmother", base="adult")
-    nanny = await made_role(session, "nanny", base="adult")
-    dana = await add_person("Dana", "adult", made_role_id=godmother.id)
-    marked = await add_person("Tom", "adult", is_child=True, made_role_id=godmother.id)
-    sam = await add_person("Sam", "adult", standing="visiting", made_role_id=nanny.id)
-
-    async def agrees(person: Person) -> bool:
-        rights = await load_rights(session)
-        return may_agree_for_a_child(
-            actor_of(person), paul.id, rights=rights, policy=DEFAULT_POLICY
-        )
-
-    assert await agrees(dana)
-    assert not await agrees(marked)
-    # Someone with an adult base only passing by too: whether they look after the child then is
-    # the judge's (the owner's answer of 2026-11-27).
-    assert await agrees(sam)
-    assert await agrees(await add_person("Visitor", "adult", standing="visiting"))
-    assert await agrees(alex)
-    await change(
-        session, nanny, name=None, allow=(), deny=("child.agree",), forget=(), by="domo",
-        reason=WHY, now=WHEN,
-    )  # fmt: skip
-    assert not await agrees(sam)
-    assert not may_agree_for_a_child(domo_actor(), paul.id, rights=NO_RIGHTS, policy=DEFAULT_POLICY)
-    assert not may_agree_for_a_child(
-        actor_of(paul), paul.id, rights=NO_RIGHTS, policy=DEFAULT_POLICY
-    )
-    # The nanny once her role allows it; a child-marked record never, the owner's yes or not.
-    await change(
-        session,
-        nanny,
-        name=None,
-        allow=("child.agree",),
-        deny=(),
-        forget=(),
-        by="domo",
-        reason=WHY,
-        now=WHEN,
-    )
-    assert await agrees(sam)
-    await owner_right(session, alex, "child.agree", person_id=marked.id, access="allow")
-    assert not await agrees(marked)
-    # The owner's own word for one person decides, either way.
-    await change(
-        session, nanny, name=None, allow=(), deny=("child.agree",), forget=(), by="domo",
-        reason=WHY, now=WHEN,
-    )  # fmt: skip
-    assert not await agrees(sam)
-    await owner_right(session, alex, "child.agree", person_id=sam.id, access="allow")
-    assert await agrees(sam)
-    await owner_right(session, alex, "child.agree", person_id=dana.id, access="deny")
-    assert not await agrees(dana)
-
-
-async def test_the_approvers_and_the_judge_s_marking_read_that_fact(
-    session, add_person, add_conversation
-):
-    # A role that takes the agreement for a child away (passing by alone no longer does: the
-    # owner's answer of 2026-11-27).
-    nanny = await made_role(session, "nanny", base="adult", deny=("child.agree",))
-    godmother = await made_role(session, "godmother", base="adult")
-    await with_account(session, await add_person("Alex", "owner"))
-    paul = await with_account(session, await add_person("Paul", "child"))
-    sam = await with_account(
-        session, await add_person("Sam", "adult", standing="visiting", made_role_id=nanny.id)
-    )
-    dana = await with_account(session, await add_person("Dana", "adult", made_role_id=godmother.id))
-    asked = await create_confirmation(
-        session,
-        requester=actor_of(paul),
-        tool_name="household_leave",
-        arguments={},
-        action=described("household.leave", f"person:{paul.id}"),
-        approver="adult",
-        asked=Asked("yes", "judge"),
-        conversation_id=(await add_conversation(paul)).id,
-        message_id=None,
-        now=NOW - timedelta(minutes=1),
-    )
-    rights = await load_rights(session)
-    assert may_decide(asked, dana, NOW, rights=rights, policy=DEFAULT_POLICY)
-    assert not may_decide(asked, sam, NOW, rights=rights, policy=DEFAULT_POLICY)
-    assert await _who_may_agree(session, [sam.id, dana.id], paul.id, NOW) == {dana.id}
-    await _keep(session, sam.id, "Paul may put the TV on, Sam says", about_id=paul.id)
-    await _keep(session, dana.id, "Paul may put the TV on, Dana says", about_id=paul.id)
-    case = await case_of(session, paul.id, paul.id)
-    marked = {line.content for line in (*case.others_said, *case.owner_said) if line.may_agree}
-    assert marked == {"Paul may put the TV on, Dana says"}
 
 
 _ROLE_COMPARED = re.compile(
@@ -417,9 +317,10 @@ _ROLE_GIVEN = re.compile(r"(may_agree_for_a_child|agrees_for_children)\(\s*[\w.]
 
 
 def test_no_check_of_who_agrees_reads_a_role_s_name():
-    files = [
-        path for path in (SOURCE / "confirmations").glob("*.py") if path.name != "who_agrees.py"
-    ]
+    # ``store.agrees_for_others`` reads the kind of a record on purpose: it is the base of who
+    # gives an adult's yes for someone else (design of step 3, 3.4 and 3.8), never a role's name
+    # a made role or a grant changes.
+    files = [path for path in (SOURCE / "confirmations").glob("*.py") if path.name != "store.py"]
     files.append(SOURCE / "madetools" / "offered.py")
     for path in files:
         text = path.read_text(encoding="utf-8")
@@ -445,41 +346,33 @@ async def test_the_owner_may_open_a_gesture_to_one_person(session, add_person):
     alex = await add_person("Alex", "owner")
     dana = await add_person("Dana", "adult")
     tom = await add_person("Tom", "adult")
-    await owner_right(session, alex, "household.invite", person_id=dana.id, access="allow")
-    rights = await load_rights(session)
-    assert rights.resolve(actor_of(dana), "household.invite", DEFAULT_POLICY).allowed
-    assert not rights.resolve(actor_of(tom), "household.invite", DEFAULT_POLICY).allowed
-    # An adult's own call is refused; the assistant's own idea is his to make.
-    refused = decide(actor_of(tom), described("household.invite"), DEFAULT_POLICY, rights, {})
-    assert refused == Refuse("not_allowed")
+    await owner_grant(session, alex, "household.invite", person=dana)
+    assert (await gate(session, actor_of(dana))).granted("household.invite")
+    assert not (await gate(session, actor_of(tom))).granted("household.invite")
 
 
 async def test_a_guest_announcing_a_friend_lets_the_assistant_act_in_his_own_name(
     session_factory, monkeypatch
 ):
     alex, sam, conversation, reply_id = await _household(session_factory)
-    judged = _judge(monkeypatch)
+    judged = judge_with(monkeypatch)
     ctx = _ctx(session_factory, sam, conversation)
     await handle_tool_call(mark(), ctx=ctx, reply_id=reply_id)
     record = await handle_tool_call(invite(his=True), ctx=ctx, reply_id=reply_id)
     assert record.status == "done"
-    [case] = judged.cases
-    idea = case.as_json()["idea"]
-    assert (idea["of"], idea["born_of_words_of"], idea["they_lack_the_right"]) == (
-        "domo",
-        "Sam",
-        True,
-    )
-    # The owner's deny for Sam comes first, in code: no judge.
+    # The judge weighed it as his idea, with his reason.
+    assert len(judged.asked) == 1
+    assert judged.contexts[-1].idea == REASON
+    # The owner's lock on Sam comes first, in code: no judge.
     async with session_factory() as writer:
         writer.add(
-            PolicyRight(
+            AccessLock(
+                subject_kind="person",
                 person_id=sam.id,
-                action_type="household.invite",
-                access="deny",
-                summary="Sam may not invite.",
-                owner_words="never let Sam invite",
-                created_by=alex.id,
+                scope_kind="type",
+                scope="household.invite",
+                reason="Sam may not invite.",
+                set_by=f"person:{alex.id}",
             )
         )
         await writer.commit()
@@ -489,7 +382,7 @@ async def test_a_guest_announcing_a_friend_lets_the_assistant_act_in_his_own_nam
         ctx=ctx,
         reply_id=reply_id,
     )
-    assert again.status == "refused" and len(judged.cases) == 1
+    assert again.status == "refused" and len(judged.asked) == 1
 
 
 # --- subjects, undoing, shown or silent ----------------------------------------------------------
@@ -592,7 +485,7 @@ async def test_a_silent_people_gesture_takes_the_mark_and_another_silent_tool_do
     session_factory, monkeypatch
 ):
     _, sam, conversation, reply_id = await _household(session_factory)
-    judged = _judge(monkeypatch)
+    judged = judge_with(monkeypatch)
     ctx = replace(
         _ctx(session_factory, sam, conversation),
         registry={**TOOLS, "open_a_record": OpenARecord()},
@@ -606,75 +499,17 @@ async def test_a_silent_people_gesture_takes_the_mark_and_another_silent_tool_do
     )
     assert record.status == "done"
     assert ctx.own_idea is None
-    assert judged.cases == []
+    assert judged.asked == []
     stored = (await _actions(session_factory, reply_id))[-1]
     assert (stored.action_type, stored.by_domo, stored.idea_reason) == ("people.open", True, REASON)
     assert stored.subject_key == f"person:{OpenARecord.opened}"
 
 
-async def test_the_case_shows_the_made_role_the_mark_and_where_they_stand(
-    session, add_person, add_conversation
-):
-    role = await made_role(session, "school friend", base="child")
-    tom = await add_person("Tom", "child", is_child=True, standing="visiting", made_role_id=role.id)
-    here = await add_conversation(tom)
-    case = await build_case(
-        session,
-        actor=actor_of(tom),
-        asks=tom,
-        action=described("note.leave"),
-        says="Leave a note.",
-        rights=ALLOWED,
-        conversation_id=here.id,
-        now=NOW,
-        zone=None,
-        idea=IdeaTold("person"),
-        gathered=NOTHING_GATHERED,
-    )
-    assert case.person == {
-        "name": "Tom",
-        "role": "child",
-        "made_role": "school friend",
-        "child": True,
-        "standing": "visiting",
-    }
-
-
-async def test_the_owner_denies_the_assistant_a_new_gesture_by_a_rule():
-    deny = RightChange(
-        person_id=None,
-        role=None,
-        action_type="people.open",
-        remove=False,
-        access="deny",
-        approver=None,
-        limit_expression=None,
-        judge_question=None,
-        ask=None,
-        ask_when=None,
-        summary="The assistant opens no record.",
-        for_domo=True,
-    )
-    refused = Example(None, "people.open", {}, "refused", for_domo=True)
-    assert await check_draft(Draft(changes=(deny,), examples=(refused,)), writer_context()) == []
-    rights = (await _laid_over_for(deny)).resolve(domo_actor(), "people.open", DEFAULT_POLICY)
-    assert not rights.allowed
-    decided = decide(
-        domo_actor(), described("people.open"), DEFAULT_POLICY, await _laid_over_for(deny), {}
-    )
-    assert decided == Refuse("not_allowed")
-
-
-async def _laid_over_for(change: RightChange) -> Any:
-    from domo_core.policy.rights_writer import _laid_over
-
-    return _laid_over(NO_RIGHTS, Draft(changes=(change,), examples=()))
-
-
-def test_a_role_name_the_writer_does_not_know_is_refused_as_a_made_role():
-    from domo_core.policy.rights_drafts import ROLE_RULE
-
-    assert "not a role a rule is written on" in ROLE_RULE
+async def test_the_owner_locks_a_new_gesture_away_from_the_assistant(session, add_person):
+    alex = await add_person("Alex", "owner")
+    assert (await gate(session, domo_actor())).granted("people.open")
+    await owner_lock(session, alex, "people.open", assistant=True)
+    assert not (await gate(session, domo_actor())).open("people.open")
 
 
 # --- R55's cost: a role given at the invitation, then changed ------------------------------------
@@ -684,7 +519,7 @@ async def test_a_role_given_at_the_invitation_then_changed_is_noted_as_undone(
     session_factory, monkeypatch
 ):
     alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
-    _judge(monkeypatch, Judgement("do", "a friend of the house"))
+    judge_with(monkeypatch, Verdict("do", reason="a friend of the house"))
     ctx, reply_id, _ = await _turn(session_factory, alex, on_his_own=True, reply_message_id=None)
     tom_as_adult = {"display_name": "Tom", "role": "adult"}
     assert (
@@ -716,7 +551,7 @@ async def test_a_role_given_at_a_return_then_changed_is_noted_as_undone(
         assert gone is not None
         gone.disabled_at, gone.state = WHEN - timedelta(days=3), "gone"
         await writer.commit()
-    _judge(monkeypatch, Judgement("do", "Tom is back for good"))
+    judge_with(monkeypatch, Verdict("do", reason="Tom is back for good"))
     ctx, reply_id, _ = await _turn(session_factory, alex, on_his_own=True, reply_message_id=None)
     back = await handle_tool_call(
         # His own act, in a turn of his own: it carries his reason (``people.whose``).
@@ -748,59 +583,19 @@ async def test_a_role_given_at_a_return_then_changed_is_noted_as_undone(
 # --- fix round 1 ---------------------------------------------------------------------------------
 
 
-async def test_the_owner_s_rule_on_a_role_for_agreeing_for_a_child_is_applied(session, add_person):
-    alex = await add_person("Alex", "owner")
-    paul = await add_person("Paul", "child")
-    dana = await add_person("Dana", "adult")
-    sam = await add_person("Sam", "guest", standing="visiting")
-
-    async def agrees(person: Person) -> bool:
-        rights = await load_rights(session)
-        return may_agree_for_a_child(
-            actor_of(person), paul.id, rights=rights, policy=DEFAULT_POLICY
-        )
-
-    assert await agrees(dana) and not await agrees(sam)
-    await owner_right(session, alex, "child.agree", role="adult", access="deny")
-    await owner_right(session, alex, "child.agree", role="guest", access="allow")
-    assert not await agrees(dana)
-    assert await agrees(sam)
-    # The owner's right for the person comes before the one for the role.
-    await owner_right(session, alex, "child.agree", person_id=dana.id, access="allow")
-    assert await agrees(dana)
-
-
 async def test_a_role_right_for_the_adults_never_reaches_a_child_marked_person(session, add_person):
     alex = await add_person("Alex", "owner")
     paul = await add_person("Paul", "adult", is_child=True)
     dana = await add_person("Dana", "adult")
-    await owner_right(session, alex, "household.invite", role="adult", access="allow")
-    rights = await load_rights(session)
-    assert rights.resolve(actor_of(dana), "household.invite", DEFAULT_POLICY).allowed
-    assert not rights.resolve(actor_of(paul), "household.invite", DEFAULT_POLICY).allowed
-    # A right on the role "child" opens it to every child-marked person, an adult agreeing first.
-    await owner_right(session, alex, "household.invite", role="child", access="allow")
-    resolved = (await load_rights(session)).resolve(
-        actor_of(paul), "household.invite", DEFAULT_POLICY
-    )
-    assert resolved.allowed
-    needed = approval_needed(actor_of(paul), resolved, "household.invite")
-    assert needed is not None and needed.approver == "adult"
+    await owner_grant(session, alex, "household.invite", role="adult")
+    assert (await gate(session, actor_of(dana))).granted("household.invite")
+    assert not (await gate(session, actor_of(paul))).granted("household.invite")
+    # A grant on the role "child" reaches every child-marked person (no adult's yes fixed in code).
+    await owner_grant(session, alex, "household.invite", role="child")
+    assert (await gate(session, actor_of(paul))).granted("household.invite")
 
 
-async def test_a_made_role_gives_a_child_marked_person_nothing_beyond_a_child_s(
-    session, add_person
-):
-    role = await made_role(session, "keeper", base="adult", allow=("house.set", "role.look"))
-    paul = await add_person("Paul", "adult", is_child=True, made_role_id=role.id)
-    dana = await add_person("Dana", "adult", made_role_id=role.id)
-    rights = await load_rights(session)
-    for action_type in ("house.set", "role.look"):
-        assert rights.resolve(actor_of(dana), action_type, DEFAULT_POLICY).allowed
-        assert not rights.resolve(actor_of(paul), action_type, DEFAULT_POLICY).allowed
-
-
-@pytest.mark.parametrize("action_type", ["spending.limit", "household.invite", "rights.apply"])
+@pytest.mark.parametrize("action_type", ["spending.limit", "household.invite", "policy.update"])
 async def test_a_role_denies_nothing_above_its_ceiling_either(session, action_type):
     with pytest.raises(AboveTheCeiling):
         await made_role(session, "neighbour", deny=(action_type,))
@@ -813,7 +608,7 @@ async def test_a_change_refused_renames_nothing(session):
             session,
             role,
             name="gardener",
-            allow=("rights.apply",),
+            allow=("policy.update",),
             deny=(),
             forget=(),
             by="domo",
@@ -836,17 +631,6 @@ def test_forgetting_oneself_is_about_the_person_of_the_turn():
     assert subject.key == f"person:{turn}" and subject.belongs_to == turn
 
 
-def test_his_own_idea_in_a_visiting_child_s_turn_is_not_refused_by_the_child_s_set():
-    """Tom, Paul's friend, a visiting child (role guest, child mark): "my mum Sam picks me up at
-    six". The assistant's own record_open in Tom's turn is read with the child's set too, as it
-    would be in Paul's."""
-    tom = Actor(uuid.uuid4(), "guest", child=True, visiting=True)
-    rights = NO_RIGHTS
-    assert not rights.resolve(tom, "people.open", DEFAULT_POLICY).allowed
-    theirs = given_for_an_idea(DEFAULT_POLICY, tom.role, "people.open", child=tom.child)
-    assert rights.resolve(tom, "people.open", theirs).allowed
-
-
 def test_a_made_role_never_gives_what_the_assistant_does_not_have():
     """A role the assistant makes never lets its bearer change someone else's texts, nor open a
     port of the machine that hosts him: neither is his to give."""
@@ -860,8 +644,8 @@ async def test_a_made_role_may_take_away_forget_me_and_leaving(session, add_pers
         session, "lodger", base="adult", deny=("people.forget_me", "household.leave")
     )
     sam = await add_person("Sam", "adult", made_role_id=role.id)
-    rights = await load_rights(session)
+    hers = await gate(session, actor_of(sam))
     for action_type in ("people.forget_me", "household.leave"):
-        assert not rights.resolve(actor_of(sam), action_type, DEFAULT_POLICY).allowed
+        assert not hers.open(action_type)
     with pytest.raises(AboveTheCeiling):
         await made_role(session, "keeper", base="adult", allow=("household.leave",))

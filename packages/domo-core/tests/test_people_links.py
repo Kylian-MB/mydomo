@@ -7,9 +7,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from domo_core.access.decide import Verdict
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import ACTION_FACTS
-from domo_core.confirmations.judge import Judgement
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.llm.types import ToolCall
 from domo_core.people import links, records
@@ -223,7 +223,7 @@ async def test_the_assistant_notes_a_link_on_his_own_idea_and_it_is_silent(
         reply_id=reply_id,
     )
     assert noted.status == "done"
-    assert judged.cases == []
+    assert judged.asked == []
     async with session_factory() as reader:
         [link] = list(await reader.scalars(select(PersonLink)))
         assert (link.from_id, link.to_id, link.said_by_id) == (
@@ -240,7 +240,7 @@ async def test_the_owner_asking_himself_notes_his_own_word_and_a_reason_is_refus
     session_factory, monkeypatch
 ):
     people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
-    _judge(monkeypatch, Judgement("do"))
+    _judge(monkeypatch, Verdict("do"))
     async with session_factory() as writer:
         sam = await _known(writer, "Sam")
         await writer.commit()

@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from chat_support import ChatPilot, ChatServer
 from domo_common.sandbox_api import RunRequest
+from domo_core.access.models import AccessLock
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
 from domo_core.channels.turns import app_turn_deps
@@ -24,16 +25,15 @@ from domo_core.conversation.visits import ArrivalTurns
 from domo_core.household.models import Invitation
 from domo_core.madetools import triggers
 from domo_core.madetools.launch import LAUNCHED
-from domo_core.madetools.models import ActionKind, MadeTool, MadeToolTrigger, ToolBuild
+from domo_core.madetools.models import MadeTool, MadeToolTrigger, ToolBuild
 from domo_core.madetools.service import set_aside
 from domo_core.madetools.triggers import TRIGGERS_PER_PASS, triggers_pass
-from domo_core.policy.models import PolicyRight
 from domo_core.sandbox_client import SandboxUnavailable
 from domo_core.web import app as web_app
 from fakes import FakeAsk, FakeChatModel, FakeSandbox
 from pydantic import JsonValue
 from sqlalchemy import select, update
-from test_arrival import open_page
+from support_batch2 import open_page
 from test_madetools_handover import (
     BEGIN,
     add_tool,
@@ -321,20 +321,17 @@ async def test_a_house_trigger_launches_after_who_set_it_left(
     assert (await trigger_row(server, trigger_id)).state == "done"
 
 
-async def test_a_trigger_for_someone_is_judged_with_their_rights_of_now(owner_chat: ChatPilot):
+async def test_a_trigger_for_someone_is_judged_with_their_rights_of_now(
+    owner_chat: ChatPilot, add_member, lock_access
+):
     server = owner_chat.server
+    dana = await add_member("Dana", "adult")
     tool = await add_tool(server.session_factory, "tally")
     await add_trigger(
-        server, tool, kind="time", due_at=server.clock() + LATER, for_person_id=owner_chat.person.id
+        server, tool, kind="time", due_at=server.clock() + LATER, for_person_id=dana.id
     )
-    # Its kind is no longer open to anyone.
-    async with server.session_factory() as session:
-        await session.execute(
-            update(ActionKind)
-            .where(ActionKind.action_type == "made.tally")
-            .values(default_roles=[])
-        )
-        await session.commit()
+    # The tool is closed to her after the trigger was set: what counts is her rule of now.
+    await lock_access("made.tally", person=dana)
     server.clock.advance(LATER)
     await run_the_pass(server)
     assert ran(server.sandbox) == []
@@ -382,14 +379,12 @@ async def test_a_house_trigger_is_judged_with_domo_rights(owner_chat: ChatPilot)
     # The owner takes the tool from Domo: what he launches for the house is refused.
     async with server.session_factory() as session:
         session.add(
-            PolicyRight(
-                for_domo=True,
-                action_type="made.tally",
-                access="deny",
-                summary="The assistant does not launch tally on his own.",
-                owner_words="",
-                created_by=owner_chat.person.id,
-                created_at=server.clock(),
+            AccessLock(
+                subject_kind="assistant",
+                scope_kind="type",
+                scope="made.tally",
+                reason="The assistant does not launch tally on his own.",
+                set_by=f"person:{owner_chat.person.id}",
             )
         )
         await session.commit()
@@ -397,27 +392,26 @@ async def test_a_house_trigger_is_judged_with_domo_rights(owner_chat: ChatPilot)
     await run_the_pass(server)
     assert ran(server.sandbox) == []
     assert await launches(server) == []
-    async with server.session_factory() as session:
-        [decision] = (
-            await session.scalars(select(AuditEntry).where(AuditEntry.action == "policy.decision"))
-        ).all()
-    assert (decision.actor, decision.details["decision"]) == ("domo", "refuse")
     # Claimed all the same: the trigger is done, not tried again.
     assert (await trigger_row(server, trigger_id)).state == "done"
 
 
-async def test_a_trigger_the_rules_refuse_wakes_him_once_and_stands(owner_chat: ChatPilot, grant):
+async def test_a_trigger_the_rules_refuse_wakes_him_once_and_stands(
+    owner_chat: ChatPilot, adult_chat: ChatPilot, lock_access
+):
     server = owner_chat.server
-    model = owner_chat.use_model(FakeChatModel(["I will ask."]))
+    model = adult_chat.use_model(FakeChatModel(["I will ask."]))
     tool = await add_tool(server.session_factory, "tally")
-    await grant("made.tally", person=owner_chat.person, ask="yes")
+    # The owner's "ask me first" on her launches of it: nobody can say yes outside a turn, so the
+    # launch is not made.
+    await lock_access("made.tally", person=adult_chat.person, ask_me_first=True)
     trigger_id = await add_trigger(
         server,
         tool,
         kind="time",
         due_at=server.clock() + LATER,
         repeat="FREQ=DAILY",
-        for_person_id=owner_chat.person.id,
+        for_person_id=adult_chat.person.id,
     )
     server.clock.advance(LATER)
     await run_the_pass(server)

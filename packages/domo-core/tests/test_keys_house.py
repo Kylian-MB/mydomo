@@ -23,9 +23,12 @@ from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
 from domo_core.channels.page.abilities import PAGE
 from domo_core.confirmations.describe import describe_type
+from domo_core.confirmations.models import Confirmation
+from domo_core.confirmations.routes import confirmation_card
 from domo_core.conversation import execution as execution_module
 from domo_core.conversation.prepare import UPKEEP_OUTPUT_TOKENS
 from domo_core.household.models import Invitation
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.catalog import shipped_catalog
 from domo_core.llm.key_flow import KEY_NEW_PATH
 from domo_core.llm.models import Provider, ProviderModel, ProviderUser, new_provider_id
@@ -40,11 +43,10 @@ from domo_core.texts.install import house_key
 from domo_core.texts.view import REFERENCE
 from domo_core.tools.context import InvalidArguments
 from domo_core.tools.registry import TOOLS
-from fakes import FakeChatModel, is_judge_call
+from fakes import FakeChatModel
 from sqlalchemy import select, text
-from test_key_tools import all_keys, context_lines, error_of, facts_judged, key_new_button_url
+from support_batch2 import add_key, all_keys, context_lines, error_of, key_new_button_url
 from test_speech_home import HEARING, SAYING
-from test_spending import add_key
 
 # The first sentence of ``prompts/upkeep.md``: an upkeep turn's instructions start with it.
 UPKEEP_FIRST_SENTENCE = (
@@ -212,16 +214,6 @@ async def test_a_person_whose_only_key_is_the_home_speech_service_is_asked_for_o
     assert (answer.text, answer.status) == ("To talk with me, give a key of your own.", "complete")
 
 
-async def test_removing_the_general_key_beside_the_home_speech_key_warns_it_is_the_last(
-    owner_chat, gk_mock
-):
-    # The speech service hears and says, it never thinks: it is no key that works, and no heir.
-    await record_the_home_speech_key(owner_chat)
-    general = owner_chat.server.provider_id
-    await owner_chat.say_with_tool("key_remove", {"key": general}, judge="warn: hmm")
-    assert facts_judged(owner_chat) == {"last_key": True, "general_key_without_heir": True}
-
-
 async def test_removing_the_general_key_hands_it_to_a_thinking_key_not_the_home_speech_key(
     owner_chat, gk_mock
 ):
@@ -230,7 +222,6 @@ async def test_removing_the_general_key_hands_it_to_a_thinking_key_not_the_home_
     later = await add_key(owner_chat.server.session_factory, owner_chat.person.id)
     reply = await owner_chat.say_with_tool("key_remove", {"key": general}, judge="do")
     assert reply.actions == [{"tool": "key_remove", "status": "done"}]
-    assert facts_judged(owner_chat) == {"last_key": False, "general_key_without_heir": False}
     generals = {key.id: key.is_general for key in await all_keys(owner_chat)}
     assert generals == {HOME_SPEECH_ID: False, later.id: True}
 
@@ -354,25 +345,23 @@ async def test_names_that_cannot_be_read_do_nothing_and_say_it_may_be_tried_agai
     assert await lines_of(owner_chat) == []
 
 
-async def test_house_rules_are_the_owners_and_can_be_given(
-    owner_chat, adult_chat, paul_chat, guest_chat, grant
+async def test_house_rules_are_the_owners_and_another_s_word_is_judged(
+    owner_chat, adult_chat, paul_chat, guest_chat
 ):
     server = owner_chat.server
-    # Nobody but the owner is shown the tool, and the barrier refuses it to them.
+    # Nobody but the owner is shown the tool; with no grant, someone else's call is the judge's
+    # (design of step 3, part 3.3), and its refusal runs nothing.
     await adult_chat.say("hello")
     assert "keys_house" not in [tool.name for tool in server.calls[-1].tools]
     for chat in (adult_chat, guest_chat):
         reply = await chat.say_with_tool(
-            "keys_house", {"person": "Paul", "on_general_key": "allow"}, judge="do"
+            "keys_house", {"person": "Paul", "on_general_key": "allow"}, judge="do_not: no"
         )
-        assert reply.actions == [
-            {"tool": "keys_house", "status": "refused", "reason": "not_allowed"}
-        ]
+        assert [action["status"] for action in reply.actions] == ["refused"]
     await deny_on_the_general_key(owner_chat, "Paul")
 
-    # The owner gives the right to Alex: his word on the general key counts, though he did not
-    # give it, and Paul may use it again.
-    await grant("keys.house", person=adult_chat.person, access="allow")
+    # The judge lets Alex's word through: it counts on the general key, though he did not give
+    # it, and Paul may use it again.
     reply = await adult_chat.say_with_tool(
         "keys_house", {"person": "Paul", "on_general_key": "allow"}, judge="do"
     )
@@ -383,10 +372,10 @@ async def test_house_rules_are_the_owners_and_can_be_given(
 
 
 async def test_an_upkeep_turn_never_sees_the_household_tools(
-    owner_chat, adult_chat, grant, count_invitations
+    owner_chat, adult_chat, give_access, count_invitations
 ):
     server = owner_chat.server
-    await grant("household.invite", person=adult_chat.person, access="allow")
+    await give_access("household.invite", person=adult_chat.person)
     await adult_chat.say("a first message")
     await deny_on_the_general_key(owner_chat, "Alex")
     # Alex has no key Domo may use for him any more: the model sees key_add only, and his last
@@ -440,8 +429,7 @@ async def test_being_asked_for_a_key_does_not_make_a_newcomer_on_the_general_key
 ):
     server = owner_chat.server
     await deny_on_the_general_key(owner_chat, "Paul")
-    # Paul's upkeep turn: he adds a key of his own, and the yes-judge reads it, both on the general
-    # key, counted for him.
+    # Paul's upkeep turn: he adds a key of his own, on the general key, counted for him.
     reply = await paul_chat.say_with_tool("key_add", {"kind": "openai"}, judge="do")
     assert reply.actions == [{"tool": "key_add", "status": "done"}]
     async with session_factory() as reader:
@@ -451,7 +439,8 @@ async def test_being_asked_for_a_key_does_not_make_a_newcomer_on_the_general_key
                 ModelCall.provider_id == server.provider_id,
             )
         )
-        assert set(found.scalars().all()) == {"judge", "upkeep"}
+        # His own key is his to add: no judge is asked (design of step 3, part 3.2).
+        assert set(found.scalars().all()) == {"upkeep"}
 
     # He never used the general key: the owner, who gave it, is not told of him.
     await owner_chat.say("hello")
@@ -492,10 +481,10 @@ async def test_a_limit_on_the_general_key_for_paul_stops_his_upkeep_turns_too(
 # --- invitees ------------------------------------------------------------------------------------
 
 
-async def test_an_invitee_uses_the_inviters_key(adult_chat, grant, join_with_invitation):
+async def test_an_invitee_uses_the_inviters_key(adult_chat, give_access, join_with_invitation):
     server = adult_chat.server
     alexs = await add_key(server.session_factory, adult_chat.person.id)
-    await grant("household.invite", person=adult_chat.person, access="allow")
+    await give_access("household.invite", person=adult_chat.person)
     reply = await adult_chat.say_with_tool(
         "household_invite",
         {"display_name": "Robin", "role": "guest", "uses_my_key": True},
@@ -576,7 +565,7 @@ async def invite_and_join(chat, join_with_invitation, name: str, **arguments) ->
 
 
 async def test_an_invitee_of_the_hosts_keys_follows_them_even_under_own(
-    owner_chat, adult_chat, grant, join_with_invitation
+    owner_chat, adult_chat, give_access, join_with_invitation
 ):
     """The owner said invitees bring their own, and Alex's invitation says Robin uses Alex's keys:
     Robin uses Alex's key and follows Alex on the general key, with no line of their own there.
@@ -585,7 +574,7 @@ async def test_an_invitee_of_the_hosts_keys_follows_them_even_under_own(
     reply = await owner_chat.say_with_tool("keys_house", {"invitee_default": "own"}, judge="do")
     assert reply.actions == [{"tool": "keys_house", "status": "done"}]
     alexs = await add_key(server.session_factory, adult_chat.person.id)
-    await grant("household.invite", person=adult_chat.person, access="allow")
+    await give_access("household.invite", person=adult_chat.person)
     robin = await invite_and_join(adult_chat, join_with_invitation, "Robin", uses_my_key=True)
     assert await usable_ids(adult_chat, robin) == [alexs.id, server.provider_id]
     assert [line.person_id for line in await lines_of(adult_chat)] == [robin.id]
@@ -595,11 +584,11 @@ async def test_an_invitee_of_the_hosts_keys_follows_them_even_under_own(
 
 
 async def test_under_never_whoever_joins_is_off_the_general_key_whatever_their_invitation_says(
-    owner_chat, adult_chat, grant, join_with_invitation
+    owner_chat, adult_chat, give_access, join_with_invitation
 ):
     server = owner_chat.server
     alexs = await add_key(server.session_factory, adult_chat.person.id)
-    await grant("household.invite", person=adult_chat.person, access="allow")
+    await give_access("household.invite", person=adult_chat.person)
     before = await invite_and_join(adult_chat, join_with_invitation, "Dana", uses_my_key=True)
     assert await usable_ids(adult_chat, before) == [alexs.id, server.provider_id]
 
@@ -1194,12 +1183,15 @@ def test_a_call_that_does_not_read_gets_the_general_sentence(action_type, argume
     assert describe_type(action_type, arguments, REFERENCE) == t("action.describe", "en")
 
 
-async def test_the_limit_a_child_asks_for_is_read_whole_by_them_the_adult_and_the_judge(
-    child_chat, adult_chat
+async def test_the_limit_a_child_asks_for_is_read_whole_by_the_adult(
+    child_chat, adult_chat, lock_access
 ):
     server = child_chat.server
     sams = await add_key(server.session_factory, child_chat.person.id)
-    first = len(server.calls)
+    # The adult's "ask me first" on the child's limits: the child's limit waits for the adult.
+    await lock_access(
+        "spending.limit", person=child_chat.person, by=adult_chat.person, ask_me_first=True
+    )
     reply = await child_chat.say_with_tool(
         "key_limit", {"key": sams.id, "amount": 5, "currency": "USD", "warn_at_percent": 80}
     )
@@ -1208,12 +1200,15 @@ async def test_the_limit_a_child_asks_for_is_read_whole_by_them_the_adult_and_th
         f"Limit what the Other server (OpenAI-compatible) key of “Sam” ({sams.id}) spends to "
         "$5.00 per month. Warn at 80% of it."
     )
-    # The one who asked reads the amount they confirm, the adult who agrees reads all of it.
-    assert sentence in plain(reply.cards_html)
-    assert sentence in plain((await adult_chat.get("/approvals")).text)
-    # And so does the yes judge.
-    [judged] = [call for call in server.calls[first:] if is_judge_call(call.system)]
-    assert sentence in json.dumps([dump(item) for item in judged.messages], ensure_ascii=False)
+    # The adult who agrees reads all of it, on the card of the request that waits for her.
+    async with server.session_factory() as reader:
+        [request] = (await reader.scalars(select(Confirmation))).all()
+        settings = await load_policy_settings(reader)
+    assert request.concerned_id == adult_chat.person.id
+    card = confirmation_card(
+        request, viewer=adult_chat.person, settings=settings, texts=REFERENCE, now=server.clock()
+    )
+    assert card.can_decide and card.description == sentence
 
 
 async def test_a_limit_is_described_with_the_key_it_is_on(tool_context, chat_server):

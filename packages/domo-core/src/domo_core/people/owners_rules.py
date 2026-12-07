@@ -154,8 +154,9 @@ _READS_SPENDING: Final = re.compile(r"\b(spent|amount_cents)\b")
 # What the assistant is asked before: a proof is of the base, a yes of one's own is not. Whose yes
 # comes first: another person's is of the base, one's own (``self``) is not.
 _PROOF: Final = "proof"
-# What a rule says in words someone wrote, and where it names the person it is about.
-_WORDS: Final = frozenset({"summary", "said", "except"})
+# What a rule says in words someone wrote, and where it names the person it is about. The reason
+# of a grant or a lock is its writer's own words too.
+_WORDS: Final = frozenset({"summary", "said", "except", "reason"})
 _NAMES: Final = frozenset({"about", "person"})
 _OWN_YES: Final = "self"
 # How an author label names a person (``access.actor.actor_label``).

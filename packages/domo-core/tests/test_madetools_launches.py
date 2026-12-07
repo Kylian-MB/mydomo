@@ -497,10 +497,11 @@ async def refusals(session_factory) -> list[WentWrong]:
 
 
 async def test_a_trigger_refused_by_an_owner_s_rule_wakes_him_with_the_reason(
-    session_factory, live_clock, dana, grant
+    session_factory, live_clock, dana, lock_access
 ):
     tool = await add_tool(session_factory, "tally")
-    await grant("made.tally", person=dana, ask="yes")
+    # The owner's "ask me first": nobody can be asked for a launch nobody asked, so it is refused.
+    await lock_access("made.tally", person=dana, ask_me_first=True)
     woken: list[Any] = []
     deps = deps_of(session_factory, live_clock, FakeSandbox(), woken)
     launched = await launch(deps, tool.id, arguments={}, for_whom=ForWhom(dana), cause="trigger")
@@ -525,9 +526,11 @@ async def test_a_trigger_refused_by_an_owner_s_rule_wakes_him_with_the_reason(
     assert "error" not in wake.content
 
 
-async def test_the_same_refusal_next_week_wakes_nobody(session_factory, live_clock, dana, grant):
+async def test_the_same_refusal_next_week_wakes_nobody(
+    session_factory, live_clock, dana, lock_access
+):
     tool = await add_tool(session_factory, "tally")
-    await grant("made.tally", person=dana, ask="yes")
+    await lock_access("made.tally", person=dana, ask_me_first=True)
     woken: list[Any] = []
     deps = deps_of(session_factory, live_clock, FakeSandbox(), woken)
     await launched_for(deps, tool, dana)
@@ -538,18 +541,16 @@ async def test_the_same_refusal_next_week_wakes_nobody(session_factory, live_clo
     assert len(woken) == 1
 
 
-async def test_another_reason_wakes_him_again(session_factory, live_clock, dana, grant):
+async def test_another_reason_wakes_him_again(
+    session_factory, live_clock, dana, lock_access, end_access
+):
     tool = await add_tool(session_factory, "tally")
     woken: list[Any] = []
     deps = deps_of(session_factory, live_clock, FakeSandbox(), woken)
-    asks = await grant("made.tally", person=dana, ask="yes")
+    asks = await lock_access("made.tally", person=dana, ask_me_first=True)
     await launched_for(deps, tool, dana)
-    async with session_factory() as writer:
-        row = await writer.get(type(asks), asks.id)
-        assert row is not None
-        row.revoked_at = live_clock()
-        await writer.commit()
-    await grant("made.tally", person=dana, access="deny")
+    await end_access(asks)
+    await lock_access("made.tally", person=dana)
     live_clock.advance(timedelta(days=1))
     await launched_for(deps, tool, dana)
     assert [row.reason for row in await refusals(session_factory)] == [
@@ -562,9 +563,9 @@ async def test_another_reason_wakes_him_again(session_factory, live_clock, dana,
     ]
 
 
-async def test_a_launch_from_a_turn_is_untouched(session_factory, live_clock, dana, grant):
+async def test_a_launch_from_a_turn_is_untouched(session_factory, live_clock, dana, lock_access):
     tool = await add_tool(session_factory, "tally")
-    await grant("made.tally", for_domo=True, access="deny")
+    await lock_access("made.tally", subject="assistant")
     woken: list[Any] = []
     deps = deps_of(session_factory, live_clock, FakeSandbox(), woken)
     # The turn reads its own refusal: judged here for the house, and nothing noted or woken.
