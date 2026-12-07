@@ -22,11 +22,12 @@ from domo_core.access.models import STARTING_ROLES, AccessGrant, AccessLock
 from domo_core.accounts.actors import actor_of
 from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.channels.turns import app_turn_deps
+from domo_core.chat.models import MessageAction
 from domo_core.conversation.prepare import PLAN_MARKER
 from domo_core.learning.models import WentWrong
 from domo_core.llm.models import Provider, ProviderModel, new_provider_id
 from domo_core.llm.spending_models import SpendingLimit
-from domo_core.llm.types import ChatMessage
+from domo_core.llm.types import ChatMessage, JsonObject, ToolCall
 from domo_core.memory.models import Memory
 from domo_core.memory.told import told
 from domo_core.plans.service import make
@@ -291,3 +292,18 @@ async def facts(session_factory: Any) -> list[WentWrong]:
     async with session_factory() as reader:
         found = await reader.scalars(select(WentWrong).order_by(WentWrong.at, WentWrong.kind))
         return list(found.all())
+
+
+async def action_of(session_factory: Any, action_type: str) -> MessageAction:
+    """The one call of ``action_type`` made in a turn (as ``test_undone`` reads it)."""
+    async with session_factory() as reader:
+        return (
+            await reader.scalars(
+                select(MessageAction).where(MessageAction.action_type == action_type)
+            )
+        ).one()
+
+
+def call(name: str, arguments: JsonObject) -> ToolCall:
+    """A model's call of the tool ``name``."""
+    return ToolCall(f"c-{name}", name, json.dumps(arguments))
