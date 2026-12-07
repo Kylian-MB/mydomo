@@ -1228,6 +1228,7 @@
   "audit.line.madetool.starter": "{when}: one of the tools the assistant came with was put in place, renewed or taken in as his own.",
   "audit.line.listen.heard": "{when}: one of the assistant's own tools heard {count} events from what it listens to.",
   "audit.line.listen.closed": "{when}: one of the assistant's own tools stopped listening for good: what it listened to could no longer be reached.",
+  "audit.line.listen.catch_up_waits": "{when}: one of the assistant's own tools had to wait for its turn to catch up on what it listens to: it had already caught up as often as an hour allows.",
   "audit.line.world.set": "{when}: the assistant corrected what he knows of the house: a place, a thing or who is where.",
   "audit.line.program.ran": "{when}: a program the assistant wrote himself ran once, for {who}.",
   "audit.line.toolsdb.corner_dropped": "{when}: the assistant cleared away what his tools kept for someone who is no longer in the household.",

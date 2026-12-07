@@ -1228,6 +1228,7 @@
   "audit.line.madetool.starter": "{when} : l'un des outils fournis avec l'assistant a été installé, renouvelé ou pris comme le sien.",
   "audit.line.listen.heard": "{when} : l'un des outils de l'assistant a entendu {count} événements de ce qu'il écoute.",
   "audit.line.listen.closed": "{when} : l'un des outils de l'assistant a arrêté d'écouter pour de bon : ce qu'il écoutait ne répondait plus.",
+  "audit.line.listen.catch_up_waits": "{when} : l'un des outils de l'assistant a dû attendre son tour pour se remettre à jour sur ce qu'il écoute : il l'avait déjà fait autant de fois qu'une heure le permet.",
   "audit.line.world.set": "{when} : l'assistant a corrigé ce qu'il sait de la maison : une pièce, une chose ou qui est où.",
   "audit.line.program.ran": "{when} : un programme que l'assistant a écrit lui-même a tourné une fois, pour {who}.",
   "audit.line.toolsdb.corner_dropped": "{when} : l'assistant a effacé ce que ses outils gardaient pour une personne qui n'est plus dans la maison.",
