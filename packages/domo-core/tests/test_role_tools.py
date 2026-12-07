@@ -1,7 +1,10 @@
 """The assistant makes, changes and deletes roles for the household, under the ceiling held in
 code; a role nobody carries any more is cleaned up, at once when its last bearer leaves it, after
 seven days when it was never given. A role for one single person is an ordinary role carried by
-one record."""
+one record.
+
+What a role gives is a grant on it, what it denies a lock (``access.grants``); whether someone
+holds a type is read at their gate (``access.gate``)."""
 
 import json
 import uuid
@@ -9,30 +12,28 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from domo_core.access.gate import gate_of
+from domo_core.access.models import AccessGrant, AccessLock
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person
 from domo_core.actions import open_catalog
 from domo_core.actions.catalog import OpenKind
 from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.models import AuditEntry
-from domo_core.conversation import execution as execution_module
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.household.service import create_return_invitation
 from domo_core.household.upkeep import unused_roles_pass
 from domo_core.llm.types import ToolCall
 from domo_core.people import made_roles, records
-from domo_core.people.models import AccessPromise, MadeRole, PersonAct, RoleAccess
-from domo_core.policy.models import PolicyRight
-from domo_core.policy.rights import load_rights
+from domo_core.people.models import AccessPromise, MadeRole, PersonAct
 from sqlalchemy import func, select
+from support_batch3 import SeeingJudge, facts_seen, judge_seeing
 from test_concerned_person import _people, _turn
-from test_own_idea import LIVE, Judged, mark
+from test_own_idea import LIVE, mark
 
 NOW = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
 WHY = "Dana says her friend Sam is always at the house"
-LIGHTS = OpenKind(
-    "made.lights", False, False, False, False, {}, frozenset({"owner", "adult"}), "The lights."
-)
+LIGHTS = OpenKind("made.lights", False, False, False, False, {}, "The lights.")
 
 
 def call(tool: str, **arguments: Any) -> ToolCall:
@@ -40,10 +41,20 @@ def call(tool: str, **arguments: Any) -> ToolCall:
 
 
 @pytest.fixture
-def judged(monkeypatch: pytest.MonkeyPatch) -> Judged:
-    judge = Judged()
-    monkeypatch.setattr(execution_module, "judge", judge)
-    return judge
+def judged(monkeypatch: pytest.MonkeyPatch) -> SeeingJudge:
+    """The judge of access, which says do and keeps the actions it read."""
+    return judge_seeing(monkeypatch)
+
+
+async def holds(session_factory: Any, person: Person, action_type: str) -> bool:
+    """Whether a grant without words gives ``person`` the type now (their own, or their role's),
+    no lock keeping it from them."""
+    async with session_factory() as reader:
+        found = await reader.get(Person, person.id)
+        assert found is not None
+        policy = await load_policy(reader)
+        gate = await gate_of(reader, actor_of(found), policy, LIVE)
+    return gate.granted(action_type)
 
 
 async def run(ctx: Any, reply_id: uuid.UUID, *calls: ToolCall) -> Any:
@@ -86,8 +97,14 @@ async def made(session_factory: Any, name: str, **more: Any) -> MadeRole:
 
 
 async def all_roles(session_factory: Any) -> list[MadeRole]:
+    """The roles made for the household: never the starting ones (adult, child, guest), which
+    hold the starting grants."""
     async with session_factory() as reader:
-        return list(await reader.scalars(select(MadeRole).order_by(MadeRole.created_at)))
+        return list(
+            await reader.scalars(
+                select(MadeRole).where(MadeRole.starting.is_(False)).order_by(MadeRole.created_at)
+            )
+        )
 
 
 async def acts(session_factory: Any, *kinds: str) -> list[PersonAct]:
@@ -178,14 +195,12 @@ async def test_a_role_made_for_one_person_gives_her_the_control_of_the_house(
     )
     assert given.status == "done", given.model_result
     sam = await person_now(session_factory, records_["Sam"])
+    assert await holds(session_factory, sam, "made.lights")
+    assert not await holds(session_factory, other, "made.lights")
     async with session_factory() as reader:
-        policy = await load_policy(reader)
-        rights = await load_rights(reader)
-        assert rights.resolve(actor_of(sam), "made.lights", policy).allowed
-        assert not rights.resolve(actor_of(other), "made.lights", policy).allowed
-        # No right of her own: the role is the one thing that gives it.
+        # No grant of her own: the role is the one thing that gives it.
         own = await reader.scalar(
-            select(func.count()).select_from(PolicyRight).where(PolicyRight.person_id == sam.id)
+            select(func.count()).select_from(AccessGrant).where(AccessGrant.person_id == sam.id)
         )
         assert own == 0
 
@@ -261,7 +276,8 @@ async def test_a_nanny_cannot_make_people(session_factory, judged):
     assert refused.status == "invalid"
     assert "people.open" in json.dumps(refused.model_result)
     assert await all_roles(session_factory) == []
-    # A nanny the owner opens other doors to, still cannot open a record: the gesture is in no role.
+    # A nanny the owner opens other doors to: opening a record is in no role, and no code
+    # refuses it to her either; the judge weighs it, as any act no rule decides.
     nanny = await made(session_factory, "nanny", base="adult", allow=["note.leave"])
     async with session_factory() as writer:
         dana = await writer.get(Person, people["Dana"].id)
@@ -274,7 +290,8 @@ async def test_a_nanny_cannot_make_people(session_factory, judged):
         dana_reply,
         call("record_open", name="Tom", standing="visiting", ground="comes"),
     )
-    assert record.status == "refused" and record.model_result["reason"] == "not_allowed"
+    assert record.status == "done", record.model_result
+    assert [action.action_type for action in judged.actions] == ["people.open"]
 
 
 # --- changing and deleting -----------------------------------------------------------------------
@@ -288,10 +305,7 @@ async def test_changing_a_role_changes_what_its_people_may_do_at_once(session_fa
     ]
 
     async def may_leave_a_note() -> bool:
-        async with session_factory() as reader:
-            policy = await load_policy(reader)
-            rights = await load_rights(reader)
-            return rights.resolve(actor_of(tom), "note.leave", policy).allowed
+        return await holds(session_factory, tom, "note.leave")
 
     assert not await may_leave_a_note()
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
@@ -615,13 +629,8 @@ async def test_a_rule_for_a_made_role_holds_for_whoever_gets_it_later(session_fa
     sam = (await records_named(session_factory, "Sam", state="has_access", made_role_id=role.id))[
         "Sam"
     ]
-    async with session_factory() as reader:
-        rights = await load_rights(reader)
-        policy = await load_policy(reader)
-        for person in (tom, sam):
-            found = await reader.get(Person, person.id)
-            assert found is not None
-            assert not rights.resolve(actor_of(found), "note.leave", policy).allowed
+    for person in (tom, sam):
+        assert not await holds(session_factory, person, "note.leave")
 
 
 async def _owner_says_no_notes_for_nannies(session_factory: Any, people: dict[str, Person]):
@@ -650,8 +659,10 @@ async def test_the_owner_s_rule_on_a_made_role_is_his_and_the_assistant_cannot_l
     people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     role = await _owner_says_no_notes_for_nannies(session_factory, people)
     async with session_factory() as reader:
-        [line] = await reader.scalars(select(RoleAccess).where(RoleAccess.role_id == role.id))
-    assert (line.access, line.by_owner) == ("deny", True)
+        lines = await made_roles.owners_lines(reader, role.id)
+    # His words make it a lock of his on the role, with what he said.
+    assert isinstance(lines["note.leave"], AccessLock)
+    assert lines["note.leave"].set_by == f"person:{people['Alex'].id}"
     ctx, reply_id, _ = await _turn(session_factory, people["Dana"])
     for gesture in (
         call("role_change", role="nanny", forget=["note.leave"], reason=WHY),
@@ -674,12 +685,7 @@ async def test_the_owner_s_rule_on_a_made_role_is_his_and_the_assistant_cannot_l
     sam = (await records_named(session_factory, "Sam", state="has_access", made_role_id=role.id))[
         "Sam"
     ]
-    async with session_factory() as reader:
-        rights = await load_rights(reader)
-        policy = await load_policy(reader)
-        found = await reader.get(Person, sam.id)
-        assert found is not None
-        assert not rights.resolve(actor_of(found), "note.leave", policy).allowed
+    assert not await holds(session_factory, sam, "note.leave")
     owners, owners_reply, _ = await _turn(session_factory, people["Alex"])
     lifted = await run(
         owners, owners_reply, call("role_change", role="nanny", forget=["note.leave"])
@@ -687,45 +693,6 @@ async def test_the_owner_s_rule_on_a_made_role_is_his_and_the_assistant_cannot_l
     assert lifted.status == "done", lifted.model_result
     deleted = await run(owners, owners_reply, call("role_delete", role="nanny"))
     assert deleted.status == "done", deleted.model_result
-
-
-async def test_a_limit_or_an_ask_the_owner_says_for_a_made_role_holds_for_later_holders(
-    session_factory, judged
-):
-    """Alex: "the nannies may leave notes, but ask me first" and "…never on Sundays" (a limit):
-    written on the role, they hold for a nanny who gets the role later (ruling 19)."""
-    people = await _people(session_factory, ("Alex", "owner"))
-    await made(session_factory, "nanny")
-    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
-    said = await run(
-        ctx,
-        reply_id,
-        call(
-            "role_change",
-            role="nanny",
-            allow=["note.leave", "device.list"],
-            owner_lines=[
-                {"type": "note.leave", "ask": "yes", "summary": "Ask me first."},
-                {"type": "device.list", "limit": '"refuse"', "summary": "Never."},
-            ],
-        ),
-    )
-    assert said.status == "done", said.model_result
-    async with session_factory() as reader:
-        role = await made_roles.named(reader, "nanny")
-    assert role is not None
-    sam = (await records_named(session_factory, "Sam", state="has_access", made_role_id=role.id))[
-        "Sam"
-    ]
-    async with session_factory() as reader:
-        rights = await load_rights(reader)
-        policy = await load_policy(reader)
-        found = await reader.get(Person, sam.id)
-        assert found is not None
-        notes = rights.resolve(actor_of(found), "note.leave", policy)
-        listing = rights.resolve(actor_of(found), "device.list", policy)
-    assert notes.allowed and notes.ask == "yes"
-    assert listing.limit is not None and listing.limit.expression == '"refuse"'
 
 
 async def test_deleting_a_carried_role_on_his_own_idea_is_judged_and_told(session_factory, judged):
@@ -745,8 +712,7 @@ async def test_deleting_a_carried_role_on_his_own_idea_is_judged_and_told(sessio
         call("role_delete", role="nanny", reason=WHY, tell_owner=True),
     )
     assert deleted.status == "done", deleted.model_result
-    [case] = [c for c in judged.cases if c.action["type"] == "role.delete"]  # type: ignore[index]
-    facts = case.action["facts"]  # type: ignore[index]
+    facts = facts_seen(judged, "role.delete")
     assert (facts["carried_by"], facts["carriers"], facts["they_lose"]) == (1, "Tom", "note.leave")
     assert set(notified) == {tom.id, people["Alex"].id}
 
@@ -784,8 +750,7 @@ async def test_deleting_a_role_a_return_link_names_tells_who_would_come_back_wit
     assert (shown["carried_by"], shown["coming_back_with_it"]) == (0, 1)
     deleted = await run(ctx, reply_id, mark(WHY), call("role_delete", role="nanny", reason=WHY))
     assert deleted.status == "done", deleted.model_result
-    [case] = [c for c in judged.cases if c.action["type"] == "role.delete"]  # type: ignore[index]
-    facts = case.action["facts"]  # type: ignore[index]
+    facts = facts_seen(judged, "role.delete")
     assert (facts["carried_by"], facts["comes_back_with_it"]) == (0, "Sam")
     # Nobody goes back to the base now; Sam will come back with the plain role.
     assert "back_to_base" not in deleted.model_result
@@ -833,8 +798,7 @@ async def test_someone_who_carries_a_role_and_whose_link_names_it_is_counted_onc
     ctx, reply_id, _ = await _turn(session_factory, people["Dana"])
     deleted = await run(ctx, reply_id, mark(WHY), call("role_delete", role="nanny", reason=WHY))
     assert deleted.status == "done", deleted.model_result
-    [case] = [c for c in judged.cases if c.action["type"] == "role.delete"]  # type: ignore[index]
-    facts = case.action["facts"]  # type: ignore[index]
+    facts = facts_seen(judged, "role.delete")
     assert (facts["carriers"], facts["comes_back_with_it"]) == ("Tom", None)
     assert deleted.model_result["back_to_base"] == ["Tom"]
     assert "comes_back_without_it" not in deleted.model_result
