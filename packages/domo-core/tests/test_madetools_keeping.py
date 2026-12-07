@@ -114,7 +114,6 @@ async def tool_with_versions(
         writer.add(
             ActionKind(
                 action_type=f"made.{name}",
-                default_roles=["owner", "adult", "child"],
                 description=f"Launch {name}.",
             )
         )

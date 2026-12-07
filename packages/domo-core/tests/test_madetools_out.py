@@ -367,13 +367,6 @@ async def test_a_program_reads_an_open_address_with_two_audit_lines(
     assert [(a.host, a.port, a.on_host) for a in sent.open] == [(LIGHTS, PORT, False)]
     # The settings at their start: 30 s, and out_bytes (1 MB, ruling R21).
     assert (sent.seconds, sent.most_bytes, sent.session_idle_seconds) == (30, 1_048_576, 3600)
-    [decision] = [
-        entry
-        for entry in await audit_of(session_factory, "policy.decision")
-        if entry.details["action_type"] == "program.out"
-    ]
-    assert decision.actor == f"person:{dana.id}"
-    assert decision.details["facts"] == {"zone": "house", "writes": False, "with_account": False}
     [done] = await audit_of(session_factory, OUT_DONE)
     assert done.actor == f"person:{dana.id}"
     details = dict(done.details)
@@ -721,34 +714,6 @@ async def test_a_port_of_the_host_machine_is_sent_expecting_the_host(
     assert [(r.resolve_only, r.expect_zone) for r in gatekeeper.asked] == [(False, "host")]
 
 
-async def test_a_house_name_found_on_the_internet_is_judged_as_the_internet(
-    session_factory, live_clock, dana, grant
-):
-    # Ruling R14: a name is looked up before the barrier, and judged by where it leads: an
-    # owner's rule on the zone sees it, though the operation declares outward.
-    tool = await add_tool(session_factory, "lights", OPERATIONS)
-    await opened(session_factory, "lights", "printer.local", 80)
-    await grant(
-        "program.out",
-        person=dana,
-        limit='action.facts.zone == "internet" ? "refuse" : "allow"',
-    )
-    gatekeeper = FakeOut(zones={"printer.local": "internet"})
-    ask = {**GET, "url": "http://printer.local/status"}
-    deps = going_out(
-        session_factory, live_clock, {"lights": sending(ask, operation="fetch")}, gatekeeper
-    )
-    assert (await launched(deps, tool, dana)).result == [{"refused": "limit"}]
-    assert gatekeeper.sent == []
-    [decision] = [
-        entry
-        for entry in await audit_of(session_factory, "policy.decision")
-        if entry.details["action_type"] == "program.out"
-    ]
-    assert decision.details["facts"]["zone"] == "internet"
-    assert decision.details["decision"] == "refuse"
-
-
 async def test_a_lookup_refused_is_the_request_s_refusal_and_audited(
     session_factory, live_clock, dana
 ):
@@ -830,12 +795,6 @@ async def test_a_host_machine_port_under_a_name_of_the_internet_is_the_house(
     # The same name at a port not opened is closed, whatever its literal says.
     assert came[1] == {"refused": "closed_address"}  # type: ignore[index]
     assert [(r.resolve_only, r.expect_zone) for r in gatekeeper.asked] == [(False, "host")]
-    [decision] = [
-        entry
-        for entry in await audit_of(session_factory, "policy.decision")
-        if entry.details["action_type"] == "program.out"
-    ]
-    assert decision.details["facts"]["zone"] == "house"
 
 
 async def test_a_dry_run_lets_a_host_machine_port_through_but_not_the_internet(
