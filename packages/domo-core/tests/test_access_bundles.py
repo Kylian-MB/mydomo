@@ -10,7 +10,12 @@ from domo_core.actions.catalog import needs_the_judge
 
 def test_the_migration_writes_the_bundles_of_the_code():
     migration = importlib.import_module("domo_core.migrations.versions.0088_starting_bundles")
-    assert dict(STARTING_GRANTS) == migration.STARTING_GRANTS
+    step_3 = importlib.import_module("domo_core.migrations.versions.0089_step_3_bundles")
+    written = {
+        holder: tuple(sorted({*types, *step_3.STEP_3_GRANTS.get(holder, ())}))
+        for holder, types in migration.STARTING_GRANTS.items()
+    }
+    assert dict(STARTING_GRANTS) == written
 
 
 def test_no_bundle_opens_what_the_judge_weighs_or_the_base():

@@ -870,6 +870,10 @@ async def remove(session: AsyncSession, rule: Rule, *, by: str, now: datetime) -
                 RoleAccess.set_by == rule.writer,
             )
         )
+        # Not at the top: the roles read the owner's rules.
+        from domo_core.people.made_roles import end_lines
+
+        await end_lines(session, UUID(role_id), [action_type])
     elif kind == "key_line":
         await session.execute(delete(ProviderUser).where(ProviderUser.id == UUID(rest)))
     elif kind == "spending_limit":

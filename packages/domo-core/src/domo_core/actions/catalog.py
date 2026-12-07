@@ -283,6 +283,13 @@ _KNOWN: Final[tuple[str, ...]] = (
     # knowledge, like his memory: in everyone's turn, never judged nor shown.
     "world.look",
     "world.set",
+    # Access written by the assistant (step 3, part 3.5): who may write what is the code's
+    # (``access.grants``), whether it is done now access's.
+    "access.look",
+    "access.give",
+    "access.withdraw",
+    "access.lock",
+    "access.unlock",
     # The plans Domo sets for himself (0.9.0, spec 6.9): everyone's turn may, never judged nor
     # shown; what he does once one is due is checked then.
     "plan.set",
@@ -423,6 +430,10 @@ MEMORY_ACTIONS: Final = frozenset(
 )
 # What Domo knows of the world of the house: he looks in it and corrects it, his judgement.
 WORLD_ACTIONS: Final = frozenset({"world.look", "world.set"})
+# Giving and taking access (step 3): offered to everyone, the code says who may write what.
+ACCESS_ACTIONS: Final = frozenset(
+    {"access.look", "access.give", "access.withdraw", "access.lock", "access.unlock"}
+)
 # The plans Domo sets for himself, in anyone's turn (spec 6.9: each person's own plans).
 PLAN_ACTIONS: Final = frozenset({"plan.set", "plan.change", "plan.cancel"})
 # The name the person calls Domo by, and the names they use for the others, theirs alone
@@ -623,6 +634,7 @@ _EVERYONES_ACTIONS: Final = (
     | _OWN_DEVICE_ACTIONS
     | MEMORY_ACTIONS
     | WORLD_ACTIONS
+    | ACCESS_ACTIONS
     | PLAN_ACTIONS
     | NAME_ACTIONS
     | DELIVERY_ACTIONS

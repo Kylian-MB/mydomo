@@ -20,9 +20,9 @@ is in force on the kept record (the other is revoked until a split); of two spen
 key, the lower; of two places on the successors' list, the better rank. What stays is out of every
 listing with the absorbed record (it is merged), is there again after a split, and goes when the
 trace is emptied. When the kept record is the owner's, nothing that would bind him lands on him:
-the other record's personal rights and spending limits stay with it, and its child mark is not
-his. Nor does its voice (``voice_refs``, so its prints, and a moment reserved for it): heard as the
-owner's it would act with his rights, sure; left on the merged record it is nobody known to the
+the other record's personal rights, locks and spending limits stay with it, and its child mark is
+not his. Nor does its voice (``voice_refs``, so its prints, and a moment reserved for it): heard as
+the owner's it would act with his rights, sure; left on the merged record it is nobody known to the
 voice (the record is not in the household) and names that record, never him, so it is never
 learnt as his either (``channels.voice.prints``: the cost, for an owner whose own second record
 it was, is said there), is that person's again after a split, and goes with the record when the
@@ -120,6 +120,8 @@ _DIRECTIVES: Final = "owner_directives.person_id"
 _NOT_ON_THE_OWNER: Final = (
     _RIGHTS,
     _LIMITS,
+    # A lock on the other record: nobody locks the owner (``access.grants``).
+    "access_locks.person_id",
     "voice_refs.person_id",
     "voice_moments.person_id",
 )

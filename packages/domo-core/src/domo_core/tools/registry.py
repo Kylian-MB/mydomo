@@ -13,6 +13,13 @@ them: a chain of actions holds only the tools the person is shown) and are re-ex
 from collections.abc import Mapping
 from types import MappingProxyType
 
+from domo_core.tools.access_tools import (
+    AccessGive,
+    AccessLook,
+    AccessWithdraw,
+    LockLift,
+    LockSet,
+)
 from domo_core.tools.agreements import AgreementDrop, AgreementKeep
 from domo_core.tools.chain import ChainContinue, DoInOrder
 from domo_core.tools.confirmation_tools import (
@@ -160,6 +167,11 @@ _TOOLS: tuple[InternalTool, ...] = (
     AskBeforeActing(),
     ActOnMyOwn(),
     Emergency(),
+    AccessLook(),
+    AccessGive,
+    AccessWithdraw,
+    LockSet,
+    LockLift,
     AskingAgreed(),
     PolicyShow(),
     PolicyUpdate(),

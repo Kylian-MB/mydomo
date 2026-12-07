@@ -34,12 +34,13 @@ from types import MappingProxyType
 from typing import Final, Literal
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, select
+from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy import delete as delete_rows
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
 from domo_core.access.actor import DOMO_LABEL, ROLES
+from domo_core.access.models import AccessGrant, AccessLock
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import ROLE_CEILING, ROLE_MAY_DENY
 from domo_core.actions.open_catalog import load_policy
@@ -284,6 +285,50 @@ async def _set_accesses(
         )
         for action_type, access in given.items()
     )
+    await bundle(session, role_id, given, set_by="domo" if owner is None else f"person:{owner}")
+
+
+# The reason a line of a made role keeps in access (its words are the role's own).
+_A_LINE: Final = "a line of this role"
+
+
+async def end_lines(session: AsyncSession, role_id: UUID, action_types: Sequence[str]) -> None:
+    """The grants and locks of the role on ``action_types`` ended (``access``: never deleted)."""
+    if not action_types:
+        return
+    for model in (AccessGrant, AccessLock):
+        await session.execute(
+            update(model)
+            .where(
+                model.role_id == role_id,
+                model.scope_kind == "type",
+                model.scope.in_(list(action_types)),
+                model.ended_at.is_(None),
+            )
+            .values(ended_at=func.clock_timestamp())
+        )
+
+
+async def bundle(
+    session: AsyncSession, role_id: UUID, given: Mapping[str, Access], *, set_by: str
+) -> None:
+    """The role as a bundle of access (design of step 3, part 3.5): each type it allows a grant on
+    the role, each it denies a lock, replacing what it said of that type. Written beside its lines
+    (``role_accesses``) until those go (ledger R31). Flushed."""
+    await end_lines(session, role_id, list(given))
+    for action_type, access in given.items():
+        model = AccessGrant if access == "allow" else AccessLock
+        session.add(
+            model(
+                subject_kind="role",
+                role_id=role_id,
+                scope_kind="type",
+                scope=action_type,
+                reason=_A_LINE,
+                set_by=set_by,
+            )  # fmt: skip
+        )
+    await session.flush()
 
 
 def _given(allow: Sequence[str], deny: Sequence[str]) -> dict[str, Access]:
@@ -373,6 +418,7 @@ async def change(
                 RoleAccess.role_id == role.id, RoleAccess.action_type.in_(list(forget))
             )
         )
+        await end_lines(session, role.id, list(forget))
     await _set_accesses(session, role.id, _given(allow, deny), by_owner=by_owner, lines=lines)
     await _trace(session, "role_changed", role, by=by, reason=reason, turn_of=turn_of, now=now)
     return role
@@ -459,6 +505,13 @@ async def delete(
     for holder in holders:
         holder.made_role_id = None
     role.deleted_at = now
+    # Its bundle ends with it: nobody holds it now, and nobody will.
+    for model in (AccessGrant, AccessLock):
+        await session.execute(
+            update(model)
+            .where(model.role_id == role.id, model.ended_at.is_(None))
+            .values(ended_at=now)
+        )
     await session.flush()
     await _trace(session, "role_deleted", role, by=by, reason=reason, turn_of=turn_of, now=now)
     carried = [holder.id for holder in holders]

@@ -11,8 +11,15 @@ never in a bundle: natural access, a grant on a thing, or the judge. A child and
 correct the world (``world.set``: a room, whose a thing is, its marks) without the judge: those
 facts open rights (part 3.7).
 
-Migration 0088 writes this list as it is today, frozen; ``tests/test_access_bundles.py`` checks
-that the two agree, and the tests' database is seeded from here.
+Two kinds of types are new in step 3 (ledger R32): giving and locking access (``access.give``,
+``access.withdraw``, ``access.lock``, ``access.unlock``) are never in a bundle (who may write is
+the code's, whether now access's), and looking at access is the judge's (who holds what is the
+household's own business); saying an emergency is in every bundle that holds the assistant's own
+mark (``confirmation.own_idea``), as that mark is (``STEP_3``).
+
+Migration 0088 writes the 0.18.0 list as it was, frozen, and 0089 adds ``STEP_3``;
+``tests/test_access_bundles.py`` checks that the two agree with this module, and the tests'
+database is seeded from here.
 """
 
 from collections.abc import Mapping
@@ -20,9 +27,20 @@ from types import MappingProxyType
 from typing import Final
 
 from domo_core.access.grants import NEVER_IN_A_ROLE
-from domo_core.actions.catalog import ALLOWED_ACTIONS, DOMO_ACTIONS, is_made, needs_the_judge
+from domo_core.actions.catalog import (
+    ACCESS_ACTIONS,
+    ALLOWED_ACTIONS,
+    DOMO_ACTIONS,
+    EMERGENCY,
+    is_made,
+    needs_the_judge,
+)
 
 _WORLD: Final = frozenset({"world.set"})
+# The types step 3 adds to the bundles that hold the assistant's own mark (migration 0089).
+STEP_3: Final = frozenset({EMERGENCY})
+# Never in a bundle: the code says who may write access.
+_WRITES_ACCESS: Final = ACCESS_ACTIONS - {"access.look"}
 
 
 def _quiet(types: frozenset[str]) -> tuple[str, ...]:
@@ -30,7 +48,10 @@ def _quiet(types: frozenset[str]) -> tuple[str, ...]:
         sorted(
             kind
             for kind in types
-            if not needs_the_judge(kind) and not is_made(kind) and kind not in NEVER_IN_A_ROLE
+            if not needs_the_judge(kind)
+            and not is_made(kind)
+            and kind not in NEVER_IN_A_ROLE
+            and kind not in _WRITES_ACCESS
         )
     )
 
