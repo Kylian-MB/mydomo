@@ -42,6 +42,8 @@ import anyio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.judge import judge_prompt
+from domo_core.access.judge import read_verdict as read_access_verdict
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import PolicyTables
@@ -63,7 +65,6 @@ from domo_core.llm.types import (
 from domo_core.people.models import MadeRole
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import RightsTable
-from domo_core.prompts import yes_weighing_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -339,6 +340,22 @@ def read_verdict(answer: str) -> Verdict | None:
     return Verdict(kind, reason)
 
 
+def read_judged(answer: str) -> Verdict | None:
+    """The judge's verdict on a yes (``access.judge.read_verdict``), as this module reads it:
+    ``do`` lets the yes run, ``ask`` sends it to the owner, ``do_not`` declines it, with its
+    reason cut to ``MAX_WEIGHED_REASON_LENGTH``; ``None`` when it says no verdict."""
+    read = read_access_verdict(answer)
+    if read is None:
+        return None
+    said = read[0]
+    if said.verdict == "do":
+        return Verdict("run")
+    reason = said.reason
+    if len(reason) > MAX_WEIGHED_REASON_LENGTH:
+        reason = reason[: MAX_WEIGHED_REASON_LENGTH - 1] + "…"
+    return Verdict("owner" if said.verdict == "ask" else "decline", reason)
+
+
 async def weigh(
     model_of: ModelOf | None, owner_id: uuid.UUID | None, case: YesCase
 ) -> Verdict | None:
@@ -350,14 +367,15 @@ async def weigh(
     if model_of is None or owner_id is None:
         return None
     pieces: list[str] = []
-    given = json.dumps(case.as_json(), ensure_ascii=False)
+    # The judge of access weighs it, in its case ``weigh`` (design of step 3, 3.8).
+    given = json.dumps({"case": "weigh", **case.as_json()}, ensure_ascii=False)
     with anyio.move_on_after(WEIGHING_SECONDS):
         try:
             model = await model_of(owner_id)
             if model is None:
                 return None
             stream = model.stream(
-                system=yes_weighing_prompt(),
+                system=judge_prompt(),
                 messages=[ChatMessage("user", given)],
                 max_output_tokens=WEIGHING_OUTPUT_TOKENS,
                 think=False,
@@ -375,7 +393,7 @@ async def weigh(
             # Whatever went wrong runs nothing and refuses nothing: the yes stays held.
             logger.warning("A yes could not be weighed (%s)", type(error).__name__)
             return None
-        return read_verdict("".join(pieces))
+        return read_judged("".join(pieces))
     logger.info("A yes took too long to weigh")
     return None
 

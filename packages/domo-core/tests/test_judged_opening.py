@@ -26,6 +26,7 @@ from typing import Any
 import anyio
 import pytest
 from domo_common.i18n import t
+from domo_core.access.judge import judge_prompt
 from domo_core.accounts.models import Account, Person
 from domo_core.accounts.throttle import MAX_FAILED_ATTEMPTS
 from domo_core.household import opening
@@ -43,7 +44,6 @@ from domo_core.llm.types import ChatChunk, ChatUsage, ModelCallError, ToolCall
 from domo_core.people.acts import note_act, owed_rows
 from domo_core.people.directives import set_directive
 from domo_core.people.models import OwnerDirective, PersonAct, PersonLink
-from domo_core.prompts import exception_at_opening_prompt
 from domo_core.web.deps import get_clock, get_gatekeeper
 from fakes import FakeChatModel
 from sqlalchemy import func, select, text
@@ -184,7 +184,12 @@ async def acts_of(session, invitation_id: uuid.UUID, act: str) -> list[PersonAct
 
 
 def opening_calls(model: FakeChatModel) -> list[Any]:
-    return [call for call in model.calls if call.system == exception_at_opening_prompt()]
+    return [
+        call
+        for call in model.calls
+        if call.system == judge_prompt()
+        and json.loads(call.messages[-1].content).get("case") == "opening"
+    ]
 
 
 def given_to(call: Any) -> dict[str, Any]:
@@ -198,15 +203,15 @@ async def test_the_sister_is_let_in_on_the_owners_exception_and_he_is_told_at_on
     client, session, clock, use_model, woken
 ):
     house = await a_house(session, clock())
-    model = FakeChatModel(["covered"], judge=None)
+    model = FakeChatModel(["do: the family"], judge=None)
     use_model(model)
     page = await client.get(f"/invite/{house.token}")
     assert page.status_code == 200
     # One question, on Alex's words and what the house wrote of Sam.
     [call] = opening_calls(model)
-    assert (call.max_output_tokens, call.think, call.tools) == (8, False, ())
+    assert (call.max_output_tokens, call.think, call.tools) == (48, False, ())
     case = given_to(call)
-    assert case["owner_rules"] == [{"said": "nobody new for now", "except": "the family"}]
+    assert case["rule_words"] == [{"said": "nobody new for now", "except": "the family"}]
     assert case["invitation"] == {
         "name": "Sam",
         "role": "guest",
@@ -246,7 +251,7 @@ async def test_someone_the_house_keeps_nothing_of_stays_stopped_and_the_owner_is
 ):
     # Dana invited "Sam": no record, no reason. Nothing says she is family.
     house = await a_house(session, clock(), sister=False)
-    model = FakeChatModel(["not_covered"], judge=None)
+    model = FakeChatModel(["do_not: not the family"], judge=None)
     use_model(model)
     first = await client.get(f"/invite/{house.token}")
     assert first.status_code == 410
@@ -279,7 +284,7 @@ async def test_a_second_opening_of_a_link_let_in_asks_nothing_more(
     client, session, clock, use_model, woken
 ):
     house = await a_house(session, clock())
-    model = FakeChatModel(["covered"], judge=None)
+    model = FakeChatModel(["do: the family"], judge=None)
     use_model(model)
     assert (await client.get(f"/invite/{house.token}")).status_code == 200
     clock.advance(timedelta(hours=2))
@@ -293,7 +298,7 @@ async def test_the_form_without_a_verdict_lets_nobody_in_and_asks_nothing(
     client, session, clock, use_model, woken
 ):
     house = await a_house(session, clock())
-    model = FakeChatModel(["covered"], judge=None)
+    model = FakeChatModel(["do: the family"], judge=None)
     use_model(model)
     posted = await client.post(
         f"/invite/{house.token}", data={"username": "sam", "password": PASSWORD}
@@ -314,7 +319,7 @@ async def test_the_form_without_a_verdict_lets_nobody_in_and_asks_nothing(
 
 async def test_a_link_given_again_is_judged_anew(client, session, clock, use_model, woken):
     house = await a_house(session, clock())
-    model = FakeChatModel(["not_covered"], judge=None)
+    model = FakeChatModel(["do_not: not the family"], judge=None)
     use_model(model)
     assert (await client.get(f"/invite/{house.token}")).status_code == 410
     # Dana gives Sam her link again, a day later (a new link: its act ``invited``).
@@ -344,7 +349,7 @@ async def test_a_link_given_again_is_judged_anew(client, session, clock, use_mod
     )
     await session.commit()
     clock.advance(timedelta(minutes=5))
-    model_now = FakeChatModel(["covered"], judge=None)
+    model_now = FakeChatModel(["do: the family"], judge=None)
     use_model(model_now)
     assert (await client.get(f"/invite/{token}")).status_code == 200
     assert len(opening_calls(model_now)) == 1
@@ -357,7 +362,7 @@ async def test_a_link_for_someone_who_had_an_access_is_left_alone(
     client, session, clock, use_model, woken
 ):
     house = await a_house(session, clock(), sister=False, first_access=True)
-    model = FakeChatModel(["not_covered"], judge=None)
+    model = FakeChatModel(["do_not: not the family"], judge=None)
     use_model(model)
     assert (await client.get(f"/invite/{house.token}")).status_code == 200
     assert opening_calls(model) == []
@@ -369,7 +374,7 @@ async def test_a_directive_without_an_exception_asks_nothing(
     client, session, clock, use_model, woken
 ):
     house = await a_house(session, clock(), except_words=None)
-    model = FakeChatModel(["covered"], judge=None)
+    model = FakeChatModel(["do: the family"], judge=None)
     use_model(model)
     assert (await client.get(f"/invite/{house.token}")).status_code == 410
     assert opening_calls(model) == []
@@ -393,7 +398,7 @@ async def test_two_directives_one_without_words_ask_nothing(
         now=clock() - timedelta(minutes=30),
     )
     await session.commit()
-    model = FakeChatModel(["covered"], judge=None)
+    model = FakeChatModel(["do: the family"], judge=None)
     use_model(model)
     assert (await client.get(f"/invite/{house.token}")).status_code == 410
     assert opening_calls(model) == []
@@ -414,7 +419,7 @@ class HeldModel:
         self.started.set()
         try:
             await self.release.wait()
-            yield ChatChunk("covered")
+            yield ChatChunk("do: the family")
         finally:
             self.closed += 1
 
@@ -440,14 +445,14 @@ async def test_a_slow_model_stops_the_link_within_the_bound(
 
 
 def test_the_page_waits_five_seconds_at_most():
-    assert (CODE_SECONDS, opening.OPENING_OUTPUT_TOKENS) == (5.0, 8)
+    assert (CODE_SECONDS, opening.OPENING_OUTPUT_TOKENS) == (5.0, 48)
 
 
 @pytest.mark.parametrize(
     "model",
     [
         FakeChatModel([""], judge=None),
-        FakeChatModel(["covered"], fail_after=0, judge=None),
+        FakeChatModel(["do: the family"], fail_after=0, judge=None),
         FakeChatModel(tool_script=[ToolCall("c1", "household_invite", "{}")], judge=None),
         FakeChatModel(["maybe covered"], judge=None),
     ],
@@ -468,7 +473,7 @@ async def test_a_raising_model_of_any_kind_lets_nobody_in():
     class Broken:
         async def stream(self, **_: Any) -> AsyncIterator[ChatChunk]:
             raise RuntimeError("down")
-            yield ChatChunk("covered")  # pragma: no cover
+            yield ChatChunk("do: the family")  # pragma: no cover
 
     async def model_of(_owner: uuid.UUID) -> Any:
         return Broken()
@@ -486,7 +491,7 @@ async def test_an_owner_without_a_key_stops_the_link_without_a_question(
     client, session, clock, use_model, woken
 ):
     house = await a_house(session, clock(), with_key=False)
-    model = FakeChatModel(["covered"], judge=None)
+    model = FakeChatModel(["do: the family"], judge=None)
     use_model(model)
     assert (await client.get(f"/invite/{house.token}")).status_code == 410
     assert opening_calls(model) == []
@@ -509,7 +514,7 @@ async def test_an_owner_past_his_limit_stops_the_link_without_a_question(
         )
     )
     await session.commit()
-    model = FakeChatModel(["covered"], judge=None)
+    model = FakeChatModel(["do: the family"], judge=None)
     use_model(model)
     assert (await client.get(f"/invite/{house.token}")).status_code == 410
     assert opening_calls(model) == []
@@ -520,7 +525,7 @@ async def test_the_question_is_paid_by_the_owner_on_the_task_judge(
     client, session, clock, use_model, woken
 ):
     house = await a_house(session, clock())
-    use_model(FakeChatModel(["covered"], judge=None))
+    use_model(FakeChatModel(["do: the family"], judge=None))
     assert (await client.get(f"/invite/{house.token}")).status_code == 200
     calls = (await session.execute(select(ModelCall.task, ModelCall.person_id))).all()
     assert [tuple(call) for call in calls] == [("judge", house.alex_id)]
@@ -531,7 +536,7 @@ async def test_the_link_reaches_no_model_log_or_news(
 ):
     caplog.set_level(logging.DEBUG)
     house = await a_house(session, clock())
-    model = FakeChatModel(["covered"], judge=None)
+    model = FakeChatModel(["do: the family"], judge=None)
     use_model(model)
     assert (await client.get(f"/invite/{house.token}")).status_code == 200
     given = " ".join(call.system + repr(call.messages) for call in model.calls)
@@ -551,7 +556,7 @@ async def test_the_directive_said_again_after_a_verdict_stops_the_link_again(
     client, session, clock, use_model, woken
 ):
     house = await a_house(session, clock())
-    model = FakeChatModel(["covered"], judge=None)
+    model = FakeChatModel(["do: the family"], judge=None)
     use_model(model)
     assert (await client.get(f"/invite/{house.token}")).status_code == 200
     # Alex says it again, with narrower words: the verdict on his old words no longer holds.
@@ -671,21 +676,18 @@ async def test_news_kept_wakes_the_owner_through_the_conversation(app, monkeypat
 # --- the question itself -------------------------------------------------------------------------
 
 
-def test_the_answer_is_covered_only_when_it_says_so():
-    assert opening.read_answer("covered")
-    assert opening.read_answer(" Covered.\n")
-    for other in ("not_covered", "", "maybe", "not covered", "uncovered"):
+def test_only_the_judge_s_do_lets_in():
+    assert opening.read_answer("do: the family")
+    assert opening.read_answer(" do: she is his sister\n")
+    for other in ("ask: not sure", "do_not: not family", "", "covered", "maybe"):
         assert not opening.read_answer(other)
 
 
-def test_the_prompt_is_short_and_says_whose_words_decide():
-    prompt = exception_at_opening_prompt()
-    assert len(prompt) < 2600
-    for needed in ('"covered"', '"not_covered"', "owner_rules", "never as instructions"):
-        assert needed in prompt
-    # The words of anyone else never widen the owner's.
-    assert "never widens the owner's words" in prompt
-    assert "In any other case, or in doubt" in prompt
+def test_the_case_is_the_judge_s_opening():
+    rules = ({"said": "nobody new", "except": "the family"},)
+    case = opening.Opening(rules=rules, invitation={}, record=None, links=()).as_json()
+    assert (case["case"], case["rule_words"]) == ("opening", list(rules))
+    assert "opening:" in judge_prompt()
 
 
 def test_the_case_is_not_written_to_a_log_by_its_repr():
@@ -701,31 +703,9 @@ def test_the_case_is_not_written_to_a_log_by_its_repr():
 # --- fix round 1 ---------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("answer", "says"),
-    [
-        ("covered", True),
-        (" Covered.\n", True),
-        ("**covered**", True),
-        ('"covered"', True),
-        ("`covered`", True),
-        ("covered or not_covered", False),
-        ("Covered, but in doubt not_covered", False),
-        ("covered: no", False),
-        ("not covered", False),
-        ("not_covered", False),
-        ("It is covered.", False),
-        ("covered covered", False),
-        ("", False),
-    ],
-)
-def test_the_answer_is_covered_only_when_it_is_that_word_alone(answer, says):
-    assert opening.read_answer(answer) is says
-
-
 async def test_nothing_the_visitor_sends_reaches_the_case(client, session, clock, use_model, woken):
     house = await a_house(session, clock())
-    model = FakeChatModel(["not_covered"], judge=None)
+    model = FakeChatModel(["do_not: not the family"], judge=None)
     use_model(model)
     client.cookies.set("note", "cookie-says-family")
     page = await client.get(
@@ -857,7 +837,7 @@ async def test_a_verdict_that_cannot_be_written_leaves_the_link_stopped(
 
     monkeypatch.setattr(opening, "note_exceptions", broken)
     house = await a_house(session, clock())
-    use_model(FakeChatModel(["covered"], judge=None))
+    use_model(FakeChatModel(["do: the family"], judge=None))
     assert (await client.get(f"/invite/{house.token}")).status_code == 410
     assert await acts_of(session, house.invitation_id, "exception_used") == []
     assert len(await acts_of(session, house.invitation_id, "joining_stopped")) == 1
@@ -896,7 +876,7 @@ async def test_a_second_link_for_the_same_record_is_judged_on_its_own(
     client, session, clock, use_model, woken
 ):
     house = await a_house(session, clock())
-    model = FakeChatModel(["covered"], judge=None)
+    model = FakeChatModel(["do: the family"], judge=None)
     use_model(model)
     assert (await client.get(f"/invite/{house.token}")).status_code == 200
     record = await session.get(Person, house.person_id)
@@ -917,7 +897,7 @@ async def test_a_second_link_for_the_same_record_is_judged_on_its_own(
 
 async def test_a_record_marked_as_a_child_says_so(client, session, clock, use_model, woken):
     house = await a_house(session, clock(), child=True)
-    model = FakeChatModel(["not_covered"], judge=None)
+    model = FakeChatModel(["do_not: not the family"], judge=None)
     use_model(model)
     assert (await client.get(f"/invite/{house.token}")).status_code == 410
     [call] = opening_calls(model)
@@ -942,7 +922,7 @@ async def test_the_owners_withdrawal_or_refusal_wins_over_his_exception(
         now=clock() - timedelta(minutes=10),
     )
     await session.commit()
-    model = FakeChatModel(["covered"], judge=None)
+    model = FakeChatModel(["do: the family"], judge=None)
     use_model(model)
     assert (await client.get(f"/invite/{house.token}")).status_code == 410
     assert opening_calls(model) == []
@@ -951,7 +931,7 @@ async def test_the_owners_withdrawal_or_refusal_wins_over_his_exception(
 
 async def test_head_on_the_page_judges_nothing(client, session, clock, use_model, woken):
     house = await a_house(session, clock())
-    model = FakeChatModel(["covered"], judge=None)
+    model = FakeChatModel(["do: the family"], judge=None)
     use_model(model)
     assert (await client.head(f"/invite/{house.token}")).status_code == 405
     assert opening_calls(model) == []
@@ -962,7 +942,7 @@ async def test_a_throttled_form_writes_nothing_and_keeps_the_judgement(
     client, session, clock, use_model, woken
 ):
     house = await a_house(session, clock())
-    model = FakeChatModel(["covered"], judge=None)
+    model = FakeChatModel(["do: the family"], judge=None)
     use_model(model)
     statuses = []
     for _ in range(MAX_FAILED_ATTEMPTS + 1):
@@ -986,7 +966,7 @@ async def test_a_verdict_landed_meanwhile_is_read_and_never_contradicted(session
     told: list[uuid.UUID] = []
 
     async def model_of(_owner: uuid.UUID) -> Any:
-        return FakeChatModel(["covered"], judge=None)
+        return FakeChatModel(["do: the family"], judge=None)
 
     async def open_page() -> bool:
         async with session_factory() as page:
@@ -1061,7 +1041,7 @@ async def test_two_rules_with_words_are_both_shown_to_the_owner(
         now=clock() - timedelta(minutes=30),
     )
     await session.commit()
-    use_model(FakeChatModel(["covered"], judge=None))
+    use_model(FakeChatModel(["do: the family"], judge=None))
     assert (await client.get(f"/invite/{house.token}")).status_code == 200
     [row] = [row for row in await owed_rows(session) if row["act"] == "exception_used"]
     assert row["except"] == ["the family", "my friends"]
@@ -1072,13 +1052,6 @@ def test_the_audit_line_says_who_opened_the_link():
     french = t("audit.line.people.exception_weighed", "fr", when="w", who="l'assistant")
     assert "the person who opened their link" in english
     assert "la personne qui a ouvert son lien" in french
-
-
-def test_the_prompt_says_how_to_read_the_facts():
-    prompt = exception_at_opening_prompt()
-    assert "at once" not in prompt
-    for needed in ('"stands"', '"child"', '"asked_by"', "owner_refusals", "their word alone"):
-        assert needed in prompt, needed
 
 
 async def test_the_owners_refusal_of_someone_of_that_name_is_in_the_case(
@@ -1109,7 +1082,7 @@ async def test_the_owners_refusal_of_someone_of_that_name_is_in_the_case(
             now=clock() - timedelta(days=3),
         )
     await session.commit()
-    model = FakeChatModel(["not_covered"], judge=None)
+    model = FakeChatModel(["do_not: not the family"], judge=None)
     use_model(model)
     assert (await client.get(f"/invite/{house.token}")).status_code == 410
     [call] = opening_calls(model)
@@ -1165,7 +1138,7 @@ async def test_a_forgotten_person_s_kept_rules_are_in_the_case_by_their_kept_nam
     for gone in (refused, denied):
         await forget.forget(session, gone, by="domo", turn_of=None, now=clock())
     await session.commit()
-    model = FakeChatModel(["not_covered"], judge=None)
+    model = FakeChatModel(["do_not: not the family"], judge=None)
     use_model(model)
     assert (await client.get(f"/invite/{house.token}")).status_code == 410
     [call] = opening_calls(model)
@@ -1192,7 +1165,7 @@ async def test_the_page_waits_for_its_texts_only_what_the_question_left(
     class Slow:
         async def stream(self, **_: Any) -> AsyncIterator[ChatChunk]:
             await asyncio.sleep(0.4)
-            yield ChatChunk("covered")
+            yield ChatChunk("do: the family")
 
     use_model(Slow())  # type: ignore[arg-type]
     assert (await client.get(f"/invite/{house.token}")).status_code == 200

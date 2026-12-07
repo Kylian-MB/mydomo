@@ -44,13 +44,14 @@ reply just before showed this person, and decides who may decide each one.
 import json
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
 from functools import cache
-from importlib import resources
-from typing import Final, Literal, cast, get_args
+from typing import Final, Literal
 
+from domo_core.access.judge import judge_prompt
+from domo_core.access.judge import read_replies as read_judge_replies
 from domo_core.llm.types import (
     ChatChunk,
     ChatMessage,
@@ -77,9 +78,6 @@ _BEFORE_LENGTH: Final = 300
 # than a few lines' worth.
 _TOKENS_PER_REQUEST: Final = 8
 _MAX_OUTPUT_TOKENS: Final = 64
-# One line of the reader's answer: a number, a colon, a word (a final period is forgiven).
-_LINE = re.compile(r"(\d+)\s*:\s*([a-z]+)\.?")
-_CLASSIFICATIONS: Final[frozenset[str]] = frozenset(get_args(Classification))
 
 # What ``normalize`` removes: the sentence punctuation (the three dots too, which NFKC turns into
 # periods anyway).
@@ -190,9 +188,19 @@ def match_phrase(text: str) -> PhraseMatch | None:
 
 @cache
 def classifier_prompt() -> str:
-    """The system prompt of the reader (``prompts/confirm_classifier.md``), read once."""
-    path = resources.files("domo_core.prompts").joinpath("confirm_classifier.md")
-    return path.read_text(encoding="utf-8").strip()
+    """The system prompt of the reader: the judge of access's (``access.judge``), which reads a
+    reply in its case ``reply`` (design of step 3, part 6, point 10)."""
+    return judge_prompt()
+
+
+# The judge's word for a request, as the reader's: a ``do`` agrees plainly and firmly (the
+# intent counts, not the formula), ``ask`` leaves it unclear (the code asks again).
+_JUDGE_WORDS: Final[dict[str, Classification]] = {
+    "do": "firm",
+    "ask": "unclear",
+    "do_not": "no",
+    "change": "change",
+}
 
 
 @dataclass(frozen=True)
@@ -265,22 +273,6 @@ def _reading_of(word: Classification, ask: Ask | None) -> Reading:
             return _UNCLEAR
 
 
-def _lines(answer: str, numbers: Iterable[int]) -> dict[int, Classification]:
-    """The reader's word for each request it was asked about, from its lines ``<n>: word``:
-    anything else is ignored, and so is a line for a number it was not asked about. An unknown
-    word, or two different words for one request, is ``unclear`` (in doubt, never yes)."""
-    asked = set(numbers)
-    said: dict[int, Classification] = {}
-    for line in answer.splitlines():
-        found = _LINE.fullmatch(line.strip().casefold())
-        if found is None or int(found.group(1)) not in asked:
-            continue
-        number, word = int(found.group(1)), found.group(2)
-        read = cast(Classification, word) if word in _CLASSIFICATIONS else "unclear"
-        said[number] = read if said.get(number, read) == read else "unclear"
-    return said
-
-
 async def _ask_the_reader(
     model: ChatModel,
     text: str,
@@ -295,13 +287,14 @@ async def _ask_the_reader(
     it) and ``_TOKENS_PER_REQUEST`` tokens a request, ``_MAX_OUTPUT_TOKENS`` at most. A call that
     fails, or that answers with a tool call, gives no word."""
     given = {
+        "case": "reply",
         "speaker": speaker,
         "requests": [
             {"n": request.number, "says": request.says, "asks": request.ask or "yes"}
             for request in requests
         ],
-        "before": [said[:_BEFORE_LENGTH] for said in before[-READ_BEFORE:]],
-        "reply": text,
+        # Their last words, oldest first: the last one is the reply.
+        "words": [*(said[:_BEFORE_LENGTH] for said in before[-READ_BEFORE:]), text],
     }
     pieces: list[str] = []
     try:
@@ -319,7 +312,9 @@ async def _ask_the_reader(
                     pieces.append(item.text)
     except ModelCallError:
         return {}
-    return _lines("".join(pieces), (request.number for request in requests))
+    read = read_judge_replies("".join(pieces), max(request.number for request in requests))
+    asked = {request.number for request in requests}
+    return {n: _JUDGE_WORDS[word] for n, word in read.items() if n in asked}
 
 
 def reader_needed(text: str, shown: Sequence[ShownRequest]) -> bool:

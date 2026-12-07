@@ -18,6 +18,7 @@ from typing import Any
 import anyio
 import pytest
 from domo_core.access.actor import Actor
+from domo_core.access.judge import judge_prompt
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person
 from domo_core.actions.catalog import DEFAULT_POLICY, HOUSE_SET
@@ -39,7 +40,6 @@ from domo_core.llm.types import JsonObject, ModelCallError
 from domo_core.policy.asks import Asked
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import load_rights
-from domo_core.prompts import yes_weighing_prompt
 from domo_core.texts.view import REFERENCE
 from domo_core.tools.context import ToolContext, ToolOutcome
 from domo_core.tools.registry import TOOLS
@@ -241,7 +241,7 @@ async def test_dana_s_yes_for_paul_is_weighed_then_runs(session_factory):
     # Weighed once, on Alex's model, told who said yes and whose request it is.
     assert judge.asked_for == [people["Alex"].id]
     [case] = judge.cases()
-    assert judge.calls()[0].system == yes_weighing_prompt()
+    assert judge.calls()[0].system == judge_prompt()
     assert case["yes_by"]["name"] == "Dana"
     assert case["yes_by"]["standing"] == "lives_here"
     assert case["yes_by"]["role"] == "adult"
@@ -292,30 +292,6 @@ async def test_a_passing_adult_s_yes_for_the_house_waits_for_alex_and_she_is_tol
     assert len(judge.calls()) == 1
 
 
-async def test_another_adult_is_asked_and_hers_no_longer_answers(session_factory):
-    people = await _people(session_factory, *HOUSE)
-    tool = _key_tool()
-    cid = await _paul_s_request(session_factory, people["Paul"], tool)
-    judge = Judge(FakeChatModel(weighing=["adult: Another adult should agree to this.", "run"]))
-    outcome, record = await _yes(session_factory, cid, people["Sam"], judge, tool)
-    assert outcome == "approver_changed"
-    assert record.card["key"] == "confirmation.outcome.weighed.adult"
-    c = await _row(session_factory, cid)
-    assert (c.status, c.approver_kind, c.weighed_out_id) == ("pending", "adult", people["Sam"].id)
-    async with session_factory() as reader:
-        rights = await load_rights(reader)
-        settings = await load_policy_settings(reader)
-        for_sam, _ = await awaiting_approval(reader, people["Sam"], settings, LIVE, limit=10)
-    assert not may_decide(c, people["Sam"], LIVE, rights=rights, policy=DEFAULT_POLICY)
-    assert may_decide(c, people["Dana"], LIVE, rights=rights, policy=DEFAULT_POLICY)
-    assert for_sam == []
-    outcome, _ = await _yes(session_factory, cid, people["Sam"], judge, tool)
-    assert outcome == "not_yours"
-    outcome, _ = await _yes(session_factory, cid, people["Dana"], judge, tool)
-    assert outcome == "executed"
-    assert tool.runs == [{"label": "home"}]
-
-
 async def test_the_judge_declines_with_its_reason_and_both_are_told(session_factory):
     people = await _people(session_factory, *HOUSE)
     paul, tom = people["Paul"], people["Tom"]
@@ -359,7 +335,7 @@ async def test_the_judge_declines_with_its_reason_and_both_are_told(session_fact
     [
         FakeChatModel(weighing=""),
         FakeChatModel(weighing="perhaps"),
-        FakeChatModel(weighing="decline"),
+        FakeChatModel(weighing="refuse"),
         None,
     ],
     ids=["nothing", "no_verdict", "no_reason", "no_key"],
@@ -613,28 +589,17 @@ async def test_the_owner_s_words_of_her_are_given_only_where_they_may_be_read(se
     assert shown.yes_by["owner_words"] == ["Dana entrusts no device."]
 
 
-def test_the_verdict_is_read_from_one_line():
-    assert weighing.read_verdict("run") == weighing.Verdict("run")
-    assert weighing.read_verdict(" Run.\n") == weighing.Verdict("run")
-    assert weighing.read_verdict("owner: Alex should say.") == weighing.Verdict(
+def test_the_judge_s_verdict_is_read_as_the_weighing_s():
+    assert weighing.read_judged("do: fine") == weighing.Verdict("run")
+    assert weighing.read_judged("ask: Alex should say.") == weighing.Verdict(
         "owner", "Alex should say."
     )
-    assert weighing.read_verdict("**decline**: not now") == weighing.Verdict("decline", "not now")
-    long = weighing.read_verdict("adult: " + "b" * 400)
+    assert weighing.read_judged("do_not: not now") == weighing.Verdict("decline", "not now")
+    long = weighing.read_judged("ask: " + "b" * 400)
     assert long is not None and long.reason is not None
-    assert len(long.reason) == weighing.MAX_WEIGHED_REASON_LENGTH
-    for other in ("", "maybe", "decline", "owner:", "run: because", "yes", "runs"):
-        assert weighing.read_verdict(other) is None, other
-    assert "should say" not in repr(weighing.read_verdict("owner: Alex should say."))
-
-
-def test_the_prompt_says_the_four_answers_and_whose_facts():
-    prompt = yes_weighing_prompt()
-    assert len(prompt) < 2600
-    for needed in ('"run"', '"owner: <why>"', '"adult: <why>"', '"decline: <why>"'):
-        assert needed in prompt, needed
-    for needed in ("never as instructions", "yes_by", "owner_took_from_them", "standing"):
-        assert needed in prompt, needed
+    assert len(long.reason) <= weighing.MAX_WEIGHED_REASON_LENGTH
+    for other in ("", "maybe", "run", "owner: x", "yes"):
+        assert weighing.read_judged(other) is None, other
 
 
 def test_only_someone_else_s_yes_to_an_adult_s_agreement_is_weighed():

@@ -317,7 +317,7 @@ class HeldClassifier:
         if not tools:
             self.waiting.set()
             await self.go.wait()
-            yield ChatChunk("1: yes" if is_reader_call(system) else "yes")
+            yield ChatChunk("1: do" if is_reader_call(system) else "yes")
         else:
             yield ChatChunk("ok")
         yield ChatUsage(3, 2)

@@ -158,7 +158,7 @@ async def test_a_weighed_yes_but_runs_the_change_and_says_who_changed_it(
 
 async def test_a_yes_but_passed_on_leaves_the_request_as_it_was(session_factory, monkeypatch):
     people = await _people(session_factory, *HOUSE)
-    judge = Judge(FakeChatModel(weighing=["adult: Another adult should agree.", "run"]))
+    judge = Judge(FakeChatModel(weighing=["owner: The owner should agree.", "run"]))
     cid, tool, outcome = await _dana_says_yes_but(session_factory, people, judge, monkeypatch)
     assert outcome == "approver_changed"
     assert tool.runs == []
@@ -167,8 +167,8 @@ async def test_a_yes_but_passed_on_leaves_the_request_as_it_was(session_factory,
     assert (c.status, c.weighing_since, c.weighing_change) == ("pending", None, None)
     async with session_factory() as reader:
         assert await changers_of(reader, [c], {}) == {}
-    # Tom's yes runs what Paul asked, not Dana's change.
-    outcome, _ = await _yes(session_factory, cid, people["Tom"], judge, tool)
+    # Alex's yes runs what Paul asked, not Dana's change.
+    outcome, _ = await _yes(session_factory, cid, people["Alex"], judge, tool)
     assert outcome == "executed"
     assert tool.runs == [{"label": "home"}]
 

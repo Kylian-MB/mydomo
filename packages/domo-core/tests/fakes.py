@@ -115,16 +115,57 @@ READER_WORDS: Final = frozenset({"yes", "firm", "no", "change", "unclear"})
 
 
 def is_reader_call(system: str) -> bool:
-    """Whether a call under the system prompt ``system`` is the reader's of the replies."""
+    """Whether a call under the system prompt ``system`` may be the reader's of the replies: the
+    judge of access reads them (its case ``reply``: ``is_reply_case``)."""
     return system == classifier_prompt()
+
+
+def is_reply_case(messages: Sequence[HistoryItem]) -> bool:
+    """Whether a call of the judge of access is its case ``reply`` (a reply to requests)."""
+    return any('"case": "reply"' in str(getattr(m, "content", "")) for m in messages)
+
+
+def is_weigh_case(system: str, messages: Sequence[HistoryItem]) -> bool:
+    """Whether a call is the judge of access's in its case ``weigh`` (someone else's yes)."""
+    return is_access_judge_call(system) and any(
+        '"case": "weigh"' in str(getattr(m, "content", "")) for m in messages
+    )
+
+
+# The weighing's words, as the judge of access says them.
+_WEIGHED: Final = {"run": "do", "owner": "ask", "adult": "ask", "decline": "do_not"}
+
+
+def _weighed_as_judge(said: str) -> str:
+    """What a test scripts for the weighing (``run``, ``owner: why``...), in the judge's words."""
+    word, colon, reason = said.partition(":")
+    verdict = _WEIGHED.get(word.strip())
+    if verdict is None:
+        return said
+    return f"{verdict}:{reason if colon else ' ok'}"
+
+
+# The reader's words, as the judge of access says them for a reply.
+_REPLY_WORDS: Final = {
+    "yes": "do", "firm": "do", "no": "do_not", "change": "change", "unclear": "ask",
+}  # fmt: skip
 
 
 def as_the_reader_says(item: ChatChunk | ToolCall) -> ChatChunk | ToolCall:
     """What the reader streams for ``item`` of a script: a bare word of its five is its line for
-    the first request shown; anything else, as it is."""
-    if isinstance(item, ChatChunk) and item.text.strip() in READER_WORDS:
-        return ChatChunk(f"1: {item.text.strip()}")
-    return item
+    the first request shown, in the judge's words; a line ``<n>: word`` in the reader's words is
+    said in the judge's; anything else, as it is."""
+    if not isinstance(item, ChatChunk):
+        return item
+    text = item.text.strip()
+    if text in READER_WORDS:
+        return ChatChunk(f"1: {_REPLY_WORDS[text]}")
+    lines = []
+    for line in text.splitlines():
+        number, colon, word = line.partition(":")
+        said = _REPLY_WORDS.get(word.strip()) if colon and number.strip().isdigit() else None
+        lines.append(f"{number.strip()}: {said}" if said else line)
+    return ChatChunk("\n".join(lines))
 
 
 # What a fake writer of texts writes for a key: ``(key, meaning, for_whom) -> text``; and what a
@@ -380,9 +421,12 @@ class FakeChatModel:
             finally:
                 self.closed += 1
             return
-        if self._weighing is not None and is_weighing_call(system):
+        weigh_case = is_weigh_case(system, messages)
+        if self._weighing is not None and (is_weighing_call(system) or weigh_case):
             self._weighed.append(call)
             said = self._weighing_said()
+            if weigh_case:
+                said = _weighed_as_judge(said)
             self.started += 1
             try:
                 yield ChatChunk(said)
@@ -391,7 +435,12 @@ class FakeChatModel:
             finally:
                 self.closed += 1
             return
-        if self._judge is not None and is_judge_call(system):
+        if (
+            self._judge is not None
+            and is_judge_call(system)
+            and not is_reply_case(messages)
+            and not weigh_case
+        ):
             self._judged.append(call)
             verdict = self._verdict()
             if is_access_judge_call(system):
