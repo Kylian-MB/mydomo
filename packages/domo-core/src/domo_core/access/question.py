@@ -42,7 +42,8 @@ from domo_core.access.level0 import (
     Whose,
 )
 from domo_core.access.marks import by_hand, danger
-from domo_core.access.models import AccessGrant, AccessLock, PersonRole
+from domo_core.access.models import STARTING_ROLES, AccessGrant, AccessLock, PersonRole
+from domo_core.accounts.models import Person
 from domo_core.actions.catalog import (
     CLOSED_TO_DOMO,
     NOT_ON_HIS_OWN,
@@ -56,6 +57,7 @@ from domo_core.actions.described import DescribedAction
 from domo_core.actions.subjects import HOUSE, NO_SUBJECT, SUBJECT_RULES, subject_of
 from domo_core.memory.models import Memory
 from domo_core.people.directives import refusal_for
+from domo_core.people.models import MadeRole
 from domo_core.world.models import Place, Presence, Thing
 
 # How old a presence a thing perceived may be and still give natural access (ledger R7).
@@ -225,11 +227,23 @@ async def things_of(session: AsyncSession, ids: Sequence[UUID]) -> tuple[ThingFa
 
 
 async def roles_of(session: AsyncSession, person_id: UUID) -> frozenset[UUID]:
-    """The roles ``person_id`` holds."""
-    found = await session.scalars(
-        select(PersonRole.role_id).where(PersonRole.person_id == person_id)
+    """The roles ``person_id`` holds: the starting role of their record's kind (an adult, a
+    child, a guest; the owner none: he has the base), whatever made or changed the record, and
+    the roles given them (``person_roles``, starting ones there aside: the record says those)."""
+    person = await session.get(Person, person_id)
+    if person is None:
+        return frozenset()
+    given = await session.scalars(
+        select(PersonRole.role_id)
+        .join(MadeRole, MadeRole.id == PersonRole.role_id)
+        .where(PersonRole.person_id == person_id, MadeRole.starting.is_(False))
     )
-    return frozenset(found)
+    kind = "child" if person.is_child and person.role != "owner" else person.role
+    start = STARTING_ROLES.get(kind)
+    held: set[UUID] = set(given)
+    if start is not None:
+        held.add(start)
+    return frozenset(held)
 
 
 def _as_rule(row: AccessGrant | AccessLock) -> Rule:

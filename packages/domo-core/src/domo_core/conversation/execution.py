@@ -202,7 +202,14 @@ from domo_core.learning.record import note_went_wrong, reason_code
 from domo_core.learning.undone import note_undoing
 from domo_core.llm.choices import load_choices
 from domo_core.llm.types import JsonObject, ToolCall
-from domo_core.policy.asks import Ask, Asked, NeverAsk, most_demanding, most_demanding_asked
+from domo_core.policy.asks import (
+    Ask,
+    Asked,
+    AskedBy,
+    NeverAsk,
+    most_demanding,
+    most_demanding_asked,
+)
 from domo_core.policy.barrier import (
     Allow,
     Decision,
@@ -2358,6 +2365,20 @@ async def _through_access(
         if action.action_type in CHANGES_NOTHING or is_silent(action.action_type)
         else ctx.take_ask_more()
     )
+    raised_ask, raised_why = (None, None) if raised is None else raised
+    if actor.subject == "domo" and not ctx.on_his_own and ctx.actor.subject == "person":
+        # His act or his idea in a person's turn: what holds them back (the base, a lock on
+        # them) holds it back too, audited under them, and no judge is asked (ruling R26).
+        held = await access_step.held_for(ctx, tool, arguments, action, ctx.actor)
+        if isinstance(held, str):
+            record = undecided_record(tool_name, action.action_type, held)
+            return await _recorded(ctx, reply_id, record, idea_reason=idea_reason)
+        if held is not None:
+            reason = _ACCESS_REFUSALS[held.reason]
+            record = _refused(tool_name, action.action_type, reason, side="person")
+            return await _recorded(
+                ctx, reply_id, record, action=action, actor=ctx.actor, idea_reason=idea_reason
+            )
     outcome = await access_step.decided(
         ctx,
         tool,
@@ -2384,18 +2405,29 @@ async def _through_access(
             ctx, reply_id, record, action=action, actor=actor, idea_reason=idea_reason,
             noted=noted,
         )  # fmt: skip
+    # A call that carries the yes of a stop waits for it whatever access says
+    # (``AsksItsYes``), its approver the least of whom it waits for.
+    waiting_for = await _waits_for_a_yes(tool, tool_name, arguments, ctx)
+    if isinstance(waiting_for, ActionRecord):
+        return await _recorded(
+            ctx, reply_id, waiting_for, action=action, actor=actor, idea_reason=idea_reason
+        )
+    carried: Approver = "self" if waiting_for is None else waiting_for.approver
     if isinstance(outcome, AccessAsk):
         # The owner, or any adult for a child, says yes where they are; one named person (whose
-        # thing it is, who set "ask me first") in their own conversation.
+        # thing it is, who set "ask me first") in their own conversation. What Domo raised for
+        # it is asked too, the more demanding winning.
         named = outcome.concerned_id if outcome.approver != "owner" else None
         decision: Allow | NeedsApproval = (
             NeedsApproval(outcome.approver)
             if outcome.approver != "self" and named is None
             else Allow()
         )
-        asked = Asked(
-            outcome.ask, "rule" if outcome.rule_id is not None else "judge", outcome.said or None
-        )
+        ask = most_demanding(outcome.ask, raised_ask) or outcome.ask
+        by: AskedBy = "rule" if outcome.rule_id is not None else "judge"
+        why = outcome.said or None
+        if ask != outcome.ask:
+            by, why = "domo", raised_why
         return await _waits(
             ctx,
             reply_id,
@@ -2403,24 +2435,30 @@ async def _through_access(
             arguments,
             action,
             decision,
-            asked,
+            Asked(ask, by, why),
             None,
             None,
+            approver_at_least=carried,
             actor=actor,
-            domo_asks=actor.subject == "domo",
+            domo_asks=actor.subject == "domo"
+            or (waiting_for is not None and waiting_for.domo_asks),
             to_the_concerned=named is not None,
             concerned_id=named,
             idea_reason=idea_reason,
             idea=idea,
             marked=taken is not None,
         )
-    # Go: a call that carries the yes of a stop still waits for it (``AsksItsYes``).
-    waiting_for = await _waits_for_a_yes(tool, tool_name, arguments, ctx)
-    if isinstance(waiting_for, ActionRecord):
-        return await _recorded(
-            ctx, reply_id, waiting_for, action=action, actor=actor, idea_reason=idea_reason
+    if waiting_for is not None or (
+        raised_ask is not None and action.action_type not in JUDGED_WITHIN
+    ):
+        # Go, but a stop's yes is carried, or Domo asked a yes or a proof first himself.
+        asked = (
+            waiting_for.asked
+            if waiting_for is not None
+            else Asked(cast(Ask, raised_ask), "domo", raised_why)
         )
-    if waiting_for is not None:
+        if waiting_for is not None and raised_ask is not None:
+            asked = replace(asked, ask=most_demanding(asked.ask, raised_ask) or asked.ask)
         return await _waits(
             ctx,
             reply_id,
@@ -2428,12 +2466,12 @@ async def _through_access(
             arguments,
             action,
             Allow(),
-            waiting_for.asked,
+            asked,
             None,
             None,
-            approver_at_least=waiting_for.approver,
+            approver_at_least=carried,
             actor=actor,
-            domo_asks=waiting_for.domo_asks,
+            domo_asks=waiting_for.domo_asks if waiting_for is not None else actor.subject == "domo",
             idea_reason=idea_reason,
             idea=idea,
             marked=taken is not None,

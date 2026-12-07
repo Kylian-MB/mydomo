@@ -17,8 +17,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
+from domo_core.access.again import held_back
 from domo_core.access.decide import Outcome, decide_now
 from domo_core.access.judge import JUDGE_SECONDS, AccessJudge, TurnContext
+from domo_core.access.level0 import No
 from domo_core.access.question import Asking
 from domo_core.actions.described import DescribedAction
 from domo_core.household.settings import load_policy_settings
@@ -35,6 +37,8 @@ _FACTS_SECONDS: Final = 5.0
 _MEMORIES: Final = 8
 
 Undecided = Literal["not_read", "took_too_long"]
+# How the judge is told of a voice nobody knows.
+_SOMEONE: Final = "a voice the house does not know"
 
 
 @runtime_checkable
@@ -98,6 +102,29 @@ async def asking_of(
     )
 
 
+async def held_for(
+    ctx: ToolContext,
+    tool: object,
+    arguments: JsonObject,
+    action: DescribedAction,
+    person: Actor,
+) -> No | Undecided | None:
+    """What holds ``person`` back from the call (``access.again``: the base, a lock on them or on
+    one of its things), for an act of the assistant's in their turn; ``None``: nothing does."""
+    with anyio.move_on_after(_FACTS_SECONDS):
+        try:
+            things: tuple[UUID, ...] = ()
+            if isinstance(tool, TouchesThings):
+                things, _ = await tool.touched(arguments, ctx)
+            async with ctx.session_factory() as session:
+                return await held_back(session, person, action, ctx.policy, ctx.clock(), things)
+        except Exception as error:
+            logger.error("What holds a person back could not be read (%s)", type(error).__name__)
+            return "not_read"
+    logger.error("Reading what holds a person back took too long")
+    return "took_too_long"
+
+
 async def decided(
     ctx: ToolContext,
     tool: object,
@@ -126,7 +153,8 @@ async def decided(
                     unknown_things=unknown,
                 )  # fmt: skip
                 context = TurnContext(
-                    name=ctx.person.display_name,
+                    # A voice nobody knows is nobody of the house: never the page's person.
+                    name=_SOMEONE if actor.standing == "unknown" else ctx.person.display_name,
                     words=_words(ctx),
                     memories=await _memories(session, sorted(ctx.memories_found)),
                     idea=None if idea is None else (idea.reason or "his own idea"),

@@ -436,6 +436,10 @@ def _one(question: Question, thing: ThingFacts | None) -> Answer:
     if who.owner and not someone_elses and (not risky or question.where.sure):
         # Away, or without a sure presence, what harms or opens goes to the judge (3.6, 3.7).
         return Yes("owner")
+    if question.effect.opens_rights:
+        # The facts that open rights are the owner's to write, or the assistant's judgement's
+        # (part 3.7): no grant writes them.
+        return NoRule(("it changes what opens rights",))
     granted = _granted(question, thing)
     if granted is not None:
         return granted

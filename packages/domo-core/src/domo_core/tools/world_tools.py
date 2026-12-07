@@ -63,6 +63,9 @@ _CHANGES: Final[dict[str, frozenset[str]]] = {
     "here": frozenset[str](),
 }
 _SET_ARGUMENTS: Final[frozenset[str]] = frozenset(_TARGETS).union(*_CHANGES.values())
+# What a correction changes that opens rights, and what renames.
+_OPENING: Final = ("place", "owner", "by_hand", "danger", "here", "microphone")
+_RENAMING: Final = ("name", "names", "drop_names")
 # A thing's two marks (``access.marks``), as the model says them: "kind" puts back its kind's.
 _BY_HAND: Final[dict[str, bool | Literal["kind"]]] = {"yes": True, "no": False, "kind": "kind"}
 _DANGERS: Final[tuple[str, ...]] = (*DANGERS, "kind")
@@ -317,9 +320,12 @@ class WorldSet:
         self, arguments: JsonObject, actor: Actor, ctx: ToolContext
     ) -> DescribedAction:
         _form(arguments)
-        # What it corrects opens rights (natural access, whose a thing is: part 3.7), but the
-        # house's words for a kind.
-        opens = any(arguments.get(name) is not None for name in _TARGETS if name != "kind")
+        # What it corrects opens rights (part 3.7): where a thing, a microphone or someone is,
+        # whose a thing or a room is, a thing's marks; a name too after words from outside (a
+        # name a tool wrote may read as an order). The house's words for a kind never do.
+        opens = any(arguments.get(name) is not None for name in _OPENING) or (
+            ctx.outside_text and any(arguments.get(name) is not None for name in _RENAMING)
+        )
         return DescribedAction(
             connector="core",
             action_type=self.action_type,

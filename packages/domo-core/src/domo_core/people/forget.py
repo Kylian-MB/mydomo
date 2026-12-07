@@ -214,12 +214,12 @@ WHAT_FORGETTING_DOES: Final[Mapping[str, Fate]] = {
     "presence.person_id": "deleted",
     # What they could do goes, with the roles they held and the verdicts weighed for them; a lock
     # on them stays, as an owner's deny does (it holds if they are known again). A condition on
-    # their presence no longer finds them, and a lock that asked them first asks nobody.
+    # their presence no longer finds them, and a lock that asked them first goes with them.
     "access_grants.person_id": "deleted",
     "access_grants.present_person_id": "emptied",
     "access_locks.person_id": "kept",
     "access_locks.present_person_id": "emptied",
-    "access_locks.ask_first_of": "emptied",
+    "access_locks.ask_first_of": "deleted",
     "person_roles.person_id": "deleted",
     "access_verdicts.person_id": "deleted",
 }

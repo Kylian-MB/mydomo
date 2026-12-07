@@ -18,17 +18,20 @@ import uuid
 from dataclasses import dataclass
 from typing import Final, Literal
 
+import anyio
 from sqlalchemy import select
 
 from domo_core.access.actor import Actor
 from domo_core.access.decide import Go
 from domo_core.accounts.models import Person
+from domo_core.audit.log import append_audit
 from domo_core.channels.voice.deps import VoiceDeps
 from domo_core.conversation import access_step
 from domo_core.conversation.execution import execute_allowed
 from domo_core.conversation.prepare import made_tool_deps
 from domo_core.conversation.service import Conversation
 from domo_core.conversation.speaker import Speaker
+from domo_core.llm.picker import ModelPicker
 from domo_core.llm.types import JsonObject
 from domo_core.madetools.offered import offer_named, offered_name
 from domo_core.tools.context import InvalidArguments, ToolContext
@@ -41,6 +44,8 @@ HOME_TOOL: Final = "home"
 _ACT: Final = "act"
 # How long a service or a kind may be, as the model says it.
 _MOST: Final = 60
+# How long a gesture may take, decided and done.
+GESTURE_SECONDS: Final = 20.0
 # No conversation holds what is done for a voice nobody knows.
 _NO_CONVERSATION: Final = uuid.UUID(int=0)
 
@@ -74,24 +79,61 @@ def stranger_actor(page_person: Person) -> Actor:
 
 
 async def _room(deps: VoiceDeps, microphone: str) -> str | None:
-    """How the ``home`` tool names the room the microphone is in; ``None`` when it has none."""
+    """The room the microphone is in, by its id (what ``world.look`` finds a room by); ``None``
+    when it has none."""
     async with deps.turn.session_factory() as session:
         place = await session.scalar(
-            select(Place)
+            select(Place.id)
             .join(MicrophonePlace, MicrophonePlace.place_id == Place.id)
             .where(MicrophonePlace.microphone == microphone, Place.gone_at.is_(None))
         )
-    if place is None:
-        return None
-    return place.source_id or place.name
+    return None if place is None else str(place)
 
 
 async def make_the_gesture(
-    deps: VoiceDeps, page_person: Person, microphone: str, gesture: Gesture
+    deps: VoiceDeps,
+    page_person: Person,
+    microphone: str,
+    gesture: Gesture,
+    *,
+    said: str,
+    models: ModelPicker | None,
 ) -> Done:
-    """Do ``gesture`` in the room of ``microphone`` for a voice nobody knows, if access lets it go
-    now (see the module docstring): ``done``, ``not_done`` (refused, asked first, failed), or
-    ``none`` (no room, no tool)."""
+    """Do ``gesture`` in the room of ``microphone`` for a voice nobody knows that ``said`` it, if
+    access lets it go now (see the module docstring), the judge on ``models`` (the page person's
+    key, as the answer): ``done``, ``not_done`` (refused, asked first, failed, too long), or
+    ``none`` (no room, no tool). Never raises; one line in the journal when something was
+    decided (``voice.stranger_gesture``: what came of it, never words)."""
+    done: Done = "not_done"
+    with anyio.move_on_after(GESTURE_SECONDS):
+        try:
+            done = await _made(deps, page_person, microphone, gesture, said, models)
+        except Exception as error:
+            logger.error("A gesture for a voice nobody knows failed (%s)", type(error).__name__)
+    if done != "none":
+        try:
+            async with deps.turn.session_factory() as session:
+                await append_audit(
+                    session,
+                    actor="system",
+                    action="voice.stranger_gesture",
+                    details={"microphone": microphone, "service": gesture.service, "done": done},
+                )
+                await session.commit()
+        except Exception as error:
+            logger.error("A gesture for a voice nobody knows was not audited (%s)",
+                         type(error).__name__)  # fmt: skip
+    return done
+
+
+async def _made(
+    deps: VoiceDeps,
+    page_person: Person,
+    microphone: str,
+    gesture: Gesture,
+    said: str,
+    models: ModelPicker | None,
+) -> Done:
     turn = deps.turn
     room = await _room(deps, microphone)
     if room is None:
@@ -114,6 +156,8 @@ async def make_the_gesture(
         no_reader=True,
         notify=Conversation(turn).notify,
         speaker=Speaker(None, "voice", microphone=microphone),
+        models=models,
+        said=said,
     )
     arguments: JsonObject = {"do": _ACT, "place": room, "service": gesture.service}
     if gesture.kind is not None:

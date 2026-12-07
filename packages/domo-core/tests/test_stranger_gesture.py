@@ -2,6 +2,7 @@
 house in its microphone's room. Natural for what is commanded by hand there; never what opens the
 house, by the code and with no judge; the judge for the rest; nothing with no room."""
 
+import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -12,6 +13,7 @@ from domo_core.access.actor import domo_actor
 from domo_core.access.decide import Verdict
 from domo_core.accounts.models import Person
 from domo_core.actions.described import DescribedAction
+from domo_core.audit.models import AuditEntry
 from domo_core.channels.voice import stranger_gesture
 from domo_core.channels.voice.stranger import read_answer
 from domo_core.channels.voice.stranger_gesture import Gesture, make_the_gesture, read_gesture
@@ -46,7 +48,10 @@ class HomeAct:
             ids = await session.scalars(
                 select(Thing.id)
                 .join(Place, Place.id == Thing.place_id)
-                .where(Place.name == arguments["place"], Thing.kind == arguments.get("kind"))
+                .where(
+                    Place.id == uuid.UUID(str(arguments["place"])),
+                    Thing.kind == arguments.get("kind"),
+                )
             )
             return tuple(ids), False
 
@@ -121,22 +126,36 @@ async def house(session_factory, monkeypatch):
         session_factory=session_factory, gatekeeper=None, clock=lambda: NOW, registry={},
         policy=POLICY,
     )  # fmt: skip
-    return SimpleNamespace(deps=SimpleNamespace(turn=turn), owner=owner, home=home, judged=judged)
+    return SimpleNamespace(
+        deps=SimpleNamespace(turn=turn),
+        owner=owner,
+        home=home,
+        judged=judged,
+        living=str(living.id),
+    )
+
+
+async def _gesture(house: Any, microphone: str, gesture: Gesture) -> str:
+    return await make_the_gesture(
+        house.deps, house.owner, microphone, gesture, said="x", models=None
+    )
 
 
 async def test_a_voice_nobody_knows_lights_the_room_it_is_in_with_no_judge(house):
     done = await make_the_gesture(
-        house.deps, house.owner, "mic-living", Gesture("turn_on", "light")
+        house.deps, house.owner, "mic-living", Gesture("turn_on", "light"), said="x", models=None
     )
     assert done == "done"
     assert house.home.ran == [
-        {"do": "act", "place": "Living room", "service": "turn_on", "kind": "light"}
+        {"do": "act", "place": house.living, "service": "turn_on", "kind": "light"}
     ]
     assert house.judged.asked == 0
 
 
 async def test_the_door_is_refused_by_the_code_with_no_judge(house):
-    done = await make_the_gesture(house.deps, house.owner, "mic-hall", Gesture("unlock", "lock"))
+    done = await make_the_gesture(
+        house.deps, house.owner, "mic-hall", Gesture("unlock", "lock"), said="x", models=None
+    )
     assert done == "not_done"
     assert house.home.ran == [] and house.judged.asked == 0
 
@@ -144,14 +163,16 @@ async def test_the_door_is_refused_by_the_code_with_no_judge(house):
 async def test_the_oven_is_the_judge_s_to_weigh(house):
     house.judged.verdict = Verdict("do_not", reason="not for a voice I do not know")
     done = await make_the_gesture(
-        house.deps, house.owner, "mic-kitchen", Gesture("turn_off", "switch")
+        house.deps, house.owner, "mic-kitchen", Gesture("turn_off", "switch"), said="x", models=None
     )
     assert done == "not_done"
     assert house.judged.asked == 1 and house.home.ran == []
 
 
 async def test_a_microphone_with_no_room_makes_no_gesture(house):
-    done = await make_the_gesture(house.deps, house.owner, "mic-nowhere", Gesture("turn_on"))
+    done = await make_the_gesture(
+        house.deps, house.owner, "mic-nowhere", Gesture("turn_on"), said="x", models=None
+    )
     assert done == "none"
     assert house.home.ran == [] and house.judged.asked == 0
 
@@ -165,3 +186,15 @@ def test_the_answer_carries_the_gesture_and_what_to_say_if_not():
     assert (answer.gesture, answer.say_if_not) == (Gesture("turn_on", "light"), "I cannot.")
     assert read_gesture({"kind": "light"}) is None
     assert read_gesture({"service": " turn_off ", "kind": ""}) == Gesture("turn_off")
+
+
+async def test_a_gesture_decided_is_one_line_in_the_journal_never_words(house, session_factory):
+    await make_the_gesture(
+        house.deps, house.owner, "mic-living", Gesture("turn_on", "light"), said="the light",
+        models=None,
+    )  # fmt: skip
+    async with session_factory() as reader:
+        [entry] = await reader.scalars(
+            select(AuditEntry).where(AuditEntry.action == "voice.stranger_gesture")
+        )
+    assert entry.details == {"microphone": "mic-living", "service": "turn_on", "done": "done"}

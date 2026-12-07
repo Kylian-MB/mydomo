@@ -14,6 +14,7 @@ from domo_core.conversation import access_step
 from domo_core.conversation.execution import handle_tool_call
 from test_concerned_person import _people, _requests, _turn, take_back
 from test_made_tools_tools import _yes
+from test_own_idea import mark
 
 
 class FakeJudge:
@@ -154,3 +155,29 @@ async def test_a_lock_set_while_it_waited_holds_it_back_at_the_yes(session_facto
         await writer.commit()
     outcome, _ = await _yes(ctx, request.id, people["Paul"])
     assert outcome == "refused"
+
+
+async def test_his_idea_in_someone_s_turn_is_held_back_by_their_lock(session_factory, judged):
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "adult"))
+    alex, dana = people["Alex"], people["Dana"]
+    async with session_factory() as writer:
+        await set_lock(
+            writer, actor_of(alex), On("person", dana.id), "type", "device.remove", "not now"
+        )
+        await writer.commit()
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    await handle_tool_call(mark("Paul lost it"), ctx=ctx, reply_id=reply_id)
+    record = await handle_tool_call(take_back(people["Paul"]), ctx=ctx, reply_id=reply_id)
+    assert (record.status, record.model_result["reason"]) == ("refused", "not_allowed")
+    assert judged.asked == []
+
+
+async def test_his_idea_on_someone_s_thing_asks_them_not_the_owner(session_factory, judged):
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "adult"))
+    _answers(judged, Verdict("ask", reason="it is Paul's"))
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    await handle_tool_call(mark("Paul lost it"), ctx=ctx, reply_id=reply_id)
+    record = await handle_tool_call(take_back(people["Paul"]), ctx=ctx, reply_id=reply_id)
+    assert record.status == "waiting", record.model_result
+    [request] = await _requests(session_factory)
+    assert (request.concerned_id, request.by_domo) == (people["Paul"].id, True)

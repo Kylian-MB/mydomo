@@ -129,8 +129,10 @@ async def _whom(
         return "yes", ("owner" if other == owner else "adult"), other
     house = question.whose == "house" or any(thing.whose() is None for thing in question.things)
     if who.kind == "assistant":
-        theirs = question.whose == "person" and question.belongs_to is not None
-        return "yes", "owner", (question.belongs_to if theirs else owner)
+        if question.whose == "person" and question.belongs_to is not None:
+            # His idea on a person's own thing: that person says yes (part 3.3).
+            return "yes", "self", question.belongs_to
+        return "yes", "owner", owner
     if house and not who.owner:
         return "yes", ("adult" if who.child else "owner"), (None if who.child else owner)
     return "yes", "self", None

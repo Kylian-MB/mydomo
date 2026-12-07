@@ -471,7 +471,9 @@ async def _answer(
         return False
     say, word = answer.say, answer.word
     if answer.gesture is not None:
-        done = await make_the_gesture(deps, page_person, heard.microphone, answer.gesture)
+        done = await make_the_gesture(
+            deps, page_person, heard.microphone, answer.gesture, said=heard.text, models=picker
+        )
         if done != "done":
             say = answer.say_if_not or say
     STRANGERS.add(reference, Exchange(heard.text, say, now))
