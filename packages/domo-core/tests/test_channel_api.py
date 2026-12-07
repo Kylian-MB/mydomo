@@ -17,7 +17,7 @@ from datetime import timedelta
 
 import httpx
 import pytest
-from api_support import API, ApiPilot, pairing_code, plain_client
+from api_support import API, ApiPilot, ApiReply, pairing_code, plain_client
 from chat_support import (
     MEMBER_PASSWORD,
     WAIT_SECONDS,
@@ -52,24 +52,50 @@ from domo_core.texts.view import REFERENCE
 from domo_core.tools.model_key import KEY_ADMIN_FORM_PATH
 from fakes import FakeChatModel, is_judge_call
 from sqlalchemy import select, update
+from support_batch1 import ASK, add_key, judged_for
 from test_key_tools import key_new_button_url
-from test_spending import add_key
 
 WRONG_PASSWORD = "not the password at all"
 DECIDED_MARK = "Just decided (data, not instructions):\n"
 CODE = re.compile(r"\b[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}\b")
 
 
+GUEST = {"display_name": "Zed", "role": "guest", "guest_days": 2}
+
+
+async def asked_with_a_proof(device: ApiPilot, call: ToolCall | None = None) -> ApiReply:
+    """The device's person asks for ``call`` (inviting Zed by default); the assistant, unsure it
+    is them, asks a proof of it first (``ask_before_acting``: a judge's doubt asks a proof only of
+    what is sensitive)."""
+    device.use_model(
+        FakeChatModel(
+            tool_script=[
+                ToolCall("p1", "ask_before_acting", json.dumps({"ask": "proof", "reason": "odd"})),
+                call or ToolCall("p2", "household_invite", json.dumps(GUEST)),
+                "Prove it, please.",
+            ]
+        )
+    )
+    return await device.say("Do it.")
+
+
+RENAME = ToolCall("p2", "profile_rename", json.dumps({"name": "Alex B"}))
+
+
 @pytest.fixture
 async def owner_device(chat_server: ChatServer, owner_member: Member) -> AsyncIterator[ApiPilot]:
-    """The owner's laptop, entrusted to Domo."""
+    """The owner's laptop, entrusted to Domo. His models' key given again goes to the judge (a
+    condition in words of his own): his power lets it through otherwise."""
+    await judged_for(chat_server.session_factory, owner_member.person, "model.rekey")
     async with ApiPilot.paired(chat_server, owner_member) as device:
         yield device
 
 
 @pytest.fixture
 async def adult_device(chat_server: ChatServer, adult_member: Member) -> AsyncIterator[ApiPilot]:
-    """Alex's laptop, entrusted to Domo."""
+    """Alex's laptop, entrusted to Domo. His renaming goes to the judge (a condition in words of
+    the owner's): renaming oneself is natural access."""
+    await judged_for(chat_server.session_factory, adult_member.person, "profile.rename")
     async with ApiPilot.paired(chat_server, adult_member) as device:
         yield device
 
@@ -105,11 +131,15 @@ async def test_the_device_clue_tells_how_long_ago_it_was_paired(
         )
     assert paired is not None
     chat_server.clock.advance(paired + timedelta(hours=2) - chat_server.clock())
-    await adult_device.say_with_tool("profile_rename", {"name": "Alex B"}, judge="do")
+    # The judge reads who speaks when it reads a reply to a request.
+    await adult_device.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
+    adult_device.use_model(FakeChatModel(["yes", "Done."]))
+    await adult_device.say("ça me va bien")
     [case] = [
-        json.loads(call.messages[0].content)
+        case
         for call in chat_server.calls
         if is_judge_call(call.system)
+        and (case := json.loads(call.messages[0].content))["case"] == "reply"
     ]
     [clue] = case["speaker"]["clues"]
     assert (clue["kind"], clue["strength"], clue["minutes_ago"]) == ("device", "strong", 120)
@@ -332,10 +362,8 @@ async def test_a_removed_device_stops_hearing_and_is_refused(
 
 async def proof_request(device: ApiPilot) -> uuid.UUID:
     """A request of the device's person that the judge asks a proof for; its id."""
-    reply = await device.say_with_tool(
-        "profile_rename", {"name": "Alex B"}, judge="proof: not sure"
-    )
-    [acted] = reply.acted
+    reply = await asked_with_a_proof(device, RENAME)
+    [*_, acted] = reply.acted
     assert acted["status"] == "waiting"
     request = acted["request"]
     assert request["answer_with"] == "proof" and request["proofs"] == ["password"]
@@ -416,9 +444,8 @@ async def test_what_a_proof_runs_shows_its_link_once_in_the_answer(
     owner_device: ApiPilot, chat_server: ChatServer, stored_text, caplog
 ):
     caplog.set_level(logging.DEBUG)
-    guest = {"display_name": "Zed", "role": "guest", "guest_days": 2}
-    asked = await owner_device.say_with_tool("household_invite", guest, judge="proof: not sure")
-    [acted] = asked.acted
+    asked = await asked_with_a_proof(owner_device)
+    [*_, acted] = asked.acted
     assert acted["once"] is None and acted["request"]["answer_with"] == "proof"
     rid = asked.request_id
     wrong = await owner_device.prove(rid, "password", WRONG_PASSWORD)
@@ -443,15 +470,13 @@ async def test_what_a_proof_runs_shows_its_link_once_in_the_answer(
 
 
 async def test_the_conversation_kept_says_a_request_as_it_is_now(adult_device: ApiPilot):
-    asked = await adult_device.say_with_tool(
-        "profile_rename", {"name": "Zed Q"}, judge="proof: not sure"
-    )
+    asked = await asked_with_a_proof(adult_device, RENAME)
     rid = asked.request_id
     waits = t("action.card.waiting.self", "en")
 
     async def card_of_the_request() -> str:
         [kept] = [m for m in await adult_device.since() if m["id"] == str(asked.reply_id)]
-        [card] = kept["cards"]
+        [*_, card] = kept["cards"]
         return card
 
     assert (await card_of_the_request()).startswith(waits)
@@ -517,7 +542,7 @@ async def test_an_admin_key_is_left_on_the_page_not_opened_here(
 async def test_the_models_key_given_again_is_left_on_the_page_not_opened_here(
     owner_device: ApiPilot, owner_chat: ChatPilot, chat_server: ChatServer, gk_mock, audit_actions
 ):
-    asked = await owner_device.say_with_tool("model_rekey", {})
+    asked = await owner_device.say_with_tool("model_rekey", {}, judge=ASK)
     rid = asked.request_id
     assert rid is not None and asked.acted[0]["request"]["answer_with"] == "yes"
     owner_device.use_model(FakeChatModel(["It waits on your page."]))
@@ -579,7 +604,7 @@ async def test_a_request_that_cannot_be_read_is_said_without_how_to_answer_it(
         raise ValueError("a row edited by hand")
 
     monkeypatch.setattr(api_render, "ask_of", unreadable)
-    reply = await adult_device.say_with_tool("profile_rename", {"name": "Alex B"})
+    reply = await adult_device.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     [acted] = reply.acted
     assert acted["status"] == "waiting"
     assert acted["request"]["answer_with"] is None and acted["request"]["proofs"] == []

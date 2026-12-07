@@ -583,3 +583,19 @@ async def all_audit(session_factory: Any) -> list[AuditEntry]:
     """Every audit line, oldest first."""
     async with session_factory() as reader:
         return list((await reader.scalars(select(AuditEntry).order_by(AuditEntry.id))).all())
+
+
+# --- the keys of the house (as ``test_keys_house`` has them, which another batch rewrites) ------
+
+UPKEEP_FIRST_SENTENCE = (
+    "You are the assistant. The person you are talking with has no model key that the assistant "
+    "may use for them."
+)
+
+
+async def deny_on_the_general_key(owner_chat: ChatPilot, name: str) -> None:
+    """The owner says ``name`` brings their own key: they are no longer on the general key."""
+    reply = await owner_chat.say_with_tool(
+        "keys_house", {"person": name, "on_general_key": "deny"}, judge="do"
+    )
+    assert reply.actions == [{"tool": "keys_house", "status": "done"}]
