@@ -391,6 +391,18 @@ pas des droits : ils suivent, avec leurs tests (`test_done_gap.py`, `test_madeto
   agit à tort. D'où 3.7 : seules les sources qui perçoivent comptent, et l'accès naturel ne couvre que
   ce qui se défait. Reste une limite connue : un ordinateur dont le micro a été placé dans le salon,
   puis emporté ailleurs, parle encore « du salon » tant que personne ne le dit à Domo.
+- **Une clé ne dispense pas toujours du juge.** En pratique Domo regarde avant d'agir : le regard sur
+  le monde est son premier chemin pour trouver une chose. « Ouvre le garage » dit par quelqu'un qui en
+  tient la clé viendra donc le plus souvent après un regard dans le même tour, et passera par le
+  juge (3.2) : un appel, 3 s au pire, pour ce qui peut blesser ou ouvrir, coûte, ne se défait pas ou
+  est à quelqu'un d'autre, chaque fois qu'il a regardé d'abord. « Dit et fait sans rien avant » sera
+  le cas rare. Les gestes de l'accès naturel n'ont pas ce coût. L'étape 4 en hérite : c'est là que le
+  réflexe peut le réduire.
+  - **Point ouvert, pas une règle** : laisser la clé décider quand la chose visée est celle que la
+    personne a nommée. Le code peut retrouver la cible dans ses mots à elle, avec le comparateur du
+    monde, et savoir ainsi que ce n'est pas un texte qui l'a choisie. Il ne sait pas lire le sens du
+    geste (« ferme » ou « ouvre »), et l'état d'une chose rendu par le regard reste un texte de
+    dehors. À trancher sur la mesure de la partie 7, avec le réflexe de l'étape 4.
 - **Les règles déjà données dans ton instance d'essai ne sont pas reprises** (3.10). Les personnes, la
   mémoire et les outils restent ; les droits repartent des quatre rôles de départ.
 - **Le juge unique doit être bon** : son jeu d'essai est écrit avant lui, et sa consigne courte est
@@ -454,7 +466,11 @@ Mes choix, à contredire :
   - « allume le salon » par toi, depuis le salon : toujours aucun appel pour décider, et le nombre de
     lectures en base entre l'appel de l'outil et son départ est mesuré, et plus petit qu'en 0.18.0 ;
   - la même demande après un regard sur la maison dans le tour (le tour est marqué) : toujours aucun
-    appel pour décider.
+    appel pour décider ;
+  - « ouvre le garage » par quelqu'un qui en tient la clé, sur place : sans regard avant, aucun
+    appel pour décider ; après un regard, un appel au juge. Sur cinq passages avec un vrai modèle,
+    on compte combien de fois il regarde d'abord et on mesure ce que le juge ajoute : c'est le coût
+    que l'étape 4 reprend.
 - Les scènes passent, dont : une voix inconnue dans le salon allume le salon mais ne lit pas tes
   messages, et la porte lui est refusée par le code sans appel au juge ; une voix inconnue dans la
   cuisine demande d'éteindre le four, et c'est le juge qui répond ; une voix pas sûre demande la porte,
