@@ -26,6 +26,7 @@ import pytest
 from chat_support import GUEST_STAY, Card, an_actor, live_http_client, log_in_live, status_of
 from domo_common.i18n import t
 from domo_core.access.actor import ROLES, Actor
+from domo_core.access.models import AccessGrant
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person, WebSession
 from domo_core.accounts.sessions import create_session, resolve_session
@@ -33,9 +34,7 @@ from domo_core.actions.catalog import (
     ACTION_FACTS,
     ALLOWED_ACTIONS,
     DEFAULT_POLICY,
-    KNOWN_ACTIONS,
     OWNER_ONLY_ACTIONS,
-    PolicyTables,
     needs_the_judge,
 )
 from domo_core.actions.described import DescribedAction
@@ -52,15 +51,14 @@ from domo_core.household.service import (
     resolve_person,
 )
 from domo_core.llm.types import ToolCall
-from domo_core.people import records
-from domo_core.policy.models import PolicyRight
+from domo_core.people import made_roles, records
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import RefusesWhateverTheRights, ToolContext
 from domo_core.tools.household_admin import guest_days_from, stay_days
 from domo_core.tools.registry import TOOLS, InvalidArguments, tools_for
-from domo_core.web.deps import get_policy
 from fakes import FakeChatModel
 from sqlalchemy import func, select, update
+from support_batch1 import ASK, judged_for, the_owner_asks_first
 from web_support import in_language, in_words, reads_in
 
 HOUSEHOLD_TOOLS = [
@@ -79,10 +77,36 @@ def plain(fragment: str) -> str:
 
 
 async def remove(owner_chat, name: str) -> Card:
-    """The owner asks Domo to remove ``name`` and presses the confirm button."""
-    return await owner_chat.confirm_last(
-        await owner_chat.say_with_tool("household_remove", {"person": name})
-    )
+    """The owner asks Domo to remove ``name``: his own act on his house, done at once (natural
+    access, design of step 3); the card that says it was done."""
+    reply = await owner_chat.say_with_tool("household_remove", {"person": name})
+    assert reply.actions == [{"tool": "household_remove", "status": "done"}], reply
+    return done_card(reply)
+
+
+def done_card(reply) -> Card:
+    """The card of an action done at once, as the reply carried it."""
+    return Card(id=reply.message_id, status="done", html=reply.cards_html)
+
+
+async def owner_does(owner_chat, tool: str, arguments: dict) -> Card:
+    """The owner asks Domo for ``tool``: his own act, done at once; the card that says so."""
+    reply = await owner_chat.say_with_tool(tool, arguments)
+    assert reply.actions == [{"tool": tool, "status": "done"}], reply
+    return done_card(reply)
+
+
+async def the_owner_s_act_is_judged(owner_chat, *action_types: str) -> None:
+    """The owner's own ``action_types`` go to the judge (a condition in words on them), so that a
+    test that reads the request before the yes has one: the judge then answers ``ASK``."""
+    await judged_for(owner_chat.server.session_factory, owner_chat.person, *action_types)
+
+
+def invitation_token(card: Card) -> str:
+    """The token of the link an invitation's card shows, once."""
+    found = re.search(r"/invite/([A-Za-z0-9_-]+)", card.html)
+    assert found is not None, card.html
+    return found.group(1)
 
 
 # --- the brief's tests ---------------------------------------------------------------------------
@@ -139,26 +163,26 @@ def test_the_pilots_guests_stay_less_than_a_default_invitation_and_no_stay_has_a
     assert not hasattr(household_service, "GUEST_DAYS_CEILING")
 
 
-# What an adult is offered of them: nothing (ruling 14: the gestures on people are in no role).
-ADULTS_HOUSEHOLD_TOOLS: set[str] = set()
+# What is the owner's alone (the base of access): handing his role over.
+OWNERS_HOUSEHOLD_TOOLS = {"household_transfer_ownership"}
 
 
-@pytest.mark.parametrize(
-    ("role", "has_them"), [("owner", True), ("adult", False), ("child", False), ("guest", False)]
-)
-def test_only_the_owner_is_offered_the_household_tools(role, has_them):  # D1
+@pytest.mark.parametrize("role", ["owner", "adult", "child", "guest"])
+def test_everyone_is_offered_the_household_tools_but_handing_the_house_over(role):  # D1
+    """Natural access (design of step 3): whether someone's call goes is the judge's, not the
+    list of tools; only what the base keeps for the owner is never offered to anyone else."""
     offered = {d.name for d in tools_for(an_actor(role), TOOLS, DEFAULT_POLICY)}
-    assert (set(HOUSEHOLD_TOOLS) <= offered) is has_them
-    adults = ADULTS_HOUSEHOLD_TOOLS if role == "adult" else set()
-    assert offered & set(HOUSEHOLD_TOOLS) == adults or has_them
-    assert ("invitation_link_again" in offered) is (role == "owner")
+    others = set(HOUSEHOLD_TOOLS) - OWNERS_HOUSEHOLD_TOOLS
+    assert others <= offered
+    assert (offered >= OWNERS_HOUSEHOLD_TOOLS) is (role == "owner")
+    assert "invitation_link_again" in offered
 
 
 async def test_a_turn_tells_domo_what_exists_but_is_not_the_persons(
-    adult_chat, owner_chat, chat_server, grant
+    adult_chat, owner_chat, chat_server
 ):
     """The owner's trial of 0.9.1: Domo told an adult he lacked a tool to add someone. The
-    context of a turn names what the rights in force keep from the person, never a silent tool, and
+    context of a turn names what the base keeps from the person, never a silent tool, and
     nothing for the owner."""
 
     def kept_line() -> str | None:
@@ -168,13 +192,11 @@ async def test_a_turn_tells_domo_what_exists_but_is_not_the_persons(
     await adult_chat.say("hello")
     line = kept_line()
     assert line is not None
-    assert "household_change_role" in line and "household_remove" in line
-    # Inviting is in no role (ruling 14): kept from an adult too. A silent tool never is.
-    assert "household_invite" in line and "memory_keep" not in line
-    await grant("household.change_role", person=adult_chat.person, access="allow")
-    await adult_chat.say("hello again")
-    line = kept_line()
-    assert line is not None and "household_change_role" not in line
+    # Handing the house over is the owner's alone; the rest is judged when asked, never kept.
+    assert "household_transfer_ownership" in line
+    assert "household_change_role" not in line and "household_invite" not in line
+    # A silent tool never is.
+    assert "memory_keep" not in line
     await owner_chat.say("hello")
     assert kept_line() is None
 
@@ -213,11 +235,12 @@ def test_household_tools_no_longer_say_the_owner_asks():
     )
 
 
-async def test_an_adult_who_calls_a_household_tool_anyway_is_refused(adult_chat, child_member):
-    reply = await adult_chat.say_with_tool("household_remove", {"person": "Sam"})
-    assert reply.actions == [
-        {"tool": "household_remove", "status": "refused", "reason": "not_allowed"}
-    ]
+async def test_an_adult_whom_the_judge_refuses_a_removal_removes_nobody(adult_chat, child_member):
+    """No right keeps an adult from asking: the judge does, as he weighs it."""
+    reply = await adult_chat.say_with_tool(
+        "household_remove", {"person": "Sam"}, judge="do_not: not theirs to decide"
+    )
+    assert reply.actions == [{"tool": "household_remove", "status": "refused", "reason": "judge"}]
     async with adult_chat.server.session_factory() as reader:
         sam = (
             await reader.execute(select(Person).where(Person.id == child_member.person.id))
@@ -247,11 +270,12 @@ def test_each_household_tool_does_its_action_of_the_catalog(tool, floor):  # D1
 # --- inviting ------------------------------------------------------------------------------------
 
 
-async def test_an_invitation_waits_for_the_owners_yes_then_is_made_and_audited(
+async def test_an_invitation_the_judge_holds_waits_for_the_owners_yes_then_is_made_and_audited(
     owner_chat, count_invitations, last_audit_entry
 ):
+    await the_owner_s_act_is_judged(owner_chat, "household.invite")
     reply = await owner_chat.say_with_tool(
-        "household_invite", {"display_name": "Robin", "role": "guest", "guest_days": 5}
+        "household_invite", {"display_name": "Robin", "role": "guest", "guest_days": 5}, judge=ASK
     )
     assert reply.actions == [{"tool": "household_invite", "status": "waiting"}]
     assert await count_invitations() == 0  # nothing happened yet
@@ -370,9 +394,7 @@ async def test_a_name_already_in_the_household_is_not_given_twice(owner_chat, ad
     )
     assert reply.actions == [{"tool": "household_invite", "status": "invalid", "reason": "invalid"}]
     assert "already" in reply.model_result_text
-    await owner_chat.confirm_last(
-        await owner_chat.say_with_tool("household_invite", {"display_name": "Sam", "role": "child"})
-    )
+    await owner_does(owner_chat, "household_invite", {"display_name": "Sam", "role": "child"})
     again = await owner_chat.say_with_tool(
         "household_invite", {"display_name": "sam", "role": "adult"}
     )
@@ -383,13 +405,9 @@ async def test_a_name_already_in_the_household_is_not_given_twice(owner_chat, ad
 
 
 async def test_the_owner_changes_a_role(owner_chat, adult_member, person_row, last_audit_entry):
-    reply = await owner_chat.say_with_tool(
-        "household_change_role", {"person": "alex", "role": "child"}
+    card = await owner_does(
+        owner_chat, "household_change_role", {"person": "alex", "role": "child"}
     )
-    assert reply.actions == [{"tool": "household_change_role", "status": "waiting"}]
-    assert (await person_row(adult_member.person)).role == "adult"
-    card = await owner_chat.confirm_last(reply)
-    assert card.status == "executed"
     assert (await person_row(adult_member.person)).role == "child"
     assert t("action.card.done.household.change_role.child", "en", name="Alex") in plain(card.html)
     entry = await last_audit_entry("household.role_changed")
@@ -403,11 +421,7 @@ async def test_the_owner_changes_a_role(owner_chat, adult_member, person_row, la
 
 
 async def test_a_guest_made_an_adult_stays_for_good(owner_chat, guest_member, person_row, clock):
-    await owner_chat.confirm_last(
-        await owner_chat.say_with_tool(
-            "household_change_role", {"person": "Robin", "role": "adult"}
-        )
-    )
+    await owner_does(owner_chat, "household_change_role", {"person": "Robin", "role": "adult"})
     robin = await person_row(guest_member.person)
     assert (robin.role, robin.expires_at) == ("adult", None)
     clock.advance(GUEST_STAY + timedelta(days=1))
@@ -419,8 +433,10 @@ async def test_a_guest_made_an_adult_stays_for_good(owner_chat, guest_member, pe
 async def test_someone_with_an_account_made_a_guest_stays_thirty_days_then_loses_access(
     owner_chat, child_member, live_child_client, person_row, last_audit_entry, clock
 ):  # R78
+    # Held by the judge, the request says the stay before the yes.
+    await the_owner_s_act_is_judged(owner_chat, "household.change_role")
     reply = await owner_chat.say_with_tool(
-        "household_change_role", {"person": "Sam", "role": "guest"}
+        "household_change_role", {"person": "Sam", "role": "guest"}, judge=ASK
     )
     assert t(
         "action.describe.household.change_role.guest", "en", name="Sam", duration="30 days"
@@ -450,10 +466,9 @@ async def test_someone_with_an_account_made_a_guest_stays_thirty_days_then_loses
 async def test_someone_made_a_guest_stays_the_days_the_owner_said(
     owner_chat, adult_member, person_row, clock
 ):  # R78
-    reply = await owner_chat.say_with_tool(
-        "household_change_role", {"person": "Alex", "role": "guest", "guest_days": 5}
+    await owner_does(
+        owner_chat, "household_change_role", {"person": "Alex", "role": "guest", "guest_days": 5}
     )
-    await owner_chat.confirm_last(reply)
     alex = await person_row(adult_member.person)
     assert (alex.role, alex.expires_at) == ("guest", clock() + timedelta(days=5))
     page = (await owner_chat.get("/household")).text
@@ -468,8 +483,10 @@ async def test_someone_made_a_guest_stays_the_days_the_owner_said(
 async def test_a_guests_stay_is_extended_or_shortened_as_a_change_of_role(
     owner_chat, guest_member, person_row, last_audit_entry, clock
 ):  # spec §5.5, §8.9
+    # Held by the judge, the request says the stay before the yes.
+    await the_owner_s_act_is_judged(owner_chat, "household.change_role")
     reply = await owner_chat.say_with_tool(
-        "household_change_role", {"person": "Robin", "role": "guest", "guest_days": 5}
+        "household_change_role", {"person": "Robin", "role": "guest", "guest_days": 5}, judge=ASK
     )
     assert reply.actions == [{"tool": "household_change_role", "status": "waiting"}]
     # Whoever says yes reads a change of stay, not a change of role.
@@ -497,7 +514,9 @@ async def test_a_guests_stay_is_extended_or_shortened_as_a_change_of_role(
     # Shorter: "Robin leaves tomorrow".
     card = await owner_chat.confirm_last(
         await owner_chat.say_with_tool(
-            "household_change_role", {"person": "Robin", "role": "guest", "guest_days": 1}
+            "household_change_role",
+            {"person": "Robin", "role": "guest", "guest_days": 1},
+            judge=ASK,
         )
     )
     assert card.status == "executed"
@@ -517,20 +536,14 @@ async def test_a_guests_stay_is_extended_or_shortened_as_a_change_of_role(
 async def test_a_changed_stay_of_any_length_is_not_refused(
     owner_chat, guest_member, person_row, clock
 ):  # audit POL-5
-    card = await owner_chat.confirm_last(
-        await owner_chat.say_with_tool(
-            "household_change_role", {"person": "Robin", "role": "guest", "guest_days": 400}
-        )
+    card = await owner_does(
+        owner_chat, "household_change_role", {"person": "Robin", "role": "guest", "guest_days": 400}
     )
-    assert card.status == "executed"
     assert (await person_row(guest_member.person)).expires_at == clock() + timedelta(days=400)
     # Or no end at all: a card of its own, with no day to say.
-    card = await owner_chat.confirm_last(
-        await owner_chat.say_with_tool(
-            "household_change_role", {"person": "Robin", "role": "guest", "no_end": True}
-        )
+    card = await owner_does(
+        owner_chat, "household_change_role", {"person": "Robin", "role": "guest", "no_end": True}
     )
-    assert card.status == "executed"
     assert (await person_row(guest_member.person)).expires_at is None
     assert t("action.card.done.household.change_role.stay.no_end", "en", name="Robin") in plain(
         card.html
@@ -618,7 +631,6 @@ async def test_removing_closes_the_account_and_keeps_the_data(
 ):
     await adult_chat.say("bonjour")  # something Alex wrote
     card = await remove(owner_chat, "Alex")
-    assert card.status == "executed"
     assert t("action.card.done.household.remove", "en", name="Alex") in plain(card.html)
     alex = await person_row(adult_chat.person)
     assert alex.disabled_at is not None and alex.display_name == "Alex"
@@ -646,23 +658,21 @@ async def test_removing_closes_the_account_and_keeps_the_data(
 
 
 async def test_removing_someone_pauses_their_personal_rights(
-    owner_chat, adult_member, grant, session_factory, last_audit_entry
+    owner_chat, adult_member, give_access, session_factory, last_audit_entry
 ):  # spec 5.7
-    mine = await grant(
-        "household.invite", person=adult_member.person, access="allow", summary="Alex invites"
-    )
-    adults = await grant("household.invite", role="adult", access="allow", summary="Adults invite")
+    mine = await give_access("household.invite", person=adult_member.person, reason="Alex invites")
+    adults = await give_access("household.invite", role="adult", reason="Adults invite")
     card = await remove(owner_chat, "Alex")
-    assert card.status == "executed"
     # The card says which rights wait for the owner, the person's own only.
     words = plain(card.html)
     assert t("action.card.rights.paused", "en") in words and "Alex invites" in words
     assert "Adults invite" not in words
     async with session_factory() as reader:
-        rows = {r.id: r for r in (await reader.execute(select(PolicyRight))).scalars()}
-    assert rows[mine.id].paused_at is not None and rows[mine.id].revoked_at is None
-    # The right of their role is not theirs: it stays.
-    assert rows[adults.id].paused_at is None
+        rows = {r.id: r for r in (await reader.execute(select(AccessGrant))).scalars()}
+    # A grant ended is history: whoever may give it gives it again.
+    assert rows[mine.id].ended_at is not None
+    # The grant of their role is not theirs: it stays.
+    assert rows[adults.id].ended_at is None
     paused = await last_audit_entry("rights.paused")
     assert paused.details == {"person_id": str(adult_member.person.id), "count": 1}
     # The one who removed them did it: the same actor as the removal's own entry (written after).
@@ -680,11 +690,11 @@ async def test_removing_someone_without_a_right_of_their_own_pauses_and_audits_n
 
 
 async def test_domo_is_told_how_many_rights_the_removal_paused(
-    owner_member, add_member, grant, tool_context
+    owner_member, add_member, give_access, tool_context
 ):
     alex = await add_member("Alex", "adult")
     await add_member("Jo", "adult", username="jo")
-    await grant("household.invite", person=alex, access="allow", summary="Alex invites")
+    await give_access("household.invite", person=alex, reason="Alex invites")
     none = await TOOLS["household_remove"].execute({"person": "Jo"}, tool_context)
     # The owner's own removal is his withdrawal (spec 6.9): Domo is told so.
     owners = {"withdrawn_by_the_owner": True}
@@ -709,18 +719,22 @@ async def test_a_removed_persons_requests_can_no_longer_be_approved(
     owner_chat,
     adult_chat,
     child_chat,
-    an_adult_agrees_to_a_childs_rename,
+    lock_access,
     confirmation_status,
     display_name_of,
     last_audit_entry,
 ):  # Review Focus 4 (R39)
-    own = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    # Both requests wait: Alex's own, held by the judge; Sam's, for the owner's yes.
+    await judged_for(owner_chat.server.session_factory, adult_chat.person, "profile.rename")
+    await the_owner_asks_first(lock_access, child_chat.person, "profile.rename")
+    own = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     childs = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
+    assert own.pending_confirmation_id and childs.pending_confirmation_id
     await remove(owner_chat, "Sam")
     assert await confirmation_status(childs.pending_confirmation_id) == "refused"
     assert (await last_audit_entry("household.removed")).details["requests_refused"] == 1
-    # The adult who would have approved Sam's request finds it closed, and nothing runs.
-    r = await adult_chat.post(f"/confirmations/{childs.pending_confirmation_id}/approve")
+    # The owner, who would have approved Sam's request, finds it closed, and nothing runs.
+    r = await owner_chat.post(f"/confirmations/{childs.pending_confirmation_id}/approve")
     assert status_of(r) == "already_decided"
     assert await display_name_of(child_chat.person) == "Sam"
     # Alex's own request is refused when Alex is removed; Alex's open tab can no longer answer.
@@ -748,25 +762,19 @@ async def test_removing_checks_who(owner_chat, adult_member, guest_member, clock
     assert reply.actions == [{"tool": "household_remove", "status": "invalid", "reason": code}]
 
 
-def may_also(chat, *action_types: str, role: str) -> None:
-    """The pilots' server under a policy in which ``role`` may also do ``action_types`` (as when
-    the owner gives that right)."""
-    policy = PolicyTables(
-        KNOWN_ACTIONS,
-        {**DEFAULT_POLICY.allowed, role: DEFAULT_POLICY.allowed[role] | set(action_types)},  # type: ignore[index]
-    )
-    chat.app.dependency_overrides[get_policy] = lambda: policy
+async def may_also(give_access, chat, *action_types: str) -> None:
+    """The person of ``chat`` may also do ``action_types``: a grant of the owner's on them."""
+    for action_type in action_types:
+        await give_access(action_type, person=chat.person)
 
 
 async def test_a_member_who_may_remove_people_may_remove_themselves(
-    adult_chat, child_member, owner_member, person_row, last_audit_entry
+    adult_chat, give_access, child_member, owner_member, person_row, last_audit_entry
 ):
-    may_also(adult_chat, "household.remove", role="adult")
+    await may_also(give_access, adult_chat, "household.remove")
+    # Their grant covers it: done at once.
     reply = await adult_chat.say_with_tool("household_remove", {"person": "Alex"})
-    assert reply.actions == [{"tool": "household_remove", "status": "waiting"}]
-    assert (await person_row(adult_chat.person)).disabled_at is None  # not before the yes
-    card = await adult_chat.confirm_last(reply)
-    assert card.status == "executed"
+    assert reply.actions == [{"tool": "household_remove", "status": "done"}]
     alex = await person_row(adult_chat.person)
     assert alex.disabled_at is not None and alex.display_name == "Alex"
     entry = await last_audit_entry("household.removed")
@@ -777,16 +785,7 @@ async def test_a_member_who_may_remove_people_may_remove_themselves(
         "role": "adult",
         "requests_refused": 0,
     }
-    # The decision says it was themselves they removed, and the others are untouched.
-    assert (await last_audit_entry("policy.decision")).details["facts"] == {
-        "person": f"person:{adult_chat.person.id}",
-        "current_role": "adult",
-        "is_self": True,
-        "given_by_domo": False,
-        "made_role": None,
-        "has_account": True,
-        "state": "has_access",
-    }
+    # The others are untouched.
     assert (await person_row(child_member.person)).disabled_at is None
     assert (await person_row(owner_member.person)).disabled_at is None
     # They are out: their browser is not let in any more.
@@ -794,38 +793,30 @@ async def test_a_member_who_may_remove_people_may_remove_themselves(
 
 
 async def test_a_member_who_may_remove_people_removes_another_without_leaving(
-    adult_chat, child_member, person_row, last_audit_entry
+    adult_chat, give_access, child_member, person_row, last_audit_entry
 ):
-    may_also(adult_chat, "household.remove", role="adult")
-    card = await adult_chat.confirm_last(
-        await adult_chat.say_with_tool("household_remove", {"person": "Sam"})
-    )
-    assert card.status == "executed"
+    await may_also(give_access, adult_chat, "household.remove")
+    reply = await adult_chat.say_with_tool("household_remove", {"person": "Sam"})
+    assert reply.actions == [{"tool": "household_remove", "status": "done"}]
     assert (await person_row(child_member.person)).disabled_at is not None
     assert (await person_row(adult_chat.person)).disabled_at is None
-    facts = (await last_audit_entry("policy.decision")).details["facts"]
-    assert facts == {
-        "person": f"person:{child_member.person.id}",
-        "current_role": "child",
-        "is_self": False,
-        "given_by_domo": False,
-        "made_role": None,
-        "has_account": True,
-        "state": "has_access",
-    }
+    entry = await last_audit_entry("household.removed")
+    assert entry.details["person_id"] == str(child_member.person.id)
 
 
 async def test_nobody_removes_the_owner_even_with_the_right_to_remove(
-    adult_chat, owner_member, person_row
+    adult_chat, give_access, owner_member, person_row
 ):
-    may_also(adult_chat, "household.remove", role="adult")
+    await may_also(give_access, adult_chat, "household.remove")
     reply = await adult_chat.say_with_tool("household_remove", {"person": "Owner"})
     assert reply.actions == [{"tool": "household_remove", "status": "invalid", "reason": "invalid"}]
     assert (await person_row(owner_member.person)).disabled_at is None
 
 
-async def test_an_adult_who_may_change_roles_does_not_change_their_own(adult_chat, person_row):
-    may_also(adult_chat, "household.change_role", role="adult")
+async def test_an_adult_who_may_change_roles_does_not_change_their_own(
+    adult_chat, person_row, give_access
+):
+    await may_also(give_access, adult_chat, "household.change_role")
     reply = await adult_chat.say_with_tool(
         "household_change_role", {"person": "Alex", "role": "child"}
     )
@@ -836,8 +827,8 @@ async def test_an_adult_who_may_change_roles_does_not_change_their_own(adult_cha
     assert (await person_row(adult_chat.person)).role == "adult"
 
 
-async def test_nobody_changes_their_own_role(child_chat, person_row):
-    may_also(child_chat, "household.change_role", role="child")
+async def test_nobody_changes_their_own_role(child_chat, person_row, give_access):
+    await may_also(give_access, child_chat, "household.change_role")
     reply = await child_chat.say_with_tool(
         "household_change_role", {"person": "Sam", "role": "adult"}
     )
@@ -849,9 +840,9 @@ async def test_nobody_changes_their_own_role(child_chat, person_row):
 
 
 async def test_a_member_who_may_change_roles_still_cannot_touch_the_owners(
-    adult_chat, owner_member, person_row
+    adult_chat, owner_member, person_row, give_access
 ):
-    may_also(adult_chat, "household.change_role", role="adult")
+    await may_also(give_access, adult_chat, "household.change_role")
     reply = await adult_chat.say_with_tool(
         "household_change_role", {"person": "Owner", "role": "guest"}
     )
@@ -872,18 +863,25 @@ async def test_an_adult_a_child_or_a_guest_may_leave_the_household_but_not_remov
     person_row,
     confirmation_status,
     last_audit_entry,
+    lock_access,
 ):  # spec §5.9, §8.9
-    # Removing someone else stays the owner's, or a right's: Alex may not remove Sam (F27: before
-    # anyone leaves).
-    reply = await adult_chat.say_with_tool("household_remove", {"person": "Sam"})
-    assert reply.actions == [
-        {"tool": "household_remove", "status": "refused", "reason": "not_allowed"}
-    ]
+    # Removing someone else is weighed by the judge: refused, Alex does not remove Sam (F27:
+    # before anyone leaves).
+    reply = await adult_chat.say_with_tool(
+        "household_remove", {"person": "Sam"}, judge="do_not: not theirs to decide"
+    )
+    assert reply.actions == [{"tool": "household_remove", "status": "refused", "reason": "judge"}]
     assert (await person_row(child_chat.person)).disabled_at is None
-    # Sam, a child, leaves: an adult says yes (the owner, here, with the button).
+    # Leaving is a person's own: it goes at once (natural access). Here each one's leaving waits:
+    # Sam's for the owner's "ask me first", Robin's and Alex's held by the judge for their own yes.
+    await the_owner_asks_first(lock_access, child_chat.person, "household.leave")
+    factory = adult_chat.server.session_factory
+    await judged_for(factory, guest_chat.person, "household.leave")
+    await judged_for(factory, adult_chat.person, "household.leave")
+    # Sam, a child, leaves: the owner says yes, with the button.
     reply = await child_chat.say_with_tool("household_leave", {})
     assert reply.actions == [{"tool": "household_leave", "status": "waiting"}]
-    assert json.loads(reply.model_result_text)["by"] == "an adult"
+    assert json.loads(reply.model_result_text)["by"] == "the owner"
     assert t("action.describe.household.leave", "en") in plain(reply.cards_html)
     assert (await person_row(child_chat.person)).disabled_at is None  # not before the yes
     answer = await live_owner_client.post(
@@ -902,8 +900,8 @@ async def test_an_adult_a_child_or_a_guest_may_leave_the_household_but_not_remov
         "requests_refused": 0,
         "rights_paused": 0,
     }
-    # Robin, a guest, leaves early: their own yes, in words.
-    reply = await guest_chat.say_with_tool("household_leave", {})
+    # Robin, a guest, leaves early; the judge asks a yes: their own, in words.
+    reply = await guest_chat.say_with_tool("household_leave", {}, judge=ASK)
     assert reply.actions == [{"tool": "household_leave", "status": "waiting"}]
     asked = reply.pending_confirmation_id
     answer = await guest_chat.say("je confirme")
@@ -911,8 +909,8 @@ async def test_an_adult_a_child_or_a_guest_may_leave_the_household_but_not_remov
     assert await confirmation_status(asked) == "executed"
     assert (await person_row(guest_chat.person)).disabled_at is not None
     assert (await last_audit_entry("household.left")).details["role"] == "guest"
-    # Alex, an adult, leaves too: their own yes, with the button.
-    reply = await adult_chat.say_with_tool("household_leave", {})
+    # Alex, an adult, leaves too; the judge asks a yes: their own, with the button.
+    reply = await adult_chat.say_with_tool("household_leave", {}, judge=ASK)
     assert reply.actions == [{"tool": "household_leave", "status": "waiting"}]
     card = await adult_chat.confirm_last(reply)
     assert card.status == "executed"
@@ -922,15 +920,11 @@ async def test_an_adult_a_child_or_a_guest_may_leave_the_household_but_not_remov
 
 
 async def test_a_right_still_lets_someone_remove_others(
-    adult_chat, child_member, grant, person_row
-):  # F16: household.remove is unchanged
-    await grant(
-        "household.remove", person=adult_chat.person, access="allow", summary="Alex removes"
-    )
+    adult_chat, child_member, give_access, person_row
+):  # F16: a grant covers it, done at once
+    await give_access("household.remove", person=adult_chat.person, reason="Alex removes")
     reply = await adult_chat.say_with_tool("household_remove", {"person": "Sam"})
-    assert reply.actions == [{"tool": "household_remove", "status": "waiting"}]
-    card = await adult_chat.confirm_last(reply)
-    assert card.status == "executed"
+    assert reply.actions == [{"tool": "household_remove", "status": "done"}]
     assert (await person_row(child_member.person)).disabled_at is not None
     assert (await person_row(adult_chat.person)).disabled_at is None
 
@@ -938,10 +932,7 @@ async def test_a_right_still_lets_someone_remove_others(
 async def test_the_owner_still_removes_others_and_never_leaves(
     owner_chat, adult_member, person_row
 ):  # Review Focus 5
-    reply = await owner_chat.say_with_tool("household_remove", {"person": "Alex"})
-    assert reply.actions == [{"tool": "household_remove", "status": "waiting"}]
-    card = await owner_chat.confirm_last(reply)
-    assert card.status == "executed"
+    await remove(owner_chat, "Alex")
     assert (await person_row(adult_member.person)).disabled_at is not None
     reply = await owner_chat.say_with_tool("household_leave", {})
     assert reply.actions == [{"tool": "household_leave", "status": "invalid", "reason": "invalid"}]
@@ -958,17 +949,17 @@ async def test_leaving_takes_no_arguments(adult_chat, child_member, person_row):
 
 
 async def test_leaving_pauses_the_persons_own_rights(
-    adult_member, grant, tool_context, session_factory, last_audit_entry
+    adult_member, give_access, tool_context, session_factory, last_audit_entry
 ):  # spec §5.7
     alex = adult_member.person
-    mine = await grant("household.invite", person=alex, access="allow", summary="Alex invites")
+    mine = await give_access("household.invite", person=alex, reason="Alex invites")
     ctx = replace(tool_context, actor=Actor(alex.id, "adult"), person=alex)
     done = await TOOLS["household_leave"].execute({}, ctx)
     assert done.model_result == {"left": "Alex", "paused_rights": 1}
     assert done.card == {"key": "action.card.done.household.leave", "params": {"name": "Alex"}}
     async with session_factory() as reader:
-        right = await reader.get_one(PolicyRight, mine.id)
-    assert right.paused_at is not None and right.revoked_at is None
+        right = await reader.get_one(AccessGrant, mine.id)
+    assert right.ended_at is not None
     paused = await last_audit_entry("rights.paused")
     assert paused.actor == f"person:{alex.id}"  # they left themselves
     assert (await last_audit_entry("household.left")).details["rights_paused"] == 1
@@ -1005,7 +996,9 @@ def test_household_leave_is_every_members_and_never_the_owners():  # F16
 async def test_a_name_that_means_someone_else_by_the_yes_acts_on_nobody(
     owner_chat, adult_member, child_member, person_row, chat_server
 ):  # Review Focus 5
-    reply = await owner_chat.say_with_tool("household_remove", {"person": "Alex"})
+    # Held by the judge, the removal waits for the owner's yes.
+    await the_owner_s_act_is_judged(owner_chat, "household.remove")
+    reply = await owner_chat.say_with_tool("household_remove", {"person": "Alex"}, judge=ASK)
     # Before the owner's yes, Alex takes another name and Sam takes Alex's.
     async with chat_server.session_factory() as writer:
         await writer.execute(
@@ -1031,17 +1024,12 @@ async def test_a_name_that_means_someone_else_by_the_yes_acts_on_nobody(
 async def test_the_owner_cancels_an_invitation_and_its_link_stops_working(
     owner_chat, last_audit_entry
 ):
-    invited = await owner_chat.confirm_last(
-        await owner_chat.say_with_tool(
-            "household_invite", {"display_name": "Alex", "role": "adult"}
-        )
+    invited = await owner_does(
+        owner_chat, "household_invite", {"display_name": "Alex", "role": "adult"}
     )
-    reply = await owner_chat.say_with_tool("household_cancel_invitation", {"display_name": "ALEX"})
-    assert reply.actions == [{"tool": "household_cancel_invitation", "status": "waiting"}]
-    answer = await owner_chat.say("oui")  # level confirm: a plain yes is enough by default
-    assert answer.actions == [{"tool": "household_cancel_invitation", "status": "done"}]
+    await owner_does(owner_chat, "household_cancel_invitation", {"display_name": "ALEX"})
     async with live_http_client(owner_chat.server.base_url) as invitee:
-        r = await invitee.get(f"/invite/{invited.invitation_token}")
+        r = await invitee.get(f"/invite/{invitation_token(invited)}")
         assert r.status_code == 410
     async with owner_chat.server.session_factory() as reader:
         invitation = (await reader.execute(select(Invitation))).scalar_one()
@@ -1142,7 +1130,7 @@ def people_of(reply) -> dict[str, dict]:
 
 
 async def test_household_list_tells_the_last_visit_to_those_who_may_remove_people(
-    owner_chat, adult_chat, guest_member, grant, clock
+    owner_chat, adult_chat, guest_member, give_access, clock
 ):
     clock.advance(timedelta(days=1))
     await adult_chat.get("/chat")  # Alex's session is seen now, a day after it was made
@@ -1158,7 +1146,7 @@ async def test_household_list_tells_the_last_visit_to_those_who_may_remove_peopl
     assert all("last_seen" not in person for person in plain_list.values())
 
     # The right to remove someone is the right to be told.
-    await grant("household.remove", person=adult_chat.person, access="allow")
+    await give_access("household.remove", person=adult_chat.person)
     allowed = people_of(await adult_chat.say_with_tool("household_list", {}))
     assert allowed["Alex"]["last_seen"] == seen and allowed["Robin"]["last_seen"] is None
 
@@ -1197,53 +1185,46 @@ async def test_the_last_visit_is_the_most_recent_of_the_sessions_in_utc(
 
 
 async def test_the_card_of_a_role_change_shows_the_rights_the_person_keeps(
-    owner_chat, adult_member, add_member, grant
+    owner_chat, adult_member, add_member, give_access
 ):  # spec 5.12, ruling R8
-    await grant(
-        "household.invite",
-        person=adult_member.person,
-        access="allow",
-        summary="Alex may invite people",
+    await give_access(
+        "household.invite", person=adult_member.person, reason="Alex may invite people"
     )
     await add_member("Jo", "adult")
-    reply = await owner_chat.say_with_tool(
-        "household_change_role", {"person": "Alex", "role": "child"}
+    card = await owner_does(
+        owner_chat, "household_change_role", {"person": "Alex", "role": "child"}
     )
-    card = await owner_chat.confirm_last(reply)
-    assert card.status == "executed"
     words = plain(card.html)
     assert t("action.card.rights.kept", "en") in words and "Alex may invite people" in words
     # The stored card says the same, on a page loaded later.
     assert "Alex may invite people" in plain((await owner_chat.get("/chat")).text)
     # Someone who has no right of their own: nothing more on the card.
-    other = await owner_chat.confirm_last(
-        await owner_chat.say_with_tool("household_change_role", {"person": "Jo", "role": "child"})
-    )
+    other = await owner_does(owner_chat, "household_change_role", {"person": "Jo", "role": "child"})
     assert t("action.card.rights.kept", "en") not in plain(other.html)
 
 
 async def test_the_card_of_a_role_change_by_someone_else_shows_the_rights_kept_too(
-    adult_chat, add_member, grant
+    adult_chat, add_member, give_access
 ):  # Ruling R26: whoever asked
     jo = await add_member("Jo", "adult")
-    await grant("household.change_role", person=adult_chat.person, access="allow")
-    await grant("household.invite", person=jo, access="allow", summary="Jo may invite people")
+    await give_access("household.change_role", person=adult_chat.person)
+    await give_access("household.invite", person=jo, reason="Jo may invite people")
     reply = await adult_chat.say_with_tool(
         "household_change_role", {"person": "Jo", "role": "child"}
     )
-    card = await adult_chat.confirm_last(reply)
-    assert card.status == "executed"
-    words = plain(card.html)
+    assert reply.actions == [{"tool": "household_change_role", "status": "done"}]
+    words = plain(reply.cards_html)
     assert t("action.card.rights.kept", "en") in words and "Jo may invite people" in words
     assert "Jo may invite people" in plain((await adult_chat.get("/chat")).text)
 
 
 async def test_the_owner_who_says_yes_to_someone_elses_role_change_reads_the_rights_kept(
-    owner_chat, adult_chat, add_member, grant
+    owner_chat, adult_chat, add_member, give_access, lock_access
 ):  # spec 5.12, Ruling R26
     jo = await add_member("Jo", "adult")
-    await grant("household.change_role", person=adult_chat.person, access="allow", approver="owner")
-    await grant("household.invite", person=jo, access="allow", summary="Jo may invite people")
+    await give_access("household.change_role", person=adult_chat.person)
+    await the_owner_asks_first(lock_access, adult_chat.person, "household.change_role")
+    await give_access("household.invite", person=jo, reason="Jo may invite people")
     reply = await adult_chat.say_with_tool(
         "household_change_role", {"person": "Jo", "role": "child"}
     )
@@ -1261,11 +1242,7 @@ async def test_the_household_page_shows_people_roles_states_and_waiting_invitati
 ):
     gone = await add_member("Charlie", "adult", username="charlie")
     await remove(owner_chat, "Charlie")
-    await owner_chat.confirm_last(
-        await owner_chat.say_with_tool(
-            "household_invite", {"display_name": "Dana", "role": "child"}
-        )
-    )
+    await owner_does(owner_chat, "household_invite", {"display_name": "Dana", "role": "child"})
     r = await owner_chat.get("/household")
     assert r.status_code == 200
     rows = re.findall(r'<li class="household-person"[^>]*data-person-role="([a-z]+)"[^>]*>', r.text)
@@ -1357,29 +1334,31 @@ async def test_disabling_pauses_the_personal_rights_and_counts_them(session, add
     owner = await add_person("Owner", "owner")
     alex = await add_person("Alex", "adult")
     jo = await add_person("Jo", "adult")
+    adults = await made_roles.named(session, "adult")
+    assert adults is not None
     session.add_all(
-        PolicyRight(
+        AccessGrant(
+            subject_kind="person" if role_id is None else "role",
             person_id=person_id,
-            role=role,
-            action_type=action_type,
-            access="allow",
-            summary="a right",
-            owner_words="",
-            created_by=owner.id,
+            role_id=role_id,
+            scope_kind="type",
+            scope=action_type,
+            reason="a grant",
+            set_by=f"person:{owner.id}",
             created_at=clock(),
         )
-        for person_id, role, action_type in (
+        for person_id, role_id, action_type in (
             (alex.id, None, "household.invite"),
             (alex.id, None, "note.leave"),
             (jo.id, None, "household.invite"),
-            (None, "adult", "household.invite"),
+            (None, adults.id, "household.invite"),
         )
     )
     await session.flush()
     removed = await disable(session, alex, clock(), by=owner.id)
     assert removed == Removed(requests_refused=0, rights_paused=2)
     paused = await session.execute(
-        select(PolicyRight.person_id, PolicyRight.role).where(PolicyRight.paused_at.is_not(None))
+        select(AccessGrant.person_id, AccessGrant.role_id).where(AccessGrant.ended_at.is_not(None))
     )
     assert paused.all() == [(alex.id, None), (alex.id, None)]
     audited = select(AuditEntry.actor).where(AuditEntry.action == "rights.paused")
