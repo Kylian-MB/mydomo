@@ -1473,6 +1473,9 @@ async def _through_access(
             idea_reason=idea_reason,
             idea=idea,
             marked=taken is not None,
+            # His act in a person's turn that waits is replayed in that turn, for that person,
+            # never as a turn of his own for the house (``store.replayed_on_his_own``).
+            in_their_turn=actor.subject == "domo",
         )
     if waiting_for is not None or (
         raised_ask is not None and action.action_type not in JUDGED_WITHIN

@@ -497,6 +497,15 @@ def holds_back(question: Question) -> No | None:
     return None
 
 
+def asked_first_by(question: Question) -> UUID | None:
+    """Who must say yes first by an "ask me first" lock on the act, once the base and the locks
+    without a condition let it go; ``None`` when no such lock holds (``access.gate``)."""
+    if _base(question) is not None:
+        return None
+    asked = _locked(question, None)
+    return asked.of if isinstance(asked, AskFirst) else None
+
+
 def covering_grant(question: Question) -> UUID | None:
     """The grant on the operation a program begins that lets its cost pass without a yes (what was
     a standing agreement, design of step 3, part 3.8), or ``None``: the base and the locks first,
