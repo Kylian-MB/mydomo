@@ -79,6 +79,11 @@ async def _memories(session: AsyncSession, ids: Sequence[UUID]) -> tuple[str, ..
 
 
 def _words(ctx: ToolContext) -> tuple[str, ...]:
+    """The person's words the judge reads. In a turn a plan woke the assistant for, the exact
+    words the plans due keep (checked when they were set; none for a plan he made alone): nobody
+    wrote anything then, and what they asked is in those words."""
+    if ctx.due_plans:
+        return tuple(plan.their_words for plan in ctx.due_plans if plan.their_words)
     said = () if ctx.said is None else (ctx.said,)
     return (*said, *ctx.said_later)
 
