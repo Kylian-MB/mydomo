@@ -7,17 +7,19 @@ an idea of the assistant's is for. It says yes only when the code does.
 """
 
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.access.actor import Actor
+from domo_core.access.actor import Actor, domo_actor
 from domo_core.access.level0 import No, Yes, decide, holds_back
 from domo_core.access.question import Asking, gather
 from domo_core.actions.catalog import PolicyTables
 from domo_core.actions.described import DescribedAction
 from domo_core.household.settings import load_policy_settings
+from domo_core.people.directives import refusal_for
 
 
 async def held_back(
@@ -27,13 +29,24 @@ async def held_back(
     policy: PolicyTables,
     now: datetime,
     things: Sequence[UUID] = (),
+    *,
+    his_act: bool = False,
 ) -> No | None:
     """Why ``action``, asked by ``actor`` and said yes to, may not run now (``level0.holds_back``),
-    or ``None``: it runs. Reads only."""
+    or ``None``: it runs. ``his_act``: it is the assistant's act in ``actor``'s turn; an owner's
+    directive that holds ``actor`` back lets it through when the exception the assistant named
+    is one the owner's words allow (``people.directives.refusal_for``: only he names one).
+    Reads only."""
     settings = await load_policy_settings(session)
     local = now.astimezone(settings.time_zone) if settings.time_zone else now
     asking = Asking(actor, "written", things=tuple(things))
     question = await gather(session, asking, action, policy, now, local_now=local)
+    if (
+        his_act
+        and question.directive_refused
+        and await refusal_for(session, domo_actor(), action, now) is None
+    ):
+        question = replace(question, directive_refused=False)
     return holds_back(question)
 
 

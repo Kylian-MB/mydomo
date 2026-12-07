@@ -138,7 +138,9 @@ async def held_for(
             if isinstance(tool, TouchesThings):
                 things, _ = await tool.touched(arguments, ctx)
             async with ctx.session_factory() as session:
-                return await held_back(session, person, action, ctx.policy, ctx.clock(), things)
+                return await held_back(
+                    session, person, action, ctx.policy, ctx.clock(), things, his_act=True
+                )
         except Exception as error:
             logger.error("What holds a person back could not be read (%s)", type(error).__name__)
             return "not_read"

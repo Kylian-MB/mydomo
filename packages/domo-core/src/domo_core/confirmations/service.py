@@ -1294,7 +1294,7 @@ async def idea_decided_with_the_speaker(
     the owner or an adult locked for them still holds."""
     if isinstance(domo, Refuse):
         return domo
-    held = await held_back(session, speaker, action, policy, now)
+    held = await held_back(session, speaker, action, policy, now, his_act=True)
     if held is None:
         return domo
     reason = "owner_directive" if held.reason == "directive" else "not_allowed"

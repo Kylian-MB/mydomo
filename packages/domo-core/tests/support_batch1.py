@@ -447,3 +447,31 @@ def an_agreement(
         reason="a standing agreement",
         set_by="domo" if for_person_id is None else f"person:{for_person_id}",
     )
+
+
+async def add_call(
+    session_factory: Any,
+    key_id: str,
+    person: Person,
+    at: datetime,
+    *,
+    task: str = "conversation",
+    usd: str = "0.1",
+) -> None:
+    """A call of ``person``'s on the key ``key_id``, settled at ``usd``, made at ``at`` (as
+    ``test_newcomers`` makes it), committed."""
+    async with session_factory() as writer:
+        writer.add(
+            ModelCall(
+                provider_id=key_id,
+                person_id=person.id,
+                task=task,
+                model_id="example-sonnet-1",
+                status="settled",
+                reserved_usd=Decimal(usd),
+                cost_usd=Decimal(usd),
+                started_at=at,
+                settled_at=at,
+            )
+        )
+        await writer.commit()

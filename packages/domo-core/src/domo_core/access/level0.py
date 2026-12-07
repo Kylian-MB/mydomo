@@ -42,6 +42,7 @@ from typing import Final, Literal
 from uuid import UUID
 
 from domo_core.access.marks import Danger
+from domo_core.actions.catalog import rights_type
 
 Whose = Literal["person", "house", "other", "assistant"]
 WhoKind = Literal["person", "someone", "assistant"]
@@ -258,7 +259,9 @@ def _covers(rule: Rule, question: Question, thing: ThingFacts | None) -> bool:
         case "all":
             return True
         case "type":
-            return rule.scope == question.action_type
+            # A type that follows another's rules (``actions.catalog.RIGHTS_OF``: giving an
+            # invitation's link again follows inviting) is covered by a rule on that other type.
+            return rule.scope in (question.action_type, rights_type(question.action_type))
         case "thing":
             return thing is not None and rule.scope == str(thing.id)
         case "place":
