@@ -65,7 +65,7 @@ from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS
 from fakes import FakeAsk, FakeChatModel, FakeSandbox, is_judge_call
 from sqlalchemy import select, update
-from support_batch2 import due_in, make_plan, plan_calls, run_plans
+from support_batch2 import closed_to_roles, due_in, make_plan, plan_calls, run_plans
 from test_madetools_yes import deciders, policy_of
 
 SPLIT_PARAMETERS: dict[str, Any] = {
@@ -100,12 +100,14 @@ async def add_tool(
     session_factory,
     name: str,
     *,
+    roles: tuple[str, ...] = ("owner", "adult", "child", "guest"),
     parameters: dict[str, Any] | None = None,
     last_launched_at: datetime | None = None,
     opened_by: Person | None = None,
 ) -> uuid.UUID:
-    """A ready tool ``name``, its version and its kind (who may launch it is access's, as for a
-    built one); committed. ``opened_by`` opened the build that made it."""
+    """A ready tool ``name``, its version and its kind, closed by a lock to every starting role
+    not in ``roles`` (by default none: open to all, as a build leaves it); committed.
+    ``opened_by`` opened the build that made it."""
     async with session_factory() as writer:
         tool = MadeTool(
             name=name,
@@ -128,6 +130,7 @@ async def add_tool(
                 description=f"Launch {name}.",
             )
         )
+        writer.add_all(closed_to_roles(f"made.{name}", roles))
         if opened_by is not None:
             writer.add(
                 ToolBuild(
