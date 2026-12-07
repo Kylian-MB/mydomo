@@ -20,6 +20,7 @@ import re
 from typing import Final, Literal, cast
 
 from domo_core.access.actor import Actor
+from domo_core.access.gate import gate_of
 from domo_core.actions.catalog import MADE_PREFIX
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.open_catalog import load_policy
@@ -30,7 +31,6 @@ from domo_core.madetools.offered import definition_of
 from domo_core.madetools.risks import RISK_WORDS, operations_of
 from domo_core.madetools.service import tool_named
 from domo_core.outward.service import open_for
-from domo_core.policy.rights import load_rights
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 
 LIBRARY_LOOK: Final = "library.look"
@@ -110,8 +110,8 @@ class LibraryLook:
             if tool is None or tool.state != "ready":
                 raise InvalidArguments("not_found", _NO_TOOL)
             policy = await load_policy(session)
-            rights = await load_rights(session)
-            if not rights.resolve(ctx.turn_subject, f"{MADE_PREFIX}{name}", policy).allowed:
+            gate = await gate_of(session, ctx.turn_subject, policy, ctx.clock())
+            if not gate.open(f"{MADE_PREFIX}{name}"):
                 raise InvalidArguments("not_possible", _CLOSED)
             version = (
                 None

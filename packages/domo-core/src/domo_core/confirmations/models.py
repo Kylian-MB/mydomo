@@ -71,7 +71,7 @@ class Confirmation(Base):
     yes (``confirmations.store.requester_of``). In a turn of his own, he drops it or changes it
     himself (spec 12.5); a person answers it yes or no.
 
-    What his history counts (the limits on his own acts read it: ``policy.facts``) is the
+    What his history counts (the limits on his own acts read it: ``access.question``) is the
     ``allow`` lines of the barrier in his name, in the audit. A request of his, or a note in his
     name a person asked for (``DescribedAction.also_domo``), is counted once:
     ``counted_for_domo`` says that a line was written for it already, when it was made (the

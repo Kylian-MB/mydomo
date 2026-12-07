@@ -208,7 +208,7 @@ class AccessPromiseTool:
         async with ctx.session_factory() as session:
             role, _ = await role_named(session, arguments["role"])
         # The role and the stay it promises: a right or a limit on promising reads them as on
-        # inviting (a stay with no end is longer than any limit on days: ``policy.facts``).
+        # inviting (a stay with no end is longer than any limit on days: ``access.question``).
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
@@ -373,7 +373,7 @@ class PromiseKeep:
                 "days": lasts,
                 "no_end": no_end,
                 # Whose words it carries out, and whether the stay is the one they promised: the
-                # barrier reads their own rules on promising too (``policy.decision``).
+                # access reads their own rules on promising too (``access.decide``).
                 "asked_by": None if asker is None else f"person:{asker.id}",
                 "as_promised": _as_promised(promised, lasts, no_end),
                 # Whose yes it was made with, when it waited for someone else's: the very stay

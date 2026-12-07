@@ -28,10 +28,10 @@ from types import MappingProxyType
 from typing import Final
 
 from domo_core.access.actor import Actor
+from domo_core.access.gate import gates_of
 from domo_core.actions.described import DescribedAction
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools.models import OFFERED_PREFIX
-from domo_core.policy.rights import load_rights
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome, tools_for
 
 # The tool that opens a family (``ToolsOpen``).
@@ -406,12 +406,12 @@ class ToolsOpen:
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
         family = _family_of_a_call(arguments)
         async with ctx.session_factory() as session:
-            rights = await load_rights(session)
-        # What the person may use, as a turn is offered it: the rights decide, never this table.
+            gates = await gates_of(session, ctx.actor, ctx.policy, ctx.clock())
+        # What the person may use, as a turn is offered it: access decides, never this table.
         theirs = [
             tool.name
             for tool in tools_for(
-                ctx.actor, ctx.registry, ctx.policy, rights=rights, on_his_own=ctx.on_his_own
+                ctx.actor, ctx.registry, ctx.policy, gates=gates, on_his_own=ctx.on_his_own
             )
             if tool.name in family.tools
         ]

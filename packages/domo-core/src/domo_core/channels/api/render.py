@@ -46,7 +46,6 @@ from domo_common.text_rules import HOLE
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
-from domo_core.actions.open_catalog import load_policy
 from domo_core.channels.api.auth import API
 from domo_core.channels.sse import ClientGone, RelaySink
 from domo_core.chat.agent import ActionRecord
@@ -74,7 +73,6 @@ from domo_core.conversation.events import (
 )
 from domo_core.db import SessionFactory
 from domo_core.llm.types import JsonObject
-from domo_core.policy.rights import load_rights
 from domo_core.proofs.kinds import ProofPlace
 from domo_core.proofs.service import offers
 from domo_core.texts.view import Texts
@@ -205,11 +203,10 @@ async def request_of(
     c = (await confirmations_by_id(session, [confirmation_id])).get(confirmation_id)
     if c is None or c.status != "pending":
         return None
-    rights, policy = await load_rights(session), await load_policy(session)
-    if not may_see(c, viewer, now, rights=rights, policy=policy):
+    if not may_see(c, viewer, now):
         return None
     try:
-        if may_decide(c, viewer, now, rights=rights, policy=policy):
+        if may_decide(c, viewer, now):
             answer_with = ask_of(c) or "yes"
         else:
             approver = approver_of(c)

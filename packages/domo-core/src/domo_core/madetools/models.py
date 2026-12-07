@@ -456,8 +456,8 @@ class MadeToolRun(Base):
 
 class ActionKind(Base):
     """A kind of action Domo opened for his tools (spec 5.6): the four risks the barrier reads
-    (``costs``, ``irreversible``, ``physical``, ``outward``), the ``facts`` it shows and who may
-    do it by default (``default_roles``)."""
+    (``costs``, ``irreversible``, ``physical``, ``outward``) and the ``facts`` it shows. Who may
+    do it is access's (``access.gate``)."""
 
     __tablename__ = "action_kinds"
     __table_args__ = (
@@ -471,7 +471,6 @@ class ActionKind(Base):
     physical: Mapped[bool] = mapped_column(server_default=text("false"))
     outward: Mapped[bool] = mapped_column(server_default=text("false"))
     facts: Mapped[dict[str, object]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
-    default_roles: Mapped[list[object]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     description: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
 
@@ -617,7 +616,7 @@ class DeclaredSpending(Base):
     spending outlives it) and the operation, the amount in whole
     cents of euros, and the grant on that operation it passed under (``grant_id``; none, a yes:
     what was a standing agreement, ``access.models``). Kept apart from what models cost; the
-    owner's limits read it (``policy.facts``: ``spent``), and such a grant counts its times on it
+    owner's limits read it (``access.question``: ``spent``), and such a grant counts its times on it
     (``access.question``)."""
 
     __tablename__ = "declared_spending"

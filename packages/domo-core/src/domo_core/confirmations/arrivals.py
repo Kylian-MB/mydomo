@@ -11,14 +11,10 @@ first pass is made at once). At each pass:
 * each chain whose invitation was accepted (``chains_to_resume``) is claimed (``claim_resume``: it
   is ``executing`` again, and its lifetime starts again at the arrival: ``created_at`` is the time
   of the pass, ``chain.resumed`` is audited with who arrived), committed, then resumed in a task of
-  the application (``conversation.starts.Wakes``: ``resume_in_background``). A chain whose steps
-  left the owner's rules ask more of now than the yes given gave (a rule added while it waited;
-  for a chain the judge let through, anything they ask) runs nothing: it waits again for the yes
-  of the one who gave its yes (``_ask_again``, ``arrived``; its card says who arrived): the rules
-  are read again at the arrival, as at a yes. What it asked before is never lowered (a proof stays
-  a proof). No step asks to be seen again by default (2026-11-15: the chain was asked for and
-  understood; each step left is still decided by the barrier in its turn, and no yes-judge is
-  consulted at an arrival). Otherwise the rest runs as after the
+  the application (``conversation.starts.Wakes``: ``resume_in_background``). No step asks to be
+  seen again by default (2026-11-15: the chain was asked for and understood; each step left is
+  still decided by access in its turn, and no yes-judge is consulted at an arrival). The rest
+  runs as after the
   yes (``resume_chain``), under the yes already given
   and in the context of the one who asked, each step described again and judged in its turn with the
   facts of now (the wait finds the person arrived; a step after it may name them); and what came of
@@ -56,7 +52,7 @@ may replace them while the application runs.
 import asyncio
 import logging
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from datetime import datetime
 
 import anyio
@@ -66,8 +62,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.access.chain import ChainBasis
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
-from domo_core.accounts.sessions import is_active
-from domo_core.actions.catalog import PolicyTables
 from domo_core.audit.log import append_audit
 from domo_core.chat.agent import ActionRecord
 from domo_core.confirmations.chain import (
@@ -80,20 +74,16 @@ from domo_core.confirmations.chain import (
     planned_of,
     waits_again,
 )
-from domo_core.confirmations.models import Confirmation, ConfirmationStep
+from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.service import (
-    DecidedVia,
     DecideOutcome,
     rerouted_yes,
-    what_the_yes_gave,
 )
 from domo_core.confirmations.steps import button_of, mark_step, steps_of
-from domo_core.confirmations.store import asked_of, confirmations_by_id
+from domo_core.confirmations.store import confirmations_by_id
 from domo_core.conversation.prepare import TurnDeps
 from domo_core.conversation.starts import Wakes, notifier, spawn_wake
 from domo_core.household.models import Invitation
-from domo_core.policy.asks import Ask, Asked, most_demanding, most_demanding_asked
-from domo_core.policy.rights import load_rights
 from domo_core.tools.chain import (
     UnderTheSameYes,
     run_under_the_same_yes,
@@ -273,18 +263,15 @@ async def resume_chain(
     a yes's: a resume begun is run and recorded. A chain whose stored yes cannot be read back is
     recorded ``failed`` (it is never guessed).
 
-    A chain whose steps left the owner's rules ask more of now than the yes given
-    gave (``_asked_at_the_arrival``) runs nothing: it waits again for a yes (``_ask_again``),
-    unless the one who asked left the household meanwhile (their chain then stops at once, as any
-    of theirs). There is no judge at an arrival: otherwise the rest goes on under the yes already
-    given, or the judge's leave.
+    There is no judge at an arrival: the rest goes on under the yes already given, or the judge's
+    leave; each step left is still decided by access in its turn. Someone who asked and left the
+    household meanwhile gets nothing done (their chain then stops at once, as any of theirs).
 
-    What came of it (``executed``, ``failed``, ``paused`` at a later wait, ``approver_changed``
-    when a step asked for someone else's yes, or ``arrived`` when it waits for a yes
-    again), the record of the run (for a chain that waits for someone else's yes, the record that
-    says whose, ``service.rerouted_yes``; none for ``arrived``, nor for a chain that could not be
-    resumed, ``failed``), and the one whose yes it ran under, or had (read before it is cleared);
-    ``None`` when the request is not a chain being resumed."""
+    What came of it (``executed``, ``failed``, ``paused`` at a later wait, or ``approver_changed``
+    when a step asked for someone else's yes), the record of the run (for a chain that waits for
+    someone else's yes, the record that says whose, ``service.rerouted_yes``; none for a chain that
+    could not be resumed, ``failed``), and the one whose yes it ran under, or had (read before it is
+    cleared); ``None`` when the request is not a chain being resumed."""
     with anyio.CancelScope(shield=True):
         return await _resume(deps, confirmation_id)
     # A shield without a deadline that nobody cancels never stops what it holds.
@@ -316,15 +303,6 @@ async def _resume(
             )
             decider = await _fail_resume(session, c.id, deps.clock())
             return None if decider is None else ("failed", None, decider)
-        asked = (
-            await _asked_at_the_arrival(session, rows, requester, deps.policy, taken.via)
-            if is_active(requester, deps.clock())
-            else None
-        )
-        if asked is not None:
-            if not await _ask_again(session, c.id, rows, asked):
-                return None
-            return "arrived", None, taken.decider
     ctx = ToolContext(
         session_factory=deps.session_factory,
         actor=actor_of(requester),
@@ -352,82 +330,6 @@ async def _resume(
             waiting = (await confirmations_by_id(reader, [c.id]))[c.id]
         return "approver_changed", rerouted_yes(waiting), taken.decider
     return ("executed" if record.status == "done" else "failed"), record, taken.decider
-
-
-async def _asked_at_the_arrival(
-    session: AsyncSession,
-    rows: Sequence[ConfirmationStep],
-    requester: Person,
-    policy: PolicyTables,
-    via: DecidedVia,
-) -> Asked | None:
-    """What the chain asks again at the arrival, read from the rights in force now for the one
-    who asked, over every step still to run: the owner's rules on their types; ``None`` when the
-    rest goes on under the yes already given, or the judge's leave.
-
-    It asks again when what the rules ask now is more than the yes given ``via`` gave
-    (``service.what_the_yes_gave``; the judge's leave gives nothing): a rule the owner added
-    while the chain waited holds for it, too. Who asked it is ``rule``."""
-    left = [row for row in rows if row.status in _LEFT]
-    if not left:
-        return None
-    rights = await load_rights(session)
-    actor = actor_of(requester)
-    rules: list[Ask | None] = [rights.resolve(actor, row.action_type, policy).ask for row in left]
-    rule = most_demanding(*rules)
-    if rule is None:
-        return None
-    gave = what_the_yes_gave(via)
-    if gave is None or most_demanding(rule, gave) != gave:
-        return Asked(rule, "rule")
-    return None
-
-
-async def _ask_again(
-    session: AsyncSession,
-    confirmation_id: uuid.UUID,
-    rows: Sequence[ConfirmationStep],
-    asked: Asked,
-) -> bool:
-    """The chain ``confirmation_id``, resumed (``executing``), waits again for the yes of the one
-    who gave its yes (spec 4.3b, ``arrived``): its row locked, it is ``pending`` and asks the most
-    demanding of what it asked before and what is ``asked`` now (``_asked_at_the_arrival``), with
-    who asked it and why: never less than before (a proof stays a proof), and as before when
-    nothing more is asked. It is for the same approver, with nothing of the yes of before kept on
-    it (``decided_by``, ``decided_at``, ``decided_via``, ``decided_message_id``); the invitation it
-    waited for stays named (``waiting_for_invitation_id``: its card says who arrived), and its
-    lifetime is the one that started at the arrival. ``chain.arrived`` is audited
-    (``{"confirmation_id", "invitation_id", "step"}``, the step it waited at, counted from 1, by
-    the system), committed. Whether it was done: ``False`` when the request is no longer being
-    resumed."""
-    c = await _locked(session, confirmation_id)
-    if c is None or c.status != "executing":
-        return False
-    # On a tie, what was asked before stays, with who asked it and why.
-    now_asked = most_demanding_asked(asked_of(c), asked) or asked
-    c.status = "pending"
-    c.ask = now_asked.ask
-    c.asked_by = now_asked.by
-    c.ask_why = now_asked.why
-    c.decided_by = None
-    c.decided_at = None
-    c.decided_via = None
-    c.decided_message_id = None
-    await session.flush()
-    wait = next(row.position for row in rows if row.status != "done")
-    # Last, just before the commit.
-    await append_audit(
-        session,
-        actor="system",
-        action="chain.arrived",
-        details={
-            "confirmation_id": str(c.id),
-            "invitation_id": str(c.waiting_for_invitation_id),
-            "step": wait + 1,
-        },
-    )
-    await session.commit()
-    return True
 
 
 async def _fail_resume(

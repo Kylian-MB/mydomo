@@ -31,8 +31,6 @@ ALL_TABLES = {
     "webauthn_credentials",
     "webauthn_challenges",
     "policy_settings",
-    "policy_rights",
-    "policy_rights_drafts",
     "successors",
     "confirmation_steps",
     "provider_models",
@@ -75,7 +73,6 @@ ALL_TABLES = {
     "went_wrong",
     "service_accounts",
     "roles",
-    "role_accesses",
     "person_links",
     "access_promises",
     "owner_directives",
@@ -305,7 +302,7 @@ async def test_the_rights_come_with_the_owner_as_one_who_says_yes(scratch_databa
     await asyncio.to_thread(command.upgrade, config, "0012")
     before = await schema_of(scratch_database_url)
     assert "policy_rights" not in {row[0] for row in before["columns"]}
-    await asyncio.to_thread(command.upgrade, config, "head")
+    await asyncio.to_thread(command.upgrade, config, "0090")  # the rights go at 0091
     after = await schema_of(scratch_database_url)
     [approver_kinds] = [
         row[2] for row in after["constraints"] if row[1] == "ck_confirmations_approver_kind_values"
@@ -325,7 +322,7 @@ async def test_going_back_down_drops_the_requests_that_wait_for_the_owner(scratc
     is dropped (expired), never handed to someone else to approve; the others keep their state and
     read as an adult's (someone other than the requester said yes)."""
     config = alembic_config(scratch_database_url)
-    await asyncio.to_thread(command.upgrade, config, "head")
+    await asyncio.to_thread(command.upgrade, config, "0090")  # the rights go at 0091
     engine = create_async_engine(scratch_database_url)
     owner, adult = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"
     conversation = "00000000-0000-0000-0000-000000000003"

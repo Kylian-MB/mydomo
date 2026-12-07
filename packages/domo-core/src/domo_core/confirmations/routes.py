@@ -82,13 +82,13 @@ from domo_core.accounts.passkeys import PasskeyRejected, PasskeySite, passkey_av
 from domo_core.accounts.passwords import Argon2Busy, busy_headers
 from domo_core.accounts.throttle import LoginThrottle
 from domo_core.actions.catalog import PolicyTables
-from domo_core.actions.open_catalog import load_policy
 from domo_core.channels.page.abilities import PAGE
 from domo_core.channels.page.cards import ActionCard, CardButton, action_card, card_buttons
 from domo_core.channels.page.proof import ProofOffer, page_place, proof_offer, proof_offers_of
 from domo_core.channels.page.speaker import page_speaker
 from domo_core.chat.agent import ActionRecord
 from domo_core.config import CoreSettings
+from domo_core.confirmations.asks import Ask
 from domo_core.confirmations.describe import (
     StepLine,
     SuccessorLines,
@@ -132,8 +132,6 @@ from domo_core.gatekeeper_client import GatekeeperClient
 from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.llm.factory import ModelFactory
 from domo_core.llm.listing import ModelLister
-from domo_core.policy.asks import Ask
-from domo_core.policy.rights import RightsTable, load_rights
 from domo_core.proofs.kinds import PROOF_KINDS
 from domo_core.proofs.service import ProofHeldBack, prove
 from domo_core.texts import cards
@@ -429,8 +427,6 @@ def _asked(
     viewer: Person,
     texts: Texts,
     *,
-    rights: RightsTable,
-    policy: PolicyTables,
     holed: bool = False,
 ) -> str | None:
     """Who asks what of the request ``c``, in one sentence for ``viewer``: Domo (or his judge),
@@ -486,8 +482,6 @@ def _asked(
             "adult",
             viewer,
             requester_of(c),
-            rights=rights,
-            policy=policy,
             for_the_house=about_the_house(c),
         )
     )
@@ -503,8 +497,6 @@ def confirmation_card(
     settings: PolicySettings,
     texts: Texts,
     now: datetime,
-    rights: RightsTable,
-    policy: PolicyTables,
     outcome: DecideOutcome | None = None,
     record: ActionRecord | None = None,
     note: str | None = None,
@@ -528,8 +520,7 @@ def confirmation_card(
     that person joined says so to whoever may give it, in its note (spec 4.3b). ``changed_by`` is
     who changed it, if someone did (``changers_of``): the card tells whoever else reads it by whom
     (an approver's change, spec 5.1). ``proof`` is the proof it offers ``viewer``
-    (``channels.page.proof.proof_offers_of``), shown only while they may answer it. ``rights``
-    and ``policy`` are those in force: who may answer it reads them (``may_decide``).
+    (``channels.page.proof.proof_offers_of``), shown only while they may answer it.
 
     ``head`` is the head kept for ``viewer`` (``texts.cards.head_of``), shown while the request
     waits, and only while it still says what this card says to them in their language (its
@@ -538,7 +529,7 @@ def confirmation_card(
     ``texts`` (the reference texts), someone else's words left as holes (``{reason}``,
     ``{question}``, ``{words}``, ``{words_before}``), with its ``source``."""
     status = "expired" if c.status == "pending" and is_past_lifetime(c, settings, now) else c.status
-    can_decide = status == "pending" and may_decide(c, viewer, now, rights=rights, policy=policy)
+    can_decide = status == "pending" and may_decide(c, viewer, now)
     awaited, arrived = (None, False) if waiting_for is None else waiting_for
     ask = ask_of(c)
     if note is None and outcome in _OUTCOME_NOTES:
@@ -575,8 +566,6 @@ def confirmation_card(
             settings=settings,
             texts=REFERENCE,
             now=now,
-            rights=rights,
-            policy=policy,
             replaced=replaced,
             waiting_for=waiting_for,
             changed_by=changed_by,
@@ -608,9 +597,7 @@ def confirmation_card(
         ),
         ask=ask,
         asked=(
-            _asked(c, viewer, texts, rights=rights, policy=policy, holed=holed)
-            if status == "pending" or can_decide
-            else None
+            _asked(c, viewer, texts, holed=holed) if status == "pending" or can_decide else None
         ),
         can_decide=can_decide,
         hint=_hint(c, viewer, ask, texts) if can_decide else None,
@@ -706,8 +693,7 @@ async def card_now(
         found = await confirmations_by_id(session, [confirmation_id])
         if confirmation_id not in found:
             return None
-        rights, policy = await load_rights(session), await load_policy(session)
-        if not may_see(found[confirmation_id], viewer, now, rights=rights, policy=policy):
+        if not may_see(found[confirmation_id], viewer, now):
             return not_yours_card(confirmation_id, texts)
         settings = await load_policy_settings(session)
         replaced = await predecessors_of(session, [confirmation_id])
@@ -725,8 +711,6 @@ async def card_now(
         settings=settings,
         texts=texts,
         now=now,
-        rights=rights,
-        policy=policy,
         record=record,
         replaced=replaced.get(confirmation_id),
         successors=successors.get(confirmation_id),
@@ -768,7 +752,6 @@ async def card_after_decision(
     async with session_factory() as session:
         c = (await confirmations_by_id(session, [confirmation_id]))[confirmation_id]
         settings = await load_policy_settings(session)
-        rights, policy = await load_rights(session), await load_policy(session)
         replaced = await predecessors_of(session, [confirmation_id])
         successors = await successor_lines_of(session, [c], texts, now)
         steps = await step_lines_of(session, [c], texts, now)
@@ -793,8 +776,6 @@ async def card_after_decision(
         settings=settings,
         texts=texts,
         now=now,
-        rights=rights,
-        policy=policy,
         outcome=outcome,
         record=record,
         note=note,
@@ -1253,7 +1234,6 @@ async def approvals(
     texts = request_texts(request)
     now = clock()
     settings = await load_policy_settings(session)
-    rights, policy = await load_rights(session), await load_policy(session)
     waiting, total = await awaiting_approval(
         session, person, settings, now, limit=MAX_APPROVALS_SHOWN
     )
@@ -1276,8 +1256,6 @@ async def approvals(
                 settings=settings,
                 texts=texts,
                 now=now,
-                rights=rights,
-                policy=policy,
                 successors=successors.get(c.id),
                 steps=steps.get(c.id, ()),
                 waiting_for=names.get(c.id),

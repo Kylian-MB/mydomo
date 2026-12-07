@@ -28,8 +28,7 @@ other way:
    model is told that it may have happened all the same, so that it does not do it again
    blindly;
 4. what Domo asked first himself (``ask_more``) is asked too, the more demanding winning;
-5. the action is stored with the reply (``message_actions``, with its card) and, whenever the
-   barrier decided, the decision is audited (``policy.decision``), last, then committed (the
+5. the action is stored with the reply (``message_actions``, with its card), then committed (the
    judge's verdict is audited and kept by access itself, ``access.judge``). This is a transaction of
    its own, with its own time limit: the tool commits what it does in its own session, before.
    Should the record fail, the log says which action ran unrecorded. A waiting action is stored in
@@ -118,8 +117,8 @@ from sqlalchemy import select
 
 from domo_core.access.actor import Actor
 from domo_core.access.chain import ChainBasis
+from domo_core.access.decide import Approver, Go
 from domo_core.access.decide import Ask as AccessAsk
-from domo_core.access.decide import Go
 from domo_core.access.decide import Stop as AccessStop
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
@@ -138,6 +137,14 @@ from domo_core.actions.described import DescribedAction
 from domo_core.actions.subjects import concerned_of, keys_of, owner_of_now, subject_of
 from domo_core.chat.agent import ActionRecord
 from domo_core.chat.store import ConversationStore
+from domo_core.confirmations.asks import (
+    Ask,
+    Asked,
+    AskedBy,
+    most_demanding,
+    most_demanding_asked,
+)
+from domo_core.confirmations.decisions import Allow, Decision, NeedsApproval, Refuse
 from domo_core.confirmations.steps import PlannedStep, add_steps
 from domo_core.confirmations.store import (
     create_confirmation,
@@ -153,22 +160,6 @@ from domo_core.learning.models import Kind
 from domo_core.learning.record import note_went_wrong, reason_code
 from domo_core.learning.undone import note_undoing
 from domo_core.llm.types import JsonObject, ToolCall
-from domo_core.policy.asks import (
-    Ask,
-    Asked,
-    AskedBy,
-    most_demanding,
-    most_demanding_asked,
-)
-from domo_core.policy.barrier import (
-    Allow,
-    Decision,
-    NeedsApproval,
-    Refuse,
-    record_decision,
-    writes_for_domo,
-)
-from domo_core.policy.rights import Approver
 
 # From ``tools.context``, not ``tools.registry``: the registry holds the tools that manage
 # requests, which run through this module (``confirmations.service``); and the chain of actions,
@@ -589,10 +580,6 @@ async def store_action(
                         about=ctx.person.id,
                         reason=noted.reason,
                     )
-                if action is not None and decision is not None:
-                    await record_decision(
-                        session, judged_as, action, decision, tool_name=record.tool_name
-                    )
                 await session.commit()
             return StoredAction(stored_id, told)
         except Exception as error:
@@ -728,9 +715,6 @@ async def _store_waiting(
                     # His request, shown to its approver in the approver's own conversation: this
                     # reply shows it to them, and their next words may answer it (R17).
                     shown_to_approver=reply_id if domo_asks and not elsewhere else None,
-                    # The ``allow`` written below in his name counts it in his history already.
-                    counted_for_domo=isinstance(decision, Allow)
-                    and writes_for_domo(judged_as, action),
                     subject_key=subject_of(action, None, ctx.person.id).key,
                     # Only his mark in a person's turn keeps it (``store.made_in_a_turn``).
                     idea_reason=_cut(idea_reason) if marked and not ctx.on_his_own else None,
@@ -768,9 +752,6 @@ async def _store_waiting(
                     )
                 if concerned is not None and as_news:
                     await news_for(session, concerned.id, now=ctx.clock())
-                await record_decision(
-                    session, judged_as, action, decision, tool_name=record.tool_name
-                )
                 await session.commit()
             if concerned is not None and as_news and ctx.notify is not None:
                 # News for them: a turn of theirs may be due now (the request is stored already,
@@ -822,7 +803,7 @@ def _refused(
     """An action that is refused, and why (its card says it plainly). ``limit`` is the summary
     of the limit that refused it, if one did: Domo may tell it to the person, as the owner
     approved it (spec 5.8). ``side`` is whose judgement refused an action judged both for the
-    person and for Domo (``policy.barrier.stricter``): Domo is told whose rights it was."""
+    person and for Domo (``access.decide``): Domo is told whose rights it was."""
     model_result: JsonObject = {"status": "refused", "reason": reason}
     if limit is not None:
         model_result["limit"] = limit
@@ -931,9 +912,6 @@ async def run_with_a_request(
                         summary={"key": "action.card.running", "params": {}},
                         confirmation_id=confirmation.id,
                     )
-                await record_decision(
-                    session, ctx.actor, plan.action, plan.decision, tool_name=tool_name
-                )
                 await session.commit()
                 request_id = confirmation.id
         except Exception as error:
@@ -1212,7 +1190,7 @@ async def _waits(
         decision=decision,
         approver=approver,
         asked=asking,
-        question=decision.question if isinstance(decision, NeedsApproval) else None,
+        question=None,
         steps=() if plan is None else plan.steps,
         chain_basis=None if plan is None else plan.basis,
         actor=actor,

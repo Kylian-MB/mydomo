@@ -131,6 +131,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import DOMO_LABEL, Actor, Role, as_role
+from domo_core.access.again import goes_at_once
+from domo_core.access.grants import own_grant_reasons
 from domo_core.accounts.models import Account, Person
 from domo_core.accounts.sessions import is_active
 from domo_core.actions.catalog import GIVEN_BY_DOMO_FACT, KEPT_RULES_FACT
@@ -170,9 +172,6 @@ from domo_core.people.forget import KEPT_WORDS_TOLD, kept_for_the_name
 from domo_core.people.models import MadeRole, PersonAct
 from domo_core.people.news import news_for
 from domo_core.people.owners_rules import Whose, is_the_owner_now
-from domo_core.policy.barrier import Allow
-from domo_core.policy.decision import decide_now
-from domo_core.policy.rights import personal_right_summaries
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome, acts_alone
 from domo_core.tools.people_tools import record_named
@@ -708,16 +707,13 @@ async def link_for_his_own(
     the person of the turn when their own right covers this very invitation and the turn answers
     them; otherwise (someone whose words gave him the idea but who lacks the right, or whose right
     would not let this one through without someone's agreement, a turn of his own, a review) the
-    owner of now. Their right is read on ``action`` as the barrier would read their own call
-    (``policy.decision.decide_now``: the owner's limit on it, its approver, what it asks): only an
-    ``Allow`` covers it ("guests, three days at most": two days are covered, an adult is not)."""
-    if not acts_alone(ctx):
-        # The owner's directives are read on the assistant's own side, with his exception.
-        decision = await decide_now(
-            session, ctx.actor, action, ctx.policy, ctx.clock(), directives_read=True
-        )
-        if isinstance(decision, Allow):
-            return ctx.person.id
+    owner of now. Their right is read on ``action`` by level 0 alone
+    (``access.again.goes_at_once``: natural access, a grant of theirs, the owner): what only a
+    model could weigh does not cover it."""
+    if not acts_alone(ctx) and await goes_at_once(
+        session, ctx.actor, action, ctx.policy, ctx.clock()
+    ):
+        return ctx.person.id
     return await owner_of_now(session, ctx.clock())
 
 
@@ -1475,7 +1471,7 @@ class HouseholdChangeRole:
             # request (a yes by the button never sends the model's result back to Domo). Domo
             # is told them when the owner asked, to tell the owner.
             rights: JsonObject = {}
-            kept = await personal_right_summaries(session, person.id)
+            kept = await own_grant_reasons(session, person.id)
             if kept:
                 rights["rights"] = {"key": "action.card.rights.kept", "items": kept}
                 if ctx.person.role == "owner":
@@ -1658,7 +1654,7 @@ class HouseholdRemove:
             shown, role = person.display_name, person.role
             # Read before they are paused: the card says which rights wait for the owner, whoever
             # asked (Ruling R26), as at a return.
-            waiting = await personal_right_summaries(session, person.id)
+            waiting = await own_grant_reasons(session, person.id)
             try:
                 # The owner's own order is a withdrawal (ruling 13): only the owner gives back.
                 removed = await records.remove(

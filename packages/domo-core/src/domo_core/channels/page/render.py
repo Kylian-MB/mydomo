@@ -42,8 +42,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
 from domo_core.accounts.passkeys import PasskeySite
-from domo_core.actions.catalog import DEFAULT_POLICY
-from domo_core.actions.open_catalog import load_policy
 from domo_core.channels.page.cards import ActionCard, action_card
 from domo_core.channels.page.proof import proof_offers_of
 from domo_core.channels.sse import ClientGone, RelaySink
@@ -86,7 +84,6 @@ from domo_core.db import SessionFactory
 from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.llm.types import JsonObject
 from domo_core.naming import name_shown
-from domo_core.policy.rights import RightsTable, load_rights
 from domo_core.texts.cards import KeptHead, head_of, heads_of
 from domo_core.texts.view import Texts
 from domo_core.tools.model_key import KEY_FORM_PATH
@@ -299,13 +296,8 @@ async def cards_of(
         session,
         (a.confirmation_id for taken in actions.values() for a in taken if a.confirmation_id),
     )
-    # The settings, the rights and the catalog serve only the cards of requests: read only then.
+    # The settings serve only the cards of requests: read only then.
     settings = await load_policy_settings(session) if requests else PolicySettings({})
-    rights, policy = (
-        (await load_rights(session), await load_policy(session))
-        if requests
-        else (RightsTable(()), DEFAULT_POLICY)
-    )
     replaced = await predecessors_of(session, requests)
     changers = await changers_of(session, requests.values(), replaced)
     successors = await successor_lines_of(session, requests.values(), texts, now)
@@ -360,7 +352,7 @@ async def cards_of(
                 for_requester=True,
                 head=heads.get(action.id),
             )
-        if not may_see(request_of, person, now, rights=rights, policy=policy):
+        if not may_see(request_of, person, now):
             return not_yours_card(request_of.id, texts)
         # The reply that answered the person's words deciding the request (a yes, a no, or a
         # change Domo applied) shows what came of it: the request's own card is under the
@@ -388,8 +380,6 @@ async def cards_of(
             settings=settings,
             texts=texts,
             now=now,
-            rights=rights,
-            policy=policy,
             replaced=replaced.get(request_of.id),
             successors=successors.get(request_of.id),
             steps=steps.get(request_of.id, ()),

@@ -25,12 +25,10 @@ from domo_core.access.actor import ROLES, Actor, Role
 from domo_core.accounts.models import Person
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.open_catalog import load_policy
-from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import made_roles, whose
 from domo_core.people.acts import tell_owner_of
 from domo_core.people.models import MadeRole
-from domo_core.policy.limits import InvalidLimit, check_limit
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 
 # What a call leaves under the reply.
@@ -118,18 +116,12 @@ _OWNER_LINES_PROPERTY: Final[JsonObject] = {
     "type": "array",
     "description": (
         "Only when the household's owner says a rule for this role himself: for each action "
-        "type, what more he says beside allow or deny (a limit written as a CEL expression "
-        "answering allow, refuse, ask_owner or judge, with judge_question; whose agreement "
-        "first: approver; what to ask before: ask), and summary, his rule in plain words."
+        "type he allows or denies, summary, his rule in plain words."
     ),
     "items": {
         "type": "object",
         "properties": {
             "type": {"type": "string"},
-            "limit": {"type": "string", "maxLength": 2000},
-            "judge_question": {"type": "string", "maxLength": 300},
-            "approver": {"type": "string", "enum": ["self", "adult", "owner"]},
-            "ask": {"type": "string", "enum": ["yes", "explicit_yes", "proof"]},
             "summary": {"type": "string", "minLength": 1, "maxLength": 300},
         },
         "required": ["type", "summary"],
@@ -142,8 +134,7 @@ async def _owner_lines(
     session: AsyncSession, arguments: JsonObject, *, by_owner: bool
 ) -> dict[str, made_roles.OwnerLine]:
     """The owner's rules of a ``role_change`` call (``owner_lines``), checked: only on his own
-    request, each a type the call also allows or denies, a limit that compiles and reads the
-    facts of its type."""
+    request, each a type the call also allows or denies, with his words."""
     given = arguments.get("owner_lines")
     if given is None:
         return {}
@@ -154,7 +145,6 @@ async def _owner_lines(
     if not isinstance(given, list):
         raise InvalidArguments("invalid", "owner_lines is a list")
     named = {*_types(arguments, "allow"), *_types(arguments, "deny")}
-    settings = await load_policy_settings(session)
     lines: dict[str, made_roles.OwnerLine] = {}
     for item in cast("list[object]", given):
         if not isinstance(item, dict):
@@ -165,29 +155,10 @@ async def _owner_lines(
             raise InvalidArguments(
                 "invalid", "each of owner_lines names a type the call allows or denies"
             )
-        limit = line.get("limit")
-        if limit is not None:
-            if not isinstance(limit, str):
-                raise InvalidArguments("invalid", "limit is a text")
-            try:
-                check_limit(limit, action_type, time_zone_set=settings.time_zone is not None)
-            except InvalidLimit as error:
-                raise InvalidArguments("invalid", f"the limit cannot be: {error}") from None
-        question, approver, ask, summary = (
-            line.get("judge_question"),
-            line.get("approver"),
-            line.get("ask"),
-            line.get("summary"),
-        )
+        summary = line.get("summary")
         if not isinstance(summary, str) or not summary.strip():
             raise InvalidArguments("invalid", "summary is the owner's rule in plain words")
-        lines[action_type] = made_roles.OwnerLine(
-            limit_expression=limit,
-            judge_question=question if isinstance(question, str) and limit else None,
-            approver=approver if approver in ("self", "adult", "owner") else None,  # type: ignore[arg-type]
-            ask=ask if ask in ("yes", "explicit_yes", "proof") else None,  # type: ignore[arg-type]
-            summary=summary.strip()[:300],
-        )
+        lines[action_type] = made_roles.OwnerLine(summary=summary.strip()[:300])
     return lines
 
 

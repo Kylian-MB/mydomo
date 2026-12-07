@@ -96,7 +96,8 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.access.actor import Actor, Role, as_role, domo_actor
+from domo_core.access.actor import Role, as_role
+from domo_core.access.gate import gates_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.passkeys import PasskeySite
 from domo_core.accounts.sessions import active_at
@@ -163,6 +164,7 @@ from domo_core.madetools.launch import LaunchDeps
 from domo_core.madetools.library_index import connected_tools, index_of
 from domo_core.madetools.models import OFFERED_PREFIX
 from domo_core.madetools.offered import being_built_for, offer_named, offers, set_aside_for
+from domo_core.madetools.outcome import effect_unknown, left_nothing
 from domo_core.madetools.risks import operations_of, reaches_told
 from domo_core.madetools.service import ready_tools
 from domo_core.madetools.settings import SETTINGS, value
@@ -179,8 +181,6 @@ from domo_core.people.reach import has_account, known_records
 from domo_core.plans.models import Plan
 from domo_core.plans.schedule import as_local
 from domo_core.plans.service import builds_waited_on, waiting_of
-from domo_core.policy.facts import effect_unknown, left_nothing
-from domo_core.policy.rights import RightsTable, load_rights
 from domo_core.prompts import (
     MAX_FORMER_RULES_SHOWN,
     MAX_OWED_SHOWN,
@@ -651,7 +651,8 @@ async def upkeep_key(session: AsyncSession) -> Provider | None:
 
 def _timed_out(card: Mapping[str, object] | None) -> bool:
     """Whether a stored card is that of an action whose effect is unknown: given up on because it
-    took too long, or a launch whose requests may already have left (``facts.effect_unknown``)."""
+    took too long, or a launch whose requests may already have left
+    (``madetools.outcome.effect_unknown``)."""
     return effect_unknown(card)
 
 
@@ -1162,24 +1163,12 @@ def wave_of(places: int) -> int:
     return max(1, min(places, MAX_CALLS_PER_ANSWER))
 
 
-def launched_together(
-    registry: ToolRegistry, actor: Actor, policy: PolicyTables, rights: RightsTable
-) -> frozenset[str]:
+def launched_together(registry: ToolRegistry) -> frozenset[str]:
     """The names of the assistant's own tools in ``registry`` whose launches of one answer may
-    run at the same time (``Turn._together``): those no limit applies to, for ``actor`` nor for
-    the assistant himself (a launch for the house is judged as his). A limit, whatever it
-    answers (refuse, ask the owner, the judge), may count the launches already recorded
-    (``policy.facts``: ``history``): launches that run together are decided before any of them
-    is recorded, so a tool under a limit is launched one call after the other, as before. A
-    tool found past the ones offered is not here: it runs alone too."""
-    domo = domo_actor()
-    return frozenset(
-        name
-        for name, tool in registry.items()
-        if name.startswith(OFFERED_PREFIX)
-        and rights.resolve(actor, tool.action_type, policy).limit is None
-        and rights.resolve(domo, tool.action_type, policy).limit is None
-    )
+    run at the same time (``Turn._together``): every one offered. What a grant lets pass is
+    counted under the spending's lock (``madetools.means``), so launches that run together never
+    use a grant twice. A tool found past the ones offered is not here: it runs alone."""
+    return frozenset(name for name in registry if name.startswith(OFFERED_PREFIX))
 
 
 async def prepare_turn(
@@ -1507,8 +1496,8 @@ async def prepare_turn(
                 session, [*for_others, *(c for c, _ in to_approve)], someone_else=True
             ),
         }
-        # The owner's rights (read again at every turn): the tools shown are this person's.
-        rights = await load_rights(session)
+        # The base and the locks (read again at every turn): the tools shown are this person's.
+        gates = await gates_of(session, actor_of(speaker, person), policy, now)
         role = as_role(person.role)
         owner = role == "owner"
         same_name = await _same_name(
@@ -1706,20 +1695,15 @@ async def prepare_turn(
     # A tool of Domo past the ones offered is found when the model calls it.
     made_tool_named: Callable[[str], Awaitable[InternalTool | None]] | None = made_tool_finder(deps)
     acting = actor_of(speaker, person)
-    tools = tools_for(acting, registry, policy, rights=rights, on_his_own=on_his_own)
+    tools = tools_for(acting, registry, policy, gates=gates, on_his_own=on_his_own)
     # The library's index: every ready tool the turn may launch, one line each (decision 0028).
-    launcher = domo_actor() if on_his_own else acting
+    launcher = gates.assistant if on_his_own else gates.person
     library = index_of(
-        [
-            tool
-            for tool in ready
-            if rights.resolve(launcher, f"{MADE_PREFIX}{tool.name}", policy).allowed
-        ],
-        connected,
+        [tool for tool in ready if launcher.open(f"{MADE_PREFIX}{tool.name}")], connected
     )
-    # What exists in the household and the rights keep from them: Domo says whose it is, never
-    # that a tool is missing (the owner's trial of 0.9.1).
-    kept = tools_kept_from(acting, registry, policy, rights=rights, on_his_own=on_his_own)
+    # What exists in the household and the base or a lock keep from them: Domo says whose it is,
+    # never that a tool is missing (the owner's trial of 0.9.1).
+    kept = tools_kept_from(acting, registry, policy, gates=gates, on_his_own=on_his_own)
     # The person's message the reply answers: none when Domo speaks first (a wake, an arrival,
     # a plan).
     unprompted = (
@@ -1912,7 +1896,7 @@ async def prepare_turn(
         news_seen=news_seen,
         thinking_carried=thinking_carried,
         needs=frozenset(needs),
-        together=launched_together(registry, acting, policy, rights),
+        together=launched_together(registry),
         together_at_once=at_once,
         spoken=request.abilities.spoken,
         earlier=earlier,
@@ -2000,11 +1984,12 @@ async def _upkeep_turn(
         raise NoKey
     policy_settings = await load_policy_settings(session)
     catalog = await current_catalog(session)
-    rights = await load_rights(session)
     role = as_role(person.role)
     only = {name: tool for name, tool in deps.registry.items() if name == _UPKEEP_TOOL}
     speaking = actor_of(speaker, person)
-    tools = tools_for(speaking, only, policy, rights=rights)
+    tools = tools_for(
+        speaking, only, policy, gates=await gates_of(session, speaking, policy, deps.clock())
+    )
     tool_context = ToolContext(
         session_factory=deps.session_factory,
         actor=speaking,

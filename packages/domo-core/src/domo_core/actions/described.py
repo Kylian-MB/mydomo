@@ -115,7 +115,7 @@ class DescribedAction:
 
     ``also_domo`` says that the action, asked in a person's turn, is Domo's own act too (a
     note in his own name, ``tools.notes``, ruling R29): the barrier judges it for the person, as
-    any of their actions, and for Domo, and keeps the stricter (``policy.decision.decide_now``).
+    any of their actions, and for Domo, and keeps the stricter (``access.decide.decide_now``).
     Stored with the action (``as_json`` writes it only when set), so that a request that waits is
     judged both ways again when its yes comes.
 

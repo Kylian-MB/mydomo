@@ -5,15 +5,15 @@ key of one's own).
 A form for a key given again, or for an admin key (``may_open_a_form``, rulings R20 and R22), and
 the form of a new key (``may_add_a_key``), open in one of these cases, and nowhere else:
 
-* without a request named: the barrier (``policy.decision.decide_now``, for the person, on the
-  action the tool describes) lets it through: a click on the page is the person's own act, and the
-  judge is not consulted for it. A refusal, or an agreement that is an adult's or the owner's, is a
-  no;
+* without a request named: level 0 of access (``access.level0.decide``, for the person, on the
+  action the tool describes) says yes: a click on the page is the person's own act, and the judge
+  is not consulted for it. Anything else (the base or a lock, an "ask me first", or no rule of the
+  code, which only a model could weigh) is a no;
 * after someone else's yes: the request is named (the card's button carries it); it is the
   person's, of the right type and for the right target, executed after someone else's yes; that
-  yes is not older than the confirmations' lifetime; the barrier does not refuse the action now (a
-  limit the owner added since closes it; a yes still asked for is fine, it was given), read as the
-  limits stood at the yes (ruling R23); and the yes is not spent;
+  yes is not older than the confirmations' lifetime; neither the base nor a lock holds the action
+  back now (``access.again.held_back``: a lock the owner set since closes it; a yes still asked
+  for is fine, it was given); and the yes is not spent;
 * from the button of a step of a chain (spec 4.5): the request named is a chain of the person's
   with a step done that left that form behind its button; the lifetime counts from when the step
   was done; the rest is as above.
@@ -33,6 +33,7 @@ from typing import Final
 from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.again import goes_at_once, held_back
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import PolicyTables
@@ -44,8 +45,6 @@ from domo_core.gatekeeper_client import GatekeeperClient, GatekeeperError
 from domo_core.household.settings import load_policy_settings
 from domo_core.llm.key_flow import started_under
 from domo_core.llm.models import Provider
-from domo_core.policy.barrier import Allow, Refuse
-from domo_core.policy.decision import decide_now
 from domo_core.tools.key_tools import KEY_ADD_ACTION_TYPE, key_add_action
 from domo_core.tools.model_key import REKEY_ACTION_TYPE, rekey_action
 from domo_core.tools.spending_tools import KEY_ADMIN_ACTION_TYPE, admin_key_action
@@ -139,19 +138,17 @@ async def may_open_a_form(
     its step's button, and its record, all the same way). ``request_id`` is the request the card's
     button names, if it does.
 
-    Without one: the barrier, asked for ``person`` on the action ``model_rekey`` describes, lets it
-    through (their click on the page is their own act: the judge is not consulted for it, as
-    ``require_action`` reads only the right); a refusal, or an agreement that is an adult's or the
-    owner's, is a no. With one, a request of this person's: the yes of someone else to
-    their ``model.rekey`` request, or, for a chain, a step of it that left the form behind its
-    button (whoever said yes, their own yes included: a chain never shows the form at once), as
-    long as that yes, or that step, is recent; the barrier does not refuse the action now (a yes
-    still asked for is fine: it was given); and no key was saved under it yet."""
+    Without one: level 0, asked for ``person`` on the action ``model_rekey`` describes, says yes
+    (their click on the page is their own act: the judge is not consulted for it). With one, a
+    request of this person's: the yes of someone else to their ``model.rekey`` request, or, for a
+    chain, a step of it that left the form behind its button (whoever said yes, their own yes
+    included: a chain never shows the form at once), as long as that yes, or that step, is recent;
+    nothing holds the action back now (a yes still asked for is fine: it was given); and no key was
+    saved under it yet."""
     actor = actor_of(person)
     action = admin_key_action(provider, person.display_name) if admin else rekey_action(provider)
     if request_id is None:
-        decision = await decide_now(session, actor, action, policy, now)
-        return isinstance(decision, Allow)
+        return await goes_at_once(session, actor, action, policy, now)
     if CONFIRMATION_ID.fullmatch(request_id) is None:
         return False
     wanted = uuid.UUID(request_id)
@@ -165,10 +162,7 @@ async def may_open_a_form(
     )
     if since is None:
         return False
-    # The limits are read as they stood at the yes: this request is not counted in the history
-    # (it was not, at its yes), so that "once a day" lets the one request through.
-    decision = await decide_now(session, actor, action, policy, now, not_counting=wanted)
-    if isinstance(decision, Refuse):
+    if await held_back(session, actor, action, policy, now) is not None:
         return False
     settings = await load_policy_settings(session)
     if now >= since + settings.max_lifetime:
@@ -245,10 +239,9 @@ async def may_add_a_new_key(
     session: AsyncSession, person: Person, policy: PolicyTables, now: datetime
 ) -> bool:
     """Whether ``person`` may have the form of a new key of their own now, with no request
-    behind it: the barrier, asked for them on the action ``key_add`` describes, lets it through
+    behind it: level 0, asked for them on the action ``key_add`` describes, says yes
     (``may_add_a_key`` without a request). Asks nothing of the gatekeeper."""
-    actor = actor_of(person)
-    return isinstance(await decide_now(session, actor, key_add_action(), policy, now), Allow)
+    return await goes_at_once(session, actor_of(person), key_add_action(), policy, now)
 
 
 async def may_add_a_key(
@@ -263,10 +256,10 @@ async def may_add_a_key(
 ) -> bool:
     """Whether ``person`` may have the form of a new key (see the module docstring), as
     ``may_open_a_form`` for a key given again. ``request_id`` is the request the card's button
-    names, if it does. Without one: the barrier, asked for ``person`` on the action ``key_add``
-    describes, lets it through. With one, a request of this person's: someone else's yes to their
+    names, if it does. Without one: level 0, asked for ``person`` on the action ``key_add``
+    describes, says yes. With one, a request of this person's: someone else's yes to their
     ``key.add`` request, or a step of a chain of theirs that left the page behind its button, as
-    long as that yes, or that step, is recent; the barrier does not refuse the action now; and the
+    long as that yes, or that step, is recent; nothing holds the action back now; and the
     yes is the yes of one key. For a new key (``key`` is ``None``): no key was started under it
     yet. For the key ``key`` (its vault form again): it is the key started under that yes, and no
     key was saved under it yet (``_is_spent``: whatever the check said, as for a key given
@@ -290,8 +283,7 @@ async def may_add_a_key(
     )
     if since is None:
         return False
-    decision = await decide_now(session, actor, action, policy, now, not_counting=request.id)
-    if isinstance(decision, Refuse):
+    if await held_back(session, actor, action, policy, now) is not None:
         return False
     settings = await load_policy_settings(session)
     if now >= since + settings.max_lifetime:

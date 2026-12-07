@@ -143,8 +143,8 @@ from domo_core.access.chain import (
     step_answer,
     together,
 )
+from domo_core.access.decide import Approver, Go, Stop
 from domo_core.access.decide import Ask as AccessAsk
-from domo_core.access.decide import Go, Stop
 from domo_core.access.level0 import Answer, No, holds_back
 from domo_core.access.question import gather
 from domo_core.accounts.models import Person
@@ -159,6 +159,7 @@ from domo_core.actions.catalog import (
 from domo_core.actions.described import DescribedAction, Destination, Effect
 from domo_core.audit.log import append_audit
 from domo_core.chat.agent import ActionRecord
+from domo_core.confirmations.asks import Ask, Asked, AskedBy, most_demanding_asked
 from domo_core.confirmations.chain import (
     LEVEL0_REFUSALS,
     STEPS_LEFT,
@@ -173,6 +174,7 @@ from domo_core.confirmations.chain import (
     stored_steps,
     waits_again,
 )
+from domo_core.confirmations.decisions import Allow, NeedsApproval, Refuse
 from domo_core.confirmations.models import Confirmation, ConfirmationStep
 from domo_core.confirmations.replan import (
     CHAIN_TOOL,
@@ -209,9 +211,6 @@ from domo_core.household.service import (
 from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools.models import OFFERED_PREFIX
-from domo_core.policy.asks import Ask, Asked, AskedBy, most_demanding_asked
-from domo_core.policy.barrier import Allow, NeedsApproval, Refuse, record_decision
-from domo_core.policy.rights import Approver
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH, name_key
 from domo_core.tools.context import (
     ActsOn,
@@ -1034,14 +1033,14 @@ async def _the_rest_waits(
     )
     if isinstance(need, NeedsApproval):
         approver: Approver = need.approver
-        question = need.question
+        question = None
     else:
         # His own yes is nobody's: a chain of his own waits for the owner, whose conversation it
         # is (as ``execution._waits`` places it).
         approver, question = ("owner" if ctx.on_his_own else "self"), None
     asking = (
         Asked(need.rule, "rule")
-        if need.rule is not None
+        if isinstance(need, Allow) and need.rule is not None
         else Asked("yes", "judge" if asked.plain_yes else "approver")
     )
     with anyio.fail_after(_STORE_SECONDS):
@@ -1072,13 +1071,6 @@ async def _the_rest_waits(
             for position, (_, card) in done.items():
                 await mark_step(session, c.id, position, status="done", result=card, now=now)
             # Last, just before the commit.
-            await record_decision(
-                session,
-                asked.judged,
-                asked.action,
-                need,
-                tool_name=steps[asked.position].tool_name,
-            )
             await session.commit()
             return c.id
 

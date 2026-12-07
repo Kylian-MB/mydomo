@@ -3,19 +3,18 @@
 Each tool Domo makes has its own action type, ``made.<name>``, which must exist without a release
 of the code: it is a row of ``action_kinds`` (``madetools.models.ActionKind``). ``load_policy``
 reads them once per turn (kinds are few: one query, no cache) and lays them over the catalog of the
-code: each kind is known, allowed to the roles of its ``default_roles``, and to Domo. The
-barrier, the owner's rights and the writer of rights then treat it as any other type.
+code: each kind is known, and Domo's. Access then treats it as any other type: open to whoever
+the base and the locks leave it to (``access.gate``).
 
-One bound holds in the code (``add_kind``): an open kind never takes the name of a type of the
-code (and starts with ``made.``). Its default roles are whatever it is opened with: a tool is
-Domo's, and its kind is opened to every role, guests included (the owner may close it to
-someone). Its four risks are those of the tool's operations together (``madetools.build``): data
-for whoever weighs a launch, never a reason the code refuses one. A name a removed tool freed
-keeps its kind until a new tool of that name is made: ``replace_kind`` opens it again, within the
-same bounds.
+One bound holds in the code (``add_kind``): an open kind never takes the name of a type of the code
+(and starts with ``made.``). A tool is Domo's, and its kind is open to everyone, guests included
+(the owner may lock it for someone). Its four risks are those of the tool's operations together
+(``madetools.build``): data for whoever weighs a launch, never a reason the code refuses one. A name
+a removed tool freed keeps its kind until a new tool of that name is made: ``replace_kind`` opens it
+again, within the same bounds.
 
-A row that does not read back (a role or a kind of fact that is not one: a database edited by
-hand) is left out, and so unknown: its actions are refused, never guessed.
+A row that does not read back (a kind of fact that is not one: a database edited by hand) is left
+out, and so unknown: its actions are refused, never guessed.
 """
 
 import logging
@@ -28,7 +27,6 @@ from typing import Final, get_args
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.access.actor import ROLES, Role
 from domo_core.actions.catalog import (
     DEFAULT_POLICY,
     KNOWN_ACTIONS,
@@ -61,13 +59,6 @@ def _fact_type(value: object) -> FactType | None:
     return None
 
 
-def _role(value: object) -> Role | None:
-    for role in ROLES:
-        if role == value:
-            return role
-    return None
-
-
 def _kind_of(row: ActionKind) -> OpenKind | None:
     """The kind of ``row``, or ``None`` when it does not read back."""
     facts: dict[str, FactType] = {}
@@ -76,12 +67,6 @@ def _kind_of(row: ActionKind) -> OpenKind | None:
         if fact_type is None:
             return None
         facts[name] = fact_type
-    roles: set[Role] = set()
-    for value in row.default_roles:
-        role = _role(value)
-        if role is None:
-            return None
-        roles.add(role)
     return OpenKind(
         action_type=row.action_type,
         costs=row.costs,
@@ -89,7 +74,6 @@ def _kind_of(row: ActionKind) -> OpenKind | None:
         physical=row.physical,
         outward=row.outward,
         facts=MappingProxyType(facts),
-        default_roles=frozenset(roles),
         description=row.description,
     )
 
@@ -110,8 +94,8 @@ async def open_kinds(session: AsyncSession) -> Mapping[str, OpenKind]:
 
 
 async def load_policy(session: AsyncSession, base: PolicyTables = DEFAULT_POLICY) -> PolicyTables:
-    """``base`` with the kinds of the database laid over it (``open_kinds``): each one known,
-    allowed to the roles of its ``default_roles``, and Domo's (the owner, 2026-11-18: his tools
+    """``base`` with the kinds of the database laid over it (``open_kinds``): each one known
+    and Domo's (the owner, 2026-11-18: his tools
     are his own, and he may do everything but the owner's own). A kind whose type ``base`` knows
     already is the code's or was laid already: ``base`` stays as it says. Read once per turn,
     never mid-turn."""
@@ -122,14 +106,9 @@ async def load_policy(session: AsyncSession, base: PolicyTables = DEFAULT_POLICY
     }
     if not kinds:
         return base
-    allowed: dict[Role, frozenset[str]] = {
-        role: base.allowed.get(role, frozenset())
-        | {action_type for action_type, kind in kinds.items() if role in kind.default_roles}
-        for role in ROLES
-    }
     return PolicyTables(
         known=base.known | frozenset(kinds),
-        allowed=MappingProxyType(allowed),
+        allowed=base.allowed,
         limits=base.limits,
         kinds=MappingProxyType({**base.kinds, **kinds}),
         domo=base.domo | frozenset(kinds),
@@ -149,9 +128,9 @@ def _bounded(kind: OpenKind) -> None:
 
 
 async def add_kind(session: AsyncSession, kind: OpenKind, *, now: datetime) -> None:
-    """Open ``kind`` to the roles of its ``default_roles`` (and to Domo, ``load_policy``), and
-    write the audit entry ``action_kind.added`` (its type, its roles and the length of its
-    description: never its words). Flushed, not committed.
+    """Open ``kind`` (known, and Domo's: ``load_policy``), and write the audit entry
+    ``action_kind.added`` (its type and the length of its description: never its words). Flushed,
+    not committed.
 
     ``KindRefused`` when its type is a type of the code (``KNOWN_ACTIONS``), does not start with
     ``made.`` or is not followed by the name of a tool (``madetools.models.NAME_PATTERN``); its
@@ -159,7 +138,6 @@ async def add_kind(session: AsyncSession, kind: OpenKind, *, now: datetime) -> N
     Domo's, not the tool of the one whose turn asked for it. ``IntegrityError`` (from the
     database) when the type is open already, or the description is not 1 to 300 characters."""
     _bounded(kind)
-    roles = [role for role in ROLES if role in kind.default_roles]
     session.add(
         ActionKind(
             action_type=kind.action_type,
@@ -168,7 +146,6 @@ async def add_kind(session: AsyncSession, kind: OpenKind, *, now: datetime) -> N
             physical=kind.physical,
             outward=kind.outward,
             facts=dict(kind.facts),
-            default_roles=list(roles),
             description=kind.description,
             created_at=now,
         )
@@ -180,7 +157,6 @@ async def add_kind(session: AsyncSession, kind: OpenKind, *, now: datetime) -> N
         action=KIND_ADDED,
         details={
             "action_type": kind.action_type,
-            "roles": list(roles),
             "description_length": len(kind.description),
         },
     )

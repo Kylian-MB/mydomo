@@ -69,7 +69,6 @@ from domo_core.conversation.speaker import Speaker, actor_of
 from domo_core.gatekeeper_client import GatekeeperClient, GatekeeperError
 from domo_core.llm.person_picker import person_picker
 from domo_core.llm.picker import ModelPicker
-from domo_core.policy.rights import load_rights
 from domo_core.proofs.kinds import MAX_HEARD_LENGTH, ProofPlace, phrase_ref
 from domo_core.proofs.service import (
     NotAnAnswer,
@@ -207,9 +206,7 @@ async def request_waits(
         c = (await confirmations_by_id(session, [confirmation_id])).get(confirmation_id)
         if c is None or c.status != "pending":
             return False
-        rights = await load_rights(session)
-        policy = await load_policy(session, deps.turn.policy)
-        if not may_decide(c, person, now, rights=rights, policy=policy):
+        if not may_decide(c, person, now):
             return False
         try:
             return ask_of(c) == "proof"

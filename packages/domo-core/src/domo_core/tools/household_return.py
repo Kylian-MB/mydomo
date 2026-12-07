@@ -67,6 +67,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
+from domo_core.access.grants import own_grant_reasons
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
 from domo_core.actions.described import DescribedAction, FactValue, Present
@@ -86,7 +87,6 @@ from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import directives, made_roles, records, whose
 from domo_core.people.acts import note_act, tell_owner
 from domo_core.people.models import MadeRole, PersonAct
-from domo_core.policy.rights import personal_right_summaries
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.household_admin import (
@@ -565,12 +565,12 @@ class HouseholdBringBack:
     async def _paused(
         session: AsyncSession, person: Person, ctx: ToolContext, model_result: JsonObject
     ) -> JsonObject:
-        """The rights paused when they left (spec 5.7), and what is still in force when they come
-        back (spec 5.12): the owner says which to give back. The card says which, whoever asked
-        (Ruling R26): the owner reads it, whether they asked or said yes to someone else's
-        request (a yes by the button never sends the model's result back to Domo). Domo is told
-        them when the owner asked, to remind them."""
-        paused = await personal_right_summaries(session, person.id, with_paused=True)
+        """The grants given to them that are still in force when they come back (spec 5.12; those
+        they had when they left ended then): the owner says which to give again. The card says
+        which, whoever asked (Ruling R26): the owner reads it, whether they asked or said yes to
+        someone else's request (a yes by the button never sends the model's result back to Domo).
+        Domo is told them when the owner asked, to remind them."""
+        paused = await own_grant_reasons(session, person.id)
         if not paused:
             return {}
         if ctx.person.role == "owner":

@@ -96,6 +96,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor, actor_label
+from domo_core.access.gate import gate_of
 from domo_core.access.grants import keep_for_trigger
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
@@ -103,6 +104,7 @@ from domo_core.actions.catalog import MADE_PREFIX
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.log import append_audit
+from domo_core.confirmations.asks import Asked
 from domo_core.household.service import resolve_person
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools import settings
@@ -145,8 +147,6 @@ from domo_core.outward.models import DOMO, OpenAddress
 from domo_core.outward.service import owner_s_closing_by
 from domo_core.people.owners_rules import owner_now, whose
 from domo_core.plans.schedule import as_local, next_after
-from domo_core.policy.asks import Asked
-from domo_core.policy.rights import load_rights
 from domo_core.sandbox_client import SandboxUnavailable
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH, is_plain_line
 from domo_core.tools.context import (
@@ -436,12 +436,12 @@ async def _reach(session: AsyncSession, name: str) -> MadeTool:
 
 
 async def _may_launch(session: AsyncSession, ctx: ToolContext, name: str) -> bool:
-    """Whether the barrier's tables let the person of the turn launch the tool ``name`` (Domo
-    himself in a turn he acts in on his own: ``ToolContext.turn_subject``): the kind's default roles
-    and the owner's rights, as for the tools offered in a turn."""
+    """Whether the person of the turn may launch the tool ``name`` (Domo himself in a turn he
+    acts in on his own: ``ToolContext.turn_subject``): neither the base nor a lock keeps it from
+    them (``access.gate``), as for the tools offered in a turn."""
     policy = await load_policy(session)
-    rights = await load_rights(session)
-    return rights.resolve(ctx.turn_subject, f"{MADE_PREFIX}{name}", policy).allowed
+    gate = await gate_of(session, ctx.turn_subject, policy, ctx.clock())
+    return gate.open(f"{MADE_PREFIX}{name}")
 
 
 async def _reach_to_act(session: AsyncSession, name: str, ctx: ToolContext) -> MadeTool:
@@ -1629,11 +1629,11 @@ class MadeToolFind:
         words = set(_WORD.findall(_about(arguments).lower()))
         async with ctx.session_factory() as session:
             policy = await load_policy(session)
-            rights = await load_rights(session)
+            gate = await gate_of(session, ctx.turn_subject, policy, ctx.clock())
             tools = [
                 tool
                 for tool in await ready_tools(session)
-                if rights.resolve(ctx.turn_subject, f"{MADE_PREFIX}{tool.name}", policy).allowed
+                if gate.open(f"{MADE_PREFIX}{tool.name}")
             ]
         scored: list[tuple[int, MadeTool]] = []
         for tool in tools:

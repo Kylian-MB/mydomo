@@ -1,5 +1,5 @@
 """A running program's gestures, and the launches the code makes on its own, decided by access
-(design of step 3, part 3.8), in the shape ``policy.program`` reads (``Decision``): its stops and
+(design of step 3, part 3.8), in the shape ``madetools.stops`` reads (``Decision``): its stops and
 its yeses are kept as they are.
 
 Each gesture goes through level 0 alone (``access.level0.decide``), for whom the launch is: a
@@ -30,8 +30,8 @@ from domo_core.access.level0 import AskFirst, No, NoRule, Question, Yes, coverin
 from domo_core.access.question import Asking, gather
 from domo_core.actions.catalog import PolicyTables, is_made
 from domo_core.actions.described import DescribedAction
+from domo_core.confirmations.decisions import Allow, Decision, NeedsApproval, RefusalReason, Refuse
 from domo_core.household.settings import load_policy_settings
-from domo_core.policy.barrier import Allow, Decision, NeedsApproval, RefusalReason, Refuse
 
 # The judge of a person's turn, for a gesture the code has no rule for: the facts, why there was
 # none, and the gesture.

@@ -52,7 +52,7 @@ a chain that stopped (``tools.chain.ChainContinue``).
    a link or a form it makes for the one who asked is never shown at once, but left behind a
    button on the chain's card, spec 4.5); then, in a transaction of its own, the request's row of
    the step is marked with what came of it (``mark_step``, with its card) and the barrier's
-   decision is audited for the person as judged (``barrier.record_decision``), committed. A step
+   decision is kept for the person as judged, committed. A step
    that does not end ``done`` stops the chain.
 
 When the chain stops, the step that stopped it is ``failed`` (with a card whose ``reason`` says
@@ -81,7 +81,7 @@ steps, and for a chain that stopped where it stopped, why, how many are left, an
 do (``STOPPED_DETAIL``, or ``STOPPED_AT_ONCE_DETAIL`` for a chain that ran at once: it has no
 request to take up again); for a chain that paused, whom it waits for (``WAITING_FOR_ARRIVAL``).
 Its card lists the types of the steps it did (``"did"``): the history a limit reads counts the
-steps of a chain that ran at once by it (``policy.facts``); and the buttons its steps done left
+steps of a chain that ran at once by it (``access.question``); and the buttons its steps done left
 for the one who asked (``"buttons"``, ``steps.StepButton``: an invitation whose link they show,
 the provider whose key's form they open), those of an earlier run of the same request included.
 Identifiers only: no link, token or form is ever in a card, nor in what the model reads, and a
@@ -108,13 +108,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.access.actor import Actor
 from domo_core.access.again import held_back
 from domo_core.access.chain import ChainBasis, judged_actor
+from domo_core.access.decide import Approver
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import is_made, warned_since
 from domo_core.actions.described import DescribedAction
-from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.log import append_audit
 from domo_core.chat.agent import ActionRecord
+from domo_core.confirmations.decisions import Allow, NeedsApproval, RefusalReason, Refuse
 from domo_core.confirmations.describe import (
     description_for_a_model,
     request_description,
@@ -137,7 +138,6 @@ from domo_core.confirmations.store import (
     warned_one,
 )
 from domo_core.conversation.execution import (
-    LIMIT_ERROR_DETAIL,
     WHO_SAYS_YES,
     execute_allowed,
     read_the_person_again,
@@ -145,15 +145,6 @@ from domo_core.conversation.execution import (
 from domo_core.household.models import Invitation
 from domo_core.household.service import is_open, resolve_invitation
 from domo_core.llm.types import JsonObject
-from domo_core.policy.barrier import (
-    Allow,
-    Decision,
-    NeedsApproval,
-    RefusalReason,
-    Refuse,
-    record_decision,
-)
-from domo_core.policy.rights import Approver, load_rights
 from domo_core.prompts import ChainReport, JustDecided
 from domo_core.text import name_key
 from domo_core.texts.view import REFERENCE
@@ -352,7 +343,7 @@ def stopped_without_a_request(run: ChainRun) -> ChainRun:
         raise ValueError("only a chain that ran at once and waits for someone's yes stops so")
     reason = "needs_confirmation"
     failed = StepDone(
-        asked.position, asked.action.action_type, "failed", reason, _refused_result(reason, None)
+        asked.position, asked.action.action_type, "failed", reason, _refused_result(reason)
     )
     return replace(run, status="failed", failed=failed, left=run.left[1:], need=None, asked=None)
 
@@ -436,21 +427,15 @@ async def stored_steps(session: AsyncSession, request_id: uuid.UUID) -> list[Pla
     return [planned_of(row) for row in await steps_of(session, request_id)]
 
 
-def _refused_result(reason: str, limit: str | None) -> JsonObject:
-    """What the model reads of a step that did not run, and why; with the summary of the limit
-    that refused it, if one did (spec 5.8). A check before the step that could not be made is a
-    failure, not a refusal (``CHECK_FAILED``), and so is an arrival that did not come
-    (``NOT_ARRIVED``)."""
+def _refused_result(reason: str) -> JsonObject:
+    """What the model reads of a step that did not run, and why. A check before the step that could
+    not be made is a failure, not a refusal (``CHECK_FAILED``), and so is an arrival that did not
+    come (``NOT_ARRIVED``)."""
     if reason == "failed":
         return {"status": "failed"}
     if reason in (CHECK_FAILED, NOT_ARRIVED):
         return {"status": "failed", "reason": reason}
-    result: JsonObject = {"status": "refused", "reason": reason}
-    if limit is not None:
-        result["limit"] = limit
-    if reason == "limit_error":
-        result["detail"] = LIMIT_ERROR_DETAIL
-    return result
+    return {"status": "refused", "reason": reason}
 
 
 def _card_of_stop(reason: str, record: ActionRecord | None) -> JsonObject:
@@ -610,10 +595,9 @@ class _Runner:
         if decided is None:
             return await self._stop(position, step, CHECK_FAILED)
         judged, decision = decided
-        audited = (judged, action, decision)
         match decision:
-            case Refuse(reason=reason, limit=limit):
-                return await self._stop(position, step, reason, audited=audited, limit=limit)
+            case Refuse(reason=reason):
+                return await self._stop(position, step, reason)
             case Allow():
                 pass
         if newly_warned(action, step):
@@ -636,10 +620,8 @@ class _Runner:
             ),
         )
         if record.status != "done":
-            return await self._stop(
-                position, step, _reason_of(record), audited=audited, record=record
-            )
-        await self._record_done(position, step, record, audited)
+            return await self._stop(position, step, _reason_of(record), record=record)
+        await self._record_done(position, step, record, action)
         self.done_actions.append(action)
         if self.request_id is None:
             self.unrecorded.append(action.action_type)
@@ -828,12 +810,11 @@ class _Runner:
         position: int,
         step: PlannedStep,
         record: ActionRecord,
-        audited: tuple[Actor, DescribedAction, Decision],
+        action: DescribedAction,
     ) -> None:
         """Record that the step was done: its row, with its card (and, for a step checked in its
         turn, the action it was described as in its turn), and the barrier's decision, last. A
         failure is logged and raised: the step ran, and its record is not known."""
-        judged, action, decision = audited
         try:
             with anyio.fail_after(_STORE_SECONDS):
                 async with self.ctx.session_factory() as session:
@@ -847,9 +828,6 @@ class _Runner:
                             now=self.ctx.clock(),
                             action=action if step.action is None else None,
                         )
-                    await record_decision(
-                        session, judged, action, decision, tool_name=step.tool_name
-                    )
                     await session.commit()
         except Exception as error:
             logger.error(
@@ -866,8 +844,6 @@ class _Runner:
         step: PlannedStep,
         reason: str,
         *,
-        audited: tuple[Actor, DescribedAction, Decision] | None = None,
-        limit: str | None = None,
         record: ActionRecord | None = None,
         card: JsonObject | None = None,
         more: JsonObject | None = None,
@@ -875,7 +851,7 @@ class _Runner:
         """Stop the chain at ``position`` (see the module docstring), in one transaction; the
         step's card is ``card`` when it is given (an arrival that did not come names whom), and
         what the assistant is told of it holds ``more`` when it is given."""
-        told = _refused_result(reason, limit) if record is None else record.model_result
+        told = _refused_result(reason) if record is None else record.model_result
         failed = StepDone(
             position,
             step.action_type,
@@ -900,11 +876,6 @@ class _Runner:
                         await mark_step(
                             session, self.request_id, rest, status="stopped", result=None, now=now
                         )
-                if audited is not None:
-                    judged, action, decision = audited
-                    await record_decision(
-                        session, judged, action, decision, tool_name=step.tool_name
-                    )
                 await append_audit(
                     session,
                     actor=f"person:{self.ctx.person.id}",
@@ -999,7 +970,7 @@ class _Runner:
                 c.approver_kind = (
                     ("owner" if c.by_domo else "self") if need is None else need.approver
                 )
-                c.ask_reason = None if need is None else need.question
+                c.ask_reason = None
                 c.ask, c.asked_by, c.ask_why, c.warned = "yes", "judge", None, False
                 c.decided_by = None
                 c.decided_at = None
@@ -1016,7 +987,6 @@ class _Runner:
                     # The yes to come is given to the step as it is described now.
                     stored.action = dict(action.as_json())
                 await session.flush()
-                await record_decision(session, judged, action, decision, tool_name=step.tool_name)
                 await append_audit(
                     session,
                     actor=f"person:{self.ctx.person.id}",
@@ -1334,8 +1304,6 @@ async def just_decided(
             approver_facts(
                 actor_of(decider),
                 decider,
-                rights=await load_rights(session),
-                policy=await load_policy(session),
             )
             if c.by_domo and decider.role != "owner"
             else None

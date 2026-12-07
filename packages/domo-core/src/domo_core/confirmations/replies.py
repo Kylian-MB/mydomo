@@ -52,6 +52,7 @@ from typing import Final, Literal
 
 from domo_core.access.judge import judge_prompt
 from domo_core.access.judge import read_replies as read_judge_replies
+from domo_core.confirmations.asks import Ask, AskedBy
 from domo_core.llm.types import (
     ChatChunk,
     ChatMessage,
@@ -60,7 +61,6 @@ from domo_core.llm.types import (
     ModelCallError,
     ToolCall,
 )
-from domo_core.policy.asks import Ask, AskedBy
 from domo_core.prompts import sendable
 
 PhraseMatch = Literal["explicit_yes", "yes", "no"]

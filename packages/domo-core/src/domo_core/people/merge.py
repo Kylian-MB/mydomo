@@ -5,7 +5,7 @@ A merge moves to the kept record **everything that points at the absorbed one**:
 every table that names a record (read from the metadata, so that a table added later moves too),
 but the trace of the acts done on each (``person_acts``) and the traces of merges themselves. That
 covers the memories (about them and said by them), the nicknames (kept for them and kept by them),
-the links, the trust facts, the owner's personal rights, the promises kept for them, the requests
+the links, the trust facts, the grants and locks on them, the promises kept for them, the requests
 that wait, the plans, the devices, a place on the successors' list, the keys they gave and their
 invitations. The ids of what moved are written in the trace (``RecordMerge.moved``), with the
 absorbed record's state, so that a split puts back exactly that; what was added to the kept record
@@ -15,20 +15,18 @@ cancelled first: it opens nothing once the record is merged (Review Focus 5).
 A row that cannot move without breaking a rule of its table stays where it is, on the absorbed
 record, and the trace says so (``stayed``): a link that would join the record to itself, the same
 nickname kept twice by one person, a second account. Where two rows say how far the person may go,
-the stricter one is the kept record's: of two rights of one person on the same type, the stricter
-is in force on the kept record (the other is revoked until a split); of two spending limits on one
-key, the lower; of two places on the successors' list, the better rank. What stays is out of every
-listing with the absorbed record (it is merged), is there again after a split, and goes when the
-trace is emptied. When the kept record is the owner's, nothing that would bind him lands on him:
-the other record's personal rights, locks and spending limits stay with it, and its child mark is
-not his. Nor does its voice (``voice_refs``, so its prints, and a moment reserved for it): heard as
-the owner's it would act with his rights, sure; left on the merged record it is nobody known to the
-voice (the record is not in the household) and names that record, never him, so it is never
-learnt as his either (``channels.voice.prints``: the cost, for an owner whose own second record
-it was, is said there), is that person's again after a split, and goes with the record when the
-trace is emptied. Between
-two other records the voice moves like the rest; where each has a moment reserved, the absorbed
-one's stays on it (a person has one at most) and runs out.
+the stricter one is the kept record's: of two spending limits on one key, the lower; of two places
+on the successors' list, the better rank. What stays is out of every listing with the absorbed
+record (it is merged), is there again after a split, and goes when the trace is emptied. When the
+kept record is the owner's, nothing that would bind him lands on him: the other record's locks and
+spending limits stay with it, and its child mark is not his. Nor does its voice (``voice_refs``, so
+its prints, and a moment reserved for it): heard as the owner's it would act with his rights, sure;
+left on the merged record it is nobody known to the voice (the record is not in the household) and
+names that record, never him, so it is never learnt as his either (``channels.voice.prints``: the
+cost, for an owner whose own second record it was, is said there), is that person's again after a
+split, and goes with the record when the trace is emptied. Between two other records the voice moves
+like the rest; where each has a moment reserved, the absorbed one's stays on it (a person has one at
+most) and runs out.
 
 A split gives back an access the absorbed record had only through ``records.give_access`` (its
 act, the owner's directives): when that door says no, the records are two again and the access
@@ -81,7 +79,6 @@ from domo_core.people.models import (
     PersonAct,
     RecordMerge,
 )
-from domo_core.policy.models import PolicyRight
 
 __all__ = [
     "MERGE_KEPT",
@@ -111,14 +108,12 @@ _KEPT_COLUMNS: Final = (
     "is_child",
 )
 # The rows whose collision keeps the stricter of the two on the kept record.
-_RIGHTS: Final = "policy_rights.person_id"
 _LIMITS: Final = "spending_limits.person_id"
 _PLACES: Final = "successors.person_id"
 _DIRECTIVES: Final = "owner_directives.person_id"
 # What of the absorbed record stays with it when the kept record is the owner's: what would bind
 # him, and its voice (the references, so the prints with them, and a moment reserved for it).
 _NOT_ON_THE_OWNER: Final = (
-    _RIGHTS,
     _LIMITS,
     # A lock on the other record: nobody locks the owner (``access.grants``).
     "access_locks.person_id",
@@ -277,49 +272,8 @@ async def _move_everything(
 # --- the stricter of two rows that collide -------------------------------------------------------
 
 
-def _right_weight(right: PolicyRight) -> int:
-    """How far a right holds the person back: a deny, then a right that asks someone first, then
-    one with a limit, then a plain allow."""
-    if right.access == "deny":
-        return 3
-    if right.approver is not None or right.ask is not None:
-        return 2
-    return 1 if right.limit_expression is not None else 0
-
-
 def _per_day(limit: SpendingLimit) -> Decimal:
     return limit.amount / _PERIOD_DAYS.get(limit.period, 1)
-
-
-async def _stricter_rights(
-    session: AsyncSession, ids: Sequence[uuid.UUID], kept: uuid.UUID, now: datetime
-) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
-    """Of the absorbed record's rights that met a right of the kept record on the same type, those
-    that are stricter move, and the kept record's is revoked: the ids moved, and those revoked."""
-    moved: list[uuid.UUID] = []
-    revoked: list[uuid.UUID] = []
-    for right_id in ids:
-        theirs = await session.get(PolicyRight, right_id)
-        if theirs is None:
-            continue
-        ours = await session.scalar(
-            select(PolicyRight).where(
-                PolicyRight.person_id == kept,
-                PolicyRight.role.is_not_distinct_from(theirs.role),
-                PolicyRight.for_domo == theirs.for_domo,
-                PolicyRight.action_type == theirs.action_type,
-                PolicyRight.revoked_at.is_(None),
-            )
-        )
-        if ours is None or _right_weight(theirs) <= _right_weight(ours):
-            continue
-        ours.revoked_at = now
-        await session.flush()
-        theirs.person_id = kept
-        await session.flush()
-        moved.append(theirs.id)
-        revoked.append(ours.id)
-    return moved, revoked
 
 
 async def _swap_limit_values(session: AsyncSession, one: uuid.UUID, other: uuid.UUID) -> bool:
@@ -411,17 +365,10 @@ async def _keep_the_stricter(
     kept: uuid.UUID,
     now: datetime,
 ) -> dict[str, Any]:
-    """Settle the rows that collided where the stricter must win (rights, limits, places), and
+    """Settle the rows that collided where the stricter must win (limits, places), and
     say how, for a split to undo it."""
-    went, revoked = await _stricter_rights(session, _ids(stayed, _RIGHTS), kept, now)
-    if went:
-        moved.setdefault(_RIGHTS, []).extend([str(one)] for one in went)
-        stayed[_RIGHTS] = [key for key in stayed[_RIGHTS] if uuid.UUID(key[0]) not in went]
-        if not stayed[_RIGHTS]:
-            del stayed[_RIGHTS]
     swapped, dropped = await _lower_limits(session, _ids(stayed, _LIMITS), kept)
     return {
-        "revoked_rights": [str(one) for one in revoked],
         "swapped_limits": swapped,
         "dropped_limits": dropped,
         "swapped_places": await _better_places(session, _ids(stayed, _PLACES), kept),
@@ -617,8 +564,8 @@ async def merge(
     )
     # The references of a channel that move with everything else (a channel is told of them).
     channel_refs = await _refs_of(session, absorbed.id)
-    # Nothing of the other record that would bind the owner lands on him: its personal rights
-    # and spending limits stay with it (as rows that stayed), and its child mark is not his. Nor
+    # Nothing of the other record that would bind the owner lands on him: its locks and
+    # spending limits stay with it (as rows that stayed), and its child mark is not his. Nor
     # does its voice: heard as his, it would act with his rights, sure.
     for_the_owner = kept.role == "owner"
     spared = await _rows_on(session, absorbed.id, _NOT_ON_THE_OWNER) if for_the_owner else {}
@@ -722,18 +669,7 @@ async def _put_back(
 async def _undo_the_stricter(
     session: AsyncSession, moved: Mapping[str, Any], left: dict[str, int]
 ) -> None:
-    """Undo what ``_keep_the_stricter`` settled: the kept record's rights in force again, the
-    limits and the places exchanged back."""
-    for right_id in moved.get("revoked_rights", []):
-        try:
-            async with session.begin_nested():
-                await session.execute(
-                    update(PolicyRight)
-                    .where(PolicyRight.id == uuid.UUID(right_id))
-                    .values(revoked_at=None)
-                )
-        except IntegrityError:
-            left[_RIGHTS] = left.get(_RIGHTS, 0) + 1
+    """Undo what ``_keep_the_stricter`` settled: the limits and the places exchanged back."""
     for ours, theirs in moved.get("swapped_limits", []):
         await _swap_limit_values(session, uuid.UUID(ours), uuid.UUID(theirs))
     for ours, theirs in moved.get("swapped_places", []):
@@ -1253,11 +1189,8 @@ async def _drop_what_stayed(
         table = column.table
         for key in cast("list[list[str]]", keys):
             one = tuple_(*table.primary_key.columns) == _read_key(table, key)
-            if table.name == "policy_rights":
-                statement: Any = update(table).where(one, table.c.revoked_at.is_(None))
-                statement = statement.values(revoked_at=now)
-            elif table.name == "owner_directives":
-                statement = update(table).where(one, table.c.lifted_at.is_(None))
+            if table.name == "owner_directives":
+                statement: Any = update(table).where(one, table.c.lifted_at.is_(None))
                 statement = statement.values(lifted_at=now)
             else:
                 statement = delete(table).where(one)

@@ -6,15 +6,14 @@ The defaults live in the code (``SETTING_DEFAULTS``). The ``policy_settings`` ta
 what the owner has chosen: no row means "the default". The settings are read again at every
 decision (``load_policy_settings``), so a change also applies to the requests already waiting.
 
-Whether an action is confirmed, and how, is no setting: the yes-judge decides it
-(``confirmations.judge``), and the owner's rules ("always ask me before...") are rights
-(``policy.rights``). The keys:
+Whether an action is confirmed, and how, is no setting: access decides it (``access.decide``),
+and the owner's rules ("always ask me before...") are locks (``access.grants``). The keys:
 
 * ``confirmation_max_lifetime_hours``: how long a request may wait before it expires by itself,
   from 1 to 720 hours;
 * ``household.time_zone``: the household's time zone, an IANA name (``Europe/Paris``), in which a
-  limit reads the hour and the day (``policy.facts``). It has no default: until the owner sets it,
-  a limit cannot read the hour, and Domo asks the owner before writing one that would. A name is
+  a grant or a lock reads the hour and the day (``access.question``). It has no default: until the
+  owner sets it, a timed lock holds and a timed grant does not. A name is
   accepted when ``zoneinfo`` knows it (``zoneinfo.available_timezones``, then ``ZoneInfo``);
 * ``keys.invitee_default``: what an invitee uses when their invitation does not say (``inviter``:
   the keys of whoever invited them; ``own``: a key of their own). Without it, their inviter's
@@ -31,9 +30,6 @@ Whether an action is confirmed, and how, is no setting: the yes-judge decides it
   (``tools.text_tools``);
 * ``speech.hear_outside``: ``"yes"`` lets what is heard go to a model outside the house (a paid
   key); ``"no"``, by default, keeps it at home (``llm.speech.routes``);
-* ``voice.ordinary_when_unsure``: what is done of an ordinary thing asked by someone the code is
-  not sure of (``policy.barrier.decide``): ``"do"``, by default, does it with the rights of the
-  person who probably speaks; ``"judge"`` has the yes-judge weigh it too, as a sensitive thing;
 * ``voice.after_a_gesture``: ``"yes"`` has the voice hear only what is said with a gesture on the
   page (held to talk), when no model may weigh whether a sentence is said to Domo
   (``channels.voice.session``); ``"no"``, by default, keeps the voice off until such a model is
@@ -82,8 +78,8 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.household.models import PolicySetting
 from domo_core.naming import is_domo_name
-from domo_core.policy.models import PolicySetting
 
 logger = logging.getLogger(__name__)
 
@@ -101,11 +97,7 @@ TELL_ACCESS_KEY: Final = "people.tell_access"
 # The owner's rule that guests come with their own key: his alone (``policy_update``).
 GUESTS_OWN_KEY: Final = "keys.guests_bring_own"
 HEAR_OUTSIDE_KEY: Final = "speech.hear_outside"
-VOICE_UNSURE_KEY: Final = "voice.ordinary_when_unsure"
 VOICE_GESTURE_KEY: Final = "voice.after_a_gesture"
-# What is done of an ordinary thing asked by someone the code is not sure of.
-OrdinaryWhenUnsure = Literal["do", "judge"]
-ORDINARY_WHEN_UNSURE: Final[tuple[OrdinaryWhenUnsure, ...]] = ("do", "judge")
 # The rules of the house on the keys: ``keys_house``'s to write.
 KEYS_SETTINGS: Final = frozenset({INVITEE_DEFAULT_KEY, INVITEE_GENERAL_KEY, UPKEEP_KEY})
 # The house's name for the assistant, and the one it had before: the owner's alone to change.
@@ -154,7 +146,6 @@ def _kind_of(
     "tell_access",
     "guests_bring_own",
     "hear_outside",
-    "voice_unsure",
     "voice_gesture",
     "domo_name",
 ]:
@@ -170,8 +161,6 @@ def _kind_of(
         return "guests_bring_own"
     if key == HEAR_OUTSIDE_KEY:
         return "hear_outside"
-    if key == VOICE_UNSURE_KEY:
-        return "voice_unsure"
     if key == VOICE_GESTURE_KEY:
         return "voice_gesture"
     if key == LIFETIME_KEY:
@@ -228,12 +217,6 @@ def _check(key: str, value: object) -> None:
     if kind == "hear_outside":
         if value not in ("no", "yes"):
             raise InvalidSetting('whether what is heard may go outside the house is "no" or "yes"')
-        return
-    if kind == "voice_unsure":
-        if value not in ORDINARY_WHEN_UNSURE:
-            raise InvalidSetting(
-                'what is done of an ordinary thing when unsure of who asks is "do" or "judge"'
-            )
         return
     if kind == "tools_base":
         if not _is_whole_number_in(value, _TOOLS_BASE_MB_RANGE):
@@ -405,12 +388,6 @@ class PolicySettings:
         return self._chosen(HEAR_OUTSIDE_KEY) == "yes"
 
     @property
-    def ordinary_when_unsure(self) -> OrdinaryWhenUnsure:
-        """What is done of an ordinary thing asked by someone the code is not sure of: ``do``
-        (unless said), or ``judge``."""
-        return "judge" if self._chosen(VOICE_UNSURE_KEY) == "judge" else "do"
-
-    @property
     def after_a_gesture(self) -> bool:
         """Whether the voice hears only what is said with a gesture, when no model may weigh
         whether a sentence is said to Domo (no, unless said)."""
@@ -441,7 +418,6 @@ class PolicySettings:
             TELL_ACCESS_KEY,
             GUESTS_OWN_KEY,
             HEAR_OUTSIDE_KEY,
-            VOICE_UNSURE_KEY,
             VOICE_GESTURE_KEY,
             HOUSE_DOMO_NAME,
         ):

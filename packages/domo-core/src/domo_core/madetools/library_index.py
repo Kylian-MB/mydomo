@@ -33,12 +33,11 @@ from typing import Final
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.access.actor import Actor
-from domo_core.actions.catalog import MADE_PREFIX, PolicyTables
+from domo_core.access.gate import Gate
+from domo_core.actions.catalog import MADE_PREFIX
 from domo_core.llm.types import JsonObject
 from domo_core.madetools.models import MadeTool, RequestWay, RequestWayKind
 from domo_core.outward.models import OpenAddress
-from domo_core.policy.rights import RightsTable
 from domo_core.prompts import sendable
 
 # The head line of the index: what the library is and how to use it (the fixed text says nothing
@@ -126,18 +125,14 @@ async def connected_tools(session: AsyncSession) -> frozenset[str]:
     return frozenset(name for name in found if name is not None)
 
 
-async def library_for(
-    session: AsyncSession, launcher: Actor, rights: RightsTable, policy: PolicyTables
-) -> str:
-    """The index of every ready tool ``launcher`` may launch (``made.<name>``, as the rights in
-    force resolve it), with which are connected."""
+async def library_for(session: AsyncSession, launcher: Gate) -> str:
+    """The index of every ready tool whom ``launcher`` is the gate of may launch (``made.<name>``
+    open to them: ``access.gate``), with which are connected."""
     # Here: the service reaches the launches, which reach the turns that read this module.
     from domo_core.madetools.service import ready_tools
 
     tools = [
-        tool
-        for tool in await ready_tools(session)
-        if rights.resolve(launcher, f"{MADE_PREFIX}{tool.name}", policy).allowed
+        tool for tool in await ready_tools(session) if launcher.open(f"{MADE_PREFIX}{tool.name}")
     ]
     return index_of(tools, await connected_tools(session))
 

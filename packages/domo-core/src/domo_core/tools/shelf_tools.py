@@ -25,11 +25,11 @@ from dataclasses import dataclass
 from typing import Any, Final, cast
 
 from domo_core.access.actor import Actor, domo_actor
+from domo_core.access.gate import gate_of
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.open_catalog import load_policy
 from domo_core.conversation.shelf import Kept, largest_list, shape_of
 from domo_core.llm.types import JsonObject, ToolDefinition
-from domo_core.policy.rights import load_rights
 from domo_core.tools.context import ActsAsDomo, InvalidArguments, ToolContext, ToolOutcome
 
 SHELF_LOOK_ACTION_TYPE: Final = "shelf.look"
@@ -432,9 +432,10 @@ class ShelfLook:
 
 
 async def _still_theirs(kept: Kept, ctx: ToolContext) -> bool:
-    """Whether the type of action ``kept`` was launched under is still the turn's to use, by
-    the barrier's tables read now: the person's (the assistant himself in a turn he acts in on
-    his own), or his own for a tool whose every call is his own act (a program run by hand)."""
+    """Whether the type of action ``kept`` was launched under is still the turn's to use, by the
+    base and the locks read now (``access.gate``): the person's (the assistant himself in a turn he
+    acts in on his own), or his own for a tool whose every call is his own act (a program run by
+    hand)."""
     his_own_act = any(
         isinstance(tool, ActsAsDomo)
         for tool in ctx.registry.values()
@@ -442,6 +443,6 @@ async def _still_theirs(kept: Kept, ctx: ToolContext) -> bool:
     )
     async with ctx.session_factory() as session:
         policy = await load_policy(session)
-        rights = await load_rights(session)
-    subject = domo_actor() if his_own_act else ctx.turn_subject
-    return rights.resolve(subject, kept.action_type, policy).allowed
+        subject = domo_actor() if his_own_act else ctx.turn_subject
+        gate = await gate_of(session, subject, policy, ctx.clock())
+    return gate.open(kept.action_type)

@@ -26,6 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import domo_actor
+from domo_core.access.gate import gate_of
 from domo_core.access.grants import keep_for_trigger
 from domo_core.actions.catalog import MADE_PREFIX
 from domo_core.actions.described import DescribedAction
@@ -36,7 +37,6 @@ from domo_core.madetools.service import tool_named
 from domo_core.madetools.settings import told, value
 from domo_core.memory.service import refuses_secrets_beside_thing_ids
 from domo_core.plans.schedule import as_local, next_after
-from domo_core.policy.rights import load_rights
 from domo_core.tools.context import InvalidArguments
 from domo_core.tools.plan_tools import household_zone, in_zone, parse_repeat, parse_when
 
@@ -221,10 +221,10 @@ class LaunchWhen:
             tool = await tool_named(session, timed.tool)
             if tool is None:
                 raise InvalidArguments("not_found", _NO_TOOL)
-            # Who may not launch a tool may not have it timed either (the owner closed it).
+            # Who may not launch a tool may not have it timed either (a lock on it, or the base).
             policy = await load_policy(session, deps.policy_base)
-            rights = await load_rights(session)
-            if not rights.resolve(scope.actor, f"{MADE_PREFIX}{tool.name}", policy).allowed:
+            gate = await gate_of(session, scope.actor, policy, now)
+            if not gate.open(f"{MADE_PREFIX}{tool.name}"):
                 raise InvalidArguments("not_possible", _CLOSED)
             await session.refresh(tool, with_for_update=True)
             zone = await household_zone(session)

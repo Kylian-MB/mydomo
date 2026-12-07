@@ -138,7 +138,6 @@ from domo_core.llm.provider_kinds import ProviderKind
 from domo_core.llm.types import ChatModel
 from domo_core.migrate import upgrade_to_head
 from domo_core.notes.models import Note
-from domo_core.policy.models import PolicyRight
 from domo_core.proofs.service import agree
 from domo_core.setup_flow.code import rotate_setup_code
 from domo_core.setup_flow.middleware import mark_setup_done
@@ -1296,13 +1295,6 @@ def _confirmation_id(confirmation_id: uuid.UUID | str | None) -> uuid.UUID:
 
 
 @pytest.fixture
-async def an_adult_agrees_to_a_childs_rename(grant: Callable[..., Awaitable[PolicyRight]]) -> None:
-    """A right of the owner: a child's rename waits for an adult's yes (a rename is not one of the
-    actions an adult agrees to for a child by default, ``ADULT_AGREES_FOR_A_CHILD``)."""
-    await grant("profile.rename", role="child", approver="adult")
-
-
-@pytest.fixture
 def confirmation_ask(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> Callable[[uuid.UUID | str | None], Awaitable[tuple[str | None, str | None, str | None]]]:
@@ -1432,81 +1424,6 @@ def set_role(
             await writer.commit()
 
     return _set_role
-
-
-# --- the owner's rights ------------------------------------------------------------------------
-
-
-@pytest.fixture
-def grant(
-    session_factory: async_sessionmaker[AsyncSession], clock: FakeClock
-) -> Callable[..., Awaitable[PolicyRight]]:
-    """``await grant(action_type, *, person=None, role=None, access=None, approver=None, limit=None,
-    judge_question=None, ask=None, ask_when=None, summary="test right", for_domo=False)``: a right
-    of the owner, written straight into ``policy_rights`` and committed (by the owner, or else the
-    first person of the household). Its subject is ``person`` (a ``Person`` or an id) or ``role``,
-    or Domo (``for_domo``), or none for a rule for everyone (which only says ``ask``); ``limit``
-    is its CEL expression; ``ask`` what to ask before the action (or "judge", with the owner's
-    conditions in ``ask_when``, or "never")."""
-
-    async def _grant(
-        action_type: str,
-        *,
-        person: Person | uuid.UUID | None = None,
-        role: str | None = None,
-        access: str | None = None,
-        approver: str | None = None,
-        limit: str | None = None,
-        judge_question: str | None = None,
-        ask: str | None = None,
-        ask_when: str | None = None,
-        summary: str = "test right",
-        for_domo: bool = False,
-    ) -> PolicyRight:
-        async with session_factory() as writer:
-            by = (
-                await writer.execute(
-                    select(Person.id).order_by((Person.role != "owner"), Person.created_at).limit(1)
-                )
-            ).scalar_one()
-            right = PolicyRight(
-                person_id=person.id if isinstance(person, Person) else person,
-                role=role,
-                action_type=action_type,
-                access=access,
-                approver=approver,
-                limit_expression=limit,
-                judge_question=judge_question,
-                ask=ask,
-                ask_when=ask_when,
-                summary=summary,
-                for_domo=for_domo,
-                owner_words="",
-                created_by=by,
-                created_at=clock(),
-            )
-            writer.add(right)
-            await writer.commit()
-            return right
-
-    return _grant
-
-
-@pytest.fixture
-def revoke_right(
-    session_factory: async_sessionmaker[AsyncSession], clock: FakeClock
-) -> Callable[[PolicyRight], Awaitable[None]]:
-    """``await revoke_right(right)``: the owner takes the right away (``revoked_at`` is now),
-    committed."""
-
-    async def _revoke_right(right: PolicyRight) -> None:
-        async with session_factory() as writer:
-            await writer.execute(
-                update(PolicyRight).where(PolicyRight.id == right.id).values(revoked_at=clock())
-            )
-            await writer.commit()
-
-    return _revoke_right
 
 
 # --- the household (task 9) ----------------------------------------------------------------------

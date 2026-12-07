@@ -517,6 +517,24 @@ def covering_grant(question: Question) -> UUID | None:
     return None
 
 
+def type_grant(question: Question) -> UUID | None:
+    """A grant without words on the type itself, or on everything, that holds now for who asks,
+    once the base and the locks let the act go; ``None`` otherwise. What a gate reads when the
+    base keeps a type from someone unless it was given them (``access.gate``)."""
+    if _base(question) is not None or _locked(question, None) is not None:
+        return None
+    for rule in question.rules:
+        if (
+            rule.kind == "grant"
+            and rule.scope_kind in ("type", "all")
+            and not rule.words
+            and _covers(rule, question, None)
+            and _grant_holds(rule, question)
+        ):
+            return rule.id
+    return None
+
+
 def decide(question: Question) -> Answer:
     """Whether the assistant does it now, by code alone (see the module docstring)."""
     refused = _base(question)

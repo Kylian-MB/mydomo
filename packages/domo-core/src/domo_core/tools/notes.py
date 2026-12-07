@@ -59,7 +59,7 @@ names the author and the recipient, and nothing else.
 
 A note asks no yes by default: it is just a message, inside the household (the owner's choice).
 The yes-judge says whether one is asked (``confirmations.judge``), and a right of the owner may
-ask an adult's agreement for a child's (``policy.barrier``): the person says yes, or the adult
+ask an adult's agreement for a child's (``access.decide``): the person says yes, or the adult
 does, and the note is then the child's, whoever said yes; whoever says yes reads the whole note in
 the request first (``confirmations.describe``).
 

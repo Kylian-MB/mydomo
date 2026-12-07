@@ -52,8 +52,6 @@ def test_every_table_is_declared_on_the_shared_base():
         "webauthn_credentials",
         "webauthn_challenges",
         "policy_settings",
-        "policy_rights",
-        "policy_rights_drafts",
         "successors",
         "confirmation_steps",
         "provider_models",
@@ -101,7 +99,6 @@ def test_every_table_is_declared_on_the_shared_base():
         "went_wrong",
         # The people the assistant makes: roles, who is whom to whom, what was promised.
         "roles",
-        "role_accesses",
         "person_links",
         "access_promises",
         "owner_directives",

@@ -34,6 +34,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
+from domo_core.access.gate import gate_of
 from domo_core.accounts.models import Account, Person, WebSession
 from domo_core.accounts.sessions import active_at
 from domo_core.actions.described import DescribedAction
@@ -42,7 +43,6 @@ from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import whose
 from domo_core.people.models import MadeRole
 from domo_core.people.reach import has_account, known_records
-from domo_core.policy.rights import load_rights
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.people_tools import BETWEEN_PEOPLE
 
@@ -86,8 +86,9 @@ class HouseholdList:
             raise InvalidArguments("invalid", "this tool takes no arguments")
         now = ctx.clock()
         async with ctx.session_factory() as session:
-            rights = await load_rights(session)
-            may_remove = rights.resolve(ctx.actor, "household.remove", ctx.policy).allowed
+            # Who was seen when is for the one who may remove people: the owner, or a grant.
+            gate = await gate_of(session, ctx.actor, ctx.policy, now)
+            may_remove = gate.granted("household.remove")
             last_seen = await _last_visits(session) if may_remove else {}
             every = whose.may_see_every_record(ctx, ctx.acting)
             persons = await session.execute(

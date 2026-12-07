@@ -62,11 +62,13 @@ from sqlalchemy import cast as cast_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
+from domo_core.access.decide import Approver
 from domo_core.access.models import AccessGrant
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import MOST_THINGS, Risks
 from domo_core.actions.described import DescribedAction, FactValue
+from domo_core.confirmations.asks import Asked, AskedBy
 from domo_core.conversation.access_step import program_judge
 from domo_core.db import SessionFactory
 from domo_core.llm.types import ToolDefinition
@@ -85,6 +87,7 @@ from domo_core.madetools.models import (
     MadeTool,
     ToolBuild,
 )
+from domo_core.madetools.outcome import LEFT_NOTHING, LEFT_OWN, OUTCOME_UNKNOWN, STOPPED_FOR_A_YES
 from domo_core.madetools.risks import operations_of, reaches_told
 from domo_core.madetools.schema import schema_problem, unsupported
 from domo_core.madetools.service import IN_PROGRESS, ready_tools
@@ -99,9 +102,6 @@ from domo_core.madetools.yes import (
 from domo_core.memory.models import Memory
 from domo_core.plans.models import Plan
 from domo_core.plans.schedule import as_local
-from domo_core.policy.asks import Asked, AskedBy
-from domo_core.policy.facts import LEFT_NOTHING, LEFT_OWN, OUTCOME_UNKNOWN, STOPPED_FOR_A_YES
-from domo_core.policy.rights import Approver, load_rights
 from domo_core.prompts import WORLD_FILLED_NAMING, BeingBuilt, ToolAside
 from domo_core.tools.context import (
     InternalTool,
@@ -151,7 +151,7 @@ STOPPED_NEXT: Final = (
     "done and at what cost; their yes, however they give it, runs it. On your own for the house, "
     "the cost is yours to judge: your yes_for runs it at once"
 )
-# Who asked the yes of a stop, by why it stopped (``policy.asks.Asked.by``).
+# Who asked the yes of a stop, by why it stopped (``confirmations.asks.Asked.by``).
 _ASKED_BY: Final[dict[str, AskedBy]] = {
     "costs": "domo",
     "owner_rule": "rule",
@@ -167,14 +167,14 @@ _NO_SUCH_YES: Final = (
 _SILENT_CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 # The card of a call whose launch stopped for a yes: the call went as far as it could, and the
 # tool's work is not done. Its mark keeps it out of the person's history of the tool
-# (``policy.facts``): one request counts once, when a launch of it ends, however many stops it
+# (``access.question``): one request counts once, when a launch of it ends, however many stops it
 # went through.
 _STOPPED_CARD: Final[JsonObject] = {**_SILENT_CARD, "launch": STOPPED_FOR_A_YES}
 # The card of a launch done that reached nothing (``Launched.reached``): never an act of the turn
-# (``policy.facts.left_nothing``).
+# (``madetools.outcome.left_nothing``).
 _NOTHING_LEFT_CARD: Final[JsonObject] = {**_SILENT_CARD, "left": LEFT_NOTHING}
 # The card of one whose only effect was something of Domo's own (``Launched.kept_own``): a write
-# of the tools' base, a put in the world. No act either (``policy.facts.kept_own``).
+# of the tools' base, a put in the world. No act either (``madetools.outcome.kept_own``).
 _OWN_KEPT_CARD: Final[JsonObject] = {**_SILENT_CARD, "left": LEFT_OWN}
 _FAILED_CARD: Final[JsonObject] = {"key": "action.card.failed", "params": {}}
 # A launch that failed once its requests may already have left: what it did is unknown.
@@ -626,9 +626,7 @@ async def _given_by(session: AsyncSession, ctx: ToolContext, asked: Approver) ->
     if decider_id is None or decider_id == ctx.person.id or asked == "self":
         return "self"
     decider = await session.get(Person, decider_id)
-    if decider is None or not approves(
-        asked, decider, ctx.person.id, rights=await load_rights(session), policy=ctx.policy
-    ):
+    if decider is None or not approves(asked, decider, ctx.person.id):
         return "self"
     return asked
 

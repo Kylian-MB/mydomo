@@ -57,7 +57,8 @@ from pydantic import JsonValue
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.access.actor import ROLES, domo_actor
+from domo_core.access.actor import domo_actor
+from domo_core.access.gate import gate_of
 from domo_core.access.models import AccessGrant
 from domo_core.actions.catalog import NO_RISK, OpenKind, PolicyTables, Risks
 from domo_core.actions.open_catalog import add_kind, replace_kind
@@ -93,7 +94,6 @@ from domo_core.madetools.settings import (
 from domo_core.madetools.troubles import Trouble
 from domo_core.madetools.yes import operation_scope
 from domo_core.outward.service import closed_by_the_owner, open_for
-from domo_core.policy.rights import load_rights
 
 # How many rounds in a row that could not be settled abandon a build.
 UNSETTLED_MOST: Final = 3
@@ -126,10 +126,6 @@ def waited_too_long(hours: int) -> str:
     answer of the model that writes, is abandoned."""
     return f"it could not be written or checked for {hours} hours; {told('give_up_hours', hours)}"
 
-
-# The roles the kind of a new tool is open to: every one, guests included (a tool is Domo's;
-# the owner may close it to someone).
-OPEN_TO: Final = frozenset(ROLES)
 
 type RoundEnd = Literal["again", "ready", "abandoned", "waits", "paced", "lost"]
 
@@ -712,8 +708,8 @@ async def _withdrawn(
 
 
 def _kind_of(name: str, description: str, operations: Mapping[str, Operation]) -> OpenKind:
-    """The kind of the tool ``name``: its four risks are those of its ``operations`` together, open
-    to every role (``OPEN_TO``)."""
+    """The kind of the tool ``name``: its four risks are those of its ``operations`` together. It
+    is open to whoever the base and the locks leave it to (``access.gate``)."""
     risks = NO_RISK
     for operation in operations.values():
         risks |= operation.risks
@@ -724,7 +720,6 @@ def _kind_of(name: str, description: str, operations: Mapping[str, Operation]) -
         physical=risks.physical,
         outward=risks.outward,
         facts=MappingProxyType({}),
-        default_roles=OPEN_TO,
         description=description,
     )
 
@@ -792,20 +787,21 @@ def settings_kept(keys: list[str]) -> str:
 
 
 async def _bounds_written(
-    session: AsyncSession, tool: MadeTool, given: Submission, policy: PolicyTables
+    session: AsyncSession, tool: MadeTool, given: Submission, policy: PolicyTables, now: datetime
 ) -> str | None:
     """What ``given`` says of its tool's own bounds written on ``tool``
     (``settings.write_for_tool_from_build``), and audited as a change of settings by Domo (spec
     12.1: every change is in the audit log): the keys and their figures before and after, never
-    through ``settings.hit``. Nothing said, nothing written nor audited. Only when Domo's right
-    on ``tool.set`` allows it (ruling R31, with ``policy``, the barrier's catalog): else nothing is
-    written and what the build keeps as its outcome is returned (``settings_kept``)."""
+    through ``settings.hit``. Nothing said, nothing written nor audited. Only when neither the
+    base nor a lock keeps ``tool.set`` from Domo now (``access.gate``, with ``policy``, the
+    catalog): else nothing is written and what the build keeps as its outcome is returned
+    (``settings_kept``)."""
     said = {key: number for key, number in _own_bounds(given).items() if number is not None}
     if not said:
         return None
     keys = sorted(said)
-    rights = await load_rights(session)
-    if not rights.resolve(domo_actor(), SET_FOR_A_TOOL, policy).allowed:
+    gate = await gate_of(session, domo_actor(), policy, now, in_their_turn=False)
+    if not gate.open(SET_FOR_A_TOOL):
         return settings_kept(keys)
     before = await all_values(session, tool)
     write_for_tool_from_build(tool, said)
@@ -890,7 +886,7 @@ async def _made(
     if build.tool_id is not None:
         tool = await session.get(MadeTool, build.tool_id, with_for_update=True)
         assert tool is not None, "a build's tool is removed, never deleted while it builds"
-        kept = await _bounds_written(session, tool, given, policy)
+        kept = await _bounds_written(session, tool, given, policy, now)
         told = await made_current(session, tool, version, now)
         if kept is not None:
             told["kept"] = kept
@@ -905,7 +901,7 @@ async def _made(
         created_at=now,
         changed_at=now,
     )
-    kept = await _bounds_written(session, tool, given, policy)
+    kept = await _bounds_written(session, tool, given, policy, now)
     if kept is not None:
         told["kept"] = kept
     await tool_added(session, tool, version, build_id=build.id)

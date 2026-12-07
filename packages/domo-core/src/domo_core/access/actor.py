@@ -54,7 +54,7 @@ class Actor:
     ``unknown`` (no rights: they may not act). ``voice_too_short``: the sentence's voice was too
     short to tell who said it (``conversation.speaker.Speaker.voice_too_short``): sure for what is
     ordinary, unsure for what is sensitive. ``subject`` says whether it is a person or Domo
-    (``domo_actor``): Domo's rights are his own (``policy.rights``), and his role is only what a
+    (``domo_actor``): Domo's rights are his own (``access.grants``), and his role is only what a
     rule on roles reads of him.
     """
 
@@ -71,7 +71,7 @@ class Actor:
     voice_too_short: bool = False
     # Heard at a page signed in as that other person (``Speaker.page_person_id``): nothing is
     # ordinary for them then (``barrier.identity_judged``), and that person's rules count too, the
-    # stricter winning (``policy.decision.decide_now``).
+    # stricter winning (``access.decide.decide_now``).
     page_person_id: UUID | None = None
 
     @property

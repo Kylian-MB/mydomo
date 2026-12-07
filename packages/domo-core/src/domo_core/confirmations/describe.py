@@ -105,7 +105,6 @@ from domo_core.household.settings import (
     TIME_ZONE_KEY,
     TOOLS_BASE_KEY,
     VOICE_GESTURE_KEY,
-    VOICE_UNSURE_KEY,
     InvalidSetting,
     validate_setting,
 )
@@ -415,7 +414,6 @@ def describe_rule_change(arguments: JsonObject, texts: Texts) -> str:
 _SAID_BY_VALUE: Final[Mapping[str, tuple[str, str]]] = {
     HEAR_OUTSIDE_KEY: ("no", "hear_outside"),
     VOICE_GESTURE_KEY: ("no", "voice_gesture"),
-    VOICE_UNSURE_KEY: ("do", "voice_unsure"),
 }
 
 

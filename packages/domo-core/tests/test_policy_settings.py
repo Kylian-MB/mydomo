@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
+from domo_core.household.models import PolicySetting
 from domo_core.household.settings import (
     HEAR_OUTSIDE_KEY,
     HOUSE_LANGUAGE,
@@ -26,7 +27,6 @@ from domo_core.household.settings import (
     update_policy_setting,
     validate_setting,
 )
-from domo_core.policy.models import PolicySetting
 from sqlalchemy import func, select, text
 
 NOW = datetime(2030, 1, 1, 12, 0, tzinfo=UTC)

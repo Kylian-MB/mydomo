@@ -48,20 +48,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import DOMO_SUBJECT_ID, Actor
 from domo_core.access.chain import ChainBasis
+from domo_core.access.decide import Approver
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at, is_active
-from domo_core.actions.catalog import PolicyTables
 from domo_core.actions.described import DescribedAction
-from domo_core.actions.open_catalog import load_policy
 from domo_core.chat.models import Conversation, Message
+from domo_core.confirmations.asks import Ask, Asked, AskedBy, as_ask, as_asked_by
 from domo_core.confirmations.models import Confirmation
 from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.llm.types import JsonObject
 from domo_core.naming import name_shown
 from domo_core.people import reach
-from domo_core.policy.asks import Ask, Asked, AskedBy, as_ask, as_asked_by
-from domo_core.policy.rights import Approver, RightsTable, load_rights
 from domo_core.tools.context import InvalidArguments
 
 
@@ -367,13 +365,10 @@ def approves(
     person: Person,
     requester_id: uuid.UUID,
     *,
-    rights: RightsTable,
-    policy: PolicyTables,
     for_the_house: bool = False,
 ) -> bool:
-    """Whether ``person`` is an approver of that kind for a request of ``requester_id``, under
-    the ``rights`` in force and the catalog ``policy`` (no longer read: a later step of the
-    removal of the old rights drops them): the requester for ``self``; someone who may agree for
+    """Whether ``person`` is an approver of that kind for a request of ``requester_id``: the
+    requester for ``self``; someone who may agree for
     them (``may_agree_for_a_child``) for ``adult``, or, for a request of the assistant's own about
     the whole house (``for_the_house``: ``about_the_house``, his and nobody's, whoever
     ``requester_id`` names), any adult of the house (``agrees_for_others``); the owner, not the
@@ -392,9 +387,7 @@ def approves(
             return False
 
 
-def approver_facts(
-    actor: Actor, person: Person, *, rights: RightsTable, policy: PolicyTables
-) -> JsonObject:
+def approver_facts(actor: Actor, person: Person) -> JsonObject:
     """Who the adult who said yes for the house is, as the assistant is told it to weigh that yes
     himself: where they stand towards the house, and whether they may say yes for the children
     (``agrees_for_others``)."""
@@ -414,8 +407,6 @@ def covers(
     person: Person,
     requester_id: uuid.UUID,
     *,
-    rights: RightsTable,
-    policy: PolicyTables,
     for_the_house: bool = False,
 ) -> bool:
     """Whether the yes ``person`` gave to a chain of ``requester_id``, as an approver of the kind
@@ -425,15 +416,13 @@ def covers(
     ``person`` is an approver of the kind ``needed``, or when ``needed`` is less demanding than
     ``given`` and
     ``person`` is still an approver of that kind (a yes is not covered by someone who no longer
-    could give it). ``rights`` and ``policy`` are those in force (``approves``)."""
-    if approves(
-        needed, person, requester_id, rights=rights, policy=policy, for_the_house=for_the_house
-    ):
+    could give it)."""
+    if approves(needed, person, requester_id, for_the_house=for_the_house):
         return True
     if given not in _APPROVERS:
         return False
     return _APPROVERS.index(needed) < _APPROVERS.index(given) and approves(
-        given, person, requester_id, rights=rights, policy=policy, for_the_house=for_the_house
+        given, person, requester_id, for_the_house=for_the_house
     )
 
 
@@ -742,8 +731,6 @@ async def pending_to_approve(
             c.approver_kind,
             approver,
             requester_of(c),
-            rights=await load_rights(session),
-            policy=await load_policy(session),
             for_the_house=about_the_house(c),
         )
         or is_past_lifetime(c, await load_policy_settings(session), now)

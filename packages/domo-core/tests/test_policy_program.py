@@ -4,8 +4,8 @@ covers it and whether a yes was given for it (``policy.program.judge_request``).
 
 import pytest
 from domo_core.actions.catalog import NO_RISK, Risks
-from domo_core.policy.barrier import Allow, NeedsApproval, Refuse
-from domo_core.policy.program import Go, NeedsYes, No, answers, judge_request, judge_under_yes
+from domo_core.confirmations.decisions import Allow, NeedsApproval, Refuse
+from domo_core.madetools.stops import Go, NeedsYes, No, answers, judge_request, judge_under_yes
 
 
 def test_costs_without_an_agreement_needs_a_yes():

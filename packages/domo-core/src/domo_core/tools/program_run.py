@@ -49,6 +49,7 @@ from typing import Final, Literal, cast
 from domo_common.sandbox_api import JsonObject
 
 from domo_core.access.actor import Actor, domo_actor
+from domo_core.access.gate import gate_of
 from domo_core.actions.catalog import MADE_FACTS_WITHOUT_A_YES, PROGRAM_RUN
 from domo_core.actions.described import DescribedAction, FactValue
 from domo_core.conversation.access_step import program_judge
@@ -76,7 +77,6 @@ from domo_core.madetools.risks import read_operations as read_declared
 from domo_core.madetools.service import fingerprint
 from domo_core.madetools.settings import held, told, value
 from domo_core.memory.service import refuses_secrets_beside_thing_ids
-from domo_core.policy.rights import load_rights
 from domo_core.sandbox_client import SandboxUnavailable
 from domo_core.tools.context import (
     InvalidArguments,
@@ -189,8 +189,9 @@ async def _time_allowed(ctx: ToolContext, given: _Given) -> None:
         house = await value(session, "run_seconds")
         if given.max_seconds <= house:
             return
-        rights = await load_rights(session)
-    if rights.resolve(domo_actor(), _SET_THE_HOUSE, ctx.policy).allowed:
+        gate = await gate_of(session, domo_actor(), ctx.policy, ctx.clock(), in_their_turn=False)
+    # His own settings are his to change unless a lock of the owner's holds him back.
+    if gate.open(_SET_THE_HOUSE):
         return
     raise InvalidArguments(
         "not_possible",

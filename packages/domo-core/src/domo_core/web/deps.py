@@ -9,6 +9,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from domo_core.access.gate import gate_of
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import SESSION_COOKIE, resolve_session
@@ -23,7 +24,6 @@ from domo_core.llm.factory import ModelFactory, build_chat_model
 from domo_core.llm.listing import ModelLister, list_models
 from domo_core.llm.models import Provider
 from domo_core.llm.types import ChatModel
-from domo_core.policy.rights import load_rights
 from domo_core.sandbox_client import NO_SANDBOX, Sandbox
 from domo_core.tools.registry import TOOLS, InternalTool
 from domo_core.toolsdb.store import ToolsBase
@@ -170,8 +170,8 @@ def get_tool_registry() -> Mapping[str, InternalTool]:
 
 
 def get_policy() -> PolicyTables:
-    """The tables the policy barrier decides from (``actions.catalog.DEFAULT_POLICY``). Tests
-    replace it to try other levels or rights."""
+    """The catalog access reads (``actions.catalog.DEFAULT_POLICY``). Tests replace it to try
+    other tables."""
     return DEFAULT_POLICY
 
 
@@ -223,21 +223,20 @@ async def require_owner(person: Annotated[Person, Depends(current_person)]) -> P
 
 def require_action(action_type: str) -> Callable[..., Awaitable[Person]]:
     """A dependency for a page that is for whoever may do ``action_type``: the logged-in person,
-    if the owner's rights, read now, resolve the action as allowed for them (``RightsTable.resolve``
-    on top of the catalog ``get_policy`` gives: the owner by default, whoever the owner gave the
-    right to, and not someone it was taken away from); 403 otherwise. It is the same reading as
-    the tools a person is shown (``tools.registry.tools_for``), which is also what the barrier
-    starts from. Only the right is read, not what is asked or who says yes: the page is the person's
-    own act in the page, as the owner's was, not an action of Domo."""
+    if neither the base nor a lock keeps the type from them now (``access.gate``, on the catalog
+    ``get_policy`` gives); 403 otherwise. It is the same reading as the tools a person is shown
+    (``tools.context.tools_for``). Only that is read, not what is asked or who says yes: what the
+    page then opens is decided by its own checks (``channels.page.key_forms``), the page being
+    the person's own act, not an action of Domo."""
 
     async def dependency(
         person: Annotated[Person, Depends(current_person)],
         session: Annotated[AsyncSession, Depends(get_session)],
         policy: Annotated[PolicyTables, Depends(get_policy)],
+        clock: Annotated[Callable[[], datetime], Depends(get_clock)],
     ) -> Person:
-        rights = await load_rights(session)
-        actor = actor_of(person)
-        if not rights.resolve(actor, action_type, policy).allowed:
+        gate = await gate_of(session, actor_of(person), policy, clock())
+        if not gate.open(action_type):
             raise HTTPException(status_code=403)
         return person
 

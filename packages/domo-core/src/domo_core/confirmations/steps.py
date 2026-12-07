@@ -35,9 +35,9 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.actions.described import DescribedAction
+from domo_core.confirmations.asks import Ask
 from domo_core.confirmations.models import ConfirmationStep
 from domo_core.llm.types import JsonObject
-from domo_core.policy.asks import Ask, NeverAsk
 
 # What became of a step: it waits its turn (``planned``), it was done or it failed, or the chain
 # stopped before it (``stopped``).
@@ -56,11 +56,8 @@ class PlannedStep:
     it is checked in its turn: an earlier step changes whom it acts on). ``with_basis``: the step
     is judged with what the chain remembers of the one who asked (it is as they asked for it).
     ``after_arrival_of``: the name of the invitation whose arrival the step waits for, if it waits
-    for one. ``never_ask``: the owner's "never ask me" for it, as the rights said when it was
-    planned (``Resolved.never_ask``), for the judge; ``rule``: what the owner's rule on it asks
-    (``Resolved.ask``), for what a chain changed or taken up again asks
-    (``confirmations.judge.ask_after_a_change``). Neither is stored: a chain changed or taken up
-    again is planned again."""
+    for one. ``rule``: what was asked of it when it was planned, for what a chain changed or taken
+    up again asks; not stored: a chain changed or taken up again is planned again."""
 
     tool_name: str
     action_type: str
@@ -68,7 +65,6 @@ class PlannedStep:
     action: DescribedAction | None
     with_basis: bool = True
     after_arrival_of: str | None = None
-    never_ask: NeverAsk | None = None
     rule: Ask | None = None
 
 

@@ -12,7 +12,7 @@ from domo_core.access.actor import Actor
 from domo_core.access.again import held_back
 from domo_core.actions.catalog import PolicyTables
 from domo_core.actions.described import DescribedAction
-from domo_core.policy.barrier import Allow, Decision, Refuse
+from domo_core.confirmations.decisions import Allow, Decision, Refuse
 
 
 async def decided_again(

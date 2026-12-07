@@ -48,7 +48,7 @@ owner's, all), and on his own the house's.
 Every act is audited, metadata only (``outward.address_opened``, ``outward.address_closed``,
 ``outward.account_asked``, ``outward.account_removed``, ``outward.account_shared``): the host, the
 port, the tool, the account's name, the kind of its place, for whom; never a value, a path, a form's
-token or its link. The barrier's decision is audited for every call (``policy.decision``).
+token or its link. What the judge said of a call is audited by access itself (``access.judge``).
 """
 
 import re
@@ -70,12 +70,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor, actor_label, domo_actor
+from domo_core.access.decide import Approver
+from domo_core.access.gate import gate_of
 from domo_core.accounts.actors import is_child, is_visiting
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import MADE_PREFIX, NET_OPEN_HOST
 from domo_core.actions.described import DescribedAction, FactValue
 from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.log import append_audit
+from domo_core.confirmations.asks import Asked
 from domo_core.confirmations.models import Confirmation
 from domo_core.gatekeeper_client import GatekeeperError
 from domo_core.household.service import resolve_person
@@ -109,8 +112,6 @@ from domo_core.outward.service import (
 )
 from domo_core.outward.service import close_address as close_the_address
 from domo_core.people.owners_rules import owner_now, whose
-from domo_core.policy.asks import Asked
-from domo_core.policy.rights import Approver, load_rights
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome, WaitsForAYes
 from domo_core.tools.notes import MAX_NOTE_LENGTH, note_text_from
 
@@ -277,8 +278,8 @@ async def _tool_open_to_them(session: AsyncSession, ctx: ToolContext, tool: str 
     if tool is None or await tool_named(session, tool) is None:
         return
     policy = await load_policy(session)
-    rights = await load_rights(session)
-    if not rights.resolve(ctx.turn_subject, f"{MADE_PREFIX}{tool}", policy).allowed:
+    gate = await gate_of(session, ctx.turn_subject, policy, ctx.clock())
+    if not gate.open(f"{MADE_PREFIX}{tool}"):
         raise InvalidArguments("not_possible", _CLOSED_TOOL)
 
 
@@ -288,9 +289,10 @@ def _by(ctx: ToolContext) -> str:
 
 
 async def _domo_opens_the_host(session: AsyncSession, ctx: ToolContext) -> bool:
-    """Whether Domo's own rights give him ``net.open_host`` (a right of the owner's)."""
-    rights = await load_rights(session)
-    return rights.resolve(domo_actor(), NET_OPEN_HOST, ctx.policy).allowed
+    """Whether a grant gives Domo ``net.open_host`` now: the base keeps a port of the machine
+    from him until the owner gives it (``access.gate``)."""
+    gate = await gate_of(session, domo_actor(), ctx.policy, ctx.clock(), in_their_turn=False)
+    return gate.granted(NET_OPEN_HOST)
 
 
 async def _the_owner_s_yes(session: AsyncSession, ctx: ToolContext) -> uuid.UUID | None:

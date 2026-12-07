@@ -1,6 +1,6 @@
 """The yes of a program's operation, and the agreements that last (spec 5.3, 5.8).
 
-When a request of a running program needs a yes (``policy.program.judge_request``), nothing is
+When a request of a running program needs a yes (``madetools.stops.judge_request``), nothing is
 done: the run stops there (``stop``: a ``launch_stops`` row, with the arguments of the launch and
 their digest), and Domo is woken with what was to be done. He asks, in his own words; the yes he
 is given runs the launch again, once (``take_yes``): the same tool, for the same one, with the same
@@ -16,7 +16,7 @@ spending of the one it spends for (``means.Means._hold_spending``), held until t
 what it declares (``declare``): two launches at once under "once a week" pass once.
 
 What a program says an operation costs is declared (``declare``: ``declared_spending``), apart
-from what models cost; the owner's limits read it as ``spent`` (``spent_by``, ``policy.facts``).
+from what models cost (``spent_by``).
 A person's own earlier spendings of the same kind (``spent_like``) and their grants on the
 tool's operations (``operation_grants``) are what the judge weighs a cost of theirs with
 (``offered``)."""
@@ -34,13 +34,13 @@ from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
+from domo_core.access.decide import Approver
 from domo_core.access.models import AccessGrant
 from domo_core.access.question import times_used
+from domo_core.confirmations.asks import Ask
 from domo_core.household.settings import load_policy_settings
 from domo_core.madetools.models import DeclaredSpending, LaunchStop
-from domo_core.policy.asks import Ask
-from domo_core.policy.program import Why
-from domo_core.policy.rights import Approver
+from domo_core.madetools.stops import Why
 
 # Whose yes, from the least demanding to the most.
 _APPROVERS: tuple[Approver, ...] = ("self", "adult", "owner")

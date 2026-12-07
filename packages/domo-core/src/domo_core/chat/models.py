@@ -92,7 +92,7 @@ class MessageAction(Base):
     is no tool's. ``seen`` is what the call was on and what it gave, reduced to short values
     (``conversation.seen``), for the history a model is sent. ``by_domo``: the call was judged
     as Domo's own act (making his tools, or any call of a turn he acts in on his own, Task 9):
-    it is in his history, never in the person's whose conversation it is (``policy.facts``).
+    it is in his history, never in the person's whose conversation it is (``access.question``).
     """
 
     __tablename__ = "message_actions"

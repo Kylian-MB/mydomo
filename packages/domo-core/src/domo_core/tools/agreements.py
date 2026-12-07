@@ -31,18 +31,18 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor, domo_actor
+from domo_core.access.gate import gate_of
 from domo_core.access.grants import Bounds, NotAllowed, On, end, give
 from domo_core.access.models import AccessGrant
 from domo_core.actions.catalog import MADE_PREFIX
 from domo_core.actions.described import DescribedAction, FactValue
 from domo_core.actions.open_catalog import load_policy
+from domo_core.confirmations.asks import Asked
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools.models import OFFERED_PREFIX, MadeTool
 from domo_core.madetools.risks import operations_of
 from domo_core.madetools.service import tool_named
 from domo_core.madetools.yes import operation_of, operation_scope, weekdays_told
-from domo_core.policy.asks import Asked
-from domo_core.policy.rights import load_rights
 from domo_core.prompts import AgreementLine
 from domo_core.tools.context import (
     HOUSE_SET_ON_A_YES,
@@ -152,10 +152,10 @@ _WAITS_FOR_THE_OWNER: Final = WaitsForAYes(
 async def _may_launch(session: AsyncSession, ctx: ToolContext, name: str) -> bool:
     """Whether the person may launch the tool ``name`` (Domo himself in a turn he acts in on
     his own, ``ToolContext.turn_subject``; the owner may close a tool to someone): who may not
-    launch it keeps no agreement on it."""
+    launch it keeps no agreement on it (the base, or a lock on it)."""
     policy = await load_policy(session, ctx.policy)
-    rights = await load_rights(session)
-    return rights.resolve(ctx.turn_subject, f"{MADE_PREFIX}{name}", policy).allowed
+    gate = await gate_of(session, ctx.turn_subject, policy, ctx.clock())
+    return gate.open(f"{MADE_PREFIX}{name}")
 
 
 async def _keepable(session: AsyncSession, kept: _Kept, ctx: ToolContext) -> MadeTool:

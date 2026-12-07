@@ -643,8 +643,6 @@
   "policy.change.hear_outside.no": "Ce que les micros entendent restera à la maison.",
   "policy.change.voice_gesture.yes": "La voix n'entendra que ce qui est dit pendant un geste, comme une touche tenue ; ce qui est entendu reste à la maison, sauf s'il peut en sortir.",
   "policy.change.voice_gesture.no": "La voix n'attendra pas de geste pour entendre.",
-  "policy.change.voice_unsure.do": "Une chose ordinaire demandée par une voix dont l'assistant n'est pas sûr sera faite avec les droits de la personne qui parle probablement.",
-  "policy.change.voice_unsure.judge": "Une chose ordinaire demandée par une voix dont l'assistant n'est pas sûr sera d'abord pesée, comme une chose sensible.",
   "policy.change.tools_base": "La base où les outils de l'assistant gardent leurs données pourra grandir jusqu'à {size} Mo.",
   "policy.duration.hour": "{count} heure",
   "policy.duration.hours": "{count} heures",

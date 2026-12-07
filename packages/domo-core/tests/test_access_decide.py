@@ -27,11 +27,7 @@ POLICY = replace(
     DEFAULT_POLICY,
     known=DEFAULT_POLICY.known | {HOME},
     kinds=MappingProxyType(
-        {
-            HOME: OpenKind(
-                HOME, False, False, True, False, MappingProxyType({}), frozenset(), "The house."
-            )
-        }
+        {HOME: OpenKind(HOME, False, False, True, False, MappingProxyType({}), "The house.")}
     ),
 )
 GESTURE = DescribedAction("core", HOME, None, "read", "household", {"for_house": True})

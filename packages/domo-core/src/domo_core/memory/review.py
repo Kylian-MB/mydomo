@@ -44,15 +44,15 @@ whose type is a gesture on people or a look at them (``catalog.PEOPLE_GESTURES``
 ``catalog.PEOPLE_READ_ACTIONS``), but forgetting someone, which needs their request (the owner's
 directives are his turn's alone). They are offered as the assistant's own (``tools_for`` on his
 own), so that a guest's review has them too. Nobody asks for anything there: each such call is his
-own idea (``OwnIdea``: the call's ``reason``, born of the person reviewed, with whether their
-rights would allow it), and a gesture without a reason is ``invalid``. It then goes the way of any
-call he marked (``conversation.execution.handle_tool_call``, with no reply: no action row, its
-audit lines and its act in ``person_acts`` as in a turn): the owner's denies and directives, the
-barrier with his rights and the judge. A request it leaves waits as news for whoever answers it,
-the person reviewed included; what the owner is owed is news for him
-(``conversation.starts.news_kept``, the context's ``notify``). A link it makes is never shown: it
-is sent by ``invitation_send``, or waits on the owner's card. The person reviewed may have left
-(their last review): the calls are his, and still run (``ToolContext.in_review``).
+own idea (``OwnIdea``: the call's ``reason``, born of the person reviewed, with whether the base or
+a lock keeps the type from them), and a gesture without a reason is ``invalid``. It then goes the
+way of any call he marked (``conversation.execution.handle_tool_call``, with no reply: no action
+row, its audit lines and its act in ``person_acts`` as in a turn): the owner's directives, access
+and the judge. A request it leaves waits as news for whoever answers it, the person reviewed
+included; what the owner is owed is news for him (``conversation.starts.news_kept``, the context's
+``notify``). A link it makes is never shown: it is sent by ``invitation_send``, or waits on the
+owner's card. The person reviewed may have left (their last review): the calls are his, and still
+run (``ToolContext.in_review``).
 
 Where a memory comes from (spec 6.3) is set by the tools (``tools.memory_tools.origin_for``) from
 the context of the slice: ``said`` and ``said_later`` are the person's own messages of the slice,
@@ -116,6 +116,7 @@ from sqlalchemy import and_, func, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import as_role
+from domo_core.access.gate import Gates, gates_of
 from domo_core.accounts.actors import VISITING, actor_of, is_visiting
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at, is_active
@@ -156,7 +157,6 @@ from domo_core.memory.service import source_of, told_unconfirmed, visible_to, wh
 from domo_core.people import reach
 from domo_core.people.models import PersonAct
 from domo_core.people.whose import reason_of
-from domo_core.policy.rights import RightsTable, load_rights
 from domo_core.prompts import MemoryLine, build_review_prompt, sendable, today_of
 from domo_core.tools.context import (
     MAX_IDEA_REASON_LENGTH,
@@ -797,8 +797,8 @@ class _Reading:
     """What a review read before any call of the model: the person, whether they left and are
     owed their last review (``departing``), their latest conversation (``None``: they have none)
     and its messages to go over with what became of the actions of its replies, the models of the
-    review and the choices on their key, and the rights in force and the household's time
-    zone."""
+    review and the choices on their key, the gates of the person and of the assistant, and the
+    household's time zone."""
 
     person: Person
     departing: bool
@@ -808,7 +808,7 @@ class _Reading:
     said_done: frozenset[uuid.UUID]
     picker: ModelPicker
     choices: Choices
-    rights: RightsTable
+    gates: Gates
     zone: ZoneInfo | None
 
 
@@ -863,7 +863,7 @@ async def _read(deps: TurnDeps, person_id: uuid.UUID, now: datetime) -> _Reading
             said_done=await _said_done_of(session, messages, person_id),
             picker=picker,
             choices=chosen,
-            rights=await load_rights(session),
+            gates=await gates_of(session, actor_of(person), deps.policy, now),
             zone=(await load_policy_settings(session)).time_zone,
         )
 
@@ -886,9 +886,9 @@ async def _review(deps: TurnDeps, person_id: uuid.UUID, now: datetime) -> Review
     # The memory tools as the person's; the gestures on people as the assistant's own, so that a
     # guest's review has them too.
     tools = [
-        *tools_for(actor_of(person), memory_tools, deps.policy, rights=reading.rights),
+        *tools_for(actor_of(person), memory_tools, deps.policy, gates=reading.gates),
         *tools_for(
-            actor_of(person), people_tools, deps.policy, rights=reading.rights, on_his_own=True
+            actor_of(person), people_tools, deps.policy, gates=reading.gates, on_his_own=True
         ),
     ]
     window = bounded(
@@ -981,13 +981,13 @@ async def _go_over(
 def memory_tools_of(
     deps: TurnDeps,
     person: Person,
-    rights: RightsTable,
+    gates: Gates,
     names: frozenset[str] = MEMORY_TOOLS,
 ) -> tuple[list[ToolDefinition], dict[str, InternalTool]]:
-    """The tools of a memory-only turn for ``person``: those of ``names`` their rights leave them
-    (``tools_for``), and each one's tool."""
+    """The tools of a memory-only turn for ``person``: those of ``names`` neither the base nor a
+    lock keeps from them (``tools_for`` with their ``gates``), and each one's tool."""
     registry = {name: tool for name, tool in deps.registry.items() if name in names}
-    tools = tools_for(actor_of(person), registry, deps.policy, rights=rights)
+    tools = tools_for(actor_of(person), registry, deps.policy, gates=gates)
     return list(tools), {tool.name: registry[tool.name] for tool in tools}
 
 
@@ -1087,21 +1087,21 @@ async def _his_gesture(
     *,
     over_limit: bool,
 ) -> ActionRecord:
-    """A gesture on people of a review: his own idea, nobody asking (see the module docstring),
-    with the call's reason (a gesture without one is ``invalid``; a look has none), born of the
-    person reviewed, and whether their rights would allow it; then the way of any call he marked.
-    The mark never outlives the call: it is on a context of the call's own. In a slice with a
-    sentence of a voice the house was not sure was theirs (``ToolContext.told_unsure``), the
-    person a gesture that changes something was born of is someone the code is not sure of for
-    that call (``Actor.standing`` ``unsure``): it is judged as the same words said live would be
-    (``barrier`` rule 6), never as their sure word. A look (``catalog.PEOPLE_READ_ACTIONS``) stays
+    """A gesture on people of a review: his own idea, nobody asking (see the module docstring), with
+    the call's reason (a gesture without one is ``invalid``; a look has none), born of the person
+    reviewed, and whether the base or a lock keeps the type from them; then the way of any call he
+    marked. The mark never outlives the call: it is on a context of the call's own. In a slice with
+    a sentence of a voice the house was not sure was theirs (``ToolContext.told_unsure``), the
+    person a gesture that changes something was born of is someone the code is not sure of for that
+    call (``Actor.standing`` ``unsure``): it is judged as the same words said live would be
+    (``access.decide``), never as their sure word. A look (``catalog.PEOPLE_READ_ACTIONS``) stays
     his own reading of his records, never weighed."""
     arguments = _arguments_of(call.arguments)
     reason = None if arguments is None else reason_of(arguments)
     if arguments is not None and reason is None and tool.action_type in catalog.PEOPLE_GESTURES:
         return invalid_record(call.name, tool.action_type, "invalid", _NEEDS_A_REASON)
     person = reading.person
-    allowed = reading.rights.resolve(actor_of(person), tool.action_type, deps.policy).allowed
+    allowed = reading.gates.person.open(tool.action_type)
     # The call's own context: the review's is never changed for a call, so no other call could
     # ever see this one's mark.
     actor = ctx.actor

@@ -93,8 +93,8 @@ The bounds of a launch are settings of Domo's (``madetools.settings``), read onc
 change he makes counts from the next launch. A refusal one of them causes carries the setting's
 key and its figure (``settings.hit``), and words that say it is his to change.
 
-Each decision of the barrier is turned into what comes of the request without a model
-(``policy.program.judge_request``): done, refused, or a yes is needed. When a yes is needed nothing
+Each decision of access is turned into what comes of the request without a model
+(``madetools.stops.judge_request``): done, refused, or a yes is needed. When a yes is needed nothing
 is done: the run stops there (the answer is ``None``), the stop is kept (``yes.stop``: a
 ``launch_stops`` row) and audited (``STOPPED``: the tool, the operation, the amount, why, whose yes
 and what kind; never an argument), and Domo is woken for whom the launch is (the owner of the
@@ -113,10 +113,8 @@ A refusal is ``{"refused": reason}``, with a ``detail`` for the program when the
 done is ``{"ok": value}``. A program never writes, speaks or asks anything to a person: a wake is
 data given to Domo, who decides.
 
-Every request but a read is audited by the barrier's entry (``policy.decision``: the type, the
-facts, the decision; never the SQL, a parameter, an argument, a result or a wake's content); reads
-are counted (``reads``), with every request (``requests``), in the launch's own entry. A launch
-answers ``requests_per_launch`` requests at most: the next one stops its run (``too_many``).
+Reads are counted (``reads``), with every request (``requests``), in the launch's own entry. A
+launch answers ``requests_per_launch`` requests at most: the next one stops its run (``too_many``).
 Each answer but a tool's is bounded by ``answer_seconds`` (``too_slow``); a tool's by that tool's
 own limits.
 
@@ -184,6 +182,7 @@ from domo_core.actions.catalog import (
 from domo_core.actions.described import DescribedAction, FactValue
 from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.log import append_audit
+from domo_core.confirmations.decisions import Refuse
 from domo_core.gatekeeper_client import OutRefused
 from domo_core.household.settings import load_policy_settings
 from domo_core.madetools.access_of import ProgramJudge, cost_granted, program_decision
@@ -222,6 +221,7 @@ from domo_core.madetools.risks import Operation, minimum_risks
 from domo_core.madetools.schema import schema_problem
 from domo_core.madetools.service import count_wake, tool_named
 from domo_core.madetools.settings import hit, span, starts, told, wait_for
+from domo_core.madetools.stops import Go, Judged, NeedsYes, answers, judge_under_yes
 from domo_core.madetools.yes import (
     carried_over,
     declare,
@@ -231,14 +231,6 @@ from domo_core.madetools.yes import (
 from domo_core.outward.literal import is_a_host, is_an_address, literal_zone
 from domo_core.outward.service import account_for, open_for, was_removed
 from domo_core.people.sealed import SealedLinks
-from domo_core.policy.barrier import Refuse, record_decision
-from domo_core.policy.program import (
-    Go,
-    Judged,
-    NeedsYes,
-    answers,
-    judge_under_yes,
-)
 from domo_core.tools.context import InvalidArguments
 from domo_core.toolsdb.spaces import SpaceLogin, space_for
 from domo_core.toolsdb.store import BaseBounds, BaseBusy, BaseRefused, ToolsBase, Trial
@@ -869,13 +861,10 @@ class Means:
 
         return once
 
-    async def _judged(
-        self, action: DescribedAction, ask: ProgramAsk, *, audited: bool
-    ) -> JsonObject | None:
-        """The barrier's word on ``action`` for ``scope.actor``, turned into what comes of the
-        request (``judge_under_yes``; its cost was settled at its operation's begin): ``None``
-        when it may go, else the refusal; a yes needed stops the run (``_StopRun``). Audited
-        (``policy.decision``) unless it is a read."""
+    async def _judged(self, action: DescribedAction, ask: ProgramAsk) -> JsonObject | None:
+        """Access's word on ``action`` for ``scope.actor``, turned into what comes of the request
+        (``judge_under_yes``; its cost was settled at its operation's begin): ``None`` when it may
+        go, else the refusal; a yes needed stops the run (``_StopRun``)."""
         async with self._deps.session_factory() as session:
             policy = await self._catalog(session)
             decision = await program_decision(
@@ -889,11 +878,6 @@ class Means:
                 yes=self._under_yes,
             )
             await self._stop_kept(session, judged)
-            # The audit last in the transaction (it holds a lock until the end).
-            if audited:
-                await record_decision(
-                    session, self._scope.actor, action, decision, tool_name=self._tool_label
-                )
             await self._stop_audited(session, judged)
             await session.commit()
         self._wake_for_the_yes(judged)
@@ -991,7 +975,7 @@ class Means:
         """What the yeses of the chain given at this place answered: the ``occurrence``-th begin
         of ``operation`` (``None``, 0: before any), up to their amount. A yes applies within the
         begin it was given at and nowhere else, so each relaunch gets past the request its last
-        stop was at (``policy.program.judge_under_yes``)."""
+        stop was at (``madetools.stops.judge_under_yes``)."""
         return [
             yes.answered
             for yes in self._yeses
@@ -1065,7 +1049,7 @@ class Means:
         return _refused(judged.reason)
 
     async def _begin_judged(self, ask: BeginAsk, operation: Operation) -> Judged:
-        """The barrier's word on the begin of ``operation``, its declaration and its stop kept and
+        """Access's word on the begin of ``operation``, its declaration and its stop kept and
         audited, committed."""
         risks = operation.risks
         # The operation begun now, and which begin of it: what follows belongs to it, whatever
@@ -1174,17 +1158,13 @@ class Means:
                 if declaration is not None:
                     self._declared[place] = (declaration, amount)
             await self._stop_kept(session, judged)
-            # The audit last in the transaction (it holds a lock until the end).
-            await record_decision(
-                session, self._scope.actor, action, decision, tool_name=self._tool_label
-            )
             await self._stop_audited(session, judged)
             await session.commit()
         return judged
 
     async def _statement(self, ask: ReadAsk | WriteAsk, *, write: bool) -> JsonObject:
         action = _program_action(PROGRAM_WRITE if write else PROGRAM_READ)
-        refused = await self._judged(action, ask, audited=write)
+        refused = await self._judged(action, ask)
         if refused is not None:
             return refused
         return await self._on_base(ask, write=write)
@@ -1270,33 +1250,15 @@ class Means:
             return _refused("needs_agreement", NOT_LATER_WHEN_UNSURE)
         found = self._act_of(ask)
         if not isinstance(found, tuple):
-            if ask.action not in PROGRAM_HANDLERS:
-                await self._refused_type(ask.action)
             return found
         handler, action = found
-        refused = await self._judged(action, ask, audited=True)
+        refused = await self._judged(action, ask)
         if refused is not None:
             return refused
         try:
             return {"ok": await handler.run(ask.arguments, self._scope, self._deps)}
         except InvalidArguments as wrong:
             return _refused(wrong.code, wrong.detail)
-
-    async def _refused_type(self, action_type: str) -> None:
-        """A type no program may do, refused: audited when it is a type of the catalog (the owner
-        sees that a program tried it); a name the catalog does not know is no type, and is not
-        written anywhere."""
-        async with self._deps.session_factory() as session:
-            if action_type not in (await self._catalog(session)).known:
-                return
-            await record_decision(
-                session,
-                self._scope.actor,
-                _program_action(action_type),
-                Refuse("not_allowed"),
-                tool_name=self._tool_label,
-            )
-            await session.commit()
 
     def _when_refused(self, ask: LaterAsk) -> JsonObject | None:
         """What a ``later`` is refused for its time: in the past, or more than ``later_days``
@@ -1368,7 +1330,7 @@ class Means:
         if self._doubted:
             # Launching itself again later: the same as timing another tool (ruling T22, round 3).
             return _refused("needs_agreement", NOT_LATER_WHEN_UNSURE)
-        refused = await self._judged(_program_action(PROGRAM_LATER), ask, audited=True)
+        refused = await self._judged(_program_action(PROGRAM_LATER), ask)
         if refused is not None:
             return refused
         tool_id = self._scope.tool_id
@@ -1398,7 +1360,7 @@ class Means:
 
     async def _wake(self, ask: WakeAsk) -> JsonObject:
         # The content is data for Domo: never a fact, nor in the audit.
-        refused = await self._judged(_program_action(PROGRAM_WAKE), ask, audited=True)
+        refused = await self._judged(_program_action(PROGRAM_WAKE), ask)
         if refused is not None:
             return refused
         name, tool_id = self._scope.tool_name, self._scope.tool_id
@@ -1522,7 +1484,7 @@ class Means:
             "writes": False,
             "with_account": ask.account is not None,
         }
-        refused = await self._judged(_program_action(PROGRAM_OUT, facts), ask, audited=True)
+        refused = await self._judged(_program_action(PROGRAM_OUT, facts), ask)
         if refused is not None:
             return refused
         if ask.account is not None:
@@ -1553,7 +1515,7 @@ class Means:
         for later is, for whom this launch runs."""
         if self._doubted:
             return _refused("needs_agreement", NOT_LATER_WHEN_UNSURE)
-        refused = await self._judged(_program_action(PROGRAM_LATER), ask, audited=True)
+        refused = await self._judged(_program_action(PROGRAM_LATER), ask)
         if refused is not None:
             return refused
         tool_id = self._scope.tool_id
@@ -1787,7 +1749,7 @@ class Means:
             "with_account": ask.account is not None,
         }
         steps.skip()
-        refused = await self._judged(_program_action(PROGRAM_OUT, facts), ask, audited=True)
+        refused = await self._judged(_program_action(PROGRAM_OUT, facts), ask)
         steps.done("judged")
         if refused is not None:
             trace.refused = str(refused["refused"])

@@ -45,10 +45,9 @@ before the core sees it. ``read_ask`` reads one such line into what it asks (``P
   equal ``match`` (1 to ``MOST_MATCH`` plain keys to scalars).
 
 ``arguments`` may be left out (``{}``), and so may ``params`` (none), ``space`` (``common``) and
-``amount_cents`` (``null``), and an out's ``headers`` (none), body and ``account`` (or be
-``null``). Anything else is not right (``AskNotRight``: its message says what,
-never a value of it). This is the union ``ProgramAsk``, not ``policy.asks.Ask`` (what kind of yes
-a request asks)."""
+``amount_cents`` (``null``), and an out's ``headers`` (none), body and ``account`` (or be ``null``).
+Anything else is not right (``AskNotRight``: its message says what, never a value of it). This is
+the union ``ProgramAsk``, not ``confirmations.asks.Ask`` (what kind of yes a request asks)."""
 
 import base64
 import binascii

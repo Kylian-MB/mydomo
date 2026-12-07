@@ -19,10 +19,10 @@ Who judges a launch:
   owner's rights of now): it is not judged twice. A launch for the house from a turn is judged
   here all the same, unless that turn judged it as Domo (``judged_as_domo``: a turn he acts in
   on his own, Task 9); a yes the owner gave to a stop of the house's was judged as the owner's;
-* any other launch: the barrier (``policy.decision.decide_now``) on ``made.<name>``, with the
-  person's actor of now, or Domo's own (``access.actor.domo_actor``) for the house, and the
-  catalog read now (``load_policy``), audited (``policy.decision``). Nobody can say yes outside
-  a turn: what needs someone's agreement, or a yes an owner's rule asks, is refused.
+* any other launch: access (``madetools.access_of.program_decision``) on ``made.<name>``, with
+  the person's actor of now, or Domo's own (``access.actor.domo_actor``) for the house, and the
+  catalog read now (``load_policy``). Nobody can say yes outside a turn: what needs someone's
+  agreement, or their own yes, is refused.
 
 While it runs, the program asks the core what it needs (the module ``domo``): each request is
 answered at once by ``madetools.means.Means``, judged for whom the launch is made, and nothing of a
@@ -114,6 +114,7 @@ from domo_core.actions.described import DescribedAction, FactValue
 from domo_core.actions.open_catalog import load_policy
 from domo_core.actions.subjects import keys_of
 from domo_core.audit.log import append_audit
+from domo_core.confirmations.decisions import Allow, Refuse
 from domo_core.db import SessionFactory
 from domo_core.household.settings import load_policy_settings
 from domo_core.learning.models import WentWrong
@@ -121,7 +122,6 @@ from domo_core.learning.record import note_went_wrong, reason_code
 from domo_core.madetools.access_of import program_decision
 from domo_core.madetools.launches import record
 from domo_core.madetools.models import (
-    OFFERED_PREFIX,
     HandRun,
     LaunchEnd,
     LaunchStop,
@@ -135,7 +135,6 @@ from domo_core.madetools.settings import all_values, hit, told
 from domo_core.outward.literal import is_an_address, literal_zone
 from domo_core.outward.service import open_for
 from domo_core.people.sealed import SealedLinks
-from domo_core.policy.barrier import Allow, Refuse, record_decision
 from domo_core.prompts import ToolWake
 from domo_core.sandbox_client import Sandbox, SandboxBusy, SandboxNotHere, SandboxUnavailable
 from domo_core.toolsdb.store import ToolsBase
@@ -598,18 +597,16 @@ async def _judged(
     cause: Cause,
     tool_id: uuid.UUID,
     about: uuid.UUID | None,
-    quiet: bool = False,
     judge: "ProgramJudge | None" = None,
     trigger_id: uuid.UUID | None = None,
 ) -> Launched | None:
     """Access's word on launching the tool ``name`` for ``who`` (``access_of.program_decision``),
-    audited: ``None`` when it may go, else the launch refused (committed). Level 0 alone, no
+    ``None`` when it may go, else the launch refused (committed). Level 0 alone, no
     model, but for a tool a program launches in a person's turn (``judge``, the turn's); a
     trigger's launch reads the grant its trigger keeps (``trigger_id``, ``triggers.grant_of``)
     among the grants. Nobody can say yes outside a turn: what needs it is refused. A launch a
     trigger made that is refused is no longer silent: it is noted as a fact, and Domo is woken
-    once with the reason (``_refusal_noted``); a turn reads its own refusal. ``quiet``: a plain
-    allow is not audited (a launch by what a listen heard)."""
+    once with the reason (``_refusal_noted``); a turn reads its own refusal."""
     # A launch for the house is judged as Domo's (``domo_actor``): it is the house's.
     action = described(name, for_house=who.subject == "domo")
     policy = await load_policy(session, deps.policy_base)
@@ -617,10 +614,7 @@ async def _judged(
     decision = await program_decision(
         session, who, action, policy, now, judge=judge, grant_ids=grants
     )
-    goes = isinstance(decision, Allow) and decision.rule is None and not decision.judge_identity
-    if not (quiet and goes):
-        await record_decision(session, who, action, decision, tool_name=f"{OFFERED_PREFIX}{name}")
-    if goes:
+    if isinstance(decision, Allow) and decision.rule is None:
         return None
     # Nobody can be asked here: a doubt on who asks needs someone's word, as an agreement does.
     reason = decision.reason if isinstance(decision, Refuse) else "needs_confirmation"
@@ -732,7 +726,6 @@ async def _judged_and_counted(
                 cause=cause,
                 tool_id=tool.id,
                 about=None if person is None else person.id,
-                quiet=heard,
                 judge=judge,
                 trigger_id=trigger_id,
             )

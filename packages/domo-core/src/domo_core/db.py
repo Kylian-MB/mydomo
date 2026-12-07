@@ -53,7 +53,6 @@ MODEL_MODULES = (
     "domo_core.household.models",
     "domo_core.confirmations.models",
     "domo_core.notes.models",
-    "domo_core.policy.models",
     "domo_core.texts.models",
     "domo_core.identity.models",
     "domo_core.proofs.models",

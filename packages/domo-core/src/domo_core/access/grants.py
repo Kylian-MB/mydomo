@@ -28,13 +28,14 @@ from datetime import datetime
 from typing import Final, Literal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor, actor_label
 from domo_core.access.models import STARTING_ROLES, AccessGrant, AccessLock, PersonRole
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import CLOSED_TO_DOMO, OWNER_ONLY_ACTIONS
+from domo_core.audit.log import append_audit
 from domo_core.people.models import MadeRole
 from domo_core.world.models import Place, Thing
 
@@ -310,3 +311,50 @@ async def trigger_grant_ids(session: AsyncSession, trigger_id: UUID) -> frozense
         )
     )
     return frozenset(found)
+
+
+async def end_own_grants(
+    session: AsyncSession, person_id: UUID, now: datetime, *, actor: str | None = None
+) -> int:
+    """End the grants given to ``person_id`` themselves that are in force, at ``now`` (they left
+    the household, were withdrawn, came back or took the owner's place); returns how many. Their
+    roles' grants are the roles' and stay, and so does every lock: a lock left behind only ever
+    holds back. When some ended, the audit entry ``rights.paused`` says whose and how many, by
+    ``actor`` (the person themselves unless said; none at all when ``actor`` is ``""``). A grant
+    ended is history: whoever may give it gives it again. Flushed, not committed."""
+    ended = await session.execute(
+        update(AccessGrant)
+        .where(
+            AccessGrant.subject_kind == "person",
+            AccessGrant.person_id == person_id,
+            AccessGrant.ended_at.is_(None),
+        )
+        .values(ended_at=now)
+        .returning(AccessGrant.id)
+        .execution_options(synchronize_session=False)
+    )
+    count = len(ended.all())
+    await session.flush()
+    if count and actor != "":
+        await append_audit(
+            session,
+            actor=f"person:{person_id}" if actor is None else actor,
+            action="rights.paused",
+            details={"person_id": str(person_id), "count": count},
+        )
+    return count
+
+
+async def own_grant_reasons(session: AsyncSession, person_id: UUID) -> list[str]:
+    """Why each grant in force given to ``person_id`` themselves (not to a role of theirs) was
+    given, oldest first: what the owner is told the person has. Reads only."""
+    found = await session.execute(
+        select(AccessGrant.reason)
+        .where(
+            AccessGrant.subject_kind == "person",
+            AccessGrant.person_id == person_id,
+            AccessGrant.ended_at.is_(None),
+        )
+        .order_by(AccessGrant.created_at, AccessGrant.id)
+    )
+    return list(found.scalars())

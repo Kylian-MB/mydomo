@@ -122,8 +122,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from domo_core.access.actor import Actor, Role
+from domo_core.access.gate import gates_of
 from domo_core.accounts.models import Person
-from domo_core.actions.catalog import MADE_PREFIX, PROGRAM_RUN, is_made, is_silent
+from domo_core.actions.catalog import MADE_PREFIX, PROGRAM_RUN, WEAKLY_FINE, is_made, is_silent
 from domo_core.actions.catalog import shown as action_shown
 from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
@@ -140,6 +141,7 @@ from domo_core.chat.agent import (
 )
 from domo_core.chat.models import Message
 from domo_core.chat.store import ConversationStore
+from domo_core.confirmations.asks import Ask, most_demanding
 from domo_core.confirmations.chain import just_decided
 from domo_core.confirmations.describe import (
     description_for_a_model,
@@ -230,14 +232,11 @@ from domo_core.llm.types import (
 from domo_core.madetools.library_index import library_for, note_way, tools_named_in, way_of
 from domo_core.madetools.models import OFFERED_PREFIX
 from domo_core.madetools.offered import YES_FOR
+from domo_core.madetools.outcome import effect_unknown, kept_own, left_nothing
 from domo_core.memory.embedder import Embedder
 from domo_core.memory.search import embed_missing
 from domo_core.memory.service import mark_served
 from domo_core.people.directives import for_others
-from domo_core.policy.asks import Ask, most_demanding
-from domo_core.policy.decision import doubted
-from domo_core.policy.facts import effect_unknown, kept_own, left_nothing
-from domo_core.policy.rights import load_rights
 from domo_core.prompts import (
     NO_MEMORY,
     AboutToExpire,
@@ -754,7 +753,7 @@ class Prepared:
     spoken: bool = False
     # The types of what he did in the earlier replies whose acts the history details, the newest
     # first (types only), but a launch of his tools that acted on nothing
-    # (``policy.facts.left_nothing``): told to the check of an answer and in what he is handed
+    # (``madetools.outcome.left_nothing``): told to the check of an answer and in what he is handed
     # back, so that "yes, it is sent" about an earlier act is not read as a claim about now, and
     # a false one is.
     earlier: tuple[str, ...] = ()
@@ -976,7 +975,7 @@ class Turn:
         # The check of an answer that says done (``_gap``). ``_effects``: the type of each call
         # that ended done or waiting for a yes, but a launch of his tools that acted on nothing,
         # told apart (``_reached_nothing``; ``_kept_own``: it only kept its own records,
-        # ``policy.facts.kept_own``). ``_acts``: one of them acts on anything
+        # ``madetools.outcome.kept_own``). ``_acts``: one of them acts on anything
         # (``conversation.seen.acts_on_the_world``), or a call was given up on because it took
         # too long (whether it happened is unknown): such a turn is never checked, so nothing is
         # ever "done again" because of a gap. ``_gap_came_to``: what the log tells. While
@@ -1733,7 +1732,7 @@ class Turn:
             if prompted_as(self._p.prompt, ctx.actor) or self._p.prompt.upkeep is not None:
                 return
             async with self._deps.session_factory() as session:
-                rights = await load_rights(session)
+                gates = await gates_of(session, ctx.actor, ctx.policy, ctx.clock())
                 to_approve, _ = await awaiting_approval(
                     session,
                     ctx.person,
@@ -1742,12 +1741,12 @@ class Turn:
                     limit=MAX_APPROVALS_SHOWN,
                 )
                 # The library's index as who they are now may use it.
-                library = await library_for(session, ctx.actor, rights, ctx.policy)
+                library = await library_for(session, gates.person)
         except Exception as error:
             logger.error("The person's role could not be read again (%s)", type(error).__name__)
             return
-        tools = tools_for(ctx.actor, ctx.registry, ctx.policy, rights=rights)
-        kept = tools_kept_from(ctx.actor, ctx.registry, ctx.policy, rights=rights)
+        tools = tools_for(ctx.actor, ctx.registry, ctx.policy, gates=gates)
+        kept = tools_kept_from(ctx.actor, ctx.registry, ctx.policy, gates=gates)
         prompt = replace(
             self._p.prompt,
             role=role,
@@ -1761,7 +1760,7 @@ class Turn:
         # more (the barrier refuses it at the call all the same).
         for name in list(ctx.opened_tools):
             made = f"{MADE_PREFIX}{name.removeprefix(OFFERED_PREFIX)}"
-            if not rights.resolve(ctx.actor, made, ctx.policy).allowed:
+            if not gates.person.open(made):
                 del ctx.opened_tools[name]
         if role != "owner":
             prompt = replace(
@@ -2159,11 +2158,11 @@ class Turn:
     async def _who_agrees_weighed(self, request: Confirmation) -> Ask | None:
         """What an agreement in words to ``request`` asks more, because the code is not sure that
         the one who said it is the person of the turn (``Actor.trusted``: unsure, or a voice too
-        short to tell): ``None`` for a sure speaker, and for what is ordinary as the barrier reads
-        it (``policy.decision.doubted``). Otherwise the judge weighs who agrees from the clues
-        (``access_step.judged_once``, the doubt on who speaks): his ``do`` asks nothing more, an
-        ``ask`` on the thing an explicit yes, any other verdict a proof (the request stays
-        theirs). A request whose action cannot be read asks a proof."""
+        short to tell): ``None`` for a sure speaker, and for what is ordinary
+        (``actions.catalog.WEAKLY_FINE``) when they speak as themselves. Otherwise the judge weighs
+        who agrees from the clues (``access_step.judged_once``, the doubt on who speaks): his ``do``
+        asks nothing more, an ``ask`` on the thing an explicit yes, any other verdict a proof (the
+        request stays theirs). A request whose action cannot be read asks a proof."""
         ctx = self._ctx
         if ctx.actor.trusted:
             return None
@@ -2171,9 +2170,8 @@ class Turn:
             action = DescribedAction.from_json(request.action)
         except ValueError:
             return "proof"
-        async with ctx.session_factory() as session:
-            if not await doubted(session, ctx.actor, action, ctx.policy):
-                return None
+        if ctx.actor.page_person_id is None and action.action_type in WEAKLY_FINE:
+            return None
         verdict = await judged_once(
             self._weighing(),
             ctx.actor,

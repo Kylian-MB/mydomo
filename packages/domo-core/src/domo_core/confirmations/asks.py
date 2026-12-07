@@ -1,15 +1,13 @@
-"""The vocabulary of the yes: what a request asks for, who asked it, and the owner's "never ask me".
+"""The vocabulary of a request that waits for a yes: what it asks for and who asked it.
 
 A request asks for one of three things, from the least demanding (``ASKS``): a ``yes`` (any clear
 yes, in words or the button), an ``explicit_yes`` (a firm yes in the person's own words, read by
 its meaning, or the button) and a ``proof`` (the person proves it is them). The most demanding
-wins (``most_demanding``). Who asked it is noted beside it (``AskedBy``): a right of the owner
-(``rule``), the yes-judge (``judge``), Domo himself (``domo``) or the approver's own wish
-(``approver``). No type asks a yes by default (2026-11-15).
-
-A right says more than a request does (``RuleAsk``): ``judge`` is "never ask me: leave it to the
-judge", ``never`` is "not at all". Those two are never the ask of a request, so ``as_ask`` refuses
-them. What is stored is never guessed: anything unknown is a ``ValueError``.
+wins (``most_demanding``). Who asked it is noted beside it (``AskedBy``): a lock or a rule of
+someone's (``rule``: an "ask me first", a stop of a program), the judge of access (``judge``),
+the assistant himself (``domo``) or the approver's own wish (``approver``). No type asks a yes by
+default (2026-11-15). What is stored is never guessed: anything unknown is a ``ValueError``.
+Whose yes (``Approver``) is access's word (``access.decide``).
 """
 
 from dataclasses import dataclass
@@ -22,16 +20,11 @@ ASKS: Final[tuple[Ask, ...]] = ("yes", "explicit_yes", "proof")
 AskedBy = Literal["rule", "judge", "domo", "approver"]
 ASKED_BY: Final[tuple[AskedBy, ...]] = ("rule", "judge", "domo", "approver")
 
-# What a right says to ask: "judge" is "never ask me: leave it to the judge" (with the owner's
-# conditions beside it), "never" is "not at all".
-RuleAsk = Literal["judge", "never", "yes", "explicit_yes", "proof"]
-_RULE_ASKS: Final[tuple[RuleAsk, ...]] = ("judge", "never", "yes", "explicit_yes", "proof")
-
 
 @dataclass(frozen=True)
 class Asked:
     """What a request asks for, who asked it, and why (one line, 200 characters at most).
-    ``warned``: the yes-judge asked it only because of something the person must know first
+    ``warned``: the judge asked it only because of something the person must know first
     (its ``warn``), which ``why`` tells. ``before_doubt``: the judge asked it only because the
     code was not sure of who asks, and this is what the rules ask without that doubt; a later yes
     the code is sure of is held to it (``Confirmation.ask_before_doubt``, final fix wave, case 10).
@@ -81,25 +74,3 @@ def as_asked_by(value: object) -> AskedBy | None:
         if value == by:
             return by
     raise ValueError(f"not an asker: {value!r}")
-
-
-def as_rule_ask(value: object) -> RuleAsk | None:
-    """The same for what a right says to ask."""
-    if value is None:
-        return None
-    for rule_ask in _RULE_ASKS:
-        if value == rule_ask:
-            return rule_ask
-    raise ValueError(f"not a rule ask: {value!r}")
-
-
-@dataclass(frozen=True)
-class NeverAsk:
-    """The owner's "never ask me for this" (a right with ``ask`` "judge" or "never"): guidance for
-    the judge, with the conditions the owner said in words (``when``, None when he gave none);
-    ``at_all`` for "never": no yes is asked at all, by the judge or by Domo, only a proof when
-    the judge doubts it is the person (the owner's own "not at all" on one of his own actions:
-    ``policy.rights``)."""
-
-    when: str | None
-    at_all: bool = False

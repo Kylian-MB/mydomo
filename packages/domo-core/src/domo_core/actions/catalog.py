@@ -28,9 +28,9 @@ the rights, which nothing given by the owner can move. Handing the owner's role 
 (``household.transfer_ownership``) is one of them. The owner's list of successors
 (``successors.*``) is another: seen and changed by the owner alone.
 
-The owner's rights (``policy.rights``) sit on top of these tables: what they do not say, the
+The owner's rights (``access.grants``) sit on top of these tables: what they do not say, the
 catalog says. A limit (``Limit``) is defined here, in the base module, because the catalog's own
-limits are written with it too; ``policy.rights`` re-exports it (this module never imports that
+limits are written with it too; ``access.grants`` re-exports it (this module never imports that
 one).
 
 The catalog's own limits (``DEFAULT_LIMITS``, spec 5.11) are rules of the product the owner may
@@ -490,7 +490,7 @@ PROGRAM_TYPES: Final = frozenset(
 )
 # What a running program's requests are judged on (``madetools.means``): there the owner's limit
 # (with what was spent), his "always ask" and an approver are read, without a model
-# (``policy.program``, spec 5.3, 5.8). A program run by hand (``program.run``) is Domo's act.
+# (``madetools.stops``, spec 5.3, 5.8). A program run by hand (``program.run``) is Domo's act.
 # What a program sends out through the gatekeeper is one of them (step 2, spec 13.10), but not one
 # of ``PROGRAM_TYPES``, which every launch has whatever the rights say: going out is judged by the
 # rights of whom the launch runs for, like any of their actions. It is everyone's by default, a
@@ -803,7 +803,7 @@ _FACTS: dict[str, dict[str, FactType]] = {
     # ``days`` as for a role given (``people.promises.stay_of``), ``no_end`` when the stay it gives
     # has no end, or an end the person had goes. ``asked_by`` is the person whose words the promise
     # carries out (who asked for it, or in whose turn the assistant made it; ``None``: his own, in
-    # a turn of his own): their own rules on promising bind the keeping too (``policy.decision``),
+    # a turn of his own): their own rules on promising bind the keeping too (``access.decide``),
     # beyond the stay promised then (``as_promised``: the stay is the one the promise named) and
     # beyond whose yes it was made with (``agreed_as``: ``owner`` or ``adult``, the one who said
     # yes to it when it was made; ``None``: nobody's but the asker's).
@@ -1256,7 +1256,7 @@ MADE_FACTS_WITHOUT_A_YES: Final[Mapping[str, FactValue]] = MappingProxyType(
     {"operation": None, "amount_cents": None, "yes": False, "approver": None}
 )
 # The facts of a launch that carries no yes, for a person: an example of the rights writer that
-# leaves them out is about such a launch (``policy.rights_drafts``).
+# leaves them out is about such a launch (``access.grants``).
 MADE_LAUNCH_WITHOUT_A_YES: Final[Mapping[str, FactValue]] = MappingProxyType(
     {**MADE_FACTS_WITHOUT_A_YES, "for_house": False}
 )
@@ -1264,7 +1264,7 @@ MADE_LAUNCH_WITHOUT_A_YES: Final[Mapping[str, FactValue]] = MappingProxyType(
 
 # The action types whose rights are another type's (2026-11-16, the owner's trial of 0.9.0): who
 # may do it, under which limit, with whose agreement and with which of the owner's rules on asking
-# is read on that other type (``policy.rights.RightsTable.resolve``), so that whoever may invite
+# is read on that other type (``access.level0``), so that whoever may invite
 # someone with a role may give that invitation's link again. A right is never written on such a
 # type itself: it is written on the type it follows.
 RIGHTS_OF: Mapping[str, str] = MappingProxyType({"household.invite_again": "household.invite"})
@@ -1349,13 +1349,13 @@ def actions_allowed(role: Role) -> frozenset[str]:
 @dataclass(frozen=True)
 class Limit:
     """A limit on an action type (spec 5.5): a CEL ``expression`` that answers ``"allow"``,
-    ``"refuse"``, ``"ask_owner"`` or ``"judge"`` (``policy.limits`` compiles and evaluates it);
+    ``"refuse"``, ``"ask_owner"`` or ``"judge"`` (nothing compiles it since access replaced it);
     the ``judge_question`` that says, in words, what must be understood when it answers
     ``"judge"`` (``None`` otherwise); and the ``summary`` that says the limit in plain words (a
     right's limit has its right's summary). Domo may tell the person the summary of a limit that
     refuses them.
 
-    The owner's rights carry limits (``policy.rights``), and so does the catalog
+    The owner's rights carry limits (``access.grants``), and so does the catalog
     (``DEFAULT_LIMITS``)."""
 
     expression: str
@@ -1467,7 +1467,7 @@ CODE_RISKS: Mapping[str, Risks] = MappingProxyType(
 class OpenKind:
     """A kind of action Domo opened for a tool of his (spec 5.3, the table ``action_kinds``):
     its type (``made.<name>``), its four risks (in this delivery always ``False``: a tool only
-    computes), the facts its action carries, the roles that have it by default, and what it does,
+    computes), the facts its action carries, and what it does,
     in one sentence Domo wrote at its creation in the household's language (``description``:
     shown to people as it is, and to the writer of rights so that it can name it)."""
 
@@ -1477,7 +1477,6 @@ class OpenKind:
     physical: bool
     outward: bool
     facts: Mapping[str, FactType]
-    default_roles: frozenset[Role]
     description: str
 
 
@@ -1602,7 +1601,7 @@ CLOSED_TO_DOMO: Final[frozenset[str]] = DOMO_NOT_BY_DEFAULT - _NOBODYS_ACTIONS -
 # What a role the assistant makes never holds (ruling 15, socle 7), whatever its accesses say: the
 # owner's own, spending limits, the gestures on people, and what is closed to the assistant
 # himself (he does not give what he does not have). Held in code at the writing of a role
-# (``people.made_roles``) and at every reading (``policy.rights.RightsTable.resolve``).
+# (``people.made_roles``) and at every reading (``access.level0``).
 ROLE_CEILING: Final[frozenset[str]] = (
     OWNER_ONLY_ACTIONS
     | {"spending.limit"}
@@ -1761,7 +1760,7 @@ class PolicyTables:
     ``actions.open_catalog.load_policy`` lays them over the code's, in ``known``, ``allowed`` and
     ``domo`` too), and what Domo himself may do (``domo``, ``DOMO_ACTIONS`` unless said).
 
-    It is the catalog's layer: the owner's rights (``policy.rights``) sit on top of it."""
+    It is the catalog's layer: the owner's rights (``access.grants``) sit on top of it."""
 
     known: frozenset[str]
     allowed: Mapping[Role, frozenset[str]]
@@ -1773,7 +1772,7 @@ class PolicyTables:
 def adults_only(policy: PolicyTables) -> frozenset[str]:
     """What is reserved to adults today in ``policy`` (ruling 16): what the adults have and the
     children have not, open kinds included. A role never opens it to a child-marked person: only
-    the owner's right for that person does (``policy.rights.RightsTable.resolve``)."""
+    the owner's right for that person does (``access.level0``)."""
     return policy.allowed.get("adult", frozenset()) - policy.allowed.get("child", frozenset())
 
 
