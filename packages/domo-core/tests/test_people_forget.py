@@ -14,6 +14,9 @@ from typing import Any
 
 import pytest
 from chat_support import consume_sse, post_message
+from domo_core.access.decide import Verdict
+from domo_core.access.grants import Bounds, On, give, set_lock
+from domo_core.access.models import AccessGrant, AccessLock
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person
 from domo_core.actions.described import DescribedAction
@@ -21,6 +24,7 @@ from domo_core.actions.subjects import keys_of, subject_of
 from domo_core.audit.log import verify_audit_chain
 from domo_core.audit.models import AuditEntry
 from domo_core.chat.models import Conversation, Message
+from domo_core.confirmations.asks import Asked
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.store import create_confirmation
 from domo_core.conversation.execution import handle_tool_call
@@ -43,12 +47,11 @@ from domo_core.people.models import (
     PersonLink,
     RecordMerge,
 )
-from domo_core.policy.asks import Asked
-from domo_core.policy.models import PolicyRight
 from domo_core.tools.registry import TOOLS
 from domo_core.trust.models import TrustFact
 from fakes import FakeChatModel
 from sqlalchemy import func, or_, select
+from support_batch2 import judge_seeing
 from test_concerned_person import _judge, _people, _turn
 from test_own_idea import LIVE, mark
 
@@ -146,13 +149,13 @@ async def test_a_guest_is_forgotten_without_the_owners_yes(session_factory, monk
             ]
         )
         await writer.commit()
-    judged = _judge(monkeypatch)
+    judged = judge_seeing(monkeypatch, Verdict("do"))
     ctx, reply_id, _ = await _turn(session_factory, sam)
     record = await handle_tool_call(call("forget_me"), ctx=ctx, reply_id=reply_id)
     assert record.status == "done", record.model_result
     # Nobody's yes was asked: the assistant's own judge weighed it, as for anything that cannot be
     # undone, and nothing waits for the owner.
-    assert len(judged.cases) == 1
+    assert len(judged.actions) == 1
     # What the call ran in (their conversation, their account) goes once the turn is over.
     assert ctx.forgotten_in_turn == {sam.id}
     async with session_factory() as reader:
@@ -310,12 +313,12 @@ async def test_someone_who_lives_here_is_forgotten_and_the_owner_is_told(
     alex, dana = people["Alex"], people["Dana"]
     assert forget.loses_access(dana) is True
     assert forget.loses_access(a_record("Tom")) is False
-    judged = _judge(monkeypatch)
+    judged = judge_seeing(monkeypatch, Verdict("do"))
     ctx, reply_id, notified = await _turn(session_factory, dana)
     record = await handle_tool_call(call("forget_me"), ctx=ctx, reply_id=reply_id)
     assert record.status == "done", record.model_result
-    [case] = judged.cases
-    assert case.action["facts"]["loses_access"] is True
+    [action] = judged.actions
+    assert action.facts["loses_access"] is True
     assert notified == [alex.id]
     async with session_factory() as reader:
         kept = await reader.get(Person, dana.id)
@@ -369,11 +372,11 @@ async def test_his_own_forgetting_in_the_owner_s_own_turn_is_not_told_again(
 async def test_a_guest_forgotten_is_owed_to_nobody(session_factory, monkeypatch):
     people = await _people(session_factory, ("Alex", "owner"), ("Sam", "guest"))
     sam = await _visiting(session_factory, people["Sam"])
-    judged = _judge(monkeypatch)
+    judged = judge_seeing(monkeypatch, Verdict("do"))
     ctx, reply_id, notified = await _turn(session_factory, sam)
     record = await handle_tool_call(call("forget_me"), ctx=ctx, reply_id=reply_id)
     assert record.status == "done", record.model_result
-    assert judged.cases[0].action["facts"]["loses_access"] is False
+    assert judged.actions[0].facts["loses_access"] is False
     assert notified == []
     async with session_factory() as reader:
         [act] = await reader.scalars(select(PersonAct).where(PersonAct.act == "forgotten"))
@@ -449,12 +452,14 @@ async def test_a_relayed_forget_is_the_assistants_own_gesture(session_factory, m
             writer, tom, standing="elsewhere", by="domo", reason=WHY, turn_of=None, now=NOW
         )
         await writer.commit()
-    _judge(monkeypatch)
+    # Dana's own call on someone else's record, which cannot be undone, is the judge's: here he
+    # refuses it; the assistant's gesture, relayed with his mark, he lets through.
+    _judge(monkeypatch, Verdict("do_not"), Verdict("do"))
     ctx, reply_id, _ = await _turn(session_factory, people["Dana"])
     asked = await handle_tool_call(
         call("record_forget", person=f"person:{tom.id}"), ctx=ctx, reply_id=reply_id
     )
-    assert asked.status == "refused" and asked.model_result["reason"] == "not_allowed"
+    assert asked.status == "refused" and asked.model_result["reason"] == "judge"
     await handle_tool_call(mark(WHY), ctx=ctx, reply_id=reply_id)
     done = await handle_tool_call(
         call("record_forget", person=f"person:{tom.id}", reason=WHY), ctx=ctx, reply_id=reply_id
@@ -511,12 +516,11 @@ async def test_forgetting_oneself_in_a_turn_lets_it_end_then_takes_what_it_ran_i
         assert await _count(reader, Account, Account.person_id == person.id) == 0
         assert await _count(reader, Conversation, Conversation.person_id == person.id) == 0
         assert await _count(reader, Message, Message.id == uuid.UUID(reply_id)) == 0
-        # The journal lines of the call landed: the barrier's decision and the act.
+        # The journal line of the act landed.
         actions = {
             (entry.action, entry.details.get("action_type"))
             for entry in await reader.scalars(select(AuditEntry))
         }
-        assert ("policy.decision", "people.forget_me") in actions
         assert ("people.forgotten", None) in actions
         assert (await verify_audit_chain(reader)).ok
 
@@ -605,23 +609,19 @@ async def test_no_words_about_them_stay_and_the_house_counts_stay_right(session,
         session, name="cousin", base="guest", allow=(), deny=(), by="domo", reason=WHY, now=NOW
     )
     sam.made_role_id = cousin.id
+    grant = await give(
+        session, actor_of(alex), On("person", sam.id), "type", "household.invite", "Sam may invite"
+    )
+    grant_id = grant.id
     session.add_all(
         [
-            PolicyRight(
-                person_id=sam.id,
-                action_type="household.invite",
-                access="allow",
-                summary="Sam may invite.",
-                owner_words="Sam may invite his friends",
-                created_by=alex.id,
-            ),
             PersonAct(act="completed", person_id=tom.id, reason=WHY, by="domo", turn_of=sam.id),
             DeclaredSpending(for_person_id=sam.id, operation="order", amount_cents=500, at=NOW),
         ]
     )
     await session.flush()
     await forget.forget(session, sam, by="domo", turn_of=None, now=NOW)
-    assert await _count(session, PolicyRight, PolicyRight.person_id == sam.id) == 0
+    assert await session.scalar(select(AccessGrant.id).where(AccessGrant.id == grant_id)) is None
     acts = list(
         await session.scalars(
             select(PersonAct)
@@ -747,36 +747,36 @@ def test_the_forget_tools_are_in_the_registry():
     assert "reason" in TOOLS["record_forget"].definition.parameters["properties"]  # type: ignore[operator]
 
 
-async def test_the_owner_s_deny_for_someone_survives_their_forgetting(session, add_person):
-    """Alex wrote "Tom never opens the garage". Tom says "forget me": the rule stays, and holds
-    again when Tom is known again under another record (the owner's answer of 2026-11-27)."""
+async def _lock_on(session: Any, owner: Person, person: Person, reason: str, **more: Any) -> Any:
+    """A lock of ``owner``'s on ``person`` leaving notes (``access.grants.set_lock``)."""
+    return await set_lock(
+        session, actor_of(owner), On("person", person.id), "type", "note.leave", reason, **more
+    )
+
+
+async def _kept(session: Any, lock_id: uuid.UUID) -> AccessLock | None:
+    return await session.scalar(
+        select(AccessLock).where(AccessLock.id == lock_id).execution_options(populate_existing=True)
+    )
+
+
+async def test_the_owner_s_lock_on_someone_survives_their_forgetting(session, add_person):
+    """Alex wrote "Tom never leaves notes". Tom says "forget me": the lock stays, his grant goes,
+    and the lock holds again when Tom is known again under another record (the owner's answer of
+    2026-11-27)."""
     alex = await add_person("Alex", "owner")
     tom = a_record("Tom")
     session.add(tom)
     await session.flush()
-    deny = PolicyRight(
-        person_id=tom.id,
-        action_type="note.leave",
-        access="deny",
-        summary="Tom never leaves notes.",
-        owner_words="Tom never leaves notes",
-        created_by=alex.id,
+    lock = await _lock_on(session, alex, tom, "Tom never leaves notes")
+    grant = await give(
+        session, actor_of(alex), On("person", tom.id), "type", "device.list", "Tom may list"
     )
-    allow = PolicyRight(
-        person_id=tom.id,
-        action_type="device.list",
-        access="allow",
-        summary="Tom may list devices.",
-        owner_words="he may",
-        created_by=alex.id,
-    )
-    session.add_all([deny, allow])
-    await session.flush()
-    allow_id = allow.id
+    lock_id, grant_id = lock.id, grant.id
     await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
-    kept = await session.get(PolicyRight, deny.id, populate_existing=True)
-    assert kept is not None and kept.person_id == tom.id and kept.revoked_at is None
-    assert await session.get(PolicyRight, allow_id, populate_existing=True) is None
+    kept = await _kept(session, lock_id)
+    assert kept is not None and kept.person_id == tom.id and kept.ended_at is None
+    assert await session.scalar(select(AccessGrant.id).where(AccessGrant.id == grant_id)) is None
     again = a_record("Tom")
     session.add(again)
     await session.flush()
@@ -784,72 +784,58 @@ async def test_the_owner_s_deny_for_someone_survives_their_forgetting(session, a
         session, kept=tom, absorbed=again, by="domo", reason=WHY, turn_of=None, now=NOW
     )
     assert trace.kept_id == again.id
-    await session.refresh(kept)
-    assert kept.person_id == again.id
+    moved = await _kept(session, lock_id)
+    assert moved is not None and moved.person_id == again.id
 
 
-async def test_a_former_owner_s_deny_survives_a_forgetting_after_the_hand_over(session, add_person):
+async def test_a_former_owner_s_lock_survives_a_forgetting_after_the_hand_over(session, add_person):
     """Alex wrote "Tom never leaves notes", then gave the house to Dana. Tom says "forget me":
-    the rule stays, as it would have while Alex owned the house (what he wrote as owner keeps its
+    the lock stays, as it would have while Alex owned the house (what he set as owner keeps its
     force after a hand-over)."""
     alex = await add_person("Alex", "owner")
     dana = await add_person("Dana", "adult")
     tom = a_record("Tom")
     session.add(tom)
     await session.flush()
-    deny = PolicyRight(
-        person_id=tom.id,
-        action_type="note.leave",
-        access="deny",
-        summary="Tom never leaves notes.",
-        owner_words="Tom never leaves notes",
-        created_by=alex.id,
-    )
-    session.add(deny)
-    await session.flush()
+    lock = await _lock_on(session, alex, tom, "Tom never leaves notes")
+    lock_id = lock.id
     await hand_over(session, alex, dana)
     await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
-    kept = await session.get(PolicyRight, deny.id, populate_existing=True)
-    assert kept is not None and kept.person_id == tom.id and kept.revoked_at is None
+    kept = await _kept(session, lock_id)
+    assert kept is not None and kept.person_id == tom.id and kept.ended_at is None
     assert await forget.owners_deny_kept(session, tom.id)
 
 
-async def test_a_kept_deny_keeps_the_owner_s_words_and_the_name_alone(session, add_person):
-    """Alex wrote "Tom never leaves notes". Tom says "forget me": the rule keeps Alex's own words
-    and the name Tom had, and nothing else of him (the record is emptied). Someone who comes later
-    under that name is shown it, for the assistant to judge whether it is the same Tom; another
-    name is shown nothing."""
+async def test_a_kept_lock_keeps_the_owner_s_words_and_the_name_alone(session, add_person):
+    """Alex wrote "Tom never leaves notes, unless I am home". Tom says "forget me": the lock keeps
+    Alex's reason and words and the name Tom had, and nothing else of him (the record is emptied).
+    Someone who comes later under that name is shown it, for the assistant to judge whether it is
+    the same Tom; another name is shown nothing."""
     alex = await add_person("Alex", "owner")
     tom = a_record("Tom")
     session.add(tom)
     await session.flush()
-    deny = PolicyRight(
-        person_id=tom.id,
-        action_type="note.leave",
-        access="deny",
-        summary="Tom never leaves notes.",
-        owner_words="Tom never leaves notes",
-        created_by=alex.id,
+    lock = await _lock_on(
+        session, alex, tom, "Tom never leaves notes", bounds=Bounds(words="unless I am home")
     )
-    session.add(deny)
-    await session.flush()
+    lock_id = lock.id
     await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
-    kept = await session.get(PolicyRight, deny.id, populate_existing=True)
+    kept = await _kept(session, lock_id)
     assert kept is not None
-    assert (kept.forgotten_name, kept.summary, kept.owner_words) == (
+    assert (kept.forgotten_name, kept.reason, kept.words) == (
         "Tom",
-        "Tom never leaves notes.",
         "Tom never leaves notes",
+        "unless I am home",
     )
     assert tom.display_name == "" and tom.forgotten_at is not None
     assert await forget.kept_for_the_name(session, "Tom Martin", NOW) == (
         {
             "person": f"person:{tom.id}",
             "name": "Tom",
-            "kind": "deny",
-            "rule": f"right:{deny.id}",
-            "said": "Tom never leaves notes.",
-            "words": "Tom never leaves notes",
+            "kind": "lock",
+            "rule": f"lock:{lock_id}",
+            "said": "Tom never leaves notes",
+            "words": "unless I am home",
         },
     )
     assert await forget.kept_for_the_name(session, "Sam", NOW) == ()
@@ -919,50 +905,23 @@ async def test_a_refusal_said_in_words_keeps_the_name_too(session, add_person):
     )
 
 
-async def test_a_rule_that_only_restrains_is_kept_with_the_name_and_a_grant_goes(
-    session, add_person
-):
-    """Alex wrote three rules for Tom: an adult's yes before Tom leaves a note (no access, an
-    approver), "Tom may set plans" (an allow), and "never ask Tom before a reminder" (no access,
-    nothing that holds him back). Tom says "forget me": the first stays, with the name he had,
-    and is listed for the assistant; the two others go with everything else of his."""
+async def test_an_ask_me_first_on_them_is_kept_and_one_that_asked_them_goes(session, add_person):
+    """Alex wrote "ask me before Tom leaves a note" (a lock that asks him first), and Tom had set
+    "ask me first" on Sam's notes. Tom says "forget me": Alex's lock on Tom stays, with the name he
+    had, and is listed for the assistant; the lock that asked Tom first goes with him (nobody is
+    left to ask)."""
     alex = await add_person("Alex", "owner")
-    tom = a_record("Tom")
-    session.add(tom)
-    await session.flush()
-    held = PolicyRight(
-        person_id=tom.id,
-        action_type="note.leave",
-        approver="adult",
-        summary="An adult says yes before Tom leaves a note.",
-        owner_words="ask an adult before Tom leaves a note",
-        created_by=alex.id,
-    )
-    given = PolicyRight(
-        person_id=tom.id,
-        action_type="plan.set",
-        access="allow",
-        summary="Tom may set plans.",
-        owner_words="Tom may set plans",
-        created_by=alex.id,
-    )
-    loosened = PolicyRight(
-        person_id=tom.id,
-        action_type="plan.change",
-        ask="never",
-        summary="Never ask Tom before changing a plan.",
-        owner_words="never ask Tom",
-        created_by=alex.id,
-    )
-    session.add_all([held, given, loosened])
-    await session.flush()
+    sam = await add_person("Sam", "child")
+    tom = await add_person("Tom", "adult")
+    held = await _lock_on(session, alex, tom, "ask me first", ask_me_first=True)
+    asked_tom = await _lock_on(session, tom, sam, "ask me first", ask_me_first=True)
+    held_id, asked_id = held.id, asked_tom.id
     await forget.forget(session, tom, by="domo", turn_of=None, now=NOW)
-    kept = await session.get(PolicyRight, held.id, populate_existing=True)
-    assert kept is not None and kept.forgotten_name == "Tom" and kept.revoked_at is None
-    for gone in (given.id, loosened.id):
-        assert await session.get(PolicyRight, gone, populate_existing=True) is None
+    kept = await _kept(session, held_id)
+    assert kept is not None and kept.forgotten_name == "Tom" and kept.ended_at is None
+    assert await _kept(session, asked_id) is None
     rows = await forget.kept_for_the_name(session, "Tom", NOW)
-    assert [(row["rule"], row["kind"]) for row in rows] == [(f"right:{held.id}", "condition")]
+    assert [(row["rule"], row["kind"]) for row in rows] == [(f"lock:{held_id}", "lock")]
     assert await forget.owners_deny_kept(session, tom.id)
 
 
