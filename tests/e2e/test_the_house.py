@@ -367,7 +367,13 @@ def wait_for(stack: GoingOutStack, query: str, expected: str, seconds: float) ->
     deadline = time.monotonic() + seconds
     while (found := database_text(stack, query)) != expected and time.monotonic() < deadline:
         time.sleep(0.5)
-    assert found == expected, (query, found)
+    if found != expected:
+        # What the gatekeeper and the core said last, so that a change not heard can be read
+        # from the run that missed it (their logs hold no secret: test 6 checks it).
+        tails = {
+            service: stack.logs(service).splitlines()[-40:] for service in ("gatekeeper", "core")
+        }
+        raise AssertionError((query, found, tails))
 
 
 def state_of(source_id: str) -> str:
