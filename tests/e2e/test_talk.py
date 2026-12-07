@@ -17,9 +17,9 @@ so that what Domo says on his own can be told apart. In it:
   and its reply, with nothing typed there;
 * a note Alex leaves for the owner reaches the computer's ``listen`` stream, with nothing sent from
   the computer;
-* a request that waits for a proof is proven from the computer with the owner's password: the
-  request runs, Domo says so on the stream, and the password is nowhere in the conversation or
-  the audit log.
+* a request Domo asks a proof for (``ask_before_acting``) is proven from the computer with the
+  owner's password: the request runs, Domo says so on the stream, and the password is nowhere in
+  the conversation or the audit log.
 """
 
 import json
@@ -46,6 +46,7 @@ from .support import (
     OWNER_DISPLAY_NAME,
     OWNER_PASSWORD,
     Household,
+    asking_first,
     assistant_replies,
     database_text,
     finish_the_first_launch,
@@ -273,9 +274,10 @@ def test_a_person_entrusts_a_computer_and_talks_from_it(people: Household, compu
     told = re.compile(rf"^{re.escape(ARRIVAL_NOTES_PREFIX)}{re.escape(ALEX.display_name)}$")
     computer.said_on_its_own(told)
 
-    # A request that waits for a proof, proven from the computer with the owner's password.
-    asked = computer.say(judged("proof: x", tool_message("household_invite", GUEST)))
-    [acted] = [event for event in asked if event.name == "acted"]
+    # A request that waits for a proof, proven from the computer with the owner's password: what
+    # the owner asks goes at once, so Domo is the one who asks the proof (ask_before_acting).
+    asked = computer.say(asking_first("household_invite", GUEST, ask="proof"))
+    [acted] = [event for event in asked if event.name == "acted" and event.data["request"]]
     request = acted.data["request"]
     assert request["answer_with"] == "proof" and "password" in request["proofs"]
     wrong = computer.prove(request["id"], "not-the-password-0000")

@@ -492,8 +492,8 @@ def test_the_checkouts_own_settings_are_never_read(tmp_path):
 
 def test_the_seed_raises_both_bounds_and_names_no_role_but_the_one_of_a_pass():
     """What a program may write and what a launch's result may weigh are both raised for the
-    listing (the sandbox weighs the first); no key is made general by the seed; and the roles
-    the tool is open to are the code's own list, never written here."""
+    listing (the sandbox weighs the first); no key is made general by the seed; and no role is
+    listed on the tool: launched for the person of a pass, it is theirs (natural access)."""
     code = seed.IN_THE_CORE
     assert 'settings=GIVEN["settings"]' in code
     assert seed.house_given(level="small")["settings"] == {
@@ -503,7 +503,7 @@ def test_the_seed_raises_both_bounds_and_names_no_role_but_the_one_of_a_pass():
     assert "is_general" not in code
     for name in ('role == "', 'role="', '"child"', '"guest"', '"adult"'):
         assert name not in code
-    assert "default_roles=list(ROLES)" in code
+    assert "default_roles" not in code
 
 
 def test_the_bench_modules_say_what_they_are():

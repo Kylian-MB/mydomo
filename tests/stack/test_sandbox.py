@@ -1078,13 +1078,9 @@ async def main():
         session.add(version)
         await session.flush()
         tool.current_version_id = version.id
-        session.add(
-            ActionKind(
-                action_type=f"made.{echo}",
-                default_roles=["owner", "adult", "child", "guest"],
-                description="Echoes.",
-            )
-        )
+        # Launched for Dana, the tool is hers to launch: natural access, for what is undone, free
+        # and hers (design of step 3, part 3.3); no role is listed on it.
+        session.add(ActionKind(action_type=f"made.{echo}", description="Echoes."))
         await session.commit()
         persons = await session.scalar(select(func.count()).select_from(Person))
 

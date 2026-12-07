@@ -32,11 +32,12 @@ here.
   conversation, with nothing said before.
 
 Only what exists on the product before this piece too is used, so that the same script measures
-it as it is (checked by reading the code of 4aeca85: the imports of ``IN_THE_CORE``, ``ROLES``
-of ``access.actor``, ``output_bytes`` among the settings a tool carries, and a ``Person`` made
-of a name and a role). The one role named is that of the person of a pass, here and not in the
-core's code: the owner is the one person the house has when it is seeded, and the tool is open
-to every role the code lists. Never part of an installation.
+it as it is (checked by reading the code of 4aeca85: the imports of ``IN_THE_CORE``,
+``output_bytes`` among the settings a tool carries, and a ``Person`` made of a name and a role).
+The one role named is that of the person of a pass, here and not in the core's code: the owner
+is the one person the house has when it is seeded, and no role is listed on the tool (since step
+3, launched for the person of a pass, it is theirs: natural access; before it, this seed listed
+every role on it). Never part of an installation.
 """
 
 import json
@@ -261,7 +262,6 @@ from domo_core.madetools.models import ActionKind, MadeTool, MadeToolVersion
 from domo_core.madetools.risks import kept_operations, read_operations
 from domo_core.madetools.service import fingerprint
 from domo_core.outward.service import PLACE, ask_account, bindings_of, open_address
-from domo_core.access.actor import ROLES
 from domo_core.proofs.service import agree
 
 GIVEN = json.loads(sys.argv[1])
@@ -342,7 +342,6 @@ async def house(factory, gatekeeper):
             ActionKind(
                 action_type="made." + GIVEN["tool"],
                 physical=True,
-                default_roles=list(ROLES),
                 description=GIVEN["kind_description"],
             )
         )

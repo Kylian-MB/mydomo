@@ -28,9 +28,10 @@ has lost its first owner by the end of ``test_household.py``), in the order of t
    answers) and builds the tool from that program (``tool_build`` with ``from_run``); no card. Once
    the build passed, her next message uses the tool (``t_lend_note``), which writes in her corner
    again;
-5. a tool whose operation costs (``t_order_pizzas``) stops before it spends: in the same turn
-   Domo calls it again with ``yes_for`` (the call is the ask), the page shows the request
-   waiting, no wake follows, and Dana's "oui" runs it once;
+5. a tool whose operation costs (``t_order_pizzas``) is not hers by natural access: the judge
+   lets its launch go, and it stops before it spends all the same; in the same turn Domo calls it
+   again with ``yes_for`` (the call is the ask), the page shows the request waiting, no wake
+   follows, and Dana's "oui" runs it once;
 6. the bounds are his settings (spec 12, 2026-11-21): a tool that launches another one eleven
    times (``t_fan_out``) is stopped at its chain's ``chain_launches`` (10 at the start, the first
    launch included), and its program reads the refusal; Domo raises the setting for that tool
@@ -80,6 +81,7 @@ from .support import (
     database_text,
     finish_the_first_launch,
     invite_and_join,
+    judged,
     no_new_reply,
     reply_text,
     send_and_wait,
@@ -561,13 +563,14 @@ def test_a_tool_that_costs_stops_for_a_yes_shown_as_waiting_and_her_oui_runs_it_
     expect(reply_text(opened)).to_have_text(TOOL_RESULT_PREFIX + "done", timeout=T)
     wait_for(stack, build_of(ORDER), "ready", seconds=BUILT_S)
 
-    # The launch stops at its begin, before it spends anything; in the same turn Domo calls the
-    # tool again with yes_for (the fake does, as the core tells him: that call is the ask, R20),
-    # and the request waits for her yes, shown with its card.
+    # A tool that costs is not hers by natural access: the judge lets the launch go (it is what
+    # she asked). The launch stops at its begin all the same, before it spends anything: a cost
+    # waits for her own yes, whatever the judge said. In the same turn Domo calls the tool again
+    # with yes_for (the fake does, as the core tells him: that call is the ask, R20), and the
+    # request waits for her yes, shown with its card.
     before = assistant_replies(dana).count()
-    asked = send_and_wait(
-        dana, "Order two pizzas for tonight.\n" + tool_message(f"t_{ORDER}", {"count": 2})
-    )
+    order = judged("do", tool_message(f"t_{ORDER}", {"count": 2}))
+    asked = send_and_wait(dana, "Order two pizzas for tonight.\n" + order)
     expect(reply_text(asked)).to_have_text(TOOL_RESULT_PREFIX + "waiting_for_confirmation")
     card = confirmation_card(asked)
     expect(card).to_have_attribute("data-confirmation-status", "pending", timeout=T)
