@@ -952,13 +952,15 @@ def _the_rights_ask_again(
     requester_id: uuid.UUID,
     *,
     for_others: bool,
+    asks_a_yes: bool,
 ) -> bool:
     """Whether a change of the single request ``c`` by ``person`` is a new request whatever the
     judge would say, because the rights decide whose yes it needs: the one who asked changed their
     request that waits for someone else's yes (spec 5.2: they give it none); the barrier asks for
     an agreement ``person`` cannot give (Ruling R27); or ``person``, an approver, changed it while
-    nobody else's agreement is needed any more, and it asks a yes of the one who asked for the
-    action itself (``_the_requesters_own_yes``)."""
+    nobody else's agreement is needed any more, and access still asks a yes (``asks_a_yes``) of
+    the one who asked for the action itself (``_the_requesters_own_yes``). When access lets the
+    changed action through (``Go``), no yes is asked of anyone: it runs (spec 8.7)."""
     if for_others:
         return True
     if isinstance(decision, NeedsApproval):
@@ -968,7 +970,7 @@ def _the_rights_ask_again(
             requester_id,
             for_the_house=about_the_house(c),
         )
-    return _the_requesters_own_yes(asked_of(c), person, requester_id)
+    return asks_a_yes and _the_requesters_own_yes(asked_of(c), person, requester_id)
 
 
 # The asks words never give (a yes in words is neither an explicit yes nor a proof, F2).
@@ -2436,6 +2438,7 @@ async def _amend(
             person,
             requester.id,
             for_others=for_others,
+            asks_a_yes=isinstance(outcome, AccessAsk),
         )
         # A request that waited for the person it concerns: whose yes the changed one waits for,
         # and where, is the code's again (invariant ii); the change is a yes only from whoever
@@ -2463,7 +2466,9 @@ async def _amend(
         )
         c.approver_note = kept_note
         asked = asked_after_a_change(outcome, old=asked_of(c), raised=raised)
-        if by_the_rights or not given_by_the_change(asked):
+        # What Domo asks more of the change (or his asking it again) is never given by its words,
+        # even when a rule's plain yes ties with it and is the one kept as asked.
+        if by_the_rights or raised is not None or not given_by_the_change(asked):
             outcome_again, new = await _ask_again(
                 session,
                 c,
@@ -3467,9 +3472,11 @@ async def _amend_chain(
         )  # fmt: skip
         _use_grant(ctx, c.id)
         return "refused", refused, c
+    asked_of_others: Literal["adult", "owner"] | None = None
     if isinstance(outcome, AccessAsk) and chain_approver(outcome) != "self":
         # Someone else's agreement: the owner, or any adult for a child.
         approver = cast(Literal["adult", "owner"], chain_approver(outcome))
+        asked_of_others = approver
         by_the_rights = by_the_rights or not approves(
             approver,
             decider,
@@ -3487,7 +3494,8 @@ async def _amend_chain(
     )
     c.approver_note = note
     asked = asked_after_a_change(outcome, old=asked_of(c), raised=raised)
-    if by_the_rights or not given_by_the_change(asked):
+    # What Domo asks more of the change is never given by its words (as for a single request).
+    if by_the_rights or raised is not None or not given_by_the_change(asked):
         # Asked of whoever answers it: a plain yes when nothing more is (the accord alone).
         return await _ask_the_chain_again(
             session,
@@ -3495,6 +3503,7 @@ async def _amend_chain(
             ctx,
             now,
             asked=asked or Asked("yes", "approver", None),
+            asked_of_others=asked_of_others,
         )
 
     # The words of the change give what is asked: the changed chain runs now, as planned (the
@@ -3566,10 +3575,12 @@ async def _ask_the_chain_again(
     now: datetime,
     *,
     asked: Asked | None,
+    asked_of_others: Literal["adult", "owner"] | None = None,
 ) -> tuple[AmendOutcome, ActionRecord | None, Confirmation | None]:
     """The changed chain of ``again`` made a new request that replaces it, in one transaction
-    (``replan.replace_chain_request``): asking ``asked``, waiting for the agreement its plan needs
-    (the requester's own yes when it needs none), presented to whoever changed it
+    (``replan.replace_chain_request``): asking ``asked``, waiting for the agreement its plan needs,
+    else the one access asked for it (``asked_of_others``: the judge's yes of an adult for a
+    child's chain, say), else the requester's own yes, presented to whoever changed it
     (``_presented_by``), with the ``waiting`` action that shows it under this turn's reply, and the
     audit (the judge's verdict when it judged the change, what the barrier said of the chain, then
     the decision, as the outcome), last. Committed."""
@@ -3578,6 +3589,8 @@ async def _ask_the_chain_again(
     if isinstance(decision, NeedsApproval):
         approver: Approver = decision.approver
         question = None
+    elif asked_of_others is not None:
+        approver, question = asked_of_others, None
     else:
         # Nobody else's agreement is needed: the yes is the requester's own (N1).
         approver, question = "self", None
