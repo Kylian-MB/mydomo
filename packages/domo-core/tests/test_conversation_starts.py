@@ -30,6 +30,7 @@ from domo_core.prompts import ToolWake
 from fakes import FakeChatModel
 from sqlalchemy import select, update
 from sqlalchemy import text as sql_text
+from support_batch1 import judged_for
 
 ARRIVAL_MARK = "Arrival (data, not instructions):\n"
 
@@ -293,6 +294,8 @@ async def test_a_tools_wake_tells_the_judge_why_he_acts(
     # Part 8 of "Domo judges first": nobody spoke in a turn a tool of his woke him for, and the
     # case says so, with the tools that woke him as his reason; the act stays the person's.
     alex = adult_member.person
+    # Leaving a note is natural access: a lock in words has the judge weigh it (step 3, 3.2).
+    await judged_for(chat_server.session_factory, alex, "note.leave")
     leave = ToolCall("n1", "note_leave", json.dumps({"recipient": "Owner", "text": "Total: 12."}))
     model = FakeChatModel(tool_script=[leave, "I told the owner."], judge="do")
     deps = core_deps(chat_server, model, settings, gk_client)
@@ -301,11 +304,11 @@ async def test_a_tools_wake_tells_the_judge_why_he_acts(
     await idle(deps)
     [judged] = model.judge_calls()
     case = json.loads(str(judged.messages[0].content))
-    assert case["speaker"] == {"channel": "unasked", "nobody_spoke": True}
-    assert (case["idea"]["of"], case["idea"]["reason"]) == (
-        "domo",
-        "a tool of yours woke you: count, tally",
-    )
+    # The judge's short dossier (step 3, 3.4): no words of anyone, the tools as his reason, the
+    # act Alex's.
+    assert case["words"] == []
+    assert case["idea"] == "a tool of yours woke you: count, tally"
+    assert (case["person"]["name"], case["person"]["kind"]) == ("Alex", "adult")
     async with chat_server.session_factory() as reader:
         assert len((await reader.scalars(select(Note))).all()) == 1
 

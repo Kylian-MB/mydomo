@@ -483,12 +483,11 @@ async def test_sending_to_someone_withdrawn_is_refused_before_any_launch(
             now=LIVE,
         )
         await writer.commit()
-    # His own idea: the owner's directive holds it back, and nothing is made nor sent. (Level 0
-    # does not read the owner's directives for the assistant, so it is the tool that refuses it:
-    # reported as a gap.)
+    # His own idea: the owner's directive holds it back before the tool runs (level 0 reads the
+    # owner's directives for the assistant too), and nothing is made nor sent.
     await handle_tool_call(mark(REASON), ctx=ctx, reply_id=reply_id)
     his = await handle_tool_call(send_call(reason=REASON), ctx=ctx, reply_id=reply_id)
-    assert _sent(his) == {"sent": False, "why": "owner_directive"}, his.model_result
+    assert (his.status, his.model_result["reason"]) == ("refused", "owner_directive")
     # The owner's own word passes access, yet nothing is made nor sent.
     owners = await handle_tool_call(send_call(), ctx=ctx, reply_id=reply_id)
     assert _sent(owners) == {"sent": False, "why": "owner_directive"}
