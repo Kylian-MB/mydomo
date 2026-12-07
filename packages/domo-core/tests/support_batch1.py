@@ -17,7 +17,7 @@ from typing import Any, cast
 
 from chat_support import ChatPilot
 from domo_common.gatekeeper_api import OutRequest, OutResponse
-from domo_common.sandbox_api import RunRequest
+from domo_common.sandbox_api import RunRequest, RunResult
 from domo_core.access import grants as access_grants
 from domo_core.access.grants import Bounds, On
 from domo_core.access.models import AccessGrant, AccessLock
@@ -34,7 +34,15 @@ from domo_core.llm.router import Route
 from domo_core.llm.spending import reserve
 from domo_core.llm.spending_models import ModelCall, SpendingLimit
 from domo_core.madetools.launch import HOUSE, ForWhom, LaunchDeps, Launched, launch
-from domo_core.madetools.models import ActionKind, LaunchStop, MadeTool, MadeToolVersion
+from domo_core.madetools.models import (
+    ActionKind,
+    BuildState,
+    LaunchStop,
+    MadeTool,
+    MadeToolVersion,
+    ToolBuild,
+)
+from domo_core.madetools.offered import READ_AS
 from domo_core.madetools.service import fingerprint
 from domo_core.outward.service import open_address
 from domo_core.prompts import ToolWake
@@ -253,15 +261,20 @@ def name_of(request: RunRequest) -> str:
 
 
 async def add_tool(
-    session_factory: Any, name: str, operations: dict[str, Any] | None = None
+    session_factory: Any,
+    name: str,
+    operations: dict[str, Any] | None = None,
+    *,
+    parameters: dict[str, Any] | None = None,
 ) -> MadeTool:
     """A ready tool ``name`` (Domo's), its version and its kind, declaring ``operations``
-    (``OPERATIONS`` by default); committed."""
+    (``OPERATIONS`` by default) and taking ``parameters`` (``TOOL_PARAMETERS`` by default);
+    committed."""
     async with session_factory() as writer:
         tool = MadeTool(
             name=name,
             description=f"Does {name}.",
-            parameters=TOOL_PARAMETERS,
+            parameters=TOOL_PARAMETERS if parameters is None else parameters,
             operations=OPERATIONS if operations is None else operations,
         )
         writer.add(tool)
@@ -283,6 +296,49 @@ async def add_tool(
         )
         await writer.commit()
         return tool
+
+
+# What a call of a split gives, and what it is asked: words that must reach no audit entry.
+LUNCH: dict[str, Any] = {"what": "lunch at the harbour", "amount": 42.5, "people": 2}
+
+
+def from_program(name: str) -> dict[str, Any]:
+    """What a result says of the program whose words it holds: the tool ``name``, built to reach
+    no address (the test tools declare none)."""
+    return {"program": name, "built_to_reach": [], "read_as": READ_AS}
+
+
+def answers(*outputs: RunResult) -> Callable[[RunRequest], RunResult]:
+    """A sandbox's answers, one per run, in order (the last one again after them)."""
+    given = list(outputs)
+
+    def run(request: RunRequest) -> RunResult:
+        return given.pop(0) if len(given) > 1 else given[0]
+
+    return run
+
+
+def done(output: Any) -> RunResult:
+    """A run that ended well, giving back ``output``."""
+    return RunResult(status="done", output=output, seconds=0.25)
+
+
+async def open_build(
+    server: Any, person: Person, *, name: str = "tally", state: BuildState = "building"
+) -> uuid.UUID:
+    """A build of ``name`` that ``person`` opened, in ``state``, opened now; committed."""
+    async with server.session_factory() as session:
+        build = ToolBuild(
+            name=name,
+            purpose=f"Keep the {name} of the household.",
+            opened_by=person.id,
+            state=state,
+            created_at=server.clock(),
+            last_progress_at=server.clock(),
+        )
+        session.add(build)
+        await session.commit()
+        return build.id
 
 
 def by_program(**programs: Program) -> FakeSandbox:

@@ -47,7 +47,7 @@ from domo_core.text import PlainStream
 from fakes import DEFAULT_USAGE, FakeAsk, FakeRefused, FakeSandbox, is_judge_call
 from pydantic import JsonValue
 from sqlalchemy import select
-from test_madetools_in_turn import BEGIN, LUNCH, add_tool
+from support_batch1 import BEGIN, LUNCH, add_tool
 
 # Far above a machine's pause: only a real hang ends a wait.
 HANG_SECONDS = 120.0
@@ -328,9 +328,10 @@ async def test_he_acts_after_the_gap_and_the_action_is_recorded(turns: Turns):
     listener = await turns.run(model)
     kinds = [type(event) for event in listener.events]
     assert kinds == [Words, AnswerGiven, Withdrawn, Acted, Words, Ended]
-    # Decided, run and recorded like any call: the yes-judge was asked about it.
+    # Decided, run and recorded like any call: a person's own name is theirs (natural access),
+    # so no judge is asked about it.
     assert await turns.actions() == [("profile.rename", "done")]
-    assert model.judged == 1
+    assert model.judged == 0
     assert await turns.kept() == ("Voilà, c'est fait maintenant.", "complete")
     # A turn that acted is not checked again: one question only.
     assert len(model.asked) == 1
