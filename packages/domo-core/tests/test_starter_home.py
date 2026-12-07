@@ -1161,6 +1161,30 @@ def test_a_name_over_the_world_s_bound_is_cut_and_said_never_the_whole_sync_lost
     assert len(home.stub.places["area:big"]["name"]) == 300
 
 
+def test_a_cover_that_opens_the_house_is_a_garage_door_and_a_shutter_stays_a_cover(home: Home):
+    """A garage, a gate or a door that moves is what opens the house (``access.marks``): its kind
+    says so; a shutter stays a cover."""
+    house = app.ha_places()
+    things = [
+        {"id": "cover.garage", "name": "Garage", "state": "closed", "class": "garage",
+         "area": None},
+        {"id": "cover.gate", "name": "Gate", "state": "closed", "class": "gate", "area": None},
+        {"id": "cover.shutter", "name": "Shutter", "state": "open", "class": "", "area": None},
+        {"id": "binary_sensor.front", "name": "Front", "state": "off", "class": "door",
+         "area": None},
+    ]  # fmt: skip
+    body = json.dumps({**house, "floors": [], "areas": [], "things": things})
+    answering(home, {"floors": {"status": 200, "headers": {}, "body": body}})
+    assert "error" not in home.call(do="sync")
+    kinds = {key: one["kind"] for key, one in home.stub.things.items()}
+    assert kinds == {
+        "cover.garage": "garage_door",
+        "cover.gate": "garage_door",
+        "cover.shutter": "cover",
+        "binary_sensor.front": "door",
+    }
+
+
 def test_a_house_with_no_floors_is_synced_with_its_rooms(home: Home):
     """A Home Assistant older than its floors answers the tool's template with an error: the
     rooms and things are read again without the floors, never the whole sync lost."""

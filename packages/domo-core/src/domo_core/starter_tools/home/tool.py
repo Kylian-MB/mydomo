@@ -565,6 +565,10 @@ def _places_of(house):
     return places
 
 
+# The classes of a cover that open the house.
+OPENINGS = ("garage", "gate", "door")
+
+
 def _things_of(house):
     """Every thing the house lists, named or not: its kind (its device class when it has one, a
     door or a window, else its domain, a light or a switch), its room when it has one, its state
@@ -578,11 +582,15 @@ def _things_of(house):
         domain = entity.partition(".")[0]
         label = str(one.get("name") or "") or None
         room = AREA + str(one["area"]) if one.get("area") else None
+        kind = str(one.get("class") or "") or domain
+        if domain == "cover" and kind in OPENINGS:
+            # What opens the house is told apart from a shutter: the garage, a gate, a door.
+            kind = "garage_door"
         things.append(
             {
                 "id": entity,
                 "name": label,
-                "kind": str(one.get("class") or "") or domain,
+                "kind": kind,
                 "place": room if room in rooms else None,
                 "state": {"state": str(one.get("state") or "")},
                 "can": CAN.get(domain, []),
