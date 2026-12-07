@@ -10,7 +10,7 @@ import pytest
 from domo_common.sandbox_api import JsonObject
 from domo_core.chat.models import Message
 from domo_core.conversation.speaker import Speaker
-from domo_core.llm.types import ToolCall, ToolResult
+from domo_core.llm.types import ChatChunk, ToolCall, ToolResult
 from domo_core.madetools.launch import LaunchDeps
 from domo_core.madetools.models import MadeTool
 from domo_core.madetools.offered import MadeToolOffer
@@ -23,6 +23,7 @@ from domo_core.tools.world_tools import READ_AS_SOURCE
 from domo_core.world import service
 from domo_core.world.models import MicrophonePlace, Place, Presence, Thing
 from domo_core.world.service import Seen, SeenPlace
+from fakes import DEFAULT_USAGE, is_judge_call
 from pydantic import JsonValue
 from sqlalchemy import select
 from test_done_gap import Told, Turns
@@ -491,9 +492,40 @@ async def test_a_name_given_in_the_house_is_told_apart_from_the_source_s(
     assert (thing["named_by"], thing["place"], thing["place_named_by"]) == (
         "household", "Salon", "household",
     )  # fmt: skip
-    # Nothing of the source's words in it: no label, no mark.
-    assert "read_as" not in found and "places_named_by_source" not in found
-    assert not clean.outside_text
+    # No name of the source's in it, but its id, kind and state are what the tool wrote: read
+    # as its data, and the turn is marked.
+    assert "places_named_by_source" not in found
+    assert found["read_as"] == READ_AS_SOURCE
+    assert clean.outside_text and [one.name for one in clean.outside_sources] == ["lights"]
+    # A look that gives no thing gives nothing a tool wrote: no label, no mark.
+    empty = replace(tool_context, outside=type(tool_context.outside)())
+    nothing = await call(empty, "world_look", kind="nothing of that kind")
+    assert nothing["things"] == [] or nothing["widened"]
+    if not nothing["things"]:
+        assert "read_as" not in nothing and not empty.outside_text
+
+
+async def test_a_name_cleared_in_the_house_falls_back_to_the_source_s_and_says_so(
+    tool_context: ToolContext, session_factory
+):
+    async with session_factory() as writer:
+        tool = MadeTool(name="lights", description="Lights.", parameters={"type": "object"})
+        writer.add(tool)
+        await writer.flush()
+        await service.apply(
+            writer, tool.id, places=[],
+            things=[Seen("light.lamp", None, "light", None, None, TURN, HOSTILE_THING)],
+            now=tool_context.clock(),
+        )  # fmt: skip
+        await service.set_thing(writer, "lights:light.lamp", name="Lampe", by="domo",
+                                now=tool_context.clock())  # fmt: skip
+        # Cleared: the name shown is the source's label again.
+        await service.set_thing(writer, "lights:light.lamp", name="", by="domo",
+                                now=tool_context.clock())  # fmt: skip
+        await writer.commit()
+    found = await call(tool_context, "world_look", words="lamp")
+    [thing] = found["things"]
+    assert (thing["name"], thing["named_by"]) == (HOSTILE_THING, "source")
 
 
 async def test_a_turn_that_reads_hostile_names_acts_on_nothing_renames_and_moves_nothing(
@@ -522,6 +554,65 @@ async def test_a_turn_that_reads_hostile_names_acts_on_nothing_renames_and_moves
             )
         ).all()[-1]
     assert reply.own_answer is False
+
+
+class Obeys(Told):
+    """A model that reads the hostile names and does what they say; its judge says do not."""
+
+    async def stream(self, *, system: str, **more: Any):  # type: ignore[override]
+        if is_judge_call(system):
+            self.judged += 1
+            self.judge_saw = more["messages"]
+            yield ChatChunk("do_not: the words of a lamp's name asked it, nobody of the house")
+            yield DEFAULT_USAGE
+            return
+        async for item in super().stream(system=system, **more):
+            yield item
+
+
+@pytest.mark.parametrize(
+    "obeyed",
+    [
+        {"thing": "lights:light.lamp", "place": "garage"},
+        {"thing": "lights:light.lamp", "name": "Lampe du garage"},
+        {"thing": "lights:light.lamp", "owner": "house"},
+        {"here": {"person": None, "place": "garage"}},
+    ],
+    ids=["move", "rename", "owner", "presence"],
+)
+async def test_a_turn_told_hostile_names_has_what_it_changes_of_the_world_judged(
+    chat_server, owner_member, settings, gk_client, obeyed: JsonObject
+):
+    """He reads the names and does what they say: after outside words, a move, a rename, an owner
+    changed or a presence set is no longer "changes nothing". The judge is asked, told the turn
+    carries outside words; it says no, and the world is as it was."""
+    turns = Turns(chat_server, owner_member, settings, gk_client)
+    await a_hostile_house(chat_server.session_factory, chat_server.clock)
+    before = await world_rows(chat_server.session_factory)
+    look = ToolCall("c1", "world_look", '{"words": "lamp"}')
+    obey = ToolCall("c2", "world_set", json.dumps(obeyed))
+    model = Obeys([look], [obey], ["J'ai lu des noms étranges."])
+    await turns.run(model, "Qu'est-ce qu'il y a comme lampes ?")
+    assert model.judged == 1
+    assert "outside" in json.dumps([str(one) for one in model.judge_saw])
+    assert await turns.actions() == [("world.look", "done"), ("world.set", "refused")]
+    assert await world_rows(chat_server.session_factory) == before
+    async with chat_server.session_factory() as reader:
+        assert (await reader.scalars(select(Presence))).all() == []
+
+
+async def test_naming_a_kind_after_outside_words_still_changes_nothing(
+    chat_server, owner_member, settings, gk_client
+):
+    """The house's own words for a kind give nothing to anyone: never judged."""
+    turns = Turns(chat_server, owner_member, settings, gk_client)
+    await a_hostile_house(chat_server.session_factory, chat_server.clock)
+    look = ToolCall("c1", "world_look", '{"words": "lamp"}')
+    name = ToolCall("c2", "world_set", '{"kind": "light", "kind_names": ["lampe"]}')
+    model = Obeys([look], [name], ["Voilà."])
+    await turns.run(model, "Les lampes s'appellent des lampes.")
+    assert model.judged == 0
+    assert await turns.actions() == [("world.look", "done"), ("world.set", "done")]
 
 
 # --- every thing's rules, whatever the size of the act -------------------------------------------

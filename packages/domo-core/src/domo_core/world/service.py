@@ -78,8 +78,8 @@ class SeenPlace:
 @dataclass(frozen=True)
 class PresenceSeen:
     """Someone a source saw: a person (their id, as text) or nobody known (``None``), in a place
-    or near a thing of the tool, how sure the source is (0 to 1) and after what (``home``,
-    ``microphone``, ``told``)."""
+    or near a thing of the tool, how sure the source is (0 to 1) and after what
+    (``PRESENCE_SOURCES``: ``house_system``, ``microphone``, ``told``)."""
 
     person: str | None
     place_source_id: str | None
@@ -575,7 +575,8 @@ async def _rows_shown(
                     state=None if word is None else str(word),
                     age_s=age,
                     owner=owner,
-                    named_by=thing_named_by(thing),
+                    # A name cleared in the house falls back to the source's label: its words.
+                    named_by=thing_named_by(thing) if thing.name else "source",
                     place_named_by="household" if place is None else place_named_by(place),
                 ),
             )
