@@ -124,12 +124,14 @@ KEEP_HEAR = (
 )
 KEPT_HEAR = "SELECT value FROM home_base WHERE name = 'hear'"
 # What a listen to Home Assistant plays when it opens: its own websocket dance, the token where
-# the mark stands (put in by the gatekeeper, never seen here), then every change of state.
+# the mark stands (put in by the gatekeeper, never seen here), then every change of state. It is
+# open once Home Assistant says it listens: a subscription it refuses closes the listen.
 OPENING = [
     {"expect": {"type": "auth_required"}},
     {"send": {"type": "auth", "access_token": "$secret"}},
     {"expect": {"type": "auth_ok"}},
     {"send": {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}},
+    {"expect": {"id": 1, "type": "result", "success": True}},
 ]
 HEARD_KEEP = {
     "id": "event.data.entity_id",

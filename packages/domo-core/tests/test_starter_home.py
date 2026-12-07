@@ -586,6 +586,8 @@ def test_sync_opens_the_listen_with_the_secret_by_reference(home: Home):
             {"send": {"type": "auth", "access_token": "$secret"}},
             {"expect": {"type": "auth_ok"}},
             {"send": {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}},
+            # Open once Home Assistant says it listens.
+            {"expect": {"id": 1, "type": "result", "success": True}},
         ],
         "keep": {
             "id": "event.data.entity_id",

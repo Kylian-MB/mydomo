@@ -461,6 +461,28 @@ async def test_a_closed_listen_is_no_longer_held(vault):
         assert await listens.close("home.events") is False
 
 
+async def test_a_subscription_the_house_refuses_closes_the_listen(vault):
+    """The opening ends on the subscription's answer: a house that refuses it closes the listen,
+    never one left open that hears nothing."""
+
+    async def refusing(connection: ServerConnection) -> None:
+        await connection.send(json.dumps({"type": "auth_required"}))
+        await connection.recv()
+        await connection.send(json.dumps({"type": "auth_ok"}))
+        await connection.recv()  # the subscription
+        refused = {"id": 1, "type": "result", "success": False, "error": {"code": "unknown"}}
+        await connection.send(json.dumps(refused))
+        await hold(connection)
+
+    put_token(vault)
+    async with FarSide(refusing) as far, listening(vault) as listens:
+        await listens.open(listen_to(far.port))
+        _, batches = await batches_until(
+            listens, "home.events", lambda _, b: b[-1].state != "opening"
+        )
+    assert (batches[-1].state, batches[-1].reason) == ("closed", "not_expected")
+
+
 def per_connection(*sent: Sequence[Any]) -> Script:
     """A house that sends ``sent[0]`` on its first connection, ``sent[1]`` on its second, ...,
     then holds each one open."""
