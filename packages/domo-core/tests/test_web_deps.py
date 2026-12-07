@@ -4,9 +4,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from domo_common.i18n import t
+from domo_core.access.models import AccessLock
 from domo_core.accounts.models import WebSession
 from domo_core.accounts.sessions import SESSION_COOKIE, create_session
-from domo_core.policy.models import PolicyRight
 from domo_core.web.deps import get_clock
 from sqlalchemy import select
 from web_support import in_language, reads_in
@@ -144,22 +144,22 @@ async def test_require_owner_still_asks_visitors_to_log_in(client):
 # --- require_action --------------------------------------------------------------------------
 
 
-async def a_right(session, owner_id, **fields) -> None:
-    """A right of the owner, written in the shared session (flushed)."""
+async def a_lock(session, setter, **fields) -> None:
+    """A lock on inviting, set by ``setter`` (``person:<id>`` or ``domo``), written in the shared
+    session (flushed)."""
     session.add(
-        PolicyRight(
-            action_type="household.invite",
-            summary="test right",
-            owner_words="",
-            created_by=owner_id,
-            created_at=datetime.now(UTC),
+        AccessLock(
+            scope_kind="type",
+            scope="household.invite",
+            reason="a lock of the test",
+            set_by=setter,
             **fields,
         )
     )
     await session.flush()
 
 
-async def test_a_page_for_an_action_is_for_whoever_the_rights_give_it_to(
+async def test_a_page_for_an_action_is_for_whoever_no_lock_keeps_from_it(
     client, session, owner_account, add_person, add_account
 ):
     adult = await add_person("Adult", "adult")
@@ -170,27 +170,27 @@ async def test_a_page_for_an_action_is_for_whoever_the_rights_give_it_to(
         account = await add_account(person, username)
         tokens[username] = await create_session(session, account.id, ttl=timedelta(days=1))
     owner_token = await create_session(session, owner_account.id, ttl=timedelta(days=1))
+    by_owner = f"person:{owner_account.person_id}"
 
     async def status(token: str) -> int:
         return (await client.get("/can-invite", headers=with_cookie(token))).status_code
 
-    # By default the owner's alone: inviting is in no role (ruling 14).
-    assert [await status(owner_token), await status(tokens["adult"])] == [200, 403]
-    assert [await status(tokens["child"]), await status(tokens["other"])] == [403, 403]
-    await a_right(session, owner_account.person_id, person_id=adult.id, access="allow")
-    assert await status(tokens["adult"]) == 200
+    # The page reads what keeps the type from someone, not who would be asked (design of step 3,
+    # ledger R47): with no lock, the page is open to every member of the household.
+    assert [await status(owner_token), await status(tokens["adult"])] == [200, 200]
+    assert [await status(tokens["child"]), await status(tokens["other"])] == [200, 200]
 
-    # A right of the person is theirs only; a right of a role is its people's.
-    await a_right(session, owner_account.person_id, person_id=other.id, access="allow")
-    assert [await status(tokens["other"]), await status(tokens["child"])] == [200, 403]
-    await a_right(session, owner_account.person_id, role="child", access="allow")
-    assert await status(tokens["child"]) == 200
+    # A lock on a person is theirs only; a lock on everyone the assistant set holds the others,
+    # never the owner (ruling R21).
+    await a_lock(session, by_owner, subject_kind="person", person_id=other.id)
+    assert [await status(tokens["other"]), await status(tokens["child"])] == [403, 200]
+    await a_lock(session, "domo", subject_kind="everyone")
+    assert [await status(tokens["child"]), await status(tokens["adult"])] == [403, 403]
+    assert await status(owner_token) == 200
 
-    # And taken away it is gone (even from the owner: the page follows the same rights as the
-    # tools a person is shown).
-    await a_right(
-        session, owner_account.person_id, person_id=owner_account.person_id, access="deny"
-    )
+    # The owner's own lock on himself holds him too: the page follows the same reading as the
+    # tools a person is shown.
+    await a_lock(session, by_owner, subject_kind="person", person_id=owner_account.person_id)
     assert await status(owner_token) == 403
 
 

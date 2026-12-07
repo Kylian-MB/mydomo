@@ -23,7 +23,14 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor, domo_actor
-from domo_core.access.level0 import Question, Rule, Who, holds_back, type_grant
+from domo_core.access.level0 import (
+    Question,
+    Rule,
+    Who,
+    asked_first_by,
+    holds_back,
+    type_grant,
+)
 from domo_core.access.question import roles_of, rules_of, who_of
 from domo_core.actions.catalog import (
     CLOSED_TO_DOMO,
@@ -66,6 +73,13 @@ class Gate:
     def owner(self) -> bool:
         """Whether it is the owner's gate: he holds every grant of the house by the base."""
         return self.who.owner
+
+    def asks_first(self, action_type: str) -> bool:
+        """Whether an "ask me first" lock holds ``action_type`` for them: open, yet not at once,
+        the yes of the one who set it first (never theirs: a lock they set asks nobody)."""
+        if action_type not in self.policy.known:
+            return False
+        return asked_first_by(self._question(action_type)) is not None
 
     def granted(self, action_type: str) -> bool:
         """Whether ``action_type`` is open and a grant on it holds now (the owner's, by the

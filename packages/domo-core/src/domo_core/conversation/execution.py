@@ -120,6 +120,7 @@ from domo_core.access.chain import ChainBasis
 from domo_core.access.decide import Approver, Go
 from domo_core.access.decide import Ask as AccessAsk
 from domo_core.access.decide import Stop as AccessStop
+from domo_core.access.question import effect_of
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
@@ -1450,6 +1451,10 @@ async def _through_access(
         why = outcome.said or None
         if ask != outcome.ask:
             by, why = "domo", raised_why
+        # What cannot be undone is said in the judge's question (design of step 3, part 3.4):
+        # whoever it warns is told, and ``memory.told`` keeps it with their answer, so that the
+        # judge reads next time that they know (decision 0004).
+        warned = by == "judge" and not effect_of(action, ctx.policy).undoable
         return await _waits(
             ctx,
             reply_id,
@@ -1457,7 +1462,7 @@ async def _through_access(
             arguments,
             action,
             decision,
-            Asked(ask, by, why),
+            Asked(ask, by, why, warned=warned),
             None,
             approver_at_least=carried,
             actor=actor,
@@ -1468,6 +1473,9 @@ async def _through_access(
             idea_reason=idea_reason,
             idea=idea,
             marked=taken is not None,
+            # His act in a person's turn that waits is replayed in that turn, for that person,
+            # never as a turn of his own for the house (``store.replayed_on_his_own``).
+            in_their_turn=actor.subject == "domo",
         )
     if waiting_for is not None or (
         raised_ask is not None and action.action_type not in JUDGED_WITHIN
@@ -1706,7 +1714,13 @@ async def _chain_through_access(
         asks: list[Asked | None] = []
         if isinstance(outcome, AccessAsk):
             by: AskedBy = "rule" if outcome.rule_id is not None else "judge"
-            asks.append(Asked(outcome.ask, by, outcome.said or None))
+            # A step that cannot be undone is said in the judge's question, as for one call.
+            warned = by == "judge" and any(
+                not effect_of(step.action, ctx.policy).undoable
+                for step in plan.steps
+                if step.action is not None
+            )
+            asks.append(Asked(outcome.ask, by, outcome.said or None, warned=warned))
         if raised_ask is not None:
             asks.append(Asked(raised_ask, "domo", raised_why))
         return await _waits(

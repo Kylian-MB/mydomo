@@ -20,8 +20,7 @@ from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.actions.described import DescribedAction
-from domo_core.confirmations.judge import RightsSay
-from domo_core.conversation.execution import consult_the_judge
+from domo_core.conversation.access_step import judged_once
 from domo_core.llm.catalog import UNKNOWN_PRICES, Catalog, ModelInfo, shipped_catalog
 from domo_core.llm.choices import provider_scope
 from domo_core.llm.costs import CHARS_PER_TOKEN, estimate_tokens, max_cost_usd, speech_cost_usd
@@ -422,16 +421,17 @@ async def test_the_judge_on_a_key_at_its_limit_is_not_called_and_asks_nothing(
         models=picker,
     )
 
-    judgement = await consult_the_judge(
+    judgement = await judged_once(
         ctx,
-        actor=ctx.actor,
-        action=DescribedAction("core", "profile.rename", None, "self_profile", "household"),
+        ctx.actor,
+        DescribedAction("core", "profile.rename", None, "self_profile", "household"),
         says="rename themselves",
-        rights=RightsSay(allowed=True, needs=None, question=None),
     )
 
-    # As when the judge does not answer: nothing is asked (2026-11-15), and no call is paid for.
-    assert (judgement.verdict, judgement.source) == ("do", "fallback")
+    # As when the judge does not answer: its rule decides (what is undone, free and their own
+    # goes: design of step 3, part 3.4), and no call is paid for.
+    assert not isinstance(judgement, str)
+    assert (judgement.verdict, judgement.fallback) == ("do", True)
     assert model.judge_calls() == []
     assert len(await calls_of(session_factory, key.id)) == 1  # the spending only
 
@@ -1003,13 +1003,18 @@ async def test_a_turn_audits_its_cost(owner_chat, last_audit_entry, session_fact
     assert (call.input_tokens, call.output_tokens, call.estimated) == (3, 2, False)
 
 
-async def test_a_known_yes_asks_no_model_to_read_it(adult_chat):
-    server = adult_chat.server
-    await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+async def test_a_known_yes_asks_no_model_to_read_it(owner_chat, gk_mock):
+    server = owner_chat.server
+    # A key of his that cannot be given back: the judge asks his own yes.
+    other = await add_key(server.session_factory, owner_chat.person.id)
+    waiting = await owner_chat.say_with_tool(
+        "key_remove", {"key": other.id}, judge="ask: it cannot be undone"
+    )
+    assert waiting.pending_confirmation_id is not None
     asked_before = len(server.requested)
-    adult_chat.use_model(FakeChatModel(["Done."]))
+    owner_chat.use_model(FakeChatModel(["Done."]))
 
-    answer = await adult_chat.say("oui")
+    answer = await owner_chat.say("oui")
 
     assert 'data-confirmation-status="executed"' in answer.cards_html
     # The code knows the phrase: the only model asked for is the conversation's, so a plain yes

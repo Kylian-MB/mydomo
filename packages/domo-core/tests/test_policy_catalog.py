@@ -138,6 +138,13 @@ PEOPLE_GESTURE_ACTIONS = {
     "people.owner_rule_keep",
     "people.owner_rule_remove",
 }
+# The assistant saying a real danger for his next action (``confirmation.emergency``): everyone's,
+# a guest's too.
+EMERGENCY_ACTIONS = {"confirmation.emergency"}
+# Access itself (step 3, natural access): looking at who holds what, giving, locking, unlocking
+# and withdrawing. Everyone's, a guest's too: the code of ``access.grants`` says who may give or
+# lock what.
+ACCESS_ACTIONS = {"access.look", "access.give", "access.lock", "access.unlock", "access.withdraw"}
 # What the assistant knows of a person, and forgetting it, asked by that person: everyone's.
 OWN_RECORD_ACTIONS = {"people.look", "people.forget_me"}
 # Reading the roles he made and the access he promised, and the owner's directives.
@@ -212,6 +219,8 @@ MEMBER_ACTIONS = {
     *ASKING_ACTIONS,
     *CHILD_OUTWARD_ACTIONS,
     *OWN_RECORD_ACTIONS,
+    *EMERGENCY_ACTIONS,
+    *ACCESS_ACTIONS,
 }
 # What everyone has of their own texts, a guest too: the texts they read, their writing note and
 # their language (spec 4.7).
@@ -227,8 +236,6 @@ OWNER_ACTIONS = {
     "policy.update",
     # The name the whole house calls Domo by: the owner's alone, in a turn of their own.
     "house.name_domo",
-    "rights.propose",
-    "rights.apply",
     "successors.show",
     "successors.set",
     "successors.note_death",
@@ -263,8 +270,9 @@ def test_catalog_matches_the_plan_table():
     # The people of the house (a child's mark lifted by the assistant too); voice, judge, manner,
     # house name; the rules a former owner wrote (look, keep, remove); more thinking, the shelf,
     # the families of tools; taking a starter tool in, looking in the world and correcting it;
-    # reading a sheet of the library.
-    assert len(KNOWN_ACTIONS) == 143
+    # reading a sheet of the library; access itself (its five types) and the assistant's word
+    # of a danger, the rights writer's two types gone.
+    assert len(KNOWN_ACTIONS) == 147
 
 
 def test_handing_the_owners_role_over_is_the_owners_alone_and_judged():
@@ -320,8 +328,8 @@ def test_the_chain_is_for_the_members_not_the_guest():
 def test_no_type_asks_a_yes_by_default():
     """The owner's decision of 2026-11-15: what a person asks for and Domo understood is done.
     The catalog holds no yes of its own any more (it had one for the hand-over of the owner's
-    role, the list of successors, a death undone and applying rights): asking is the judge's,
-    Domo's, or a rule the owner set himself."""
+    role, the list of successors, a death undone and applying rights, now gone): asking is the
+    judge's, Domo's, or a lock the owner set himself."""
     from domo_core.actions import catalog
 
     for gone in ("ALWAYS_ASKED", "ALWAYS_EXPLICIT_ACTIONS", "floor_of"):
@@ -331,7 +339,6 @@ def test_no_type_asks_a_yes_by_default():
         "household.transfer_ownership",
         "successors.set",
         "successors.undo_death",
-        "rights.apply",
     ):
         assert needs_the_judge(action) and action in OWNER_ONLY_ACTIONS
 
@@ -392,6 +399,8 @@ def test_who_may_use_what_matches_the_plan_table():
             *ASKING_ACTIONS,
             *GUEST_OUTWARD_ACTIONS,
             *OWN_RECORD_ACTIONS,
+            *EMERGENCY_ACTIONS,
+            *ACCESS_ACTIONS,
         },
     } == ALLOWED_ACTIONS
 
@@ -598,12 +607,13 @@ def test_what_changes_nothing_passes_without_the_judge():
         "note.list_sent",
         "policy.show",
         "successors.show",
-        "rights.propose",
         "confirmation.remind",
         "confirmation.expire",
         "confirmation.require_explicit",
         "confirmation.ask_before",
         "confirmation.own_idea",
+        # The assistant saying a real danger for his next action changes nothing by itself.
+        *EMERGENCY_ACTIONS,
         *ASKING_ACTIONS,
         "models.choose",
         "models.step_up",

@@ -91,6 +91,11 @@ def _named(ctx: ToolContext, actor: Actor, settings: PolicySettings) -> str:
 
 
 def _words(ctx: ToolContext) -> tuple[str, ...]:
+    """The person's words the judge reads. In a turn a plan woke the assistant for, the exact
+    words the plans due keep (checked when they were set; none for a plan he made alone): nobody
+    wrote anything then, and what they asked is in those words."""
+    if ctx.due_plans:
+        return tuple(plan.their_words for plan in ctx.due_plans if plan.their_words)
     said = () if ctx.said is None else (ctx.said,)
     return (*said, *ctx.said_later)
 
@@ -161,6 +166,9 @@ async def decided(
 ) -> Outcome | Undecided:
     """Whether the call runs now (see the module docstring); ``danger``: the real danger Domo
     said for it (``emergency``), which the judge reads when a lock forbids it."""
+    # Here, not at the top: the describing reads the confirmations, which read this.
+    from domo_core.confirmations.describe import describe_for_people
+
     things: tuple[UUID, ...] = ()
     unknown = False
     with anyio.move_on_after(_FACTS_SECONDS + JUDGE_SECONDS):
@@ -181,7 +189,9 @@ async def decided(
                     words=_words(ctx),
                     memories=await _memories(session, sorted(ctx.memories_found)),
                     idea=None if idea is None else (idea.reason or "his own idea"),
-                    says=action.target or "",
+                    # What the call does in plain words, as a chain's steps are told: never a
+                    # bare id the judge cannot read ("person:<id>").
+                    says=describe_for_people(action, arguments, REFERENCE),
                     extra={} if danger is None else {"danger": danger},
                 )
                 judge = AccessJudge(session, model, context, local)

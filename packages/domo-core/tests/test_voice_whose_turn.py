@@ -15,10 +15,9 @@ from typing import Any
 
 import pytest
 from chat_support import dump
-from domo_core.access.actor import Actor
+from domo_core.access.grants import Bounds, On, set_lock
+from domo_core.accounts.actors import actor_of as person_actor_of
 from domo_core.accounts.models import Person
-from domo_core.actions.catalog import DEFAULT_POLICY
-from domo_core.actions.described import DescribedAction
 from domo_core.channels.page.abilities import PAGE
 from domo_core.channels.page.speaker import page_speaker
 from domo_core.channels.voice import session as session_module
@@ -42,8 +41,6 @@ from domo_core.identity.models import IdentityClue
 from domo_core.llm.speech.client import Print
 from domo_core.llm.types import ChatChunk, ChatUsage, ToolCall
 from domo_core.memory.models import Memory
-from domo_core.policy.barrier import Refuse, identity_judged, may_act_weakly
-from domo_core.policy.decision import decide_now
 from domo_core.prompts import ToolWake
 from domo_core.proofs.kinds import PROOF_KINDS, SpokenPhraseProof, phrase_ref
 from domo_core.proofs.service import agree
@@ -196,9 +193,11 @@ async def written(session_factory) -> str:
     return repr([tuple(row) for row in rows]) + "\n".join(entries)
 
 
-def voice_clues_told(call: Any) -> list[dict[str, str]]:
-    """The clues of the speaker a judge's call was told, each as its kind and how it weighs."""
-    found: list[dict[str, str]] = []
+def unsure_told(call: Any) -> bool:
+    """Whether a judge's call was told that the voice may not be the person's: the dossier of
+    access says it in ``person.unsure`` (the speaker's clues themselves are the code's, never the
+    judge's)."""
+    found: list[bool] = []
 
     def walk(node: object) -> None:
         if isinstance(node, str):
@@ -207,8 +206,9 @@ def voice_clues_told(call: Any) -> list[dict[str, str]]:
             except ValueError:
                 return
         elif isinstance(node, dict):
-            if "kind" in node and "weighs" in node:
-                found.append({"kind": node["kind"], "weighs": node["weighs"]})
+            person = node.get("person")
+            if isinstance(person, dict) and "unsure" in person:
+                found.append(person["unsure"] is True)
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):
@@ -216,7 +216,7 @@ def voice_clues_told(call: Any) -> list[dict[str, str]]:
                 walk(value)
 
     walk([dump(m) for m in call.messages])
-    return found
+    return any(found)
 
 
 def model_saw(model: FakeChatModel) -> str:
@@ -333,12 +333,36 @@ async def test_a_voice_that_contradicts_keeps_no_proof_alive(
 # --- the proof awaited ------------------------------------------------------------------------
 
 
+# The assistant asks a proof himself (``ask_before_acting``): the judge of access asks a proof
+# only of something sensitive, and the owner's own rename asks him nothing (ruling R5).
+PROOF_FIRST = ToolCall(
+    "p1", "ask_before_acting", json.dumps({"ask": "proof", "reason": "it does not sound like him"})
+)
+
+
 def asks_a_proof(judge: str | list[str] = "proof: not sure") -> FakeChatModel:
-    """A model that renames the person, which the judge holds for a proof."""
+    """A model that renames the person, asking a proof first."""
     return FakeChatModel(
-        tool_script=[ToolCall("c1", "profile_rename", '{"name": "Alex B"}'), "Say your phrase."],
+        tool_script=[
+            PROOF_FIRST,
+            ToolCall("c1", "profile_rename", '{"name": "Alex B"}'),
+            "Say your phrase.",
+        ],
         judge=judge,
     )
+
+
+async def owners_words_on(session_factory, action_type: str) -> None:
+    """The owner's own lock with words on ``action_type``: his act then goes to the judge, who
+    asks what the test scripts (the owner holds every grant, ruling R5, and is asked nothing
+    otherwise)."""
+    async with session_factory() as writer:
+        owner = (await writer.scalars(select(Person).where(Person.role == "owner"))).one()
+        await set_lock(
+            writer, person_actor_of(owner), On("person", person_id=owner.id), "type",
+            action_type, "a lock of the test", Bounds(words="ask me first, in my own voice"),
+        )  # fmt: skip
+        await writer.commit()
 
 
 async def a_proof_is_asked(h: House, page: Any, session_factory, owner: Person) -> Confirmation:
@@ -379,8 +403,7 @@ async def test_a_right_phrase_from_a_voice_that_contradicts_is_verified_and_the_
     assert h.vault.seen == [PHRASE]
     # The judge read the voice against the person, and asked another proof: nothing decided.
     [judged] = h.model.judge_calls()[judged_before:]
-    case = json.dumps([dump(m) for m in judged.messages])
-    assert '\\"against\\"' in case or '"against"' in case
+    assert unsure_told(judged)
     assert await status_of(session_factory, c) == "pending"
     assert await name_of(session_factory, owner) == "Alex"
     assert h.woken.contents() == [{"proof": "another_proof"}]
@@ -415,7 +438,7 @@ async def test_alexs_phrase_in_a_voice_read_as_pauls_is_weighed_and_never_writte
     await page.hears(PHRASE)
     assert h.vault.seen == [PHRASE]
     [case] = h.model.judge_calls()[judged:]
-    assert {"kind": "voice", "weighs": "against"} in voice_clues_told(case)
+    assert unsure_told(case)
     assert await status_of(session_factory, c) == "pending"
     assert h.woken.contents() == [{"proof": "another_proof"}]
     assert await said_by(session_factory, paul) == []
@@ -435,6 +458,7 @@ async def test_paul_is_answered_at_alexs_page_while_alex_awaits_a_proof(
     h = house(
         FakeChatModel(
             tool_script=[
+                PROOF_FIRST,
                 ToolCall("c1", "profile_rename", '{"name": "Alex B"}'),
                 "Say your phrase.",
                 "Of course, Paul.",
@@ -537,6 +561,7 @@ def invites(judge: list[str]) -> FakeChatModel:
 
 
 async def a_request_waits(page: Any, session_factory) -> Confirmation:
+    await owners_words_on(session_factory, "household.invite")
     await page.hears("Invite Robin as a guest.")
     async with session_factory() as reader:
         [c] = (await reader.execute(select(Confirmation))).scalars().all()
@@ -558,7 +583,7 @@ async def test_a_strangers_short_yes_to_a_sensitive_request_does_not_agree_by_it
     assert (found.status, found.ask, found.asked_by) == ("pending", "proof", "judge")
     # The judge weighed who agreed, with the clues of the voice.
     # The judge weighed who agreed, with the clue of a voice too short to tell.
-    assert {"kind": "voice", "weighs": "unknown"} in voice_clues_told(h.model.judge_calls()[-1])
+    assert unsure_told(h.model.judge_calls()[-1])
 
 
 async def test_the_persons_own_yes_after_their_long_sentence_agrees(house, session_factory, owner):
@@ -630,9 +655,10 @@ async def test_a_short_no_the_judge_takes_for_theirs_refuses(house, heard, sessi
     assert await status_of(session_factory, c) == "refused"
     # Weighed with the clues of the voice: the judge was asked about dropping that request.
     [_, weighed] = h.model.judge_calls()
-    assert {"kind": "voice", "weighs": "unknown"} in voice_clues_told(weighed)
+    assert unsure_told(weighed)
     told = weighed.system + json.dumps([dump(m) for m in weighed.messages])
-    assert "confirmation.expire" in told and f"confirmation:{c.id}" in told
+    # The request is named by what it would do, never by its id (the dossier of access).
+    assert "confirmation.expire" in told and "Robin" in told
 
 
 @pytest.mark.parametrize(
@@ -675,7 +701,7 @@ async def test_a_short_yes_the_judge_takes_for_theirs_agrees(house, heard, sessi
     await page.hears("yes")
     assert await status_of(session_factory, c) == "executed"
     [_, weighed] = h.model.judge_calls()
-    assert {"kind": "voice", "weighs": "unknown"} in voice_clues_told(weighed)
+    assert unsure_told(weighed)
 
 
 async def test_a_sure_no_refuses_at_once_with_no_judge(house, session_factory, owner):
@@ -771,44 +797,6 @@ def test_a_voice_heard_at_someone_elses_page_says_so(owner, paul, live_clock):
     assert actor_of(speaker, paul).page_person_id == owner.id
 
 
-def test_nothing_is_ordinary_for_a_voice_at_someone_elses_page():
-    at_their_page = Actor(uuid.uuid4(), "adult", standing="unsure", page_person_id=uuid.uuid4())
-    unsure = Actor(uuid.uuid4(), "adult", standing="unsure")
-    assert may_act_weakly("profile.rename", DEFAULT_POLICY)
-    assert not identity_judged(unsure, "profile.rename", DEFAULT_POLICY, None, "do")
-    assert identity_judged(at_their_page, "profile.rename", DEFAULT_POLICY, None, "do")
-
-
-async def test_the_page_persons_rules_count_for_a_voice_heard_there(
-    session_factory, owner, add_member, live_clock
-):
-    tom = await add_member("Tom", "child")
-    look = DescribedAction("core", "net.look", None, "read", "household")
-    async with session_factory() as session:
-        alone = await decide_now(
-            session,
-            Actor(owner.id, "owner", standing="unsure"),
-            look,
-            DEFAULT_POLICY,
-            live_clock(),
-        )
-        as_tom = await decide_now(
-            session, Actor(tom.id, "child", standing="unsure"), look, DEFAULT_POLICY, live_clock()
-        )
-        at_toms_page = await decide_now(
-            session,
-            Actor(owner.id, "owner", standing="unsure", page_person_id=tom.id),
-            look,
-            DEFAULT_POLICY,
-            live_clock(),
-        )
-    assert not isinstance(alone, Refuse)
-    # What the owner wrote for Tom is not escaped by sounding like Alex at Tom's page.
-    assert isinstance(as_tom, Refuse)
-    assert isinstance(at_toms_page, Refuse)
-    assert at_toms_page.reason == as_tom.reason
-
-
 async def test_what_he_keeps_to_himself_is_not_brought_in_when_unsure(
     house, heard, session_factory, owner
 ):
@@ -868,6 +856,7 @@ async def test_kept_words_not_the_persons_are_dropped_and_theirs_answered(
 def renames_with_a_proof() -> FakeChatModel:
     return FakeChatModel(
         tool_script=[
+            PROOF_FIRST,
             ToolCall("c1", "profile_rename", '{"name": "Alex B"}'),
             "Say your phrase.",
             "Say your phrase, please.",
@@ -913,6 +902,7 @@ async def test_the_phrase_after_three_exchanges_is_weighed_never_written(
     h = house(
         FakeChatModel(
             tool_script=[
+                PROOF_FIRST,
                 ToolCall("c1", "profile_rename", '{"name": "Alex B"}'),
                 "Say your phrase.",
                 "To Alex B.",
@@ -1146,7 +1136,7 @@ async def test_an_unknown_voice_in_a_window_is_weighed_before_any_model(
     assert h.vault.seen == [PHRASE]
     assert len(h.attention.asked) == asked
     [case] = h.model.judge_calls()[judged:]
-    assert {"kind": "voice", "weighs": "against"} in voice_clues_told(case)
+    assert unsure_told(case)
     assert await status_of(session_factory, c) == "pending"
     assert h.woken.contents() == [{"proof": "another_proof"}]
     for word in ("horses", "dawn"):
@@ -1196,7 +1186,7 @@ async def test_alexs_phrase_misread_as_the_page_persons_at_pauls_page_is_weighed
         await living.hears(PHRASE)
         assert pauls.vault.seen == [PHRASE]
         [case] = paul_model.judge_calls()[judged:]
-        assert {"kind": "voice", "weighs": "against"} in voice_clues_told(case)
+        assert unsure_told(case)
         assert await status_of(session_factory, c) == "pending"
         assert pauls.woken.contents() == [{"proof": "another_proof"}]
         assert await said_by(session_factory, paul) == []
@@ -1585,24 +1575,6 @@ async def test_a_yes_raised_by_a_doubt_is_met_by_the_persons_own_sure_yes(
     assert await status_of(session_factory, c) == "executed"
 
 
-async def test_a_sure_voice_at_someone_elses_page_acts_with_its_own_rights(
-    session_factory, owner, add_member, live_clock
-):
-    # Case 6 of the final wave: Alex, sure (a proof given here), at Tom's page: Alex's own rights,
-    # not the stricter of Alex's and Tom's.
-    tom = await add_member("Tom", "child")
-    look = DescribedAction("core", "net.look", None, "read", "household")
-    async with session_factory() as session:
-        at_toms_page = await decide_now(
-            session,
-            Actor(owner.id, "owner", standing="sure", page_person_id=tom.id),
-            look,
-            DEFAULT_POLICY,
-            live_clock(),
-        )
-    assert not isinstance(at_toms_page, Refuse)
-
-
 def a_doubted_request_then_a_typed_yes() -> FakeChatModel:
     return FakeChatModel(
         tool_script=[
@@ -1614,18 +1586,19 @@ def a_doubted_request_then_a_typed_yes() -> FakeChatModel:
     )
 
 
-async def test_a_proof_asked_at_the_request_for_a_doubted_requester_is_met_by_a_sure_yes(
+async def test_a_doubted_requester_is_asked_a_yes_met_by_a_sure_yes(
     house, heard, session_factory, owner, live_clock
 ):
-    # Case 10, at creation: the judge asked a proof only because the voice that asked was too
-    # short to tell; the person then types "yes" at their own signed-in page: that is enough.
+    # Case 10, at creation: the judge doubts only who asked (a voice too short to tell); for an
+    # act that is not sensitive access asks a plain yes of them, never a proof (part 3.4). The
+    # person then types "yes" at their own signed-in page: that is enough.
     h = house(a_doubted_request_then_a_typed_yes())
     page = h.page(MIC)
     heard.speaker = too_short(owner)
     await page.hears("Invite Robin as a guest.")
     async with session_factory() as reader:
         [c] = (await reader.execute(select(Confirmation))).scalars().all()
-    assert (c.status, c.ask, c.asked_by, c.ask_before_doubt) == ("pending", "proof", "judge", "yes")
+    assert (c.status, c.ask, c.asked_by) == ("pending", "yes", "judge")
     typed = page_speaker(owner.id, live_clock())
     conversation = Conversation(h.deps.turn)
     _, reply = await conversation.say(owner, "yes", typed)
@@ -1633,16 +1606,6 @@ async def test_a_proof_asked_at_the_request_for_a_doubted_requester_is_met_by_a_
     await conversation.answer(owner, reply.id, TurnRequest(typed, PAGE), Collected())
     await h.turns_over()
     assert await status_of(session_factory, c) == "executed"
-
-
-async def test_a_proof_the_judge_asks_of_a_sure_requester_stays(house, session_factory, owner):
-    # Not doubted: a proof the judge asked for the action itself is not lowered by any yes.
-    h = house(a_doubted_request_then_a_typed_yes())
-    page = h.page(MIC)
-    await page.hears("Invite Robin as a guest.")
-    async with session_factory() as reader:
-        [c] = (await reader.execute(select(Confirmation))).scalars().all()
-    assert (c.ask, c.asked_by, c.ask_before_doubt) == ("proof", "judge", None)
 
 
 def test_an_ordinary_sentence_is_a_copy_only_if_it_began_with_the_one_taken():

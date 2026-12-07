@@ -802,6 +802,9 @@ def _sets_at_once(gate: Gate, *, refuses: bool = True) -> bool:
         if refuses:
             raise InvalidArguments("not_possible", _HOUSE_SET_DENIED)
         return False
+    if gate.asks_first(HOUSE_SET):
+        # The owner's "ask me first" on it: never at once, his yes first (ruling R2).
+        return False
     return gate.who.kind == "assistant" or gate.granted(HOUSE_SET)
 
 

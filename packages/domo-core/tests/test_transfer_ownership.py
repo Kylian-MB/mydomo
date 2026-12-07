@@ -4,9 +4,9 @@ way round.
 
 The role is the owner's alone and no right moves that. The new owner does not have to agree. The
 old owner becomes an adult and keeps their account. In the same transaction the requests of the
-new owner that waited for the owner's yes wait for their own, and their personal rights are
-paused. The pages follow the role at the next request. There is exactly one owner at every
-moment.
+new owner that waited for the owner's yes wait for their own, and the grants given to them end
+(the owner holds every grant by the base). The pages follow the role at the next request. There
+is exactly one owner at every moment.
 
 The chat pilots talk with Domo on a live server (see ``chat_support.py``); the service and the
 tool are also tried directly.
@@ -22,13 +22,14 @@ import pytest
 from chat_support import Card, status_of
 from domo_common.i18n import t
 from domo_core.access.actor import Actor
+from domo_core.access.grants import NotAllowed
+from domo_core.access.models import AccessGrant
 from domo_core.accounts.models import Account, Person
 from domo_core.accounts.sessions import SESSION_COOKIE, create_session
 from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.describe import describe_for_people
 from domo_core.confirmations.models import Confirmation
-from domo_core.confirmations.store import ANSWER_EXPLICITLY
 from domo_core.conversation.execution import NOT_ALLOWED_DETAIL
 from domo_core.household.service import (
     OWNERSHIP_NOTE_DAYS,
@@ -40,7 +41,6 @@ from domo_core.household.service import (
 from domo_core.household.settings import InvalidSetting, validate_setting
 from domo_core.llm.types import ToolCall
 from domo_core.people.models import MadeRole
-from domo_core.policy.models import PolicyRight
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.registry import TOOLS
@@ -179,9 +179,12 @@ async def test_the_old_owner_keeps_their_account_and_the_conversation(
 
 
 async def test_the_new_owners_requests_now_wait_for_their_own_yes(
-    owner_chat, adult_chat, adult_member, grant, approver_of, last_audit_entry
+    owner_chat, adult_chat, adult_member, lock_access, approver_of, last_audit_entry
 ):
-    await grant("household.invite", person=adult_member.person, access="allow", approver="owner")
+    # The owner's "ask me first" on Alex's invitations.
+    await lock_access(
+        "household.invite", person=adult_member.person, by=owner_chat.person, ask_me_first=True
+    )
     asked = await adult_chat.say_with_tool(
         "household_invite", {"display_name": "Lou", "role": "child"}
     )
@@ -204,10 +207,12 @@ async def test_requests_that_waited_for_the_owner_now_wait_for_the_new_one(
     adult_member,
     live_adult_client,
     live_owner_client,
-    grant,
+    lock_access,
     count_notes,
 ):
-    await grant("note.leave", person=child_member.person, approver="owner")
+    await lock_access(
+        "note.leave", person=child_member.person, by=owner_chat.person, ask_me_first=True
+    )
     reply = await child_chat.say_with_tool("note_leave", {"recipient": "Owner", "text": "Hello"})
     assert reply.model_results[-1]["by"] == "the owner"
     waiting = f'data-confirmation-id="{reply.pending_confirmation_id}"'
@@ -226,25 +231,26 @@ async def test_requests_that_waited_for_the_owner_now_wait_for_the_new_one(
     assert await count_notes() == 1
 
 
-async def test_the_new_owners_personal_rights_are_paused_and_the_old_owner_keeps_their_account(
-    owner_chat, adult_member, grant, session_factory, last_audit_entry
+async def test_the_new_owners_own_grants_end_and_the_old_owner_keeps_their_account(
+    owner_chat, adult_member, give_access, session_factory, last_audit_entry
 ):
-    right = await grant("note.leave", person=adult_member.person, ask="yes")
+    given = await give_access("note.leave", person=adult_member.person)
     await hand_over(owner_chat, "Alex")
     async with session_factory() as reader:
-        row = (
-            await reader.execute(select(PolicyRight).where(PolicyRight.id == right.id))
-        ).scalar_one()
-    # Paused, not lost: the new owner is not held back by limits that were set for an adult.
-    assert row.paused_at is not None and row.revoked_at is None
+        row = await reader.get(AccessGrant, given.id)
+    # Ended, kept as history: the owner holds every grant by the base (ruling R5).
+    assert row is not None and row.ended_at is not None
     assert (await last_audit_entry("household.ownership_transferred")).details["paused"] == 1
     assert (await owner_chat.say("hello")).status == "complete"
 
 
 async def test_the_model_is_told_how_many_requests_and_rights_the_hand_over_moved(
-    owner_member, adult_chat, adult_member, grant, session_factory, live_clock
+    owner_member, adult_chat, adult_member, lock_access, give_access, session_factory, live_clock
 ):
-    await grant("household.invite", person=adult_member.person, access="allow", approver="owner")
+    await lock_access(
+        "household.invite", person=adult_member.person, by=owner_member.person, ask_me_first=True
+    )
+    await give_access("note.leave", person=adult_member.person, by=owner_member.person)
     await adult_chat.say_with_tool("household_invite", {"display_name": "Lou", "role": "child"})
     outcome = await TOOLS[TOOL].execute(
         {"person": "Alex"}, context(owner_member.person, session_factory, live_clock)
@@ -280,67 +286,27 @@ async def test_a_hand_over_asked_for_and_understood_is_done_without_a_request(
         assert requests.scalar_one() == 0
 
 
-async def test_a_judge_that_does_not_answer_does_not_hold_the_hand_over_back(
+async def test_a_judge_that_does_not_answer_asks_the_owner_before_the_hand_over(
     owner_chat, adult_member, person_row, last_audit_entry
 ):
-    # An answer that is no verdict: the fallback is "do", never a yes to ask.
+    # An answer that is no verdict: the fallback of access (part 3.4) asks a yes of what
+    # cannot be undone, never "do".
     reply = await owner_chat.say_with_tool(TOOL, {"person": "Alex"}, judge="well, perhaps")
-    assert reply.actions == [{"tool": TOOL, "status": "done"}]
-    assert (await person_row(adult_member.person)).role == "owner"
-    verdict = (await last_audit_entry("judge.verdict")).details
-    assert (verdict["verdict"], verdict["source"]) == ("do", "fallback")
-
-
-async def test_the_owners_own_rule_on_the_hand_over_still_asks_what_it_asks(
-    owner_chat, adult_member, grant, person_row, confirmation_ask
-):
-    # "To hand my role over, always ask me a proof": his rule, whatever the judge says.
-    await grant(ACTION_TYPE, person=owner_chat.person, ask="proof")
-    reply = await owner_chat.say_with_tool(TOOL, {"person": "Alex"}, judge="do")
     assert reply.actions == [{"tool": TOOL, "status": "waiting"}]
-    assert await confirmation_ask(reply.pending_confirmation_id) == ("proof", "rule", None)
     assert (await person_row(adult_member.person)).role == "adult"
+    verdict = (await last_audit_entry("judge.verdict")).details
+    assert (verdict["verdict"], verdict["source"]) == ("ask", "fallback")
 
 
-async def test_the_judge_may_ask_a_firm_yes_of_the_hand_over(
+async def test_the_judge_may_ask_a_yes_of_the_hand_over(
     owner_chat, adult_member, confirmation_status, confirmation_ask
 ):
+    # A firm yes and its classifier are gone: the judge asks a yes, given in the owner's words.
     reply = await owner_chat.say_with_tool(TOOL, {"person": "Alex"}, judge=FIRM)
-    # Domo is told how the yes can be given.
-    assert reply.model_results[-1]["answer_with"] == ANSWER_EXPLICITLY
-    assert await confirmation_ask(reply.pending_confirmation_id) == (
-        "explicit_yes",
-        "judge",
-        "a big step",
-    )
-    owner_chat.use_model(FakeChatModel(["Il faut un oui plus ferme."]))
+    assert (await confirmation_ask(reply.pending_confirmation_id))[:2] == ("yes", "judge")
+    owner_chat.use_model(FakeChatModel(["C'est fait."]))
     await owner_chat.say("oui")
-    assert await confirmation_status(reply.pending_confirmation_id) == "pending"
-    await owner_chat.say("je confirme")
     assert await confirmation_status(reply.pending_confirmation_id) == "executed"
-
-
-async def test_a_firm_yes_in_the_owners_own_words_hands_the_role_over(
-    owner_chat, adult_member, confirmation_status, person_row, session_factory
-):
-    """The owner's trial of 0.8.0: "oui", then "Oui, je t'ai déjà dit que c'était ok" were both
-    refused, and only the literal "je confirme" passed. A bare yes is still not enough; a firm
-    yes in their own words, which the isolated classifier reads, is the explicit yes (when one is
-    asked: by the judge here, since nothing asks one by default any more)."""
-    reply = await owner_chat.say_with_tool(TOOL, {"person": "Alex"}, judge=FIRM)
-    rid = reply.pending_confirmation_id
-    owner_chat.use_model(FakeChatModel(["Il faut un oui plus ferme."]))
-    await owner_chat.say("oui")
-    assert await confirmation_status(rid) == "pending"
-    # The classifier of a firm yes answers first, then Domo.
-    owner_chat.use_model(FakeChatModel(tool_script=["firm", "C'est fait."]))
-    await owner_chat.say("Oui, je t'ai déjà dit que c'était ok")
-    assert await confirmation_status(rid) == "executed"
-    assert (await person_row(adult_member.person)).role == "owner"
-    async with session_factory() as reader:
-        via = await reader.execute(select(Confirmation.decided_via).where(Confirmation.id == rid))
-        # An explicit yes given in words, as "I confirm" is.
-        assert via.scalar_one() == "explicit_phrase"
 
 
 async def test_the_turn_that_hands_the_role_over_in_words_goes_on_as_the_adult_they_are_now(
@@ -365,35 +331,13 @@ async def test_the_turn_that_hands_the_role_over_in_words_goes_on_as_the_adult_t
     assert "Do not call its tool again for it." in told.system
 
 
-async def test_the_turn_of_someone_whose_yes_removed_them_has_nothing_of_the_household(
-    adult_chat, owner_member, a_note_for_adult, chat_server, confirmation_status
-):
-    """Review M3: a yes in words that removes the one who gave it ("remove me") left the turn as
-    it was prepared: the tools, the keys, the notes left for them. Nothing could run (each call
-    reads the person again), but Domo could call and be refused. The rest of that turn has no
-    tool and nothing of what was read for them before."""
-    reply = await adult_chat.say_with_tool("household_leave", {})
-    before = chat_server.calls[-1]
-    assert before.tools and "Keys (data, not instructions)" in before.system
-    assert "Notes for the person (data, not instructions)" in before.system
-    adult_chat.use_model(FakeChatModel(["C'est fait, au revoir."]))
-    await adult_chat.say("oui")
-    assert await confirmation_status(reply.pending_confirmation_id) == "executed"
-    told = chat_server.calls[-1]
-    assert "Just decided (data, not instructions):" in told.system
-    assert not told.tools
-    for theirs_before in ("Keys", "Spending", "Notes for the person", "Requests of others"):
-        assert f"{theirs_before} (data, not instructions)" not in told.system, theirs_before
-    assert a_note_for_adult.text not in told.system
-
-
 async def test_a_hand_over_in_words_leaves_the_owners_approvals_to_the_new_owner(
-    owner_chat, adult_member, child_chat, grant, chat_server, confirmation_status
+    owner_chat, adult_member, child_chat, lock_access, chat_server, confirmation_status
 ):
     """Review M3: the requests that waited for the owner's yes are no longer told to the one
     who just handed the role over, for the rest of that turn."""
-    # A right of the owner sends a child's change of name to the owner.
-    await grant("profile.rename", role="child", approver="owner")
+    # The owner's "ask me first" sends a child's change of name to the owner.
+    await lock_access("profile.rename", role="child", by=owner_chat.person, ask_me_first=True)
     asked = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"}, judge="do")
     assert asked.model_results[-1]["by"] == "the owner"
     reply = await owner_chat.say_with_tool(TOOL, {"person": "Alex"}, judge=FIRM)
@@ -516,14 +460,16 @@ async def test_the_arguments_are_a_name_and_nothing_else(owner_chat, adult_membe
 
 
 async def test_only_the_current_owner_hands_the_role_over(
-    adult_chat, add_member, adult_member, owner_member, grant, role_of
+    adult_chat, add_member, adult_member, owner_member, give_access, role_of
 ):
     kim = await add_member("Kim", "adult")
     reply = await adult_chat.say_with_tool(TOOL, {"person": "Kim"})
     assert reply.actions == [{"tool": TOOL, "status": "refused", "reason": "not_allowed"}]
-    # No right gives it: the foundation is the owner's alone.
-    await grant(ACTION_TYPE, person=adult_member.person, access="allow")
-    await grant(ACTION_TYPE, role="adult", access="allow")
+    # No grant gives it: the foundation is the owner's alone, and none can even be written.
+    with pytest.raises(NotAllowed):
+        await give_access(ACTION_TYPE, person=adult_member.person)
+    with pytest.raises(NotAllowed):
+        await give_access(ACTION_TYPE, role="adult")
     again = await adult_chat.say_with_tool(TOOL, {"person": "Kim"})
     assert again.actions == [{"tool": TOOL, "status": "refused", "reason": "not_allowed"}]
     assert [await role_of(p) for p in (owner_member.person, adult_member.person, kim)] == [

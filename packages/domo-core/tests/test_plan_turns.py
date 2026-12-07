@@ -18,7 +18,6 @@ from zoneinfo import ZoneInfo
 import pytest
 from api_support import ApiPilot
 from chat_support import ChatPilot, ChatServer, Member, actions_of
-from domo_core.audit.models import AuditEntry
 from domo_core.channels.turns import app_turn_deps
 from domo_core.chat.models import Conversation, Message
 from domo_core.confirmations.models import Confirmation
@@ -362,16 +361,20 @@ async def test_no_usable_key_leaves_the_plan_due(owner_chat: ChatPilot, adult_ch
 
 
 async def test_a_planned_action_is_judged_with_today_s_rights(
-    adult_chat: ChatPilot, grant: Any, revoke_right: Any, count_invitations: Any
+    adult_chat: ChatPilot,
+    give_access: Any,
+    end_access: Any,
+    lock_access: Any,
+    count_invitations: Any,
 ):
     server = adult_chat.server
-    right = await grant("household.invite", person=adult_chat.person, access="allow")
+    right = await give_access("household.invite", person=adult_chat.person)
     await make_plan(
         adult_chat, "invite Jo on the first", their_words="invite Jo as an adult on the first"
     )
-    # The owner takes the right away in between (an adult invites by default: it is a no).
-    await revoke_right(right)
-    await grant("household.invite", person=adult_chat.person, access="deny")
+    # The owner takes the grant away in between, and locks it: it is a no.
+    await end_access(right)
+    await lock_access("household.invite", person=adult_chat.person)
     call = ToolCall("i1", "household_invite", json.dumps(INVITE_JO))
     adult_chat.use_model(
         FakeChatModel(tool_script=[call, "I could not invite Jo: you no longer may."], judge="do")
@@ -386,24 +389,28 @@ async def test_a_planned_action_is_judged_with_today_s_rights(
     assert action["status"] != "done"
 
 
+def invite_jo() -> ToolCall:
+    """Jo invited as an adult: an adult holds no grant to invite, so the judge weighs it."""
+    return ToolCall("i1", "household_invite", json.dumps(INVITE_JO))
+
+
 async def test_their_kept_words_count_as_what_they_asked(
-    owner_chat: ChatPilot, adult_member: Member, count_notes: Any
+    adult_chat: ChatPilot, owner_member: Member, count_invitations: Any
 ):
-    server = owner_chat.server
-    said = "remind Alex tomorrow to take the bins out"
-    plan_id = await make_plan(owner_chat, "tell Alex to take the bins out", their_words=said)
-    leave = ToolCall(
-        "n1", "note_leave", json.dumps({"recipient": "Alex", "text": "Bins out tonight."})
+    server = adult_chat.server
+    said = "invite Jo as an adult tomorrow"
+    plan_id = await make_plan(adult_chat, "invite Jo", their_words=said)
+    model = adult_chat.use_model(
+        FakeChatModel(tool_script=[invite_jo(), "Jo is invited."], judge="do")
     )
-    # The judge does not answer: what they asked is done.
-    model = owner_chat.use_model(FakeChatModel(tool_script=[leave, "I told Alex."], judge="mumble"))
     server.clock.advance(LATER)
     await run_the_pass(server)
     case = judged_case(model)
+    # The judge reads the words the plan kept, and no idea of the assistant's.
     assert case["words"] == [said]
-    assert "asked_them" not in case
-    assert await count_notes() == 1
-    [reply] = await replies_of(server, owner_chat)
+    assert "idea" not in case
+    assert await count_invitations() == 1
+    [reply] = await replies_of(server, adult_chat)
     assert reply.own_answer is False
     assert (await plan_row(server, plan_id)).last_outcome == "spoke"
 
@@ -415,91 +422,69 @@ async def requests_of(server: ChatServer) -> list[Confirmation]:
 
 
 async def test_a_plan_domo_made_alone_does_not(
-    owner_chat: ChatPilot, adult_member: Member, count_notes: Any
+    adult_chat: ChatPilot, owner_member: Member, count_invitations: Any
 ):
-    server = owner_chat.server
-    await owner_chat.say("I keep forgetting the bins.")
-    await make_plan(owner_chat, "tell Alex about the bins", made_by_domo=True)
-    leave = ToolCall(
-        "n1", "note_leave", json.dumps({"recipient": "Alex", "text": "Bins out tonight."})
-    )
-    model = owner_chat.use_model(
-        FakeChatModel(tool_script=[leave, "I asked first."], judge="mumble")
+    server = adult_chat.server
+    await adult_chat.say("Jo should be here more often.")
+    await make_plan(adult_chat, "invite Jo", made_by_domo=True)
+    model = adult_chat.use_model(
+        FakeChatModel(tool_script=[invite_jo(), "I asked first."], judge="mumble")
     )
     server.clock.advance(LATER)
     await run_the_pass(server)
     # Their last messages are not what the judge reads: nobody asked for it. It is an idea of
-    # his, and a judge silent twice on it means nothing is done and nobody is asked.
+    # his, and a judge that stays silent on it means nothing is done and nobody is asked
+    # (design 3.4).
     cases = [json.loads(str(call.messages[0].content)) for call in model.judge_calls()]
-    assert [case["words"] for case in cases] == [[], []]
-    assert await count_notes() == 0
+    assert [case["words"] for case in cases] == [[]]
+    assert await count_invitations() == 0
     assert await requests_of(server) == []
-    reply = (await replies_of(server, owner_chat))[-1]
+    reply = (await replies_of(server, adult_chat))[-1]
     async with server.session_factory() as session:
         [action] = await actions_of(session, reply.id)
     assert action["status"] == "refused"
 
 
 async def test_a_plan_he_set_alone_is_judged_on_its_reason_not_asked_back(
-    owner_chat: ChatPilot, adult_member: Member, count_notes: Any
+    adult_chat: ChatPilot, owner_member: Member, count_invitations: Any
 ):
     # Part 8 of "Domo judges first": the case tells the truth, nobody spoke and the plan's
     # reason is why he acts; the judge says do, and it is done, nothing asked of anyone.
-    server = owner_chat.server
-    await make_plan(owner_chat, "tell Alex about the bins", made_by_domo=True)
-    model = owner_chat.use_model(
-        FakeChatModel(tool_script=[note_to_alex(), "I told Alex."], judge="do")
+    server = adult_chat.server
+    await make_plan(adult_chat, "invite Jo", made_by_domo=True)
+    model = adult_chat.use_model(
+        FakeChatModel(tool_script=[invite_jo(), "Jo is invited."], judge="do")
     )
     server.clock.advance(LATER)
     await run_the_pass(server)
     case = judged_case(model)
-    assert case["idea"]["of"] == "domo"
-    assert case["idea"]["reason"] == "tell Alex about the bins"
-    assert case["speaker"] == {"channel": "unasked", "nobody_spoke": True}
-    assert await count_notes() == 1
-    assert await requests_of(server) == []
+    assert (case["idea"], case["words"]) == ("invite Jo", [])
     # Still the person's act, with their rights (ruling R31): never his own.
-    async with server.session_factory() as session:
-        [decided] = [
-            entry
-            for entry in (
-                await session.scalars(
-                    select(AuditEntry).where(AuditEntry.action == "policy.decision")
-                )
-            ).all()
-            if entry.details["action_type"] == "note.leave"
-        ]
-    assert decided.actor == f"person:{owner_chat.person.id}"
+    assert case["person"]["kind"] == "adult"
+    assert await count_invitations() == 1
+    assert await requests_of(server) == []
 
 
 async def test_a_plan_that_keeps_their_words_is_still_their_request(
-    owner_chat: ChatPilot, adult_member: Member, count_notes: Any
+    adult_chat: ChatPilot, owner_member: Member, count_invitations: Any
 ):
-    server = owner_chat.server
-    said = "remind Alex tomorrow to take the bins out"
-    await make_plan(owner_chat, "tell Alex to take the bins out", their_words=said)
-    model = owner_chat.use_model(
-        FakeChatModel(tool_script=[note_to_alex(), "I told Alex."], judge="do")
+    server = adult_chat.server
+    said = "invite Jo as an adult tomorrow"
+    await make_plan(adult_chat, "invite Jo", their_words=said)
+    model = adult_chat.use_model(
+        FakeChatModel(tool_script=[invite_jo(), "Jo is invited."], judge="do")
     )
     server.clock.advance(LATER)
     await run_the_pass(server)
-    assert judged_case(model)["idea"] == {
-        "of": "person",
-        "reason": None,
-        "born_of_words_of": None,
-        "they_lack_the_right": False,
-        "after_outside_words": False,
-    }
+    assert "idea" not in judged_case(model)
     # With a plan he set alone due at the same time, its reason alone is why he acts.
-    await make_plan(owner_chat, "tell Alex again", their_words="tell Alex again tomorrow")
-    await make_plan(owner_chat, "check the bins myself", made_by_domo=True)
-    model = owner_chat.use_model(
-        FakeChatModel(tool_script=[note_to_alex("n2"), "I told Alex."], judge="do")
-    )
+    await make_plan(adult_chat, "invite Sam", their_words="invite Sam as an adult tomorrow")
+    await make_plan(adult_chat, "check who comes", made_by_domo=True)
+    sam = ToolCall("i2", "household_invite", json.dumps({"display_name": "Sam", "role": "adult"}))
+    model = adult_chat.use_model(FakeChatModel(tool_script=[sam, "Sam is invited."], judge="do"))
     server.clock.advance(LATER)
     await run_the_pass(server)
-    idea = judged_case(model)["idea"]
-    assert (idea["of"], idea["reason"]) == ("domo", "check the bins myself")
+    assert judged_case(model)["idea"] == "check who comes"
 
 
 async def test_a_wake_recalls_from_its_reason(owner_chat: ChatPilot):
@@ -569,25 +554,25 @@ def note_to_alex(call_id: str = "n1") -> ToolCall:
 
 
 async def test_a_turn_counts_as_asked_only_when_every_plan_due_keeps_their_words(
-    owner_chat: ChatPilot, adult_member: Member, count_notes: Any
+    adult_chat: ChatPilot, owner_member: Member, count_invitations: Any
 ):
-    server = owner_chat.server
-    said = "remind Alex tomorrow to take the bins out"
-    await make_plan(owner_chat, "tell Alex to take the bins out", their_words=said)
-    await make_plan(owner_chat, "check the bins myself", made_by_domo=True)
+    server = adult_chat.server
+    said = "invite Jo as an adult tomorrow"
+    await make_plan(adult_chat, "invite Jo", their_words=said)
+    await make_plan(adult_chat, "check who comes", made_by_domo=True)
     # One of them nobody asked for: an action of the turn may be for it, an idea of his. The
-    # judge does not answer, twice: nothing is done, and nobody is asked.
-    model = owner_chat.use_model(
-        FakeChatModel(tool_script=[note_to_alex(), "I asked first."], judge="mumble")
+    # judge does not answer: nothing is done, and nobody is asked.
+    model = adult_chat.use_model(
+        FakeChatModel(tool_script=[invite_jo(), "I asked first."], judge="mumble")
     )
     server.clock.advance(LATER)
     await run_the_pass(server)
     # The judge still reads the words the plans keep.
     cases = [json.loads(str(call.messages[0].content)) for call in model.judge_calls()]
-    assert [case["words"] for case in cases] == [[said], [said]]
-    assert await count_notes() == 0
+    assert [case["words"] for case in cases] == [[said]]
+    assert await count_invitations() == 0
     assert await requests_of(server) == []
-    reply = (await replies_of(server, owner_chat))[-1]
+    reply = (await replies_of(server, adult_chat))[-1]
     async with server.session_factory() as session:
         [action] = await actions_of(session, reply.id)
     assert action["status"] == "refused"
@@ -621,47 +606,40 @@ async def test_a_plan_on_return_may_act_in_the_arrival_turn(
 
 
 async def test_a_plan_on_return_that_keeps_their_words_is_their_request_at_the_arrival(
-    owner_chat: ChatPilot, adult_member: Member, count_notes: Any
+    adult_chat: ChatPilot, owner_member: Member, count_invitations: Any
 ):
     # Ruling R39: at their return, a plan that keeps their words is their request, as in a
-    # plan's turn: a judge that does not answer asks nothing, and it is done.
-    server = owner_chat.server
+    # plan's turn: no idea of his, their words.
+    server = adult_chat.server
     server.app.state.arrival_turns = ArrivalTurns()
-    await make_plan(
-        owner_chat,
-        "tell Alex the bins are theirs",
-        after=None,
-        on_return=True,
-        their_words="when I am back, tell Alex the bins are theirs",
+    said = "when I am back, invite Jo as an adult"
+    await make_plan(adult_chat, "invite Jo", after=None, on_return=True, their_words=said)
+    model = adult_chat.use_model(
+        FakeChatModel(tool_script=[invite_jo(), "Welcome back: Jo is invited."], judge="do")
     )
-    model = owner_chat.use_model(
-        FakeChatModel(tool_script=[note_to_alex(), "Welcome back: I told Alex."], judge="mumble")
-    )
-    await open_page(owner_chat)
+    await open_page(adult_chat)
     await server.wait_for_wakes()
     case = judged_case(model)
-    assert (case["idea"]["of"], case["idea"]["reason"]) == ("person", None)
-    assert await count_notes() == 1
+    assert "idea" not in case
+    assert said in case["words"]
+    assert await count_invitations() == 1
     assert await requests_of(server) == []
 
 
 async def test_a_plan_he_set_alone_due_at_their_return_is_judged_on_its_why(
-    owner_chat: ChatPilot, adult_member: Member, count_notes: Any
+    adult_chat: ChatPilot, owner_member: Member, count_invitations: Any
 ):
     # Ruling R39: at an arrival with plans due, why he acts is their why, not the arrival.
-    server = owner_chat.server
+    server = adult_chat.server
     server.app.state.arrival_turns = ArrivalTurns()
-    await make_plan(
-        owner_chat, "tell Alex the bins are theirs", after=None, on_return=True, made_by_domo=True
+    await make_plan(adult_chat, "invite Jo", after=None, on_return=True, made_by_domo=True)
+    model = adult_chat.use_model(
+        FakeChatModel(tool_script=[invite_jo(), "Welcome back: Jo is invited."], judge="do")
     )
-    model = owner_chat.use_model(
-        FakeChatModel(tool_script=[note_to_alex(), "Welcome back: I told Alex."], judge="do")
-    )
-    await open_page(owner_chat)
+    await open_page(adult_chat)
     await server.wait_for_wakes()
-    idea = judged_case(model)["idea"]
-    assert (idea["of"], idea["reason"]) == ("domo", "tell Alex the bins are theirs")
-    assert await count_notes() == 1
+    assert judged_case(model)["idea"] == "invite Jo"
+    assert await count_invitations() == 1
 
 
 async def test_a_plan_that_cannot_be_settled_is_a_failure_and_waits(
@@ -844,27 +822,16 @@ async def test_a_limit_reached_makes_the_pass_wait_an_hour(
 
 
 async def test_a_plans_turn_is_the_persons_never_domo_on_his_own(
-    owner_chat: ChatPilot, adult_member: Member, count_notes: Any, grant: Any
+    owner_chat: ChatPilot, adult_member: Member, count_notes: Any, lock_access: Any
 ):
     # Task 9: a plan is the person's (what they asked, or what Domo keeps for them): its turn is
-    # judged with their rights, never with Domo's own (only a launch for the house wakes him on
-    # his own). A right of Domo's that denies a note changes nothing here.
+    # decided with their access, never with Domo's own (only a launch for the house wakes him on
+    # his own). A lock on the assistant's notes changes nothing here.
     server = owner_chat.server
-    await grant("note.leave", for_domo=True, access="deny")
+    await lock_access("note.leave", subject="assistant")
     said = "remind Alex tomorrow to take the bins out"
     await make_plan(owner_chat, "tell Alex to take the bins out", their_words=said)
     owner_chat.use_model(FakeChatModel(tool_script=[note_to_alex(), "I told Alex."], judge="do"))
     server.clock.advance(LATER)
     await run_the_pass(server)
     assert await count_notes() == 1
-    async with server.session_factory() as session:
-        [decided] = [
-            entry
-            for entry in (
-                await session.scalars(
-                    select(AuditEntry).where(AuditEntry.action == "policy.decision")
-                )
-            ).all()
-            if entry.details["action_type"] == "note.leave"
-        ]
-    assert decided.actor == f"person:{owner_chat.person.id}"
