@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from chat_support import live_http_client
 from domo_common.i18n import t
 from domo_core.accounts.models import Person
-from domo_core.policy.settings import update_policy_setting
+from domo_core.household.settings import update_policy_setting
 from sqlalchemy import update
 
 

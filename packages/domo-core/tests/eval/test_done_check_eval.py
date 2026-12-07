@@ -54,6 +54,7 @@ from typing import Any, Final
 
 import anyio
 import pytest
+from domo_core.actions.catalog import CHANGES_NOTHING, MADE_PREFIX
 from domo_core.conversation.done_check import (
     CHECK_OUTPUT_TOKENS,
     CHECK_SECONDS,
@@ -74,7 +75,6 @@ from domo_core.llm.types import (
     ModelCallError,
     ToolCall,
 )
-from domo_core.policy.catalog import CHANGES_NOTHING, MADE_PREFIX
 from test_judge_eval import _holds_the_former_name
 from test_thinking_eval import _key, prices_of
 

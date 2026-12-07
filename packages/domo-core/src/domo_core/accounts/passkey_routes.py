@@ -103,9 +103,9 @@ from domo_core.accounts.sessions import (
 from domo_core.accounts.throttle import LoginThrottle, password_check_key
 from domo_core.audit.log import append_audit
 from domo_core.config import CoreSettings
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import JsonObject
 from domo_core.naming import name_shown
-from domo_core.policy.settings import load_policy_settings
 from domo_core.proofs.service import agree, remove
 from domo_core.web.deps import current_person, get_clock, get_session, get_settings
 from domo_core.web.language import request_texts

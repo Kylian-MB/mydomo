@@ -16,8 +16,12 @@ from typing import Any
 
 import pytest
 from chat_support import an_actor
+from domo_core.access.actor import Actor, domo_actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY, OWNER_ONLY_ACTIONS, is_silent
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.subjects import Subject, concerned_of, subject_of
 from domo_core.audit.models import AuditEntry
 from domo_core.confirmations.judge import Judgement
 from domo_core.confirmations.service import decide_confirmation, requester_context
@@ -31,13 +35,9 @@ from domo_core.madetools.triggers import _claim_due  # pyright: ignore[reportPri
 from domo_core.notes.models import Note
 from domo_core.outward.models import DOMO, OpenAddress, ServiceAccount
 from domo_core.outward.service import PLACE, account_for, ask_account, open_for, remove_account
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import Allow, Refuse, decide
-from domo_core.policy.catalog import DEFAULT_POLICY, OWNER_ONLY_ACTIONS, is_silent
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import Right, RightsTable, load_rights
-from domo_core.policy.roles import Actor, domo_actor
-from domo_core.policy.subjects import Subject, concerned_of, subject_of
 from domo_core.tools.context import (
     ActsAsDomo,
     AsksItsYes,
@@ -1224,7 +1224,7 @@ async def test_on_his_own_sharing_a_house_account_is_still_refused(
 async def test_the_facts_the_subject_rules_read_are_the_outward_tools_own(
     session_factory: SessionFactory,
 ):
-    # ``policy.subjects.SUBJECT_RULES`` reads ``name``, ``for_house``, ``giver``, ``of``, ``host``
+    # ``actions.subjects.SUBJECT_RULES`` reads ``name``, ``for_house``, ``giver``, ``of``, ``host``
     # and ``port``: each is what the tools of going out really describe.
     people = await _house(session_factory)
     alex, dana = people["Alex"], people["Dana"]

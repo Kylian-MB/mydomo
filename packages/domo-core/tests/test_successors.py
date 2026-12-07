@@ -21,7 +21,15 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from chat_support import Card, an_actor
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import (
+    ACTION_FACTS,
+    DEFAULT_POLICY,
+    OWNER_ONLY_ACTIONS,
+    needs_the_judge,
+)
+from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.describe import describe_for_people
 from domo_core.confirmations.store import ANSWER_EXPLICITLY
 from domo_core.household.service import disable, rename_person, transfer_ownership
@@ -36,14 +44,6 @@ from domo_core.household.succession import (
     successors_in_words,
     undo_death,
 )
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import (
-    ACTION_FACTS,
-    DEFAULT_POLICY,
-    OWNER_ONLY_ACTIONS,
-    needs_the_judge,
-)
-from domo_core.policy.roles import Actor
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.registry import TOOLS, tools_for

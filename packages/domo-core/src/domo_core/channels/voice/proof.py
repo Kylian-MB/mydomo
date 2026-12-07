@@ -46,6 +46,8 @@ from sqlalchemy import or_, select, update
 
 from domo_core.accounts.actors import actor_of as sure_actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.open_catalog import load_policy
 from domo_core.channels.voice.abilities import VOICE
 from domo_core.channels.voice.deps import VoiceDeps
 from domo_core.channels.voice.models import VoiceMoment
@@ -70,8 +72,6 @@ from domo_core.conversation.speaker import Speaker, actor_of
 from domo_core.gatekeeper_client import GatekeeperClient, GatekeeperError
 from domo_core.llm.person_picker import person_picker
 from domo_core.llm.picker import ModelPicker
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import load_rights
 from domo_core.proofs.kinds import MAX_HEARD_LENGTH, ProofPlace, phrase_ref
 from domo_core.proofs.service import (

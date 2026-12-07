@@ -208,7 +208,7 @@ class Confirmation(Base):
     # they must know first, which ``ask_why`` tells. Their answer to it is remembered as what
     # Domo told them (``memory.told``, spec 6.8).
     warned: Mapped[bool] = mapped_column(server_default=text("false"))
-    # What the request is about (``policy.subjects.subject_of``); ``None``: not known.
+    # What the request is about (``actions.subjects.subject_of``); ``None``: not known.
     subject_key: Mapped[str | None]
     # Why the assistant asks, when it was his own idea; ``None`` for what a person asked.
     idea_reason: Mapped[str | None]

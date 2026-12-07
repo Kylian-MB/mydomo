@@ -21,6 +21,7 @@ from chat_support import ChatPilot, Reply, confirmation_cards, status_of, tool_r
 from domo_common.i18n import t
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.confirmations.models import Confirmation
 from domo_core.llm.models import ProviderModel
 from domo_core.llm.types import (
@@ -34,7 +35,6 @@ from domo_core.llm.types import (
     ToolDefinition,
     ToolResult,
 )
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.models import PolicyRight, RightsDraft
 from domo_core.policy.rights import load_rights, pause_personal_rights
 from domo_core.policy.rights_writer import MAX_OWNER_WORDS, WRITER_FIRST_LINE, WRITER_TOOL

@@ -51,13 +51,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.accounts.models import Person
 from domo_core.audit.log import append_audit
 from domo_core.db import SessionFactory
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.factory import ModelFactory
 from domo_core.llm.levels import LEVELS, Level, level_rank
 from domo_core.llm.models import Provider
 from domo_core.llm.picker import ModelPicker
 from domo_core.llm.speech.home_key import HOME_SPEECH_ID
 from domo_core.llm.tasks import TASKS
-from domo_core.policy.settings import load_policy_settings
 from domo_core.texts.store import Reader, missing_keys, save_written
 from domo_core.texts.writer import ForWhom, TextModels, WriterUnavailable, Written, write_texts
 

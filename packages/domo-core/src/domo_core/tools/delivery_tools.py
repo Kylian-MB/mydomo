@@ -14,7 +14,7 @@ person's whole name before the call is described (``tools.context.NamesPeople``)
 who speaks is the same as naming nobody.
 
 It is everyone's, a guest's too, changes nothing, and is never judged nor shown
-(``policy.catalog.SILENT_ACTIONS``): the model reads its result in the turn. What reached someone
+(``actions.catalog.SILENT_ACTIONS``): the model reads its result in the turn. What reached someone
 else still tells when they were there: the description asks Domo to judge whether the person
 asking should know it, and the audit log keeps that he looked (``delivery.looked``: who was
 speaking, about whom, how many lines; never a word).
@@ -26,6 +26,8 @@ from typing import Final
 
 from sqlalchemy import select
 
+from domo_core.access.actor import Actor
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.deliveries.service import (
     EXTRACT_LENGTH,
@@ -37,8 +39,6 @@ from domo_core.deliveries.service import (
 from domo_core.devices.models import Device
 from domo_core.household.service import resolve_person
 from domo_core.llm.types import JsonObject, ToolDefinition
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.roles import Actor
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 
@@ -46,7 +46,7 @@ from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 RECEIPTS: Final = 10
 # How many days back what reached someone else is told.
 REACHED_DAYS: Final = 7
-# What a call leaves under the reply: a card nobody reads (``policy.catalog.SILENT_ACTIONS``).
+# What a call leaves under the reply: a card nobody reads (``actions.catalog.SILENT_ACTIONS``).
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 
 

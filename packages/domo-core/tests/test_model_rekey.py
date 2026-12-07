@@ -34,14 +34,18 @@ import pytest
 from chat_support import PILOT_MODELS, PILOT_PROVIDER_URL, Card, an_actor, dump
 from domo_common.gatekeeper_api import ProviderRoute, SecretRequestCreate, SecretRequestView
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY, needs_the_judge
+from domo_core.actions.described import DescribedAction
 from domo_core.channels.page.abilities import PAGE
 from domo_core.confirmations.chain import failed_step_may_have_acted
 from domo_core.confirmations.describe import describe_for_people
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.steps import mark_step
 from domo_core.gatekeeper_client import BindingConflictError, GatekeeperError
+from domo_core.household.settings import HOUSE_LANGUAGE, InvalidSetting, update_policy_setting
 from domo_core.llm.catalog import shipped_catalog
 from domo_core.llm.models import Provider, ProviderModel, ProviderUser, new_provider_id
 from domo_core.llm.provider_keys import (
@@ -57,11 +61,7 @@ from domo_core.llm.provider_keys import (
 )
 from domo_core.llm.spending_models import ModelCall, SpendingLimit
 from domo_core.llm.types import ChatMessage, ErrorKind, ToolCall
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY, needs_the_judge
 from domo_core.policy.models import PolicyRight, PolicySetting
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import HOUSE_LANGUAGE, InvalidSetting, update_policy_setting
 from domo_core.texts.view import REFERENCE, CatalogTexts, RecueilTexts
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS, InvalidArguments, tools_for

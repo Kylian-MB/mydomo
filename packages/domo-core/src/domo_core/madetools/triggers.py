@@ -58,11 +58,11 @@ from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at, is_active
 from domo_core.conversation.prepare import TurnDeps, made_tool_deps
 from domo_core.household.models import Invitation
+from domo_core.household.settings import load_policy_settings
 from domo_core.madetools.handover import AskingTool, wake_for
 from domo_core.madetools.launch import HOUSE, SANDBOX_DOWN, ForWhom, LaunchDeps, Launched, launch
 from domo_core.madetools.models import MadeTool, MadeToolTrigger, TriggerKind
 from domo_core.plans.service import after_firing
-from domo_core.policy.settings import load_policy_settings
 from domo_core.upkeep import UpkeepPass
 
 logger = logging.getLogger(__name__)

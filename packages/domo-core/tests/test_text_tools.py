@@ -22,8 +22,10 @@ import pytest
 from chat_support import ChatServer, an_actor
 from domo_common.i18n import t
 from domo_common.meanings import keys_of_group
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.audit.models import AuditEntry
 from domo_core.confirmations.describe import describe_for_people
 from domo_core.llm.choices import load_choices
@@ -38,8 +40,6 @@ from domo_core.llm.types import (
     ToolChoice,
     ToolDefinition,
 )
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.roles import Actor
 from domo_core.texts.languages import known_languages
 from domo_core.texts.models import WrittenText
 from domo_core.texts.scheduler import reads_another_language

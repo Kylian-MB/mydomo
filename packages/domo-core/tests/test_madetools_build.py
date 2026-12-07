@@ -17,7 +17,10 @@ from typing import Any
 import pytest
 from chat_support import ChatPilot, ChatServer, Member
 from domo_common.sandbox_api import RunRequest, RunResult, ScanFinding
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import OpenKind
+from domo_core.actions.open_catalog import KindRefused, load_policy, replace_kind
 from domo_core.audit.models import AuditEntry
 from domo_core.channels.turns import app_turn_deps
 from domo_core.conversation.prepare import made_tool_deps
@@ -72,11 +75,8 @@ from domo_core.madetools.upkeep import toolmaking_pass
 from domo_core.madetools.yes import digest_of
 from domo_core.outward.models import OpenAddress
 from domo_core.outward.service import close_address, open_address
-from domo_core.policy.catalog import OpenKind
 from domo_core.policy.models import PolicyRight
-from domo_core.policy.open_catalog import KindRefused, load_policy, replace_kind
 from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Actor
 from domo_core.prompts import ToolAside, build_system_prompt
 from domo_core.toolsdb.spaces import space_for
 from domo_core.toolsdb.store import BaseRows, ToolsBase

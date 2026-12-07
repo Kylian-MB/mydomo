@@ -20,7 +20,11 @@ from typing import Any
 import pytest
 from alembic import command
 from chat_support import ChatPilot
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions import catalog
+from domo_core.actions.catalog import DEFAULT_LIMITS, DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.models import AuditEntry
 from domo_core.confirmations.describe import describe_household_change
 from domo_core.conversation import execution as execution_module
@@ -48,14 +52,10 @@ from domo_core.people.forget import finish_the_forgotten
 from domo_core.people.merge import merge as merge_records
 from domo_core.people.merge import purge
 from domo_core.people.models import PersonAct
-from domo_core.policy import catalog
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import Allow, Refuse, decide
-from domo_core.policy.catalog import DEFAULT_LIMITS, DEFAULT_POLICY
 from domo_core.policy.facts import facts_of
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import Limit, Right, RightsTable
-from domo_core.policy.roles import Actor
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools import household_admin
 from sqlalchemy import or_, select, text

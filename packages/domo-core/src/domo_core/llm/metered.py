@@ -38,6 +38,7 @@ import anyio
 from domo_common.timing import Steps, timing_logger
 
 from domo_core.db import SessionFactory
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.catalog import Catalog
 from domo_core.llm.costs import estimate_tokens, max_cost_usd
 from domo_core.llm.provider_kinds import PROVIDER_KINDS
@@ -56,7 +57,6 @@ from domo_core.llm.types import (
     ToolChoice,
     ToolDefinition,
 )
-from domo_core.policy.settings import load_policy_settings
 
 logger = logging.getLogger(__name__)
 # The times of the steps (``domo_common.timing``): ids, names of steps and milliseconds.

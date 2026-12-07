@@ -19,6 +19,7 @@ from decimal import Decimal
 import pytest
 from chat_support import ChatPilot, Member, dump
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
 from domo_core.channels.page.abilities import PAGE
 from domo_core.confirmations.describe import describe_type
@@ -34,7 +35,6 @@ from domo_core.llm.router import text_keys, usable_keys
 from domo_core.llm.speech.home_key import HOME_SPEECH_ID
 from domo_core.llm.spending_models import KeyNewcomer, ModelCall, SpendingLimit
 from domo_core.llm.types import ToolCall
-from domo_core.policy.roles import Actor
 from domo_core.prompts import FORM_LINE, abilities_line
 from domo_core.texts.install import house_key
 from domo_core.texts.view import REFERENCE

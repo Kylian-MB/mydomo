@@ -18,6 +18,8 @@ import pytest
 from domo_common.i18n import t
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.judge import RightsSay
 from domo_core.conversation.execution import consult_the_judge
 from domo_core.llm.catalog import UNKNOWN_PRICES, Catalog, ModelInfo, shipped_catalog
@@ -45,8 +47,6 @@ from domo_core.llm.spending import (
 )
 from domo_core.llm.spending_models import ExchangeRate, ModelCall, SpendingLimit
 from domo_core.llm.types import ChatChunk, ChatMessage, ChatUsage, ModelCallError, Thinking
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel, FakeModelLister, fake_factory

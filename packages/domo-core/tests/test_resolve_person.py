@@ -22,14 +22,14 @@ from typing import Any
 
 import pytest
 from chat_support import ChatPilot, dump
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.confirmations.models import Confirmation
 from domo_core.household.service import create_invitation, resolve_person, whole_names
 from domo_core.household.succession import entries_from
 from domo_core.llm.models import ProviderUser
 from domo_core.llm.types import ToolCall
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel

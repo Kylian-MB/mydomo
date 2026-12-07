@@ -27,7 +27,9 @@ import test_plan_tools as pt
 import test_trust_tools as tt
 from chat_support import ChatPilot, ChatServer
 from domo_core import prompts as prompts_module
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.channels.turns import app_turn_deps
 from domo_core.chat.agent import ActionRecord
 from domo_core.confirmations.chain import just_decided
@@ -59,8 +61,6 @@ from domo_core.memory.service import (
 from domo_core.memory.service import keep as keep_memory
 from domo_core.memory.told import told as told_them
 from domo_core.notes.models import Note
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.roles import Actor
 from domo_core.prompts import (
     WORLD_FILLED_NAMING,
     JustDecided,

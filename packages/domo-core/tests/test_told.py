@@ -12,6 +12,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from chat_support import status_of
 from domo_common.i18n import t
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.subjects import HOUSE, Subject
 from domo_core.confirmations.case import CASE_LINES, Gathered, gather
 from domo_core.confirmations.chain import just_decided
 from domo_core.confirmations.judge import Judgement
@@ -25,10 +28,7 @@ from domo_core.memory.embedder import NO_EMBEDDER
 from domo_core.memory.models import Memory
 from domo_core.memory.service import keep
 from domo_core.memory.told import agreed_asking, told
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.rights import NO_RIGHTS
-from domo_core.policy.subjects import HOUSE, Subject
 from domo_core.texts.view import REFERENCE
 from fakes import FakeChatModel
 from sqlalchemy import select

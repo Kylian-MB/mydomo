@@ -39,6 +39,7 @@ from chat_support import (
 )
 from domo_common.meanings import all_keys
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.chat.models import Conversation, Message, MessageAction
 from domo_core.chat.store import ConversationStore
 from domo_core.confirmations.models import Confirmation
@@ -68,7 +69,6 @@ from domo_core.llm.types import (
     ToolResult,
 )
 from domo_core.notes.models import Note
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.prompts import (
     MAX_UNANSWERED,
     UnansweredMoment,

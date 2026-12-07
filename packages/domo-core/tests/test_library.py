@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from chat_support import ChatPilot, ChatServer
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.db import SessionFactory
 from domo_core.llm.types import ToolCall
 from domo_core.madetools.launch import LaunchDeps
@@ -25,7 +26,6 @@ from domo_core.madetools.offered import offer_named, offers
 from domo_core.madetools.settings import DIRECT_AT_MOST, SETTINGS
 from domo_core.madetools.starters import shipped
 from domo_core.outward.models import DOMO, OpenAddress
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.prompts import Today, build_system_prompt
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel, FakeSandbox

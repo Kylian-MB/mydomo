@@ -12,13 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
 from domo_core.accounts.passkeys import PasskeySite
+from domo_core.actions.open_catalog import load_policy
 from domo_core.channels.page.abilities import PAGE
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.service import is_past_lifetime, may_decide
 from domo_core.confirmations.store import ask_of
-from domo_core.policy.open_catalog import load_policy
+from domo_core.household.settings import load_policy_settings
 from domo_core.policy.rights import load_rights
-from domo_core.policy.settings import load_policy_settings
 from domo_core.proofs.kinds import ProofPlace
 from domo_core.proofs.service import offers
 

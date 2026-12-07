@@ -22,11 +22,14 @@ from typing import Any
 import pytest
 from chat_support import GUEST_STAY, Card, an_actor, dump, live_http_client, log_in_live, status_of
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Account, Person, WebSession
 from domo_core.accounts.passkey_models import PasskeyCredential
 from domo_core.accounts.passwords import hash_password
 from domo_core.accounts.sessions import SESSION_COOKIE
 from domo_core.accounts.throttle import MAX_FAILED_ATTEMPTS, WINDOW
+from domo_core.actions.catalog import DEFAULT_POLICY, needs_the_judge
+from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.describe import describe_for_people
 from domo_core.gatekeeper_client import GatekeeperError
 from domo_core.household.models import Invitation
@@ -46,9 +49,6 @@ from domo_core.household.service import (
     open_at,
     resolve_former_person,
 )
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY, needs_the_judge
-from domo_core.policy.roles import Actor
 from domo_core.proofs.kinds import phrase_ref
 from domo_core.proofs.service import agree, means_of
 from domo_core.texts.view import CatalogTexts

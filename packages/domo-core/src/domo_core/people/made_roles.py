@@ -39,15 +39,15 @@ from sqlalchemy import delete as delete_rows
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
+from domo_core.access.actor import DOMO_LABEL, ROLES
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import ROLE_CEILING, ROLE_MAY_DENY
+from domo_core.actions.open_catalog import load_policy
 from domo_core.household.models import Invitation
 from domo_core.people.acts import note_act
 from domo_core.people.models import Access, AccessPromise, Act, MadeRole, RoleAccess
 from domo_core.people.news import news_for
 from domo_core.people.owners_rules import owner_now, whose
-from domo_core.policy.catalog import ROLE_CEILING, ROLE_MAY_DENY
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.roles import DOMO_LABEL, ROLES
 
 # What the role keeps as its reason when a person asked for it (the column is never empty).
 ASKED = "asked by a person"

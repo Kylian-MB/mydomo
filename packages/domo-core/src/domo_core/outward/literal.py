@@ -15,7 +15,7 @@ import ipaddress
 import re
 from typing import Final, Literal, cast
 
-from domo_core.policy.catalog import Risks
+from domo_core.actions.catalog import Risks
 
 LiteralZone = Literal["house", "internet"]
 

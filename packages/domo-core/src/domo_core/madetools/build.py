@@ -70,7 +70,7 @@ runs). So does the round that brings a build to its first pause after refused ro
 (``build_writes``: which check refused it and why), while the build goes on at its pace.
 
 A version that passed is made, in one transaction: for a new tool, its kind ``made.<name>``
-(``policy.open_catalog.add_kind``, or ``replace_kind`` for a name a removed tool freed), whose four
+(``actions.open_catalog.add_kind``, or ``replace_kind`` for a name a removed tool freed), whose four
 risks are those of its operations together, and the tool, which takes the build's versions; for a
 ``tool_change``, the new version is the tool's in force, with its description, parameters, time,
 operations and launches a day, its triggers, name and kind kept, the kind's risks those of its new
@@ -112,6 +112,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
 from domo_core.conversation.prepare import TurnDeps, made_tool_deps
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.costs import estimate_tokens
 from domo_core.llm.person_picker import person_picker
 from domo_core.llm.picker import ModelPicker
@@ -171,7 +172,6 @@ from domo_core.madetools.service import (
 from domo_core.madetools.settings import all_values, own_values, told, wait_for
 from domo_core.madetools.troubles import wake_for_trouble
 from domo_core.outward.service import open_for
-from domo_core.policy.settings import load_policy_settings
 from domo_core.text import is_plain_line
 
 __all__ = [

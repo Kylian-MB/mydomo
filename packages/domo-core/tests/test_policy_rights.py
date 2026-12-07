@@ -21,16 +21,11 @@ from uuid import uuid4
 import pytest
 from chat_support import Member, live_http_client, log_in_live, status_of
 from domo_common.i18n import t
+from domo_core.access.actor import ROLES, Actor, domo_actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
-from domo_core.audit.models import AuditEntry
-from domo_core.chat.store import ConversationStore
-from domo_core.confirmations.store import ANSWER_BY_THE_OWNER
-from domo_core.policy import catalog
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.asks import NeverAsk
-from domo_core.policy.barrier import Allow, NeedsApproval, Refuse, decide
-from domo_core.policy.catalog import (
+from domo_core.actions import catalog
+from domo_core.actions.catalog import (
     ALLOWED_ACTIONS,
     DEFAULT_LIMITS,
     DEFAULT_POLICY,
@@ -38,6 +33,12 @@ from domo_core.policy.catalog import (
     OWNER_ONLY_ACTIONS,
     PolicyTables,
 )
+from domo_core.actions.described import DescribedAction
+from domo_core.audit.models import AuditEntry
+from domo_core.chat.store import ConversationStore
+from domo_core.confirmations.store import ANSWER_BY_THE_OWNER
+from domo_core.policy.asks import NeverAsk
+from domo_core.policy.barrier import Allow, NeedsApproval, Refuse, decide
 from domo_core.policy.decision import decide_now
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import (
@@ -52,7 +53,6 @@ from domo_core.policy.rights import (
     paused_rights,
     personal_right_summaries,
 )
-from domo_core.policy.roles import ROLES, Actor, domo_actor
 from fakes import FakeChatModel
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError

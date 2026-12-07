@@ -25,9 +25,12 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor, domo_actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.catalog import HOUSE_SET, PROGRAM_RUN, PolicyTables, is_made, is_silent
+from domo_core.actions.described import DescribedAction, FactValue, Present
 from domo_core.conversation.channel import NOBODY_LISTENS, Abilities
 from domo_core.conversation.speaker import Speaker, heard_unsure
 from domo_core.db import SessionFactory
@@ -37,11 +40,8 @@ from domo_core.llm.picker import ModelPicker
 from domo_core.llm.types import ChatModel, JsonObject, ToolDefinition
 from domo_core.memory.embedder import NO_EMBEDDER, Embedder
 from domo_core.people.hooks import RecordListeners
-from domo_core.policy.actions import DescribedAction, FactValue, Present
 from domo_core.policy.asks import Ask, Asked
-from domo_core.policy.catalog import HOUSE_SET, PROGRAM_RUN, PolicyTables, is_made, is_silent
 from domo_core.policy.rights import NO_RIGHTS, Approver, RightsTable, load_rights
-from domo_core.policy.roles import Actor, domo_actor
 from domo_core.prompts import DuePlan
 from domo_core.texts.view import REFERENCE, Texts
 
@@ -491,7 +491,7 @@ class ToolContext:
     @property
     def turn_subject(self) -> Actor:
         """Whose turn this is, as a tool's own guard reads it: Domo himself in a turn on his own
-        (``on_his_own``, ``policy.roles.domo_actor``), else the person who asks (``actor``): the
+        (``on_his_own``, ``access.actor.domo_actor``), else the person who asks (``actor``): the
         one a tool is closed to or not (``made.<name>``), who sets a trigger, who keeps an
         agreement. Who a call is *judged* as, by the barrier, the limits, the judge and the
         audit, is ``judged_actor_of``'s alone."""
@@ -710,7 +710,7 @@ class InternalTool(Protocol):
 @runtime_checkable
 class RefusesWhateverTheRights(Protocol):
     """A tool that always refuses some situations, whatever the rights (spec 5.2): it says them
-    in ``fixed_refusal`` (a ``policy.actions.FixedRefusal``, pure: who asks, the facts of the
+    in ``fixed_refusal`` (a ``actions.described.FixedRefusal``, pure: who asks, the facts of the
     action, who is in the household), which its own ``describe`` and ``execute`` use, and which
     the rights writer uses so that an example never shows what the tool would refuse
     (``tools.rights_tools``)."""
@@ -736,7 +736,7 @@ class ActsAsDomo(Protocol):
     """A tool whose every call is Domo's own act, whoever's turn it is in (making, changing,
     removing, looking at, finding and timing his tools, spec 5.1: "making a tool is an act of
     Domo's, no person's right is looked at"): the barrier judges it with his own rights
-    (``policy.roles.domo_actor``), and the owner stops it with a right of Domo's
+    (``access.actor.domo_actor``), and the owner stops it with a right of Domo's
     (``conversation.execution.judged_actor_of``). A person's right on its type changes nothing."""
 
     acts_as_domo: Literal[True]
@@ -745,7 +745,7 @@ class ActsAsDomo(Protocol):
 def judged_actor_of(tool: InternalTool, ctx: ToolContext, idea: OwnIdea | None = None) -> Actor:
     """Who a call of ``tool`` in ``ctx`` is judged as, by the barrier, the limits, the yes-judge
     and the audit, wherever it is asked (``conversation.execution``, ``confirmations``): Domo
-    himself (``policy.roles.domo_actor``) for a tool whose every call is his own act
+    himself (``access.actor.domo_actor``) for a tool whose every call is his own act
     (``ActsAsDomo``), for every call of a turn he acts in on his own
     (``ToolContext.on_his_own``) and for a call he marked as his own idea (``idea``, the mark
     taken: ``ToolContext.take_own_idea``); the person who asks (``ctx.actor``, as read again
@@ -980,7 +980,7 @@ def tools_for(
     (``RightsTable.resolve``: the catalog knows the type, and their own right, else their role's,
     else the catalog gives it; the owner's own actions to the owner only), in the registry's
     order. A tool that is Domo's own act (``ActsAsDomo``), and every tool in a turn
-    ``on_his_own``, is resolved for Domo himself (``policy.roles.domo_actor``), as the barrier
+    ``on_his_own``, is resolved for Domo himself (``access.actor.domo_actor``), as the barrier
     judges its calls."""
     domo = domo_actor()
     return [
@@ -1004,7 +1004,7 @@ def tools_kept_from(
 ) -> tuple[str, ...]:
     """The names of the tools of ``registry`` that the rights in force keep from the person
     ``actor`` (``tools_for`` leaves them out), in the registry's order, but the
-    silent ones (``policy.catalog.is_silent``): they exist in the household and are not theirs to
+    silent ones (``actions.catalog.is_silent``): they exist in the household and are not theirs to
     ask for (the owner's trial of 0.9.1: Domo said he lacked a tool to add someone). A tool the
     turn left out for another reason (an arrival's) is not in ``registry``, so not here."""
     offered = {

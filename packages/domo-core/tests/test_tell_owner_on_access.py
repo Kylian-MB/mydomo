@@ -16,11 +16,11 @@ from domo_core.chat.models import Conversation
 from domo_core.conversation import execution as execution_module
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.conversation.visits import clear_news
+from domo_core.household.settings import load_policy_settings, update_policy_setting
 from domo_core.llm.types import ToolCall
 from domo_core.memory.review import review
 from domo_core.people import acts, records
 from domo_core.people.models import AccessPromise, PersonAct
-from domo_core.policy.settings import load_policy_settings, update_policy_setting
 from domo_core.prompts import MAX_OWED_SHOWN
 from fakes import FakeChatModel
 from sqlalchemy import select, update

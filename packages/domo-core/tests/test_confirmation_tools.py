@@ -25,7 +25,16 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from chat_support import Reply, confirmation_cards, status_of
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
+from domo_core.actions.catalog import (
+    CHANGES_NOTHING,
+    DEFAULT_POLICY,
+    KNOWN_ACTIONS,
+    PolicyTables,
+    is_silent,
+)
+from domo_core.actions.described import DescribedAction
 from domo_core.chat.models import Conversation, Message
 from domo_core.chat.store import ConversationStore
 from domo_core.confirmations import service as confirmations_service
@@ -40,16 +49,7 @@ from domo_core.conversation import execution
 from domo_core.llm.types import ChatChunk, ChatMessage, ChatUsage, ToolCall, ToolDefinition
 from domo_core.memory.models import Memory
 from domo_core.memory.told import told
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import (
-    CHANGES_NOTHING,
-    DEFAULT_POLICY,
-    KNOWN_ACTIONS,
-    PolicyTables,
-    is_silent,
-)
 from domo_core.policy.models import RightsDraft
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import ToolContext, ToolOutcome
 from domo_core.tools.registry import TOOLS, InvalidArguments
 from domo_core.web.deps import get_policy, get_tool_registry

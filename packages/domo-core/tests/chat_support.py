@@ -35,6 +35,7 @@ from urllib.parse import unquote
 
 import httpx
 import uvicorn
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import SESSION_COOKIE
 from domo_core.audit.models import AuditEntry
@@ -53,7 +54,6 @@ from domo_core.llm.types import (
     ToolDefinition,
     ToolResult,
 )
-from domo_core.policy.roles import Actor
 from fakes import (
     JUDGE_DEFAULT,
     FakeCall,
@@ -882,7 +882,7 @@ def an_actor(role: str, person_id: uuid.UUID | None = None) -> Actor:
 def turn_tools(role: str) -> dict[str, Any]:
     """What a turn of someone of ``role`` tells ``build_system_prompt`` of the tools, under the
     default rights: those offered (``offered``) and those the rights keep from them (``kept``)."""
-    from domo_core.policy.catalog import DEFAULT_POLICY
+    from domo_core.actions.catalog import DEFAULT_POLICY
     from domo_core.tools.context import tools_for, tools_kept_from
     from domo_core.tools.registry import TOOLS
 

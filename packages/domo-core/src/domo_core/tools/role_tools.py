@@ -3,7 +3,7 @@
 
 A role starts from the rights of a built-in base (an adult of the house, a child, someone passing
 by) and gives or denies action types beside it (``people.made_roles``). It never holds what is
-above its ceiling (``policy.catalog.ROLE_CEILING``): such a call is refused, naming the types
+above its ceiling (``actions.catalog.ROLE_CEILING``): such a call is refused, naming the types
 (they are no secret), and nothing is written. A role for one single person is an ordinary role
 carried by one record: ``role_create`` then ``household_change_role``. A role that nobody carries
 any more is cleaned up (``people.records.leave_role``, ``household.upkeep``).
@@ -21,16 +21,16 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import ROLES, Actor, Role
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.open_catalog import load_policy
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import made_roles, whose
 from domo_core.people.acts import tell_owner_of
 from domo_core.people.models import MadeRole
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.limits import InvalidLimit, check_limit
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.roles import ROLES, Actor, Role
-from domo_core.policy.settings import load_policy_settings
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 
 # What a call leaves under the reply.

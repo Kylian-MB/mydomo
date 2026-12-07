@@ -75,6 +75,7 @@ from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.passwords import Argon2Busy, busy_headers
 from domo_core.accounts.throttle import LoginThrottle
+from domo_core.actions.open_catalog import load_policy
 from domo_core.channels.api import API_PATH
 from domo_core.channels.api.auth import (
     API,
@@ -121,9 +122,8 @@ from domo_core.conversation.speaker import Speaker
 from domo_core.conversation.visits import touch_visit
 from domo_core.devices.models import Device
 from domo_core.devices.service import device_of, finish_pairing
+from domo_core.household.settings import load_policy_settings
 from domo_core.naming import name_shown
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.settings import load_policy_settings
 from domo_core.proofs.service import ProofHeldBack, prove
 from domo_core.texts.view import Texts, person_texts
 from domo_core.tools.context import ToolContext

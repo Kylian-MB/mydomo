@@ -2,7 +2,7 @@
 his memory, changes, forgets and looks up (spec 6.1 to 6.3).
 
 They are everyone's, a guest's too, and nothing about them is judged or shown
-(``policy.catalog.SILENT_ACTIONS``): what Domo keeps is his judgement. The model reads the result
+(``actions.catalog.SILENT_ACTIONS``): what Domo keeps is his judgement. The model reads the result
 of each call, or why it was refused, in the turn; nobody sees a card of it, on any channel.
 
 ``memory_keep`` writes a memory said by the person of the turn (``said_by_id``). Where it comes from
@@ -83,7 +83,9 @@ from typing import Final, cast, get_args
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import DOMO_LABEL, Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.described import MAX_FACT_TEXT_LENGTH, DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.household.service import known_persons, resolve_person
 from domo_core.llm.types import JsonObject, ToolDefinition
@@ -106,8 +108,6 @@ from domo_core.memory.service import (
 )
 from domo_core.people import directives, records
 from domo_core.people.acts import note_act
-from domo_core.policy.actions import MAX_FACT_TEXT_LENGTH, DescribedAction
-from domo_core.policy.roles import DOMO_LABEL, Actor
 from domo_core.text import is_plain_line, name_key
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome, acts_alone
 from domo_core.tools.notes import MAX_NOTE_LENGTH, exact_text_in
@@ -124,7 +124,7 @@ MAX_CONFIRMED_REASON: Final = 300
 # How many memories a search gives at most.
 SEARCH_LIMIT: Final = 10
 # What a call that kept, changed or forgot leaves under the reply: a card nobody reads (the
-# actions of memory are never shown, ``policy.catalog.SILENT_ACTIONS``).
+# actions of memory are never shown, ``actions.catalog.SILENT_ACTIONS``).
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 # What Domo is told of a text with the shape of a secret: the filter also refuses some ordinary
 # text, which he may then say otherwise.
@@ -340,7 +340,7 @@ class _Keep:
 
 
 def _subject_key(value: object) -> str:
-    """A subject key as the context shows it (``policy.subjects``): one plain word, short, with no
+    """A subject key as the context shows it (``actions.subjects``): one plain word, short, with no
     secret shape. It only says what a lesson is about, and never chooses anything."""
     if (
         not isinstance(value, str)

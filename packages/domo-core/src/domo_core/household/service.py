@@ -20,7 +20,7 @@ Invitations (decision D3)
 -------------------------
 
 The assistant, the owner, or someone the owner gave the right (inviting is in no role:
-``policy.catalog.PEOPLE_GESTURES``) invites someone with a name and a role (adult, child or guest;
+``actions.catalog.PEOPLE_GESTURES``) invites someone with a name and a role (adult, child or guest;
 never owner) and, for a guest, the number of days they may stay once they have joined
 (``GUEST_DAYS_DEFAULT`` when nothing was said), or no end at all; anyone else stays for good,
 unless an end of their access is asked (days too, their role unchanged). No length is refused by
@@ -157,6 +157,7 @@ from domo_core.confirmations.models import Confirmation
 from domo_core.devices.service import forget_devices_of
 from domo_core.household import nicknames
 from domo_core.household.models import Invitation, InvitationKind, Successor
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.models import Provider, ProviderUser
 from domo_core.llm.types import JsonObject
 from domo_core.people.directives import directives_now, for_someone_new, under_directive
@@ -164,7 +165,6 @@ from domo_core.people.models import OwnerDirective, PersonLink
 from domo_core.people.owners_rules import former_rules, is_the_owner_now
 from domo_core.people.reach import known_records
 from domo_core.policy.rights import pause_personal_rights, pause_rights_and_audit
-from domo_core.policy.settings import load_policy_settings
 from domo_core.prompts import OwnershipNote
 from domo_core.text import InvalidDisplayName, display_name_value, is_plain_line, name_key
 from domo_core.tools.context import InvalidArguments
@@ -940,7 +940,7 @@ async def give_link_again(
 
     The row is locked and checked again: ``InvitationUnavailable`` when it was used, cancelled or
     has expired meanwhile. Who may ask for it is the barrier's business (the rights of inviting:
-    ``policy.catalog.RIGHTS_OF``). Flushed, not committed."""
+    ``actions.catalog.RIGHTS_OF``). Flushed, not committed."""
     locked = await session.execute(
         select(Invitation)
         .where(Invitation.id == invitation_id)

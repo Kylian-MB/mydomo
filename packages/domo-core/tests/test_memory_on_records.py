@@ -8,15 +8,15 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from domo_core.access.actor import domo_actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.household.nicknames import PersonNickname
 from domo_core.memory.models import Memory
 from domo_core.memory.service import free_text_about, keep, unconfirmed
 from domo_core.people import directives, records
 from domo_core.people.models import PersonAct
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.roles import domo_actor
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.registry import TOOLS
 from domo_core.trust.models import TrustFact

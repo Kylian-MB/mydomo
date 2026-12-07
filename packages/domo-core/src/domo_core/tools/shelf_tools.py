@@ -24,12 +24,12 @@ import json
 from dataclasses import dataclass
 from typing import Any, Final, cast
 
+from domo_core.access.actor import Actor, domo_actor
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.open_catalog import load_policy
 from domo_core.conversation.shelf import Kept, largest_list, shape_of
 from domo_core.llm.types import JsonObject, ToolDefinition
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Actor, domo_actor
 from domo_core.tools.context import ActsAsDomo, InvalidArguments, ToolContext, ToolOutcome
 
 SHELF_LOOK_ACTION_TYPE: Final = "shelf.look"

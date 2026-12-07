@@ -10,6 +10,7 @@ from typing import Any, cast
 
 import pytest
 from domo_common.gatekeeper_api import PURPOSE_MAX_LENGTH
+from domo_core.access.actor import ROLES
 from domo_core.llm.levels import LEVELS
 from domo_core.madetools.models import NAME_PATTERN, ActionKind, MadeTool
 from domo_core.madetools.offered import OFFERED_PREFIX
@@ -17,7 +18,6 @@ from domo_core.madetools.risks import read_operations
 from domo_core.madetools.schema import unsupported
 from domo_core.madetools.settings import PER_TOOL
 from domo_core.outward.models import ACCOUNT_NAME_PATTERN
-from domo_core.policy.roles import ROLES
 from sqlalchemy import CheckConstraint
 
 from scripts.turn_bench import measure, run, seed

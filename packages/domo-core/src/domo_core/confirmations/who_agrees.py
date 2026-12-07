@@ -21,9 +21,9 @@ on it) counts, a guest's too. The assistant is told who gave it and weighs it hi
 
 from uuid import UUID
 
-from domo_core.policy.catalog import CHILD_AGREE, HOUSE_SET, PolicyTables
+from domo_core.access.actor import Actor
+from domo_core.actions.catalog import CHILD_AGREE, HOUSE_SET, PolicyTables
 from domo_core.policy.rights import RightsTable
-from domo_core.policy.roles import Actor
 
 
 def agrees_for_children(actor: Actor, *, rights: RightsTable, policy: PolicyTables) -> bool:

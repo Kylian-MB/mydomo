@@ -57,6 +57,9 @@ from pydantic import JsonValue
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import ROLES, domo_actor
+from domo_core.actions.catalog import NO_RISK, OpenKind, PolicyTables, Risks
+from domo_core.actions.open_catalog import add_kind, replace_kind
 from domo_core.audit.log import append_audit
 from domo_core.conversation.prepare import TurnDeps
 from domo_core.learning.record import note_went_wrong
@@ -89,10 +92,7 @@ from domo_core.madetools.settings import (
 )
 from domo_core.madetools.troubles import Trouble
 from domo_core.outward.service import closed_by_the_owner, open_for
-from domo_core.policy.catalog import NO_RISK, OpenKind, PolicyTables, Risks
-from domo_core.policy.open_catalog import add_kind, replace_kind
 from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import ROLES, domo_actor
 
 # How many rounds in a row that could not be settled abandon a build.
 UNSETTLED_MOST: Final = 3

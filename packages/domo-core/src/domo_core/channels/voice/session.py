@@ -187,15 +187,15 @@ from domo_core.conversation.service import (
 from domo_core.conversation.speaker import Clue, Speaker, standing, voice_against
 from domo_core.conversation.tool_wakes import WakeEnd, tool_wake_end
 from domo_core.db import read_or_nothing
-from domo_core.identity.clues import kept_clues
-from domo_core.llm.speech.client import Print
-from domo_core.llm.types import JsonObject
-from domo_core.naming import name_shown
-from domo_core.policy.settings import (
+from domo_core.household.settings import (
     HEAR_OUTSIDE_KEY,
     VOICE_GESTURE_KEY,
     load_policy_settings,
 )
+from domo_core.identity.clues import kept_clues
+from domo_core.llm.speech.client import Print
+from domo_core.llm.types import JsonObject
+from domo_core.naming import name_shown
 from domo_core.prompts import ToolWake
 from domo_core.texts.view import person_texts
 from domo_core.world.service import heard_at

@@ -23,7 +23,7 @@ tool can run now, ``owner_directive`` when the owner withdrew or refused the rec
 owner's own word, which the barrier lets through). The result, the card, the stored arguments and
 the audit lines never hold the link, the token nor the marker's value.
 
-Its type (``household.send_link``) gives a way in (``policy.catalog.GIVES_ACCESS``): the owner's
+Its type (``household.send_link``) gives a way in (``actions.catalog.GIVES_ACCESS``): the owner's
 withdrawal or refusal of the record is applied before any judgement, so nothing is launched
 (``owner_directive``). Whose act it is follows ``people.whose``: a call carries ``reason`` exactly
 when it is the assistant's own.
@@ -38,7 +38,9 @@ from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction
 from domo_core.household.models import Invitation
 from domo_core.household.service import hash_token, open_at
 from domo_core.llm.types import JsonObject, ToolDefinition
@@ -48,9 +50,7 @@ from domo_core.people import directives, whose
 from domo_core.people.acts import note_act
 from domo_core.people.directives import under_directive
 from domo_core.people.sealed import SealedLinks
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.household_admin import has_an_account, person_named, record_locked
 from domo_core.tools.people_tools import record_named

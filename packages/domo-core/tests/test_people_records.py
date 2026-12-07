@@ -9,8 +9,17 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
+from domo_core.access.actor import Actor, domo_actor
 from domo_core.accounts.actors import actor_of, is_child
 from domo_core.accounts.models import Account, Person
+from domo_core.actions import open_catalog
+from domo_core.actions.catalog import (
+    PEOPLE_GESTURES,
+    PROGRAM_ACTIONS,
+    PROGRAM_REQUESTS,
+    PROGRAM_TYPES,
+    OpenKind,
+)
 from domo_core.audit.models import AuditEntry
 from domo_core.chat.models import MessageAction
 from domo_core.confirmations.judge import Judgement, fallback
@@ -20,6 +29,11 @@ from domo_core.conversation.visits import what_is_new
 from domo_core.household.models import Invitation
 from domo_core.household.nicknames import PersonNickname
 from domo_core.household.service import create_invitation
+from domo_core.household.settings import (
+    InvalidSetting,
+    load_policy_settings,
+    update_policy_setting,
+)
 from domo_core.llm.types import ToolCall
 from domo_core.madetools.asks import ActAsk, read_ask
 from domo_core.madetools.program_actions import PROGRAM_HANDLERS
@@ -28,21 +42,7 @@ from domo_core.people import records, whose
 from domo_core.people.acts import why
 from domo_core.people.directives import set_directive, under_directive
 from domo_core.people.models import PersonAct, PersonLink
-from domo_core.policy import open_catalog
-from domo_core.policy.catalog import (
-    PEOPLE_GESTURES,
-    PROGRAM_ACTIONS,
-    PROGRAM_REQUESTS,
-    PROGRAM_TYPES,
-    OpenKind,
-)
 from domo_core.policy.models import PolicyRight
-from domo_core.policy.roles import Actor, domo_actor
-from domo_core.policy.settings import (
-    InvalidSetting,
-    load_policy_settings,
-    update_policy_setting,
-)
 from domo_core.tools.context import InvalidArguments
 from domo_core.tools.registry import TOOLS
 from domo_core.trust.models import TrustFact
@@ -1417,7 +1417,7 @@ async def test_someone_passing_who_now_lives_here_is_judged_never_silent(
 
 
 def test_an_owner_s_rule_may_read_that_someone_comes_to_live_here():
-    from domo_core.policy.catalog import ACTION_FACTS
+    from domo_core.actions.catalog import ACTION_FACTS
 
     declared = ACTION_FACTS["household.change_role"]
     for fact in ("comes_to_live", "off_the_guests_key_rule", "may_then_agree_for_a_child"):

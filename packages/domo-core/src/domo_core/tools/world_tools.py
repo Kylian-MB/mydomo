@@ -15,7 +15,7 @@ exception: Domo judges what to do with it. Only the form of the arguments is the
 (``InvalidArguments``).
 
 Both are Domo's own knowledge, in anyone's turn, like his memory: never judged nor shown
-(``policy.catalog``). ``world_set`` is written as the person of the turn's correction, or Domo's
+(``actions.catalog``). ``world_set`` is written as the person of the turn's correction, or Domo's
 own in a turn he acts in on his own.
 """
 
@@ -25,11 +25,11 @@ from typing import Final, Literal, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.household.service import resolve_person
 from domo_core.llm.types import JsonObject, ToolDefinition
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, OutsideSource, ToolContext, ToolOutcome
 from domo_core.world import service
 from domo_core.world.service import NoSuchPlace, NoSuchThing, ThingSeen, place_named_by

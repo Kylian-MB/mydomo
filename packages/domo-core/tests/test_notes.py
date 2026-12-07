@@ -43,8 +43,16 @@ import pytest
 import sqlalchemy as sa
 from chat_support import ChatPilot, Member, an_actor, dump, tool_result_contents
 from domo_common.i18n import t
+from domo_core.access.actor import ROLES
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import (
+    ACTION_FACTS,
+    CHANGES_NOTHING,
+    DEFAULT_POLICY,
+    needs_the_judge,
+)
+from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.describe import describe_for_people
 from domo_core.confirmations.models import Confirmation
 from domo_core.conversation.prepare import WAKE_MARKER
@@ -53,15 +61,7 @@ from domo_core.llm.models import ProviderUser
 from domo_core.llm.spending_models import SpendingLimit
 from domo_core.llm.types import ChatMessage, ChatUsage, ToolCall
 from domo_core.notes.models import Note
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import (
-    ACTION_FACTS,
-    CHANGES_NOTHING,
-    DEFAULT_POLICY,
-    needs_the_judge,
-)
 from domo_core.policy.rights_writer import writer_prompt
-from domo_core.policy.roles import ROLES
 from domo_core.prompts import MAX_NOTES_TOLD, NoteToTell, build_system_prompt
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import RefusesWhateverTheRights, ToolContext

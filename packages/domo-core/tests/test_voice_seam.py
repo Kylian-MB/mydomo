@@ -24,6 +24,33 @@ import pytest
 from conversation_support import said
 from domo_core.accounts.actors import actor_of as accounts_actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import (
+    AGREEMENT_ACTIONS,
+    DEFAULT_POLICY,
+    DELIVERY_ACTIONS,
+    HOUSE_SET,
+    KNOWN_ACTIONS,
+    NET_OPEN_HOST,
+    NOT_WEAKLY,
+    OUTWARD_ACTIONS,
+    OWNER_DIRECTIVE_ACTIONS,
+    OWNER_ONLY_ACTIONS,
+    PEOPLE_GESTURES,
+    PEOPLE_READ_ACTIONS,
+    PERMISSION_TYPES,
+    PROGRAM_ACTIONS,
+    PROGRAM_OUT,
+    PROGRAM_REQUESTS,
+    PROGRAM_RUN,
+    SECRET_TYPES,
+    TOOL_ACTIONS,
+    TRUST_ACTIONS,
+    WEAKLY_FINE,
+    OpenKind,
+    Risks,
+    risks_of,
+)
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.models import AuditEntry
 from domo_core.channels.turns import turn_deps_of
 from domo_core.chat.models import Conversation, Message, MessageAction
@@ -51,34 +78,7 @@ from domo_core.people.models import ChannelRef
 from domo_core.people.news import news_for
 from domo_core.plans import service as plans
 from domo_core.policy import barrier, decision
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import Allow, Refuse, may_act_weakly
-from domo_core.policy.catalog import (
-    AGREEMENT_ACTIONS,
-    DEFAULT_POLICY,
-    DELIVERY_ACTIONS,
-    HOUSE_SET,
-    KNOWN_ACTIONS,
-    NET_OPEN_HOST,
-    NOT_WEAKLY,
-    OUTWARD_ACTIONS,
-    OWNER_DIRECTIVE_ACTIONS,
-    OWNER_ONLY_ACTIONS,
-    PEOPLE_GESTURES,
-    PEOPLE_READ_ACTIONS,
-    PERMISSION_TYPES,
-    PROGRAM_ACTIONS,
-    PROGRAM_OUT,
-    PROGRAM_REQUESTS,
-    PROGRAM_RUN,
-    SECRET_TYPES,
-    TOOL_ACTIONS,
-    TRUST_ACTIONS,
-    WEAKLY_FINE,
-    OpenKind,
-    Risks,
-    risks_of,
-)
 from domo_core.policy.models import PolicyRight
 from domo_core.proofs.kinds import ProofPlace
 from domo_core.proofs.service import offers

@@ -10,10 +10,10 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from domo_core.access.actor import Actor, as_role
+from domo_core.actions.described import DescribedAction
 from domo_core.conversation.shelf import Shelf, Shelves
 from domo_core.madetools.offered import READ_AS
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.roles import Actor, as_role
 from domo_core.tools.context import InvalidArguments, OutsideSource, ToolContext, ToolOutcome
 from domo_core.tools.registry import TOOLS
 from domo_core.tools.shelf_tools import DEFAULT_LIMIT, PIECE_CHARS

@@ -26,7 +26,8 @@ nothing is asked of the vault yet, their card has the button that opens it (``KE
 ``channels.page.key_routes``), the same one the owner's page has, and the model is told the form
 waits for them (``waits_for_them``), never that it was shown. The button carries the identifier of
 the request the yes was given to (``REKEY_REQUEST_PARAM``): the route opens the form for it, for
-the person who asked, as ``policy.key_forms`` allows (for a chain, from when its step was done). A
+the person who asked, as ``channels.page.key_forms`` allows (for a chain, from when its step was
+done). A
 chain that ran at once has no request: its button carries none, and the route asks the barrier for
 whoever posts.
 
@@ -43,6 +44,8 @@ from uuid import UUID
 from domo_common.gatekeeper_api import SecretRequestView
 from sqlalchemy import select
 
+from domo_core.access.actor import Actor
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.gatekeeper_client import GatekeeperError
 from domo_core.llm.key_flow import KEY_NEW_STATUS_PATH
@@ -56,8 +59,6 @@ from domo_core.llm.provider_keys import (
     vault_form_path,
 )
 from domo_core.llm.types import JsonObject, ToolDefinition
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 
 # Where the page follows a form for the model's key (``channels.page.key_routes``):

@@ -21,7 +21,10 @@ import pytest
 from chat_support import ChatPilot, confirmation_cards, last_audit, status_of
 from conversation_support import EVERYTHING, Collecting, said, turn_deps
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.chat.models import Message
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.store import ANSWER_AS_APPROVER_WITH_A_PROOF
@@ -30,11 +33,8 @@ from domo_core.conversation.speaker import Speaker
 from domo_core.household.models import Invitation
 from domo_core.llm.types import ChatMessage, JsonObject, ToolCall, ToolDefinition
 from domo_core.memory.service import keep
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import NO_RIGHTS
-from domo_core.policy.roles import Actor
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import ToolContext, ToolOutcome
 from domo_core.tools.registry import TOOLS

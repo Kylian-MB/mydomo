@@ -31,6 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
+from domo_core.actions.open_catalog import load_policy
 from domo_core.channels.page.cards import action_card
 from domo_core.chat.agent import ActionRecord
 from domo_core.confirmations.describe import waiting_names_of
@@ -42,10 +43,9 @@ from domo_core.confirmations.service import (
     predecessors_of,
 )
 from domo_core.db import SessionFactory
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.choices import load_choices
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import load_rights
-from domo_core.policy.settings import load_policy_settings
 from domo_core.texts.cards import CardFacts, CardOf, KeptHead, card_facts, head_of
 from domo_core.texts.scheduler import TextWriting
 from domo_core.texts.view import REFERENCE, Texts

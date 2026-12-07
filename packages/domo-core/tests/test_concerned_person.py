@@ -9,8 +9,11 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person
+from domo_core.actions.catalog import DEFAULT_POLICY, on_his_own_tables
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.models import AuditEntry
 from domo_core.channels.api.render import request_of
 from domo_core.chat.models import Conversation, Message, MessageAction
@@ -34,14 +37,11 @@ from domo_core.conversation.execution import handle_tool_call
 from domo_core.conversation.turn import told_here
 from domo_core.conversation.visits import untold_decision
 from domo_core.household.models import Invitation
+from domo_core.household.settings import load_policy_settings
 from domo_core.learning.models import WentWrong
 from domo_core.llm.types import JsonObject, ToolCall, ToolDefinition
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY, on_his_own_tables
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import NO_RIGHTS
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import load_policy_settings
 from domo_core.texts.view import REFERENCE
 from domo_core.tools.context import OwnIdea, ToolContext, ToolOutcome
 from domo_core.tools.registry import TOOLS
@@ -1039,8 +1039,8 @@ async def test_the_person_it_concerns_answers_in_words_and_the_turn_it_was_born_
 async def test_the_person_of_a_real_device_removal_is_whom_the_thing_belongs_to(session_factory):
     # Fix round 1 of Task 27: ``device_remove`` writes its ``person`` fact as ``person:<id>``;
     # the subject rules read it so, whoever's turn the call is in.
+    from domo_core.actions.subjects import concerned_of, subject_of
     from domo_core.devices.service import begin_pairing, finish_pairing
-    from domo_core.policy.subjects import concerned_of, subject_of
 
     people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
     dana = people["Dana"]

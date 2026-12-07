@@ -17,7 +17,7 @@ right given to the adults is theirs), and the owner's rules for everyone on what
 him as to anyone. A right of his is no rule for everyone: it reaches nobody else.
 
 Resolution (``RightsTable.resolve``), part by part: the person's own right, else their role's,
-else the catalog (``policy.catalog.PolicyTables``, which the web dependency ``get_policy`` hands
+else the catalog (``actions.catalog.PolicyTables``, which the web dependency ``get_policy`` hands
 in, and tests replace). So a person's right that only says who agrees keeps the access of their
 role's right. A role the assistant made (``people.made_roles``) sits between the base role's right
 and the catalog for the access alone, never above its ceiling (``catalog.ROLE_CEILING``); and a
@@ -65,10 +65,8 @@ from uuid import UUID
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.audit.log import append_audit
-from domo_core.people.models import MadeRole, RoleAccess
-from domo_core.policy.asks import Ask, NeverAsk, RuleAsk, as_rule_ask, most_demanding
-from domo_core.policy.catalog import (
+from domo_core.access.actor import Actor, Role, as_role
+from domo_core.actions.catalog import (
     OWNER_ONLY_ACTIONS,
     ROLE_CEILING,
     ROLE_MAY_DENY,
@@ -77,8 +75,10 @@ from domo_core.policy.catalog import (
     an_adult_agrees_for,
     rights_type,
 )
+from domo_core.audit.log import append_audit
+from domo_core.people.models import MadeRole, RoleAccess
+from domo_core.policy.asks import Ask, NeverAsk, RuleAsk, as_rule_ask, most_demanding
 from domo_core.policy.models import PolicyRight
-from domo_core.policy.roles import Actor, Role, as_role
 
 __all__ = [
     "NO_RIGHTS",

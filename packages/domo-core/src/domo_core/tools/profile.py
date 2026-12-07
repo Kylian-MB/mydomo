@@ -15,14 +15,14 @@ from typing import Final
 
 from sqlalchemy import update
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction
 from domo_core.household.service import NameInUse, name_in_use, rename_person
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.naming import MAX_DOMO_NAME_LENGTH as MAX_DOMO_NAME_LENGTH
 from domo_core.naming import name_shown
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import load_policy_settings
 from domo_core.text import (
     MAX_DISPLAY_NAME_LENGTH,
     InvalidDisplayName,
@@ -114,7 +114,7 @@ class ProfileRename:
         )
 
 
-# What a call leaves under the reply: a card nobody reads (``policy.catalog.SILENT_ACTIONS``).
+# What a call leaves under the reply: a card nobody reads (``actions.catalog.SILENT_ACTIONS``).
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 
 
@@ -148,7 +148,7 @@ class DomoName:
     to them where the code writes "Domo" itself (their page's header and title, the program they
     talk to him with) and told to him in their turns. Without one they see the house's name for
     him, else "Domo" (``naming.name_shown``). Never judged, never shown: it changes nothing in
-    the household (``policy.catalog.SILENT_ACTIONS``)."""
+    the household (``actions.catalog.SILENT_ACTIONS``)."""
 
     definition = ToolDefinition(
         name="domo_name",

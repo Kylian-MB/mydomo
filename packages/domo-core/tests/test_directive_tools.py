@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.confirmations.judge import Judgement
 from domo_core.confirmations.service import decide_confirmation, requester_context
 from domo_core.conversation import execution as execution_module
@@ -19,7 +20,6 @@ from domo_core.conversation.execution import handle_tool_call
 from domo_core.llm.types import ToolCall
 from domo_core.people import directives, made_roles
 from domo_core.people.models import OwnerDirective, PersonAct
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.prompts import MAX_DIRECTIVES_SHOWN, build_system_prompt
 from domo_core.tools.chain import _chain_action
 from domo_core.tools.context import InvalidArguments

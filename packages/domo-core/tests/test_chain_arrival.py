@@ -34,6 +34,7 @@ import pytest
 from chat_support import MEMBER_PASSWORD, WAIT_SECONDS, confirmation_cards, status_of
 from domo_common.i18n import t
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import ACTION_FACTS
 from domo_core.config import CoreSettings
 from domo_core.confirmations.arrivals import arrivals_pass
 from domo_core.confirmations.models import Confirmation, ConfirmationStep
@@ -42,7 +43,6 @@ from domo_core.household.models import Invitation
 from domo_core.household.service import create_invitation, disable
 from domo_core.llm.types import ToolCall
 from domo_core.policy.asks import Asked
-from domo_core.policy.catalog import ACTION_FACTS
 from domo_core.tools.context import InvalidArguments
 from domo_core.tools.registry import TOOLS
 from domo_core.web.app import arrival_deps, create_app

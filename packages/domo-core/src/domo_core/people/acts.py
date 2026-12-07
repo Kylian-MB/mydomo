@@ -135,7 +135,7 @@ async def tell_owner(
     else his news is kept and his id returned, for the caller to tell the core once it committed.
     ``None`` when there is no owner now. Flushed."""
     # Not at the top: the policy reads the household, which reads the acts.
-    from domo_core.policy.subjects import owner_of_now
+    from domo_core.actions.subjects import owner_of_now
 
     try:
         owner = await owner_of_now(session, now)

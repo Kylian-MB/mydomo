@@ -1,5 +1,5 @@
 """What a person's action undoes of the assistant's own (spec 9.1, 9.2): the action it takes back,
-found from the subject key alone (``policy.subjects``), the facts it leaves and the line that tells
+found from the subject key alone (``actions.subjects``), the facts it leaves and the line that tells
 him so.
 
 Read in the transaction that records the undoing action, before it is stored: an action that ran
@@ -16,13 +16,13 @@ from uuid import UUID
 from sqlalchemy import Exists, String, and_, cast, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.actions.subjects import UNDOES
 from domo_core.audit.models import AuditEntry
 from domo_core.chat.models import Conversation, Message, MessageAction
 from domo_core.confirmations.models import Confirmation
+from domo_core.household.settings import load_policy_settings
 from domo_core.learning.models import Kind
 from domo_core.learning.record import note_went_wrong
-from domo_core.policy.settings import load_policy_settings
-from domo_core.policy.subjects import UNDOES
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +74,7 @@ async def undoes_his(
     ran_from: UUID | None = None,
 ) -> Undone | None:
     """What an action of ``action_type`` done by ``by`` undoes that says something of the
-    assistant, on the thing ``keys`` stand for (``policy.subjects.keys_of``: its canonical key and
+    assistant, on the thing ``keys`` stand for (``actions.subjects.keys_of``: its canonical key and
     aliases); ``None`` when nothing.
 
     The action it undoes is the latest one done on those keys among the types it undoes and its

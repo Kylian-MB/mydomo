@@ -15,7 +15,10 @@ from typing import Any
 
 import pytest
 from chat_support import dump
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.channels.page.abilities import PAGE
 from domo_core.channels.page.speaker import page_speaker
 from domo_core.channels.voice import session as session_module
@@ -39,11 +42,8 @@ from domo_core.identity.models import IdentityClue
 from domo_core.llm.speech.client import Print
 from domo_core.llm.types import ChatChunk, ChatUsage, ToolCall
 from domo_core.memory.models import Memory
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import Refuse, identity_judged, may_act_weakly
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.decision import decide_now
-from domo_core.policy.roles import Actor
 from domo_core.prompts import ToolWake
 from domo_core.proofs.kinds import PROOF_KINDS, SpokenPhraseProof, phrase_ref
 from domo_core.proofs.service import agree

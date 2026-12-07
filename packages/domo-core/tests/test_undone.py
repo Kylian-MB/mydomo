@@ -6,7 +6,10 @@ import json
 from dataclasses import replace
 from typing import Any
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.chat.models import MessageAction
 from domo_core.confirmations.judge import Judgement
 from domo_core.confirmations.service import decide_confirmation, requester_context
@@ -15,10 +18,7 @@ from domo_core.conversation.execution import handle_tool_call
 from domo_core.learning import undone as undone_module
 from domo_core.learning.models import WentWrong
 from domo_core.llm.types import JsonObject, ToolCall, ToolDefinition
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.models import PolicyRight
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import ToolContext, ToolOutcome
 from sqlalchemy import select
 from test_concerned_person import _conversation_of, _judge, _people, _reply_in, _turn

@@ -20,14 +20,7 @@ from domo_core.household.service import (
     create_return_invitation,
     disable,
 )
-from domo_core.llm.models import ProviderUser
-from domo_core.llm.router import usable_keys
-from domo_core.llm.spending import LimitReached
-from domo_core.llm.spending_models import ModelCall
-from domo_core.llm.types import ToolCall
-from domo_core.people.models import PersonAct
-from domo_core.policy.models import PolicyRight
-from domo_core.policy.settings import (
+from domo_core.household.settings import (
     GUESTS_OWN_KEY,
     KEYS_SETTINGS,
     InvalidSetting,
@@ -35,6 +28,13 @@ from domo_core.policy.settings import (
     update_policy_setting,
     validate_setting,
 )
+from domo_core.llm.models import ProviderUser
+from domo_core.llm.router import usable_keys
+from domo_core.llm.spending import LimitReached
+from domo_core.llm.spending_models import ModelCall
+from domo_core.llm.types import ToolCall
+from domo_core.people.models import PersonAct
+from domo_core.policy.models import PolicyRight
 from sqlalchemy import select
 from test_concerned_person import _judge, _people, _turn
 from test_invitations_by_domo import (

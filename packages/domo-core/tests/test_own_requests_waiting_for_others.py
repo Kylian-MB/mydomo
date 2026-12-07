@@ -20,6 +20,8 @@ from datetime import timedelta
 from typing import Any
 
 from chat_support import dump
+from domo_core.access.actor import Actor
+from domo_core.actions.described import DescribedAction
 from domo_core.confirmations import service
 from domo_core.confirmations.describe import note_told_as
 from domo_core.confirmations.models import Confirmation, ConfirmationStep
@@ -33,12 +35,10 @@ from domo_core.confirmations.store import (
     create_confirmation,
     pending_for_others,
 )
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import ToolCall
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Asked
 from domo_core.policy.rights import Approver
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import load_policy_settings
 from fakes import FakeChatModel
 from sqlalchemy import update
 from test_approver_in_words import (

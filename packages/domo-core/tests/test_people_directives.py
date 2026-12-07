@@ -7,10 +7,13 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from domo_core.access.actor import Actor, domo_actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person, WebSession
 from domo_core.accounts.passwords import hash_password
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.catalog import ACTION_FACTS, DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.confirmations import service as service_module
 from domo_core.confirmations.store import create_confirmation
 from domo_core.conversation.execution import handle_tool_call
@@ -41,13 +44,10 @@ from domo_core.people.directives import (
 )
 from domo_core.people.models import AccessPromise, OwnerDirective, PersonAct, RoleAccess
 from domo_core.people.reach import can_answer
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Asked
 from domo_core.policy.barrier import Allow, Refuse
-from domo_core.policy.catalog import ACTION_FACTS, DEFAULT_POLICY
 from domo_core.policy.decision import ChainBasis, decide_in_chain, decide_now
 from domo_core.policy.models import PolicyRight
-from domo_core.policy.roles import Actor, domo_actor
 from sqlalchemy import select
 from test_concerned_person import _people, _requests, _turn, _yes
 from test_own_idea import LIVE

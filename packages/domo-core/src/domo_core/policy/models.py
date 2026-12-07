@@ -64,7 +64,7 @@ class PolicyRight(Base):
     is never paused. Only one right that is not revoked exists for a subject and an action type
     (a paused one included; one rule for everyone per action type).
 
-    The defaults are in the code (``policy.catalog``): no row means the default.
+    The defaults are in the code (``actions.catalog``): no row means the default.
     """
 
     __tablename__ = "policy_rights"

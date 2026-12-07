@@ -14,6 +14,7 @@ import domo_core.tools.chain as chain_tool
 import pytest
 from chat_support import ChatPilot, status_of
 from domo_core.accounts.actors import actor_of
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.chat.models import Conversation, Message, MessageAction
 from domo_core.confirmations.chain import WAITING_FOR_ANOTHER_YES
 from domo_core.confirmations.service import (
@@ -23,9 +24,8 @@ from domo_core.confirmations.service import (
     requester_context,
 )
 from domo_core.confirmations.store import awaiting_approval, conversation_made_in
-from domo_core.policy.catalog import DEFAULT_POLICY
+from domo_core.household.settings import load_policy_settings
 from domo_core.policy.rights import NO_RIGHTS
-from domo_core.policy.settings import load_policy_settings
 from domo_core.tools.context import ToolContext, judged_actor_of
 from domo_core.tools.registry import TOOLS
 from sqlalchemy import select

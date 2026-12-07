@@ -13,7 +13,11 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from domo_core.access.actor import Actor, domo_actor
 from domo_core.accounts.models import Account, Person
+from domo_core.actions.catalog import DEFAULT_POLICY, is_silent
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.subjects import Subject, subject_of
 from domo_core.audit.models import AuditEntry
 from domo_core.channels.page.abilities import PAGE
 from domo_core.channels.voice.live import LIVE_VOICES
@@ -25,10 +29,6 @@ from domo_core.db import SessionFactory
 from domo_core.gatekeeper_client import GatekeeperError
 from domo_core.identity.clues import PROOF_CLUE_FOR, kept_clues
 from domo_core.notes.models import Note
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY, is_silent
-from domo_core.policy.roles import Actor, domo_actor
-from domo_core.policy.subjects import Subject, subject_of
 from domo_core.prompts import DuePlan
 from domo_core.proofs.kinds import phrase_ref
 from domo_core.proofs.models import ProofMean
@@ -416,8 +416,8 @@ async def test_removing_and_unlearning_are_for_the_person_themself(session_facto
     assert len(await prints_of(session_factory)) == 4
     # A voice the code is not sure of: judged by the barrier (both types are never ordinary),
     # never refused by the tool (case 2).
+    from domo_core.access.actor import Actor as TheActor
     from domo_core.policy import barrier
-    from domo_core.policy.roles import Actor as TheActor
 
     ctx = context(alex, session_factory, vault=vault, speaker=unsure)
     ctx.actor = TheActor(alex.id, "owner", standing="unsure")
@@ -1382,7 +1382,7 @@ def _mark(reason: str) -> Any:
 
 def _his_own_turn(ctx: ToolContext) -> ToolContext:
     """A turn he acts in on his own at Alex's (a wake): nobody spoke, nothing from outside."""
-    from domo_core.policy.catalog import on_his_own_tables
+    from domo_core.actions.catalog import on_his_own_tables
 
     return replace(
         ctx,

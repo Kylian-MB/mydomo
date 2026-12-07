@@ -34,9 +34,9 @@ from typing import Final, Literal
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.models import ConfirmationStep
 from domo_core.llm.types import JsonObject
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Ask, NeverAsk
 
 # What became of a step: it waits its turn (``planned``), it was done or it failed, or the chain

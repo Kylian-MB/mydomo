@@ -28,6 +28,7 @@ from uuid import UUID
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from domo_core.access.actor import DOMO_LABEL
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at
 from domo_core.devices.service import forget_devices_of_those_who_left
@@ -38,7 +39,6 @@ from domo_core.people.made_roles import UNUSED, delete, lock_if_free, unused
 from domo_core.people.merge import purge
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import pause_rights_and_audit
-from domo_core.policy.roles import DOMO_LABEL
 from domo_core.upkeep import UpkeepPass
 
 

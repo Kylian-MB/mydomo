@@ -15,6 +15,7 @@ import anyio
 import pytest
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import CHILD_AGREE, DEFAULT_POLICY
 from domo_core.confirmations import weighed_again, weighing
 from domo_core.confirmations.judge import Judgement
 from domo_core.confirmations.models import Confirmation
@@ -25,11 +26,10 @@ from domo_core.confirmations.service import (
     weigh_held_again,
 )
 from domo_core.conversation import execution as execution_module
+from domo_core.household.settings import load_policy_settings
 from domo_core.learning.models import WentWrong
-from domo_core.policy.catalog import CHILD_AGREE, DEFAULT_POLICY
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import load_rights
-from domo_core.policy.settings import load_policy_settings
 from domo_core.texts.view import REFERENCE
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS

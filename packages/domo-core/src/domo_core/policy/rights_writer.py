@@ -78,25 +78,8 @@ from typing import Final, cast
 
 import anyio
 
-from domo_core.llm.types import (
-    AssistantToolCalls,
-    ChatChunk,
-    ChatMessage,
-    ChatModel,
-    HistoryItem,
-    JsonObject,
-    ModelCallError,
-    ToolCall,
-    ToolResult,
-)
-from domo_core.policy.actions import (
-    MAX_FACT_TEXT_LENGTH,
-    DescribedAction,
-    FactValue,
-    FixedRefusal,
-)
-from domo_core.policy.barrier import Allow, Decision, NeedsApproval, Refuse, decide
-from domo_core.policy.catalog import (
+from domo_core.access.actor import ROLES, Actor, Role, domo_actor
+from domo_core.actions.catalog import (
     ADULT_AGREES_FOR_A_CHILD,
     CHANGES_NOTHING,
     CLOSED_TO_DOMO,
@@ -113,6 +96,24 @@ from domo_core.policy.catalog import (
     is_silent,
     needs_the_judge,
 )
+from domo_core.actions.described import (
+    MAX_FACT_TEXT_LENGTH,
+    DescribedAction,
+    FactValue,
+    FixedRefusal,
+)
+from domo_core.llm.types import (
+    AssistantToolCalls,
+    ChatChunk,
+    ChatMessage,
+    ChatModel,
+    HistoryItem,
+    JsonObject,
+    ModelCallError,
+    ToolCall,
+    ToolResult,
+)
+from domo_core.policy.barrier import Allow, Decision, NeedsApproval, Refuse, decide
 from domo_core.policy.limits import (
     InvalidLimit,
     LimitError,
@@ -144,7 +145,6 @@ from domo_core.policy.rights_drafts import (
     is_day,
     read_answer,
 )
-from domo_core.policy.roles import ROLES, Actor, Role, domo_actor
 from domo_core.text import is_plain_line
 
 __all__ = [
@@ -284,7 +284,7 @@ class WriterContext:
     name, no history, and the household as it is; for Domo (``Actor.subject``, whose id is the
     same: it is told by the subject first), his own (``policy.facts.decision_facts``).
     ``fixed_refusals`` are, by action type, the
-    situations its tool always refuses whatever the rights (``policy.actions.FixedRefusal``: the
+    situations its tool always refuses whatever the rights (``actions.described.FixedRefusal``: the
     tools' own, ``tools.rights_tools`` hands them in). ``former`` are the people who left the
     household (spec 5.7), each with the role they had and the day they left (``YYYY-MM-DD``):
     their rights are paused, so the writer may take one away, and nothing else is written for

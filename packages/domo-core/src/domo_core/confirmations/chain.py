@@ -116,8 +116,12 @@ import anyio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import is_made, warned_since
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.log import append_audit
 from domo_core.chat.agent import ActionRecord
 from domo_core.confirmations.describe import (
@@ -153,7 +157,6 @@ from domo_core.conversation.execution import (
 from domo_core.household.models import Invitation
 from domo_core.household.service import is_open, resolve_invitation
 from domo_core.llm.types import JsonObject
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Asked, most_demanding_asked
 from domo_core.policy.barrier import (
     Allow,
@@ -162,11 +165,8 @@ from domo_core.policy.barrier import (
     Refuse,
     record_decision,
 )
-from domo_core.policy.catalog import is_made, warned_since
 from domo_core.policy.decision import ChainBasis, decide_in_chain, decide_now, judged_actor
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import Approver, load_rights
-from domo_core.policy.roles import Actor
 from domo_core.prompts import ChainReport, JustDecided
 from domo_core.text import name_key
 from domo_core.texts.view import REFERENCE

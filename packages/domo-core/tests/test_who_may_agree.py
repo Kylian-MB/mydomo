@@ -10,17 +10,17 @@ from pathlib import Path
 from typing import Any
 
 import domo_core
+from domo_core.access.actor import Actor, domo_actor
+from domo_core.actions.catalog import DEFAULT_POLICY, an_adult_agrees_for
+from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.chain import RestAsked
 from domo_core.confirmations.service import decide_confirmation, may_decide, requester_context
 from domo_core.confirmations.steps import PlannedStep
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.llm.types import JsonObject, ToolCall, ToolDefinition
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import Allow
-from domo_core.policy.catalog import DEFAULT_POLICY, an_adult_agrees_for
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import NO_RIGHTS
-from domo_core.policy.roles import Actor, domo_actor
 from domo_core.tools.chain import _the_rest_waits
 from domo_core.tools.context import ToolContext, ToolOutcome
 from test_concerned_person import DOUBT, _judge, _people, _requests, _turn
@@ -168,5 +168,5 @@ def test_one_rule_says_when_an_adult_agrees_for_a_child():
     assert not an_adult_agrees_for(True, "device.remove")
     assert not an_adult_agrees_for(False, "household.invite")
     # Neither the barrier nor who answers for a thing branch on a role's name for it.
-    for module in ("policy/barrier.py", "policy/subjects.py"):
+    for module in ("policy/barrier.py", "actions/subjects.py"):
         assert 'role == "child"' not in (SOURCE / module).read_text(encoding="utf-8"), module

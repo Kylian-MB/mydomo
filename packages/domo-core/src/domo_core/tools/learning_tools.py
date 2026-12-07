@@ -26,7 +26,7 @@ review reads which act was corrected (``memory.review``) and makes it a lesson.
 rule is in the description. Only a fact about the person, or one they made, can be marked, in any
 turn: when to use up the one question is his judgement.
 
-Both are silent (``policy.catalog.SILENT_ACTIONS``): never judged, never shown.
+Both are silent (``actions.catalog.SILENT_ACTIONS``): never judged, never shown.
 """
 
 import uuid
@@ -35,14 +35,14 @@ from typing import Final, Literal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
+from domo_core.actions.catalog import KNOWN_ACTIONS, is_made
+from domo_core.actions.described import DescribedAction
 from domo_core.chat.models import Message, MessageAction
 from domo_core.learning.models import Kind, WentWrong
 from domo_core.learning.record import kept_reason, mark_asked_why, note_went_wrong
 from domo_core.learning.undone import let_through_for
 from domo_core.llm.types import JsonObject, ToolDefinition
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import KNOWN_ACTIONS, is_made
-from domo_core.policy.roles import Actor
 from domo_core.text import is_plain_line
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 
@@ -56,7 +56,7 @@ _KIND_OF: Final[dict[Complaint, Kind]] = {
 }
 MAX_WORDS_LENGTH: Final = 300
 MAX_SUBJECT_LENGTH: Final = 200
-# What a call leaves under the reply: a card nobody reads (``policy.catalog.SILENT_ACTIONS``).
+# What a call leaves under the reply: a card nobody reads (``actions.catalog.SILENT_ACTIONS``).
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 
 _NOT_IN_THIS_TURN: Final = (

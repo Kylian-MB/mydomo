@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Literal, cast, get_args
 
-from domo_core.policy.roles import Actor, Role
+from domo_core.access.actor import Actor, Role
 
 # What the action touches. ``read`` changes nothing; ``self_profile`` is the person's own profile;
 # ``own_requests`` is the person's own pending requests; ``message`` reaches another person;
@@ -107,7 +107,7 @@ class DescribedAction:
     ``connector`` is ``"core"`` for the core's own tools. ``action_type`` is a name of the catalog
     (``household.invite``). ``target`` says on what the action acts (``None`` when it acts on
     nothing in particular). ``facts`` are the typed values of the call that a limit may read
-    (``policy.catalog.ACTION_FACTS`` declares them for each action type): none unless the tool
+    (``actions.catalog.ACTION_FACTS`` declares them for each action type): none unless the tool
     gives some. It holds names, identifiers and numbers, never the arguments of the call: it is
     written to the audit log. The facts are checked when the action is made (``ValueError``: a
     request with a fact that does not read back could never be replayed) and cannot be changed
@@ -132,7 +132,7 @@ class DescribedAction:
     ``ruled_things`` are the identifiers of the things of the house the action touches that the
     household's rules name (a lesson kept on ``thing:<id>``), however many things it touches
     (``madetools.offered``): the judge's case reads each one's (``confirmations.case``), while an
-    act on several things is about its tool (``policy.subjects``). Never a fact (a fact holds a
+    act on several things is about its tool (``actions.subjects``). Never a fact (a fact holds a
     few identifiers at most). Stored the same way.
     """
 

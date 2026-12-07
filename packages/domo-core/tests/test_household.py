@@ -25,9 +25,21 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from chat_support import GUEST_STAY, Card, an_actor, live_http_client, log_in_live, status_of
 from domo_common.i18n import t
+from domo_core.access.actor import ROLES, Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person, WebSession
 from domo_core.accounts.sessions import create_session, resolve_session
+from domo_core.actions.catalog import (
+    ACTION_FACTS,
+    ALLOWED_ACTIONS,
+    DEFAULT_LIMITS,
+    DEFAULT_POLICY,
+    KNOWN_ACTIONS,
+    OWNER_ONLY_ACTIONS,
+    PolicyTables,
+    needs_the_judge,
+)
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.models import AuditEntry
 from domo_core.chat.models import Message
 from domo_core.confirmations.describe import describe_for_people
@@ -42,19 +54,7 @@ from domo_core.household.service import (
 )
 from domo_core.llm.types import ToolCall
 from domo_core.people import records
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import (
-    ACTION_FACTS,
-    ALLOWED_ACTIONS,
-    DEFAULT_LIMITS,
-    DEFAULT_POLICY,
-    KNOWN_ACTIONS,
-    OWNER_ONLY_ACTIONS,
-    PolicyTables,
-    needs_the_judge,
-)
 from domo_core.policy.models import PolicyRight
-from domo_core.policy.roles import ROLES, Actor
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import RefusesWhateverTheRights, ToolContext
 from domo_core.tools.household_admin import guest_days_from, stay_days

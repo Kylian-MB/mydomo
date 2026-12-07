@@ -27,11 +27,11 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Final
 
+from domo_core.access.actor import Actor
+from domo_core.actions.described import DescribedAction
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools.models import OFFERED_PREFIX
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome, tools_for
 
 # The tool that opens a family (``ToolsOpen``).

@@ -33,12 +33,12 @@ from typing import Final
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
+from domo_core.actions.catalog import MADE_PREFIX, PolicyTables
 from domo_core.llm.types import JsonObject
 from domo_core.madetools.models import MadeTool, RequestWay, RequestWayKind
 from domo_core.outward.models import OpenAddress
-from domo_core.policy.catalog import MADE_PREFIX, PolicyTables
 from domo_core.policy.rights import RightsTable
-from domo_core.policy.roles import Actor
 from domo_core.prompts import sendable
 
 # The head line of the index: what the library is and how to use it (the fixed text says nothing

@@ -3,7 +3,7 @@ back an access given by mistake: ``record_open``, ``record_complete``, ``record_
 ``record_erase``, ``record_forget``, ``forget_me`` and ``access_mistake``.
 
 A record is someone the assistant knows by name, with or without a login: opening one gives them
-nothing. These tools are silent: nobody is asked, nothing is shown (``policy.catalog``); the code's
+nothing. These tools are silent: nobody is asked, nothing is shown (``actions.catalog``); the code's
 own guards hold on them (the owner's directives, the child mark, a record that was ever given an
 access is never erased), and an idea of the assistant's still reaches them
 (``SILENT_YET_HIS_IDEA``). No tool here checks the speaker's rights: a person's own request is the
@@ -34,8 +34,11 @@ from uuid import UUID
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Account, Person, Standing
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.subjects import UNDOES
 from domo_core.audit.models import AuditEntry
 from domo_core.household.service import resolve_person
 from domo_core.learning.undone import note_his_mistake
@@ -46,15 +49,12 @@ from domo_core.people import directives, forget, hooks, made_roles, records, who
 from domo_core.people.acts import note_act, tell_owner, tell_owner_of, why
 from domo_core.people.models import PersonAct, PersonLink
 from domo_core.people.reach import known_records
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.models import PolicyRight
-from domo_core.policy.roles import Actor
-from domo_core.policy.subjects import UNDOES
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome, acts_alone
 from domo_core.tools.profile import display_name_value
 
-# What a call leaves under the reply: a card nobody reads (``policy.catalog.SILENT_ACTIONS``).
+# What a call leaves under the reply: a card nobody reads (``actions.catalog.SILENT_ACTIONS``).
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 
 # What is never said between people (spec 6.8), in the descriptions that show records.
@@ -945,7 +945,7 @@ class AccessMistake:
     action_type = "people.mistake"
     person_arguments: Final = ("person",)
     names_among: Final = "records"
-    # What gave an access that a mistake takes back (``policy.subjects.UNDOES``), and the type
+    # What gave an access that a mistake takes back (``actions.subjects.UNDOES``), and the type
     # its fact names when none is found.
     _GAVE: Final = UNDOES["people.mistake"]
     _GAVE_BY_DEFAULT: Final = "household.change_role"

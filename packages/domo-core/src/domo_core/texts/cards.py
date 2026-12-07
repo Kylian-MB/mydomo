@@ -58,10 +58,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import ACTION_FACTS, PolicyTables
 from domo_core.audit.log import append_audit
 from domo_core.confirmations.store import approves
 from domo_core.db import SessionFactory
-from domo_core.policy.catalog import ACTION_FACTS, PolicyTables
 from domo_core.policy.rights import RightsTable
 from domo_core.texts.checks import numbers_in
 from domo_core.texts.models import CardText

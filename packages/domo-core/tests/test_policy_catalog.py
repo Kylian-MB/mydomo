@@ -11,9 +11,8 @@ from uuid import uuid4
 
 import domo_core
 import pytest
-from domo_core.household.service import GUEST_DAYS_DEFAULT
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import (
+from domo_core.access.actor import ROLES, Actor, as_role
+from domo_core.actions.catalog import (
     ACTION_FACTS,
     ADULT_AGREES_FOR_A_CHILD,
     ALLOWED_ACTIONS,
@@ -27,7 +26,8 @@ from domo_core.policy.catalog import (
     actions_allowed,
     needs_the_judge,
 )
-from domo_core.policy.roles import ROLES, Actor, as_role
+from domo_core.actions.described import DescribedAction
+from domo_core.household.service import GUEST_DAYS_DEFAULT
 from domo_core.tools.registry import TOOLS
 
 # What everyone has of the notes left for them, a guest too: Domo tells one, and shows its exact
@@ -323,7 +323,7 @@ def test_no_type_asks_a_yes_by_default():
     The catalog holds no yes of its own any more (it had one for the hand-over of the owner's
     role, the list of successors, a death undone and applying rights): asking is the judge's,
     Domo's, or a rule the owner set himself."""
-    from domo_core.policy import catalog
+    from domo_core.actions import catalog
 
     for gone in ("ALWAYS_ASKED", "ALWAYS_EXPLICIT_ACTIONS", "floor_of"):
         assert not hasattr(catalog, gone), gone
@@ -568,7 +568,7 @@ def test_no_limit_of_the_catalog_reads_a_length_of_stay():
 
 
 @pytest.mark.parametrize(
-    "module", ["policy/catalog.py", "tools/household_admin.py", "tools/household_return.py"]
+    "module", ["actions/catalog.py", "tools/household_admin.py", "tools/household_return.py"]
 )
 def test_no_30_is_written_by_hand_for_a_stay(module):
     """The default end of a stay is ``household.service.GUEST_DAYS_DEFAULT``'s alone: the numeral
@@ -665,7 +665,7 @@ def test_what_changes_nothing_passes_without_the_judge():
 
 
 def test_domo_memory_and_plans_are_never_shown_whatever_came_of_them():  # spec 6.2, 6.9
-    from domo_core.policy.catalog import SILENT_ACTIONS, is_silent
+    from domo_core.actions.catalog import SILENT_ACTIONS, is_silent
 
     assert (
         MEMORY_ACTIONS
@@ -713,7 +713,7 @@ def test_domo_memory_and_plans_are_never_shown_whatever_came_of_them():  # spec 
 
 
 def test_a_tool_domo_made_is_never_shown_nor_judged():  # spec 5.3, the rulings of the plan
-    from domo_core.policy.catalog import MADE_PREFIX, is_made, is_silent
+    from domo_core.actions.catalog import MADE_PREFIX, is_made, is_silent
 
     assert MADE_PREFIX == "made."
     for action_type in ("made.split", "made.x"):
@@ -725,7 +725,7 @@ def test_a_tool_domo_made_is_never_shown_nor_judged():  # spec 5.3, the rulings 
 
 
 def test_a_silent_action_is_shown_only_while_it_waits_for_a_yes():  # Task 8
-    from domo_core.policy.catalog import shown
+    from domo_core.actions.catalog import shown
 
     for status in ("done", "failed", "refused", "invalid"):
         assert not shown("made.order", status) and not shown("memory.keep", status)
@@ -883,7 +883,7 @@ def test_each_person_changes_their_own_texts_and_nobody_someone_elses():
 
 
 def test_who_goes_out_and_handles_accounts_by_default():
-    from domo_core.policy.catalog import (
+    from domo_core.actions.catalog import (
         CLOSED_TO_DOMO,
         DOMO_ACTIONS,
         PROGRAM_TYPES,
@@ -938,7 +938,7 @@ def test_who_goes_out_and_handles_accounts_by_default():
 
 
 def test_the_voice_types_are_known_and_a_guest_may_stop_listening():  # voice, spec 6.2, 6.5, 6.9
-    from domo_core.policy.catalog import SILENT_ACTIONS
+    from domo_core.actions.catalog import SILENT_ACTIONS
 
     assert VOICE_ACTIONS <= KNOWN_ACTIONS
     # Everyone with an account has all five, for themselves: the tools' own guards say whose.
@@ -951,7 +951,7 @@ def test_the_voice_types_are_known_and_a_guest_may_stop_listening():  # voice, s
     # The phrase and stopping the listening are about the person whose conversation it is: Domo
     # has them in a turn he acts in on his own only by a right the owner gives him. What was
     # learnt of a voice is his own recording (the owner, Task 27): his to erase on his own.
-    from domo_core.policy.catalog import NOT_ON_HIS_OWN, on_his_own_tables
+    from domo_core.actions.catalog import NOT_ON_HIS_OWN, on_his_own_tables
 
     assert VOICE_ACTIONS - {"voice.unlearn"} <= NOT_ON_HIS_OWN
     assert "voice.unlearn" not in NOT_ON_HIS_OWN
@@ -961,7 +961,7 @@ def test_the_voice_types_are_known_and_a_guest_may_stop_listening():  # voice, s
 
 
 def test_removing_a_phrase_and_forgetting_a_voice_cannot_be_undone():
-    from domo_core.policy.catalog import CODE_RISKS
+    from domo_core.actions.catalog import CODE_RISKS
 
     for action_type in ("proof.phrase_remove", "voice.unlearn"):
         assert CODE_RISKS[action_type].irreversible, action_type
@@ -972,7 +972,7 @@ def test_removing_a_phrase_and_forgetting_a_voice_cannot_be_undone():
 def test_the_type_is_everyone_s_silent_and_changes_nothing():
     """Thinking more for a request (``models.think_more``) is his own judgement: known,
     everyone's whatever their role, never shown, never judged, and it costs."""
-    from domo_core.policy.catalog import (
+    from domo_core.actions.catalog import (
         CHANGES_NOTHING,
         CODE_RISKS,
         DEFAULT_POLICY,
@@ -1000,7 +1000,7 @@ def test_the_shelf_and_the_families_are_everyone_s_silent_and_change_nothing(act
     person already got, and opening a family of tools (``tools.open``) changes what a turn
     declares, never what anyone may do: known, everyone's whatever their role (without naming
     one), never shown, never judged, with no risk of their own."""
-    from domo_core.policy.catalog import (
+    from domo_core.actions.catalog import (
         CHANGES_NOTHING,
         CODE_RISKS,
         DEFAULT_POLICY,

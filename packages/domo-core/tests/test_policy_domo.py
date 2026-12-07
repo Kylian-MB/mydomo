@@ -16,12 +16,13 @@ from uuid import uuid4
 import domo_core
 import pytest
 from chat_support import last_audit
-from domo_core.confirmations.case import Gathered, IdeaTold
-from domo_core.confirmations.judge import RightsSay, build_case
-from domo_core.policy import barrier
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.barrier import Allow, Refuse, record_decision
-from domo_core.policy.catalog import (
+from domo_core.access.actor import (
+    DOMO_SUBJECT_ID,
+    Actor,
+    actor_label,
+    domo_actor,
+)
+from domo_core.actions.catalog import (
     ACTION_FACTS,
     CLOSED_TO_DOMO,
     CODE_RISKS,
@@ -50,20 +51,19 @@ from domo_core.policy.catalog import (
     on_his_own_tables,
     risks_of,
 )
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.open_catalog import add_kind, load_policy
+from domo_core.confirmations.case import Gathered, IdeaTold
+from domo_core.confirmations.judge import RightsSay, build_case
+from domo_core.policy import barrier
+from domo_core.policy.barrier import Allow, Refuse, record_decision
 from domo_core.policy.facts import (
     decision_facts,
     domo_judge_history,
     facts_of,
     made_up_facts,
 )
-from domo_core.policy.open_catalog import add_kind, load_policy
 from domo_core.policy.rights import NO_RIGHTS, Right, RightsTable
-from domo_core.policy.roles import (
-    DOMO_SUBJECT_ID,
-    Actor,
-    actor_label,
-    domo_actor,
-)
 from domo_core.tools.registry import TOOLS
 
 NOW = datetime(2026, 11, 18, 10, 0, tzinfo=UTC)

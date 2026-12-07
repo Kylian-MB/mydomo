@@ -11,21 +11,10 @@ from typing import Any
 
 import domo_core
 import pytest
+from domo_core.access.actor import Actor, domo_actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person
-from domo_core.confirmations.case import IdeaTold, _who_may_agree, build_case
-from domo_core.confirmations.judge import Judgement
-from domo_core.confirmations.service import may_decide
-from domo_core.confirmations.store import create_confirmation
-from domo_core.confirmations.who_agrees import may_agree_for_a_child
-from domo_core.conversation.execution import handle_tool_call
-from domo_core.llm.types import JsonObject, ToolCall, ToolDefinition
-from domo_core.people.made_roles import AboveTheCeiling, RoleNameTaken, change, create
-from domo_core.people.models import MadeRole, RoleAccess
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.asks import Asked
-from domo_core.policy.barrier import Refuse, approval_needed, decide, given_for_an_idea
-from domo_core.policy.catalog import (
+from domo_core.actions.catalog import (
     ALLOWED_ACTIONS,
     CHANGES_NOTHING,
     DEFAULT_POLICY,
@@ -42,12 +31,23 @@ from domo_core.policy.catalog import (
     is_silent,
     needs_the_judge,
 )
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.subjects import HOUSE, SUBJECT_RULES, UNDOES, concerned_of, subject_of
+from domo_core.confirmations.case import IdeaTold, _who_may_agree, build_case
+from domo_core.confirmations.judge import Judgement
+from domo_core.confirmations.service import may_decide
+from domo_core.confirmations.store import create_confirmation
+from domo_core.confirmations.who_agrees import may_agree_for_a_child
+from domo_core.conversation.execution import handle_tool_call
+from domo_core.llm.types import JsonObject, ToolCall, ToolDefinition
+from domo_core.people.made_roles import AboveTheCeiling, RoleNameTaken, change, create
+from domo_core.people.models import MadeRole, RoleAccess
+from domo_core.policy.asks import Asked
+from domo_core.policy.barrier import Refuse, approval_needed, decide, given_for_an_idea
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import NO_RIGHTS, load_rights
 from domo_core.policy.rights_drafts import Draft, Example, RightChange
 from domo_core.policy.rights_writer import check_draft
-from domo_core.policy.roles import Actor, domo_actor
-from domo_core.policy.subjects import HOUSE, SUBJECT_RULES, UNDOES, concerned_of, subject_of
 from domo_core.tools.context import ToolContext, ToolOutcome, tools_for
 from domo_core.tools.registry import TOOLS
 from sqlalchemy import select

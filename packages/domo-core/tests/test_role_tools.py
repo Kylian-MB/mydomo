@@ -11,6 +11,9 @@ from typing import Any
 import pytest
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person
+from domo_core.actions import open_catalog
+from domo_core.actions.catalog import OpenKind
+from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.models import AuditEntry
 from domo_core.conversation import execution as execution_module
 from domo_core.conversation.execution import handle_tool_call
@@ -19,10 +22,7 @@ from domo_core.household.upkeep import unused_roles_pass
 from domo_core.llm.types import ToolCall
 from domo_core.people import made_roles, records
 from domo_core.people.models import AccessPromise, MadeRole, PersonAct, RoleAccess
-from domo_core.policy import open_catalog
-from domo_core.policy.catalog import OpenKind
 from domo_core.policy.models import PolicyRight
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import load_rights
 from sqlalchemy import func, select
 from test_concerned_person import _people, _turn

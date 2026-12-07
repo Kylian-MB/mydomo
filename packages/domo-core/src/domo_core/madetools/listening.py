@@ -68,6 +68,7 @@ from pydantic import JsonValue, ValidationError
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import actor_label, domo_actor
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at
 from domo_core.audit.log import append_audit
@@ -81,7 +82,6 @@ from domo_core.madetools.schema import schema_problem
 from domo_core.madetools.settings import told, value
 from domo_core.outward.literal import is_an_address, literal_zone
 from domo_core.outward.service import account_for, open_for
-from domo_core.policy.roles import actor_label, domo_actor
 from domo_core.tools.context import InvalidArguments
 
 logger = logging.getLogger(__name__)

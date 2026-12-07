@@ -20,7 +20,7 @@ Who judges a launch:
   here all the same, unless that turn judged it as Domo (``judged_as_domo``: a turn he acts in
   on his own, Task 9); a yes the owner gave to a stop of the house's was judged as the owner's;
 * any other launch: the barrier (``policy.decision.decide_now``) on ``made.<name>``, with the
-  person's actor of now, or Domo's own (``policy.roles.domo_actor``) for the house, and the
+  person's actor of now, or Domo's own (``access.actor.domo_actor``) for the house, and the
   catalog read now (``load_policy``), audited (``policy.decision``). Nobody can say yes outside
   a turn: what needs someone's agreement, or a yes an owner's rule asks, is refused.
 
@@ -97,11 +97,24 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor, Standing, actor_label, domo_actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.catalog import (
+    MADE_FACTS_WITHOUT_A_YES,
+    MADE_PREFIX,
+    NO_RISK,
+    THINGS_FACT,
+    PolicyTables,
+    Risks,
+)
+from domo_core.actions.described import DescribedAction, FactValue
+from domo_core.actions.open_catalog import load_policy
+from domo_core.actions.subjects import keys_of
 from domo_core.audit.log import append_audit
 from domo_core.db import SessionFactory
+from domo_core.household.settings import load_policy_settings
 from domo_core.learning.models import WentWrong
 from domo_core.learning.record import note_went_wrong, reason_code
 from domo_core.madetools.launches import record
@@ -120,21 +133,8 @@ from domo_core.madetools.settings import all_values, hit, told
 from domo_core.outward.literal import is_an_address, literal_zone
 from domo_core.outward.service import open_for
 from domo_core.people.sealed import SealedLinks
-from domo_core.policy.actions import DescribedAction, FactValue
 from domo_core.policy.barrier import Allow, Refuse, record_decision
-from domo_core.policy.catalog import (
-    MADE_FACTS_WITHOUT_A_YES,
-    MADE_PREFIX,
-    NO_RISK,
-    THINGS_FACT,
-    PolicyTables,
-    Risks,
-)
 from domo_core.policy.decision import decide_now
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.roles import Actor, Standing, actor_label, domo_actor
-from domo_core.policy.settings import load_policy_settings
-from domo_core.policy.subjects import keys_of
 from domo_core.prompts import ToolWake
 from domo_core.sandbox_client import Sandbox, SandboxBusy, SandboxNotHere, SandboxUnavailable
 from domo_core.toolsdb.store import ToolsBase
@@ -200,7 +200,7 @@ class NotAResult(ValueError):
 class ForWhom:
     """Whom a launch is made for: a person (their rights of now, their name in the entry), or,
     with no person, the house (Domo's own rights, no name). ``standing`` and ``voice_too_short``:
-    how sure the code was of the person who asked it in a turn (``policy.roles.Actor``); a launch
+    how sure the code was of the person who asked it in a turn (``access.actor.Actor``); a launch
     made from inside it keeps them (ruling T22, round 2): it is never decided as sure."""
 
     person: Person | None
@@ -371,7 +371,7 @@ def described(
     """What a launch of the tool ``name`` does, for the barrier: it reads and computes in the
     household, and acts on nothing; its facts (``catalog.MADE_FACTS``) say the yes it carries, when
     it carries one (``facts``), else that it carries none, and whether it is for the house
-    (``for_house``: the subject of the launch is then the house's, ``policy.subjects``); and the
+    (``for_house``: the subject of the launch is then the house's, ``actions.subjects``); and the
     things of the house it acts on, when they are known (``things``, ``catalog.THINGS_FACT``), and
     those of them the household's rules name, however many it acts on (``ruled``,
     ``DescribedAction.ruled_things``)."""

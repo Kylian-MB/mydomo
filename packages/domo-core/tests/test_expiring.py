@@ -30,9 +30,9 @@ from domo_core.confirmations.service import open_for_a_proof
 from domo_core.conversation.prepare import EXPIRY_MARKER, TurnDeps
 from domo_core.conversation.starts import Wakes, wake_before_expiry
 from domo_core.gatekeeper_client import GatekeeperClient
+from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.learning.models import WentWrong
 from domo_core.llm.types import ChatMessage, ToolCall
-from domo_core.policy.settings import PolicySettings, load_policy_settings
 from fakes import FakeChatModel
 from sqlalchemy import select
 from test_conversation_starts import core_deps, idle

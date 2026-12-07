@@ -25,8 +25,8 @@ from domo_core.confirmations.models import Confirmation
 from domo_core.conversation.events import Event
 from domo_core.conversation.prepare import TurnRequest
 from domo_core.conversation.service import Conversation
+from domo_core.household.settings import HEAR_OUTSIDE_KEY
 from domo_core.llm.types import ToolCall
-from domo_core.policy.settings import HEAR_OUTSIDE_KEY
 from domo_core.proofs.kinds import PROOF_KINDS, SpokenPhraseProof, phrase_ref
 from domo_core.proofs.models import ProofMean
 from domo_core.proofs.service import agree

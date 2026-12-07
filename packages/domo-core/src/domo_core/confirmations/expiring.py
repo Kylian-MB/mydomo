@@ -32,7 +32,7 @@ from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.service import expire_past_lifetime
 from domo_core.conversation.prepare import TurnDeps
 from domo_core.conversation.starts import Wakes, wake_before_expiry
-from domo_core.policy.settings import PolicySettings, load_policy_settings
+from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.upkeep import UpkeepPass
 
 logger = logging.getLogger(__name__)

@@ -36,9 +36,9 @@ the two above, on a request that waits for the person's yes): an id that names a
 ``not_found``. In a turn Domo acts in on his own, ``confirmation_expire`` and
 ``confirmation_amend`` act on his own requests that wait in this conversation, and on the
 person's only by a right the owner gives him (spec 12.5, ruling R30:
-``policy.catalog.ON_THEIR_REQUESTS``); showing a request again (``confirmation_remind``) and
+``actions.catalog.ON_THEIR_REQUESTS``); showing a request again (``confirmation_remind``) and
 asking more of it (``confirmation_require_explicit``) are his own on his own too, and the owner
-takes them back by a rule (``policy.catalog.NOT_ON_HIS_OWN`` holds only the person's own).
+takes them back by a rule (``actions.catalog.NOT_ON_HIS_OWN`` holds only the person's own).
 None of them approves or refuses a request: that only comes from the person (a button, their
 words read by the code or the isolated classifier). The work is done by
 ``confirmations.service``; these tools check their arguments, describe the call for the barrier
@@ -49,6 +49,8 @@ own card, as it is now (``ToolOutcome.confirmation_id``).
 import uuid
 from typing import Final, cast
 
+from domo_core.access.actor import Actor
+from domo_core.actions.described import DescribedAction
 from domo_core.chat.agent import ActionRecord
 from domo_core.confirmations.service import (
     MAX_APPROVER_NOTE_LENGTH,
@@ -65,10 +67,8 @@ from domo_core.confirmations.service import (
 from domo_core.confirmations.store import approves, ask_of, how_to_answer, how_to_approve
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.memory.told import agreed_asking
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import ASKS, Ask
 from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import (
     MAX_IDEA_REASON_LENGTH,
     InvalidArguments,

@@ -61,7 +61,9 @@ from starlette.responses import HTMLResponse, Response
 
 from domo_core.accounts.models import Person
 from domo_core.accounts.passkeys import passkey_availability_of
+from domo_core.actions.catalog import PolicyTables
 from domo_core.channels.page.abilities import PAGE
+from domo_core.channels.page.key_forms import may_add_a_key, may_add_a_new_key
 from domo_core.channels.page.render import PageListener, cards_of
 from domo_core.channels.page.speaker import PAGE_CHANNEL, page_speaker, signed_in_at_of
 from domo_core.channels.sse import RelaySink, SSEResponse
@@ -78,12 +80,10 @@ from domo_core.conversation.service import (
 )
 from domo_core.conversation.visits import touch_visit
 from domo_core.gatekeeper_client import GatekeeperClient
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.key_flow import KEY_NEW_PATH
 from domo_core.llm.router import text_keys
 from domo_core.naming import name_shown
-from domo_core.policy.catalog import PolicyTables
-from domo_core.policy.key_forms import may_add_a_key, may_add_a_new_key
-from domo_core.policy.settings import load_policy_settings
 from domo_core.texts.card_heads import ask_missing_heads
 from domo_core.web.deps import (
     SessionFactory,

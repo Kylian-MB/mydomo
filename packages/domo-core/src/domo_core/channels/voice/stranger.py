@@ -69,9 +69,12 @@ from typing import Final, Literal, cast
 import anyio
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import domo_actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.catalog import on_his_own_tables
+from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.log import append_audit
 from domo_core.channels.voice.deps import VoiceDeps
 from domo_core.channels.voice.hearing import HeardUtterance
@@ -81,15 +84,12 @@ from domo_core.conversation.channel import ListenerGone
 from domo_core.conversation.events import Ended, Words
 from domo_core.conversation.execution import execute_allowed
 from domo_core.conversation.service import Conversation
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.person_picker import person_picker
 from domo_core.llm.types import ChatChunk, ChatMessage, ChatModel, JsonObject, ModelCallError
 from domo_core.naming import name_shown
 from domo_core.policy.barrier import Allow, Refuse, record_decision
-from domo_core.policy.catalog import on_his_own_tables
 from domo_core.policy.decision import decide_now
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.roles import domo_actor
-from domo_core.policy.settings import load_policy_settings
 from domo_core.prompts import build_stranger_prompt
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.notes import MAX_NOTE_LENGTH, NoteLeave

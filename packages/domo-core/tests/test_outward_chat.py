@@ -412,7 +412,7 @@ async def test_an_opening_that_takes_the_owner_s_yes_runs_only_on_his_real_yes(
     from dataclasses import replace
 
     import pytest
-    from domo_core.policy.catalog import DEFAULT_POLICY
+    from domo_core.actions.catalog import DEFAULT_POLICY
     from domo_core.tools.context import InvalidArguments
     from domo_core.tools.registry import TOOLS
     from sqlalchemy import update

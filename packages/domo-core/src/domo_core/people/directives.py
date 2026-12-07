@@ -24,18 +24,18 @@ from uuid import UUID
 from sqlalchemy import ColumnElement, case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import revoke_sessions_of
+from domo_core.actions.catalog import GIVES_ACCESS, MAKES_SOMEONE_NEW
+from domo_core.actions.described import DescribedAction
 from domo_core.devices.service import forget_devices_of
 from domo_core.household.models import Invitation
 from domo_core.llm.types import JsonObject
 from domo_core.people.models import OwnerDirective
 from domo_core.people.owners_rules import owner_now
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import Refuse
-from domo_core.policy.catalog import GIVES_ACCESS, MAKES_SOMEONE_NEW
 from domo_core.policy.rights import pause_rights_and_audit
-from domo_core.policy.roles import Actor
 
 __all__ = [
     "GIVES_ACCESS",

@@ -33,7 +33,7 @@ here.
 
 Only what exists on the product before this piece too is used, so that the same script measures
 it as it is (checked by reading the code of 4aeca85: the imports of ``IN_THE_CORE``, ``ROLES``
-of ``policy.roles``, ``output_bytes`` among the settings a tool carries, and a ``Person`` made
+of ``access.actor``, ``output_bytes`` among the settings a tool carries, and a ``Person`` made
 of a name and a role). The one role named is that of the person of a pass, here and not in the
 core's code: the owner is the one person the house has when it is seeded, and the tool is open
 to every role the code lists. Never part of an installation.
@@ -261,7 +261,7 @@ from domo_core.madetools.models import ActionKind, MadeTool, MadeToolVersion
 from domo_core.madetools.risks import kept_operations, read_operations
 from domo_core.madetools.service import fingerprint
 from domo_core.outward.service import PLACE, ask_account, bindings_of, open_address
-from domo_core.policy.roles import ROLES
+from domo_core.access.actor import ROLES
 from domo_core.proofs.service import agree
 
 GIVEN = json.loads(sys.argv[1])

@@ -37,7 +37,7 @@ phrase is never an idea of the assistant's (a call judged as his is refused). Wh
 learnt of a voice, though, is his own recording (the owner, Task 27): he may erase anyone's, or an
 unknown voice's, as his own idea (``act_on_my_own``, a call judged as his: ``ToolContext.acting``),
 naming whose; the barrier and his judge weigh it as any idea of his, and it waits for the person it
-concerns when one is asked (``policy.subjects``: the person the target names, not the person of the
+concerns when one is asked (``actions.subjects``: the person the target names, not the person of the
 turn). A known person's voice, where someone spoke or words of the house came in, is weighed by the
 judge from the context (``whose_judged``: final fix wave, case 4; a person may ask it for someone
 else's voice too, a parent for their child, weighed the same way); a program's or a site's text
@@ -49,7 +49,8 @@ person's own words too (a program's text, alone or beside a person's words or a 
 weighs whose wish it is, told which program; no text and no words: refused). It turns the person's
 listening pages off at once (``channels.voice.live.LIVE_VOICES``: the page saying this reply, else
 all of theirs), and keeps nothing to act on later (it is never shown:
-``policy.catalog.SILENT_ACTIONS``). "That was not me" (``voice_unlearn``) takes back what was learnt
+``actions.catalog.SILENT_ACTIONS``). "That was not me" (``voice_unlearn``) takes back what was
+learnt
 of the person's own voice since a time, or all of it (``channels.voice.prints.unlearn``); an unknown
 voice he erases goes whole (``channels.voice.prints.erase_unknown``). Either cannot be undone.
 
@@ -71,6 +72,8 @@ from typing import TYPE_CHECKING, Final, Literal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.audit.models import AuditEntry
 from domo_core.conversation.speaker import Clue, Speaker
@@ -78,9 +81,7 @@ from domo_core.gatekeeper_client import GatekeeperError
 from domo_core.household.service import resolve_person
 from domo_core.identity.clues import keep_manner_clue
 from domo_core.llm.types import JsonObject, ToolDefinition
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.rights import NO_RIGHTS, load_rights
-from domo_core.policy.roles import Actor
 from domo_core.proofs.kinds import phrase_ref
 from domo_core.proofs.service import means_of, remove
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH
@@ -667,10 +668,10 @@ async def _leave_them_a_word(
     or whose phrase was removed (``PHRASE_REMOVED_WORD``) by someone else, in their language
     (the text ``key`` of his), and news for them; ``False`` when they are gone. The caller
     commits, then tells the core (``ToolContext.notify``)."""
+    from domo_core.access.actor import actor_label, domo_actor
     from domo_core.accounts.models import Person
     from domo_core.conversation.visits import news_for
     from domo_core.notes.models import Note
-    from domo_core.policy.roles import actor_label, domo_actor
     from domo_core.texts.view import person_texts
 
     person = await session.get(Person, person_id)

@@ -12,8 +12,17 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 import pytest
+from domo_core.access.actor import ROLES
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import (
+    ACTION_FACTS,
+    DEFAULT_POLICY,
+    GIVES_ACCESS,
+    KNOWN_ACTIONS,
+    MAKES_SOMEONE_NEW,
+)
+from domo_core.actions.described import EMPTY_FACTS, DescribedAction
 from domo_core.audit.log import FORBIDDEN_DETAIL_KEYS
 from domo_core.devices.service import begin_pairing, finish_pairing
 from domo_core.household.models import Invitation
@@ -22,15 +31,6 @@ from domo_core.household.succession import SuccessorEntry, note_death, replace_s
 from domo_core.notes.models import Note
 from domo_core.outward.models import ServiceAccount, account_ref
 from domo_core.people.models import AccessPromise
-from domo_core.policy.actions import EMPTY_FACTS, DescribedAction
-from domo_core.policy.catalog import (
-    ACTION_FACTS,
-    DEFAULT_POLICY,
-    GIVES_ACCESS,
-    KNOWN_ACTIONS,
-    MAKES_SOMEONE_NEW,
-)
-from domo_core.policy.roles import ROLES
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS
 from sqlalchemy import update

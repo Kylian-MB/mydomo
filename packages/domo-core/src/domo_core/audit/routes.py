@@ -39,8 +39,8 @@ from starlette.responses import Response
 from domo_core.accounts.models import Person
 from domo_core.audit.log import details_as_text, readable_ts, verify_audit_chain
 from domo_core.audit.models import AuditEntry
+from domo_core.household.settings import load_policy_settings
 from domo_core.naming import DEFAULT_NAME, name_shown
-from domo_core.policy.settings import load_policy_settings
 from domo_core.texts.formatting import babel_locale
 from domo_core.texts.view import Texts
 from domo_core.web.deps import get_session, require_owner

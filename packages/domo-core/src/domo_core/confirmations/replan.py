@@ -53,6 +53,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
 from domo_core.confirmations.models import Confirmation, ConfirmationStep
 from domo_core.confirmations.steps import add_steps
 from domo_core.confirmations.store import create_confirmation
@@ -61,7 +62,6 @@ from domo_core.policy.asks import Asked
 from domo_core.policy.barrier import Refuse
 from domo_core.policy.decision import ChainBasis
 from domo_core.policy.rights import Approver
-from domo_core.policy.roles import Actor
 from domo_core.text import InvalidDisplayName, display_name_value, name_key
 from domo_core.tools.context import InvalidArguments
 

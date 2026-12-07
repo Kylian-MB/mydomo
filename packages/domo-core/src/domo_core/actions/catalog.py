@@ -17,7 +17,7 @@ The tables are read-only. The barrier takes them as a parameter (``PolicyTables`
 can try others, and the core hands it ``DEFAULT_POLICY`` unless told otherwise.
 
 The catalog is open (spec 5.3): the kinds of action Domo opens for the tools he makes
-(``made.<name>``, ``OpenKind``) live in the database, and ``policy.open_catalog.load_policy`` lays
+(``made.<name>``, ``OpenKind``) live in the database, and ``actions.open_catalog.load_policy`` lays
 them over these tables once per turn; they are then known and allowed like the code's, and the
 owner's rights speak of them the same way. Such an action is never shown and never judged
 (``is_silent``, ``needs_the_judge``: by its prefix, ``MADE_PREFIX``).
@@ -155,8 +155,8 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Final, Literal
 
-from domo_core.policy.actions import FactValue
-from domo_core.policy.roles import Role
+from domo_core.access.actor import Role
+from domo_core.actions.described import FactValue
 
 # What kind of value a fact is. Every fact is stored as a simple value (``actions.FactValue``):
 # ``person`` is the text ``person:<uuid>``, ``role`` the name of a role, ``date`` a day written
@@ -1195,7 +1195,7 @@ SILENT_YET_HIS_IDEA: Final[frozenset[str]] = _SILENT_PEOPLE_GESTURES | {
 }
 
 # The prefix of the action types of the tools Domo makes (``made.<name>``, the open catalog:
-# ``policy.open_catalog``). No type of the code starts with it.
+# ``actions.open_catalog``). No type of the code starts with it.
 MADE_PREFIX: Final = "made."
 
 
@@ -1223,7 +1223,7 @@ def shown(action_type: str, status: str) -> bool:
 # in cents, that it carries a yes, and whose yes it waits for (``self``, ``adult``, ``owner``); any
 # other launch has them empty (``None``, ``False``); and whether the launch is for the house
 # (``for_house``: Domo on his own, or a stop of the house's), which the subject of a launch reads
-# (``policy.subjects``). An owner's limit on ``made.<name>`` reads them.
+# (``actions.subjects``). An owner's limit on ``made.<name>`` reads them.
 MADE_FACTS: Final[Mapping[str, FactType]] = MappingProxyType(
     {
         "operation": "text",
@@ -1236,7 +1236,7 @@ MADE_FACTS: Final[Mapping[str, FactType]] = MappingProxyType(
 # The things of the house a launch acts on (``madetools.offered``): their ids (``things``),
 # separated by single spaces, when its operation names the argument that carries them
 # (``targets``) and the call names between 1 and ``MOST_THINGS`` known things; otherwise not
-# said, and the launch is about the tool (``policy.subjects``). Never declared among
+# said, and the launch is about the tool (``actions.subjects``). Never declared among
 # ``MADE_FACTS``: a limit does not read it.
 THINGS_FACT: Final = "things"
 MOST_THINGS: Final = 5
@@ -1296,7 +1296,7 @@ def an_adult_agrees_for(child: bool, action_type: str) -> bool:
     """Whether an adult's agreement stands for that of a person on ``action_type`` by default (a
     child, ``child``, on ``ADULT_AGREES_FOR_A_CHILD``): the single spot for this rule, read by
     the barrier (whose agreement a request needs) and by who answers for a thing of theirs
-    (``policy.subjects.concerned_of``)."""
+    (``actions.subjects.concerned_of``)."""
     return child and action_type in ADULT_AGREES_FOR_A_CHILD
 
 
@@ -1475,7 +1475,8 @@ class OpenKind:
 NO_KINDS: Final[Mapping[str, OpenKind]] = MappingProxyType({})
 
 # The code's types whose action changes who may do what (Effect ``permissions``,
-# ``policy.actions``): the tools that describe them say so. The catalog keeps no effect by type, so
+# ``actions.described``): the tools that describe them say so. The catalog keeps no effect by type,
+# so
 # they are listed here, and a test checks the list against the tools' own descriptions.
 PERMISSION_TYPES: Final[frozenset[str]] = frozenset(
     {
@@ -1748,7 +1749,7 @@ class PolicyTables:
     """What the barrier decides from: the action types it knows (``known``), who may do which,
     the limit that applies to an action type when no right sets one (``DEFAULT_LIMITS`` unless a
     test says otherwise), the kinds of action opened for Domo's tools (``kinds``, by type:
-    ``policy.open_catalog.load_policy`` lays them over the code's, in ``known``, ``allowed`` and
+    ``actions.open_catalog.load_policy`` lays them over the code's, in ``known``, ``allowed`` and
     ``domo`` too), and what Domo himself may do (``domo``, ``DOMO_ACTIONS`` unless said).
 
     It is the catalog's layer: the owner's rights (``policy.rights``) sit on top of it."""

@@ -9,7 +9,7 @@ from typing import Final, Literal, get_args
 from uuid import UUID
 
 # The same four values as the ``persons.role`` constraint. What each role may do is in
-# ``policy.catalog``; what a role made for the household gives on top of its base is in
+# ``actions.catalog``; what a role made for the household gives on top of its base is in
 # ``people.made_roles``.
 Role = Literal["owner", "adult", "child", "guest"]
 

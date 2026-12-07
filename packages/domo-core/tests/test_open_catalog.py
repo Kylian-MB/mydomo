@@ -14,11 +14,8 @@ from uuid import uuid4
 import pytest
 from chat_support import confirmation_cards, last_audit
 from domo_common.i18n import t
-from domo_core.confirmations.describe import describe_example, describe_type
-from domo_core.madetools.models import ActionKind
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.barrier import Allow, NeedsApproval, Refuse, decide
-from domo_core.policy.catalog import (
+from domo_core.access.actor import Actor, Role
+from domo_core.actions.catalog import (
     DEFAULT_POLICY,
     KNOWN_ACTIONS,
     MADE_FACTS,
@@ -28,8 +25,12 @@ from domo_core.policy.catalog import (
     is_silent,
     needs_the_judge,
 )
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.open_catalog import KIND_ADDED, KindRefused, add_kind, load_policy
+from domo_core.confirmations.describe import describe_example, describe_type
+from domo_core.madetools.models import ActionKind
+from domo_core.policy.barrier import Allow, NeedsApproval, Refuse, decide
 from domo_core.policy.limits import InvalidLimit, check_limit
-from domo_core.policy.open_catalog import KIND_ADDED, KindRefused, add_kind, load_policy
 from domo_core.policy.rights import NO_RIGHTS, Right, RightsTable, load_rights
 from domo_core.policy.rights_writer import (
     Draft,
@@ -37,7 +38,6 @@ from domo_core.policy.rights_writer import (
     check_draft,
     writer_context_json,
 )
-from domo_core.policy.roles import Actor, Role
 from domo_core.texts.view import CatalogTexts
 from test_rights_tools import apply, drafts, live, plain, propose, rights_of
 from test_rights_writer import ALEX, SAM, change, context

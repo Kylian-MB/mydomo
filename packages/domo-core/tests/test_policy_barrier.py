@@ -13,9 +13,19 @@ from uuid import uuid4
 
 import pytest
 from chat_support import last_audit
+from domo_core.access.actor import ROLES, Actor
+from domo_core.actions.catalog import (
+    ACTION_FACTS,
+    ADULT_AGREES_FOR_A_CHILD,
+    ALLOWED_ACTIONS,
+    DEFAULT_POLICY,
+    KNOWN_ACTIONS,
+    OWNER_ONLY_ACTIONS,
+    PolicyTables,
+)
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.models import AuditEntry
 from domo_core.policy import barrier
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import NeverAsk
 from domo_core.policy.barrier import (
     Allow,
@@ -25,18 +35,8 @@ from domo_core.policy.barrier import (
     approval_needed,
     record_decision,
 )
-from domo_core.policy.catalog import (
-    ACTION_FACTS,
-    ADULT_AGREES_FOR_A_CHILD,
-    ALLOWED_ACTIONS,
-    DEFAULT_POLICY,
-    KNOWN_ACTIONS,
-    OWNER_ONLY_ACTIONS,
-    PolicyTables,
-)
 from domo_core.policy.facts import facts_of
 from domo_core.policy.rights import NO_RIGHTS, Limit, Resolved, Right, RightsTable
-from domo_core.policy.roles import ROLES, Actor
 from sqlalchemy import func, select
 
 # The value of each kind of fact in the actions of these tests: an adult, and no guest's stay.

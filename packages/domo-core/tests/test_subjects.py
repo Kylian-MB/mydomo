@@ -1,13 +1,14 @@
-"""The registry of what an action is about, whose it is and what it undoes (``policy.subjects``)."""
+"""The registry of what an action is about, whose it is and what it undoes
+(``actions.subjects``)."""
 
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from domo_core.accounts.models import Account, Person
-from domo_core.policy.actions import DescribedAction, FactValue
-from domo_core.policy.catalog import KNOWN_ACTIONS, needs_the_judge
-from domo_core.policy.subjects import (
+from domo_core.actions.catalog import KNOWN_ACTIONS, needs_the_judge
+from domo_core.actions.described import DescribedAction, FactValue
+from domo_core.actions.subjects import (
     HOUSE,
     NO_SUBJECT,
     SUBJECT_RULES,

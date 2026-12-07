@@ -20,12 +20,12 @@ from uuid import UUID
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import DOMO_LABEL
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
 from domo_core.people.acts import note_act
 from domo_core.people.models import Act, PersonLink
 from domo_core.people.records import NotPossible
-from domo_core.policy.roles import DOMO_LABEL
 from domo_core.text import name_key
 
 __all__ = [

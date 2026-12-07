@@ -19,8 +19,20 @@ import domo_core.tools.made_tools as made_tools_module
 import pytest
 from chat_support import ChatPilot
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import (
+    ALLOWED_ACTIONS,
+    DEFAULT_POLICY,
+    KNOWN_ACTIONS,
+    OWNER_ONLY_ACTIONS,
+    OpenKind,
+    is_silent,
+    needs_the_judge,
+)
+from domo_core.actions.open_catalog import load_policy, replace_kind
+from domo_core.actions.subjects import Subject, concerned_of, subject_of
 from domo_core.audit.log import append_audit
 from domo_core.audit.models import AuditEntry
 from domo_core.confirmations.describe import request_description
@@ -47,20 +59,8 @@ from domo_core.madetools.settings import set_for_tool, set_house
 from domo_core.outward.service import close_address, open_address
 from domo_core.plans.models import Plan
 from domo_core.policy.barrier import Allow, decide
-from domo_core.policy.catalog import (
-    ALLOWED_ACTIONS,
-    DEFAULT_POLICY,
-    KNOWN_ACTIONS,
-    OWNER_ONLY_ACTIONS,
-    OpenKind,
-    is_silent,
-    needs_the_judge,
-)
 from domo_core.policy.models import PolicyRight
-from domo_core.policy.open_catalog import load_policy, replace_kind
 from domo_core.policy.rights import RightsTable, load_rights
-from domo_core.policy.roles import Actor
-from domo_core.policy.subjects import Subject, concerned_of, subject_of
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import ActsAsDomo, InvalidArguments, NamesPeople, ToolContext
 from domo_core.tools.made_tools import _IN_PROGRESS_HOW
@@ -362,7 +362,7 @@ async def test_the_audit_of_a_build_holds_metadata_only(session_factory: Session
 
 
 def barrier_says(role: str, person_id: uuid.UUID, rights: RightsTable, action_type: str):
-    from domo_core.policy.actions import DescribedAction
+    from domo_core.actions.described import DescribedAction
 
     described = DescribedAction("core", action_type, None, "self_profile", "household")
     return decide(Actor(person_id, role), described, DEFAULT_POLICY, rights)  # type: ignore[arg-type]

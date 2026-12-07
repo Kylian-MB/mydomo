@@ -16,8 +16,10 @@ from typing import Any
 
 import pytest
 from chat_support import ChatPilot, ChatServer, last_audit
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions import catalog
 from domo_core.chat.models import Message, MessageAction
 from domo_core.confirmations.judge import Judgement
 from domo_core.confirmations.models import Confirmation
@@ -28,6 +30,7 @@ from domo_core.conversation.events import Event
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.household.models import Invitation
 from domo_core.household.service import disable
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import ToolCall, ToolResult
 from domo_core.memory import review as review_module
 from domo_core.memory.review import (
@@ -40,10 +43,7 @@ from domo_core.memory.review import (
 from domo_core.people import directives, records
 from domo_core.people.acts import AUDIT_ACTION
 from domo_core.people.models import PersonAct
-from domo_core.policy import catalog
 from domo_core.policy.models import PolicyRight
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import load_policy_settings
 from domo_core.prompts import memory_review_prompt
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel

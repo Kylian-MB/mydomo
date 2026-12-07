@@ -15,25 +15,9 @@ from types import MappingProxyType
 from typing import Any
 
 import pytest
+from domo_core.access.actor import ROLES, Actor, Role, Standing
 from domo_core.accounts.models import Person
-from domo_core.channels.voice.prints import NOT_LEARNED, Reading, read_voice
-from domo_core.channels.voice.speaker import voice_speaker
-from domo_core.chat.models import Conversation, Message
-from domo_core.confirmations.judge import JudgeCase, Judgement, fallback
-from domo_core.confirmations.models import Confirmation
-from domo_core.conversation import execution as execution_module
-from domo_core.conversation.execution import handle_tool_call
-from domo_core.conversation.speaker import Clue, Speaker, actor_of
-from domo_core.llm.speech.client import Print
-from domo_core.llm.types import ToolCall, ToolDefinition
-from domo_core.madetools.launch import ForWhom, launch, reach_of
-from domo_core.madetools.models import MadeTool, MadeToolTrigger
-from domo_core.madetools.offered import MadeToolOffer, offered_name
-from domo_core.madetools.settings import set_for_tool
-from domo_core.policy import barrier
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.barrier import Allow, NeedsApproval, Refuse, may_act_weakly
-from domo_core.policy.catalog import (
+from domo_core.actions.catalog import (
     ALLOWED_ACTIONS,
     DEFAULT_POLICY,
     KNOWN_ACTIONS,
@@ -46,12 +30,28 @@ from domo_core.policy.catalog import (
     PolicyTables,
     Risks,
 )
+from domo_core.actions.described import DescribedAction
+from domo_core.channels.voice.prints import NOT_LEARNED, Reading, read_voice
+from domo_core.channels.voice.speaker import voice_speaker
+from domo_core.chat.models import Conversation, Message
+from domo_core.confirmations.judge import JudgeCase, Judgement, fallback
+from domo_core.confirmations.models import Confirmation
+from domo_core.conversation import execution as execution_module
+from domo_core.conversation.execution import handle_tool_call
+from domo_core.conversation.speaker import Clue, Speaker, actor_of
+from domo_core.household.settings import VOICE_UNSURE_KEY, InvalidSetting, validate_setting
+from domo_core.llm.speech.client import Print
+from domo_core.llm.types import ToolCall, ToolDefinition
+from domo_core.madetools.launch import ForWhom, launch, reach_of
+from domo_core.madetools.models import MadeTool, MadeToolTrigger
+from domo_core.madetools.offered import MadeToolOffer, offered_name
+from domo_core.madetools.settings import set_for_tool
+from domo_core.policy import barrier
+from domo_core.policy.barrier import Allow, NeedsApproval, Refuse, may_act_weakly
 from domo_core.policy.decision import decide_now
 from domo_core.policy.facts import facts_of
 from domo_core.policy.models import PolicyRight, PolicySetting
 from domo_core.policy.rights import NO_RIGHTS, Right, RightsTable
-from domo_core.policy.roles import ROLES, Actor, Role, Standing
-from domo_core.policy.settings import VOICE_UNSURE_KEY, InvalidSetting, validate_setting
 from domo_core.tools.context import ToolContext, ToolOutcome
 from domo_core.tools.registry import TOOLS
 from fakes import FakeRefused, FakeSandbox

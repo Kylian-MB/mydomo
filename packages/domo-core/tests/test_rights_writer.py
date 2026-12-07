@@ -16,20 +16,8 @@ from uuid import UUID, uuid4
 
 import pytest
 from domo_common.i18n import t
-from domo_core.confirmations.describe import describe_example, describe_rights_draft
-from domo_core.llm.types import (
-    ChatChunk,
-    ChatMessage,
-    ChatUsage,
-    HistoryItem,
-    ModelCallError,
-    ToolCall,
-    ToolChoice,
-    ToolDefinition,
-    ToolResult,
-)
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import (
+from domo_core.access.actor import Actor, Role
+from domo_core.actions.catalog import (
     ACTION_FACTS,
     CHANGES_NOTHING,
     DEFAULT_LIMITS,
@@ -41,6 +29,19 @@ from domo_core.policy.catalog import (
     NOT_ON_HIS_OWN,
     OWNER_ONLY_ACTIONS,
     RIGHTS_OF,
+)
+from domo_core.actions.described import DescribedAction
+from domo_core.confirmations.describe import describe_example, describe_rights_draft
+from domo_core.llm.types import (
+    ChatChunk,
+    ChatMessage,
+    ChatUsage,
+    HistoryItem,
+    ModelCallError,
+    ToolCall,
+    ToolChoice,
+    ToolDefinition,
+    ToolResult,
 )
 from domo_core.policy.facts import facts_of
 from domo_core.policy.rights import NO_RIGHTS, Limit, Right, RightsTable
@@ -63,7 +64,6 @@ from domo_core.policy.rights_writer import (
     writer_context_json,
     writer_prompt,
 )
-from domo_core.policy.roles import Actor, Role
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import RefusesWhateverTheRights
 from domo_core.tools.registry import TOOLS

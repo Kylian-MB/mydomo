@@ -9,15 +9,15 @@ from typing import Any
 import pytest
 from domo_core.accounts.actors import actor_of as accounts_actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.channels.voice import prints
 from domo_core.channels.voice.models import VoiceMoment, VoicePrint, VoiceRef
 from domo_core.channels.voice.speaker import voice_speaker
 from domo_core.channels.voice.thresholds import VISIT_GAP
 from domo_core.people import forget, merge, records
 from domo_core.people.directives import set_directive
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import Allow, NeedsApproval
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.decision import decide_now
 from sqlalchemy import func, select, update
 from voice_support import ALEX, DANA, SAM, THRESHOLDS, TOM, learnt_voice, print_of, with_cosine

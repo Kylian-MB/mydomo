@@ -25,15 +25,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.accounts.actors import is_child
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at, is_active
-from domo_core.llm.types import JsonObject
-from domo_core.people import reach
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import (
+from domo_core.actions.catalog import (
     MADE_PREFIX,
     THINGS_FACT,
     an_adult_agrees_for,
     is_made,
 )
+from domo_core.actions.described import DescribedAction
+from domo_core.llm.types import JsonObject
+from domo_core.people import reach
 
 HOUSE: Final = "house"
 

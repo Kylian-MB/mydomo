@@ -80,7 +80,7 @@ A request Domo made on his own (``Confirmation.by_domo``, a turn a launch for th
 him for, Task 9) is his, wherever it waits (the owner's conversation): whoever may answer it is
 read with Domo as the one who asked (``store.requester_of``: an adult's agreement any adult's,
 the owner included, the owner's the owner's, his own yes nobody's), and a yes replays the barrier
-for Domo himself (``policy.roles.domo_actor``: his rights, limits and history, audited as his;
+for Domo himself (``access.actor.domo_actor``: his rights, limits and history, audited as his;
 when the agreement it waited for lets it through, one ``allow`` in his name unless one was written
 already, ``Confirmation.counted_for_domo``, so that his history counts it once) and runs it as
 his, on his own (``ToolContext.on_his_own``: what it launches is for the house). A person answers
@@ -168,9 +168,25 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import (
+    DOMO_LABEL,
+    DOMO_SUBJECT_ID,
+    Actor,
+    domo_actor,
+)
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.catalog import (
+    DOMO_ACTIONS,
+    NOT_ON_HIS_OWN,
+    PolicyTables,
+    on_his_own_requests,
+    on_his_own_tables,
+)
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.open_catalog import load_policy
+from domo_core.actions.subjects import concerned_of, keys_of, owner_of_now, subject_of
 from domo_core.audit.log import append_audit
 from domo_core.chat.agent import ActionRecord
 from domo_core.chat.models import Message
@@ -249,6 +265,7 @@ from domo_core.conversation.execution import (
 from domo_core.conversation.speaker import Speaker
 from domo_core.db import SessionFactory
 from domo_core.household.service import names_among, resolve_person, whole_names
+from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.identity.clues import keep_proof_clue
 from domo_core.learning.models import Kind
 from domo_core.learning.record import kept_reason, note_went_wrong, reason_code
@@ -256,7 +273,6 @@ from domo_core.learning.undone import note_undoing
 from domo_core.llm.types import JsonObject
 from domo_core.memory.told import told
 from domo_core.people import reach
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Ask, Asked, as_ask, most_demanding
 from domo_core.policy.barrier import (
     Allow,
@@ -268,24 +284,8 @@ from domo_core.policy.barrier import (
     stricter,
     writes_for_domo,
 )
-from domo_core.policy.catalog import (
-    DOMO_ACTIONS,
-    NOT_ON_HIS_OWN,
-    PolicyTables,
-    on_his_own_requests,
-    on_his_own_tables,
-)
 from domo_core.policy.decision import ChainBasis, decide_now
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import Approver, RightsTable, load_rights
-from domo_core.policy.roles import (
-    DOMO_LABEL,
-    DOMO_SUBJECT_ID,
-    Actor,
-    domo_actor,
-)
-from domo_core.policy.settings import PolicySettings, load_policy_settings
-from domo_core.policy.subjects import concerned_of, keys_of, owner_of_now, subject_of
 from domo_core.text import is_plain_line
 from domo_core.texts.view import REFERENCE
 from domo_core.tools.context import (
@@ -3130,7 +3130,7 @@ async def _amend_his_own(
     4. what it asks then (``judge.ask_after_a_change``: the judge, he (``raised``), what the
        request asked when words never give it, the owner's rules) and whose yes it needs
        (``_placed_again``: the agreement the barrier asks now, else the yes of the person the
-       changed action concerns, ``policy.subjects.concerned_of``, never the owner by default)
+       changed action concerns, ``actions.subjects.concerned_of``, never the owner by default)
        decide whether it runs now: his own change when nothing is asked and the barrier lets it
        through; the answerer's when their yes is the one it needs and their words give what it
        asks (``judge.given_by_the_change``: a proof or an explicit yes never). It then runs as a
@@ -3458,7 +3458,7 @@ class _Placed:
     """Whose yes a request born of a change waits for, and where (invariant ii of fix round 2):
     the agreement the barrier asks (``approver``, ``question``), in the conversation of the turn
     it was first made in; else the yes of the person the changed action concerns
-    (``concerned_id``, ``policy.subjects.concerned_of``): there when that is the one who asked,
+    (``concerned_id``, ``actions.subjects.concerned_of``): there when that is the one who asked,
     else in their own active conversation (``elsewhere``)."""
 
     approver: Approver
@@ -3603,7 +3603,7 @@ async def _changed_request(
     """The one way a change makes the request that replaces ``c`` (``create_confirmation``):
     the changed call of the one who asked (``actor``), whose yes it waits for and where, what it
     asks and the question a limit asked, what an approver said with the change (``note``), what
-    it is about (``policy.subjects``), his reason when it was born of his mark (``c``'s), the
+    it is about (``actions.subjects``), his reason when it was born of his mark (``c``'s), the
     person it concerns, and whether his history counts it already (the barrier let it through
     for ``judged_as``, the actor it was judged as, ``actor`` when not given)."""
     counted = isinstance(decision, Allow) and writes_for_domo(judged_as or actor, action)

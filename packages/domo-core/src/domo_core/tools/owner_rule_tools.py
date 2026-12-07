@@ -29,14 +29,14 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
+from domo_core.actions.described import DescribedAction, cut_to_a_fact
 from domo_core.audit.log import append_audit
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import owners_rules, whose
 from domo_core.people.acts import note_act, tell_owner_of
 from domo_core.people.forget import kept_after_forgetting
 from domo_core.people.owners_rules import Rule
-from domo_core.policy.actions import DescribedAction, cut_to_a_fact
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 
 # What a call leaves under the reply.

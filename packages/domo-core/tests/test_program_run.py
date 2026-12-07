@@ -138,7 +138,7 @@ async def stops(session_factory) -> list[LaunchStop]:
 async def test_a_run_by_hand_declares_the_facts_of_its_type(tool_context: ToolContext):
     """What ``program_run`` describes, with no yes, holds exactly the facts the catalog declares
     for ``program.run``, empty (``test_policy_actions.py`` leaves this type to this file)."""
-    from domo_core.policy.catalog import ACTION_FACTS, MADE_FACTS_WITHOUT_A_YES
+    from domo_core.actions.catalog import ACTION_FACTS, MADE_FACTS_WITHOUT_A_YES
 
     described = await program_run().describe(by_hand(), tool_context.actor, tool_context)
     assert described.action_type == "program.run"

@@ -46,9 +46,13 @@ from typing import TYPE_CHECKING, Final
 from sqlalchemy import and_, func, not_, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import DOMO_SUBJECT_ID, Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at, is_active
+from domo_core.actions.catalog import PolicyTables
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.open_catalog import load_policy
 from domo_core.chat.models import Conversation, Message
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.who_agrees import (
@@ -56,17 +60,13 @@ from domo_core.confirmations.who_agrees import (
     agrees_for_the_house,
     may_agree_for_a_child,
 )
+from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.llm.types import JsonObject
 from domo_core.naming import name_shown
 from domo_core.people import reach
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Ask, Asked, AskedBy, as_ask, as_asked_by
-from domo_core.policy.catalog import PolicyTables
 from domo_core.policy.decision import ChainBasis
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import Approver, RightsTable, load_rights
-from domo_core.policy.roles import DOMO_SUBJECT_ID, Actor
-from domo_core.policy.settings import PolicySettings, load_policy_settings
 from domo_core.tools.context import InvalidArguments
 
 if TYPE_CHECKING:
@@ -112,7 +112,7 @@ async def create_confirmation(
     change. ``by_domo``: Domo made it on his own (``Confirmation.by_domo``; ``requester`` is
     then the person whose conversation it waits in). ``counted_for_domo``: the decision that made
     it wrote an ``allow`` in Domo's name, so his history counts it already
-    (``Confirmation.counted_for_domo``). ``subject_key``: what it is about (``policy.subjects``);
+    (``Confirmation.counted_for_domo``). ``subject_key``: what it is about (``actions.subjects``);
     ``idea_reason``: why he asks, when it was his own idea; ``concerned_id``: the person who alone
     answers it (``None``: its approver kind says); ``in_their_turn``: his request born of the
     owner's rule in a person's turn (``Confirmation.in_their_turn``). Flushed, not committed."""

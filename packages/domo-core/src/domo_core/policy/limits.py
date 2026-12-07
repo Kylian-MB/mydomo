@@ -61,8 +61,8 @@ from typing import Final, Literal, get_args
 
 import cel
 
-from domo_core.policy.catalog import ACTION_FACTS, NO_KINDS, FactType, OpenKind, kind_facts
-from domo_core.policy.roles import ROLES
+from domo_core.access.actor import ROLES
+from domo_core.actions.catalog import ACTION_FACTS, NO_KINDS, FactType, OpenKind, kind_facts
 
 LimitOutcome = Literal["allow", "refuse", "ask_owner", "judge"]
 LIMIT_OUTCOMES: Final[tuple[LimitOutcome, ...]] = get_args(LimitOutcome)

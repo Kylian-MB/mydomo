@@ -37,9 +37,9 @@ from domo_common.text_rules import language_tag
 from domo_core.accounts.models import Person
 from domo_core.channels.voice.deps import VoiceDeps
 from domo_core.channels.voice.prints import Reading, read_voice, reference_for
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.speech.client import Heard, Print, PrintThresholds, SpeechError
 from domo_core.llm.speech.metered import MeteredSpeech
-from domo_core.policy.settings import load_policy_settings
 
 logger = logging.getLogger(__name__)
 

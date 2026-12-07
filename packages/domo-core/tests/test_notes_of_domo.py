@@ -15,7 +15,14 @@ from datetime import timedelta
 
 import pytest
 from chat_support import ChatPilot, ChatServer
+from domo_core.access.actor import domo_actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import (
+    DEFAULT_POLICY,
+    NOT_ON_HIS_OWN,
+    on_his_own_tables,
+)
+from domo_core.actions.described import DescribedAction
 from domo_core.channels.turns import app_turn_deps
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.service import decide_confirmation
@@ -23,15 +30,8 @@ from domo_core.conversation.prepare import made_tool_deps
 from domo_core.household.models import Invitation
 from domo_core.llm.types import ToolCall
 from domo_core.notes.models import Note
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import (
-    DEFAULT_POLICY,
-    NOT_ON_HIS_OWN,
-    on_his_own_tables,
-)
 from domo_core.policy.facts import DOMO_NAME, person_history
 from domo_core.policy.rights import NO_RIGHTS
-from domo_core.policy.roles import domo_actor
 from domo_core.prompts import NoteToTell
 from domo_core.tools.context import InvalidArguments, OutsideText, judged_actor_of
 from domo_core.tools.notes import notes_to_tell

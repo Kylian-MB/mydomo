@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from domo_common.sandbox_api import JsonObject, Machine, RunRequest, RunResult
+from domo_core.access.actor import domo_actor
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
 from domo_core.madetools import means as means_module
@@ -24,7 +25,6 @@ from domo_core.madetools.means import Chain, LaunchScope, Means
 from domo_core.madetools.models import MadeTool, MadeToolTrigger
 from domo_core.madetools.risks import read_operations
 from domo_core.madetools.settings import SETTINGS, set_for_tool, set_house
-from domo_core.policy.roles import domo_actor
 from fakes import FakeAsk, FakeRefused, FakeSandbox
 from pydantic import JsonValue
 from sqlalchemy import func, select

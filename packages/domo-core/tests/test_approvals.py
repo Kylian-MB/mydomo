@@ -20,15 +20,15 @@ from datetime import timedelta
 import pytest
 from chat_support import dump, live_http_client, status_of
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction
 from domo_core.chat.models import Conversation
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.service import create_confirmation
 from domo_core.confirmations.store import ANSWER_BY_THE_OWNER, how_to_answer, who_answers
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Asked
 from domo_core.policy.models import PolicyRight
-from domo_core.policy.roles import Actor
 from fakes import FakeChatModel
 from sqlalchemy import func, select, update
 from web_support import in_language, reads_in

@@ -16,7 +16,7 @@ before..." are rights (``rights_propose``).
   change and its audit entry (``policy.updated``: the key, the old and the new value) are one
   transaction.
 
-Who may use them is the catalog's business (``policy.catalog``): the barrier refuses them to
+Who may use them is the catalog's business (``actions.catalog``): the barrier refuses them to
 anyone but the owner, and the model of anyone else is not shown them.
 """
 
@@ -25,15 +25,13 @@ from typing import Final
 
 from sqlalchemy import select
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.confirmations.describe import describe_rule_change
-from domo_core.llm.types import JsonObject, ToolDefinition
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.rights import Right, load_rights, paused_rights
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import (
+from domo_core.household.settings import (
     ADULT_AGE_KEY,
     GUESTS_OWN_KEY,
     HEAR_OUTSIDE_KEY,
@@ -51,6 +49,8 @@ from domo_core.policy.settings import (
     update_policy_setting,
     validate_setting,
 )
+from domo_core.llm.types import JsonObject, ToolDefinition
+from domo_core.policy.rights import Right, load_rights, paused_rights
 from domo_core.texts.view import REFERENCE, Texts
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 

@@ -48,10 +48,13 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor, Role, as_role, asked_as, domo_actor
 from domo_core.accounts.actors import actor_of as accounts_actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import PolicyTables, Risks
+from domo_core.actions.described import DescribedAction
+from domo_core.household.settings import load_policy_settings
 from domo_core.people.directives import refusal_for
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import (
     Allow,
     Decision,
@@ -62,12 +65,9 @@ from domo_core.policy.barrier import (
     identity_judged,
     stricter,
 )
-from domo_core.policy.catalog import PolicyTables, Risks
 from domo_core.policy.facts import decision_facts
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import RightsTable, load_rights
-from domo_core.policy.roles import Actor, Role, as_role, asked_as, domo_actor
-from domo_core.policy.settings import load_policy_settings
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +203,7 @@ async def decide_now(
 
     ``not_counting`` is a request (a confirmation) that a limit's history leaves out: the one a
     yes has been given to and that is now being carried out, which a limit read when the request
-    was made, and at the yes, did not count either (``policy.key_forms``). ``unrecorded``
+    was made, and at the yes, did not count either (``channels.page.key_forms``). ``unrecorded``
     are the types of the actions the person did a moment ago that no table holds yet, which the
     history counts all the same (``policy.facts``: the steps of a chain that runs at once).
     ``spent_leaving_out`` is a declaration of spending the facts' ``spent`` leaves out (a

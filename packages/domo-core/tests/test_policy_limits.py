@@ -22,15 +22,21 @@ from zoneinfo import ZoneInfo
 import pytest
 from chat_support import live_http_client, status_of
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import ACTION_FACTS, DEFAULT_LIMITS, DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.chat.models import MessageAction
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.service import decide_confirmation, requester_context
 from domo_core.confirmations.store import approver_of
 from domo_core.household.models import Invitation
-from domo_core.policy.actions import DescribedAction
+from domo_core.household.settings import (
+    InvalidSetting,
+    PolicySettings,
+    validate_setting,
+)
 from domo_core.policy.barrier import Allow, NeedsApproval, Refuse, decide
-from domo_core.policy.catalog import ACTION_FACTS, DEFAULT_LIMITS, DEFAULT_POLICY
 from domo_core.policy.decision import decide_now
 from domo_core.policy.facts import decision_facts, facts_of
 from domo_core.policy.limits import (
@@ -41,12 +47,6 @@ from domo_core.policy.limits import (
 )
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import NO_RIGHTS, Limit, Right, RightsTable
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import (
-    InvalidSetting,
-    PolicySettings,
-    validate_setting,
-)
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel

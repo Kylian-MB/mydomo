@@ -5,6 +5,7 @@ from collections.abc import Sequence
 
 from domo_core.accounts.models import Person
 from domo_core.gatekeeper_client import GatekeeperError
+from domo_core.household.settings import HEAR_OUTSIDE_KEY, PolicySettings
 from domo_core.llm.catalog import shipped_catalog
 from domo_core.llm.models import ModelChoices, Provider, ProviderModel, new_provider_id
 from domo_core.llm.router import choose_route
@@ -12,7 +13,6 @@ from domo_core.llm.speech.at_home import AtHome
 from domo_core.llm.speech.catalog import does_of, speech_prices
 from domo_core.llm.speech.routes import speech_route
 from domo_core.llm.tasks import HOME_ONLY, PROTECTED, TASKS
-from domo_core.policy.settings import HEAR_OUTSIDE_KEY, PolicySettings
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Where each key leads, as the gatekeeper would say (``key`` records it): the routes only ask.

@@ -87,10 +87,8 @@ from typing import Final, Literal
 from pydantic import JsonValue
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.audit.log import append_audit
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.asks import Ask, NeverAsk, most_demanding
-from domo_core.policy.catalog import (
+from domo_core.access.actor import Actor, Role, actor_label, domo_actor
+from domo_core.actions.catalog import (
     DEFAULT_POLICY,
     OWNER_ONLY_ACTIONS,
     PROGRAM_REQUESTS,
@@ -101,6 +99,10 @@ from domo_core.policy.catalog import (
     is_made,
     rights_type,
 )
+from domo_core.actions.described import DescribedAction
+from domo_core.audit.log import append_audit
+from domo_core.household.settings import OrdinaryWhenUnsure
+from domo_core.policy.asks import Ask, NeverAsk, most_demanding
 from domo_core.policy.limits import (
     InvalidLimit,
     LimitError,
@@ -109,8 +111,6 @@ from domo_core.policy.limits import (
     evaluate_limit,
 )
 from domo_core.policy.rights import NO_RIGHTS, Limit, Resolved, RightsTable
-from domo_core.policy.roles import Actor, Role, actor_label, domo_actor
-from domo_core.policy.settings import OrdinaryWhenUnsure
 
 # ``limit``: a limit refused it; ``limit_error``: a limit could not say (refused all the same);
 # ``owner_directive``: a directive of the owner's on people applies (``people.directives``).

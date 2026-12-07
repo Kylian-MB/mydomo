@@ -11,8 +11,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from chat_support import ChatServer
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.llm import picker as picker_module
 from domo_core.llm.lessons import (
     ALL_REASONS,
@@ -31,9 +34,6 @@ from domo_core.llm.models import (
 )
 from domo_core.llm.picker import MAX_RETRIES_UP, MAX_STEP_UPS, MAX_THINK_UPS, ModelPicker
 from domo_core.llm.types import Thinking, ToolCall
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS, InvalidArguments
 from fakes import FakeChatModel, fake_factory, is_judge_call

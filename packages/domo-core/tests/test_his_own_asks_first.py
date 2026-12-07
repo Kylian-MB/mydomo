@@ -10,11 +10,11 @@ import json
 
 import pytest
 from chat_support import ChatPilot, ChatServer
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.confirmations.service import may_decide
 from domo_core.llm.types import ToolCall
 from domo_core.memory.models import Memory
 from domo_core.plans.models import Plan
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.rights import NO_RIGHTS
 from sqlalchemy import func, select
 from test_his_own_requests import his_turn, requests_of

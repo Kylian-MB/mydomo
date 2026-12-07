@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 from chat_support import WAIT_SECONDS, an_actor, consume_sse, get_message, post_message, status_of
 from domo_common.i18n import t
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.chat.models import Message
 from domo_core.chat.store import ConversationStore
 from domo_core.confirmations import chain as chain_run
@@ -43,7 +44,6 @@ from domo_core.llm.types import (
     ToolResult,
 )
 from domo_core.memory.models import Memory
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.tools.context import tools_for
 from domo_core.tools.families import declared
 from domo_core.tools.registry import TOOLS

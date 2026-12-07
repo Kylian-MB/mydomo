@@ -28,9 +28,8 @@ from typing import Final, get_args
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.audit.log import append_audit
-from domo_core.madetools.models import NAME_PATTERN, ActionKind, MadeTool
-from domo_core.policy.catalog import (
+from domo_core.access.actor import ROLES, Role
+from domo_core.actions.catalog import (
     DEFAULT_POLICY,
     KNOWN_ACTIONS,
     MADE_PREFIX,
@@ -39,7 +38,8 @@ from domo_core.policy.catalog import (
     PolicyTables,
     is_made,
 )
-from domo_core.policy.roles import ROLES, Role
+from domo_core.audit.log import append_audit
+from domo_core.madetools.models import NAME_PATTERN, ActionKind, MadeTool
 
 logger = logging.getLogger(__name__)
 

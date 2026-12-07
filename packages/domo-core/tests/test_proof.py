@@ -25,10 +25,12 @@ import pytest
 from chat_support import MEMBER_PASSWORD, ChatServer, Member, confirmation_cards, dump, status_of
 from domo_common.gatekeeper_api import PhraseResult
 from domo_common.i18n import t
+from domo_core.access.actor import Actor, as_role
 from domo_core.accounts.models import Account
 from domo_core.accounts.passkey_models import PasskeyChallenge, PasskeyCredential
 from domo_core.accounts.passkeys import PasskeySite
 from domo_core.accounts.throttle import LoginThrottle
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.channels.api.render import API_PLACE
 from domo_core.channels.page.abilities import PAGE
 from domo_core.confirmations.models import Confirmation
@@ -38,8 +40,6 @@ from domo_core.conversation.channel import Abilities
 from domo_core.conversation.speaker import Speaker
 from domo_core.gatekeeper_client import PHRASE_COMPARE_OPERATION, GatekeeperError, PhraseHeldBack
 from domo_core.identity.models import IdentityClue
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.roles import Actor, as_role
 from domo_core.proofs.kinds import (
     PROOF_KINDS,
     PasskeyProof,

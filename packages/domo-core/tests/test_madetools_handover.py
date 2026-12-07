@@ -19,7 +19,9 @@ from typing import Any
 import pytest
 from chat_support import ChatPilot, ChatServer
 from domo_common.sandbox_api import RunRequest, RunResult
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.audit.models import AuditEntry
 from domo_core.channels.turns import app_turn_deps
 from domo_core.conversation.prepare import TOOL_MARKER, made_tool_deps
@@ -50,8 +52,6 @@ from domo_core.madetools.offered import READ_AS
 from domo_core.madetools.service import fingerprint, set_aside
 from domo_core.madetools.settings import set_for_tool, set_house
 from domo_core.madetools.troubles import Trouble, wake_for_trouble
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.roles import Actor
 from domo_core.prompts import ToolWake, tool_wake_heading
 from domo_core.toolsdb.store import ToolsBase
 from fakes import FakeAsk, FakeCall, FakeChatModel, FakeSandbox, is_judge_call

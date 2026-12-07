@@ -22,8 +22,17 @@ from typing import Any
 
 import pytest
 from chat_support import ChatPilot, ChatServer
+from domo_core.access.actor import Actor, domo_actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import (
+    DEFAULT_POLICY,
+    NOT_ON_HIS_OWN,
+    ON_THEIR_REQUESTS,
+    on_his_own_requests,
+    on_his_own_tables,
+)
+from domo_core.actions.described import DescribedAction
 from domo_core.chat.agent import ActionRecord
 from domo_core.confirmations import service as service_module
 from domo_core.confirmations.judge import Judgement
@@ -32,20 +41,11 @@ from domo_core.confirmations.service import amend_confirmation, may_decide
 from domo_core.confirmations.store import conversation_made_in, pending_for, requester_of
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.household.models import Invitation
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import JsonObject, ToolCall, ToolDefinition
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import (
-    DEFAULT_POLICY,
-    NOT_ON_HIS_OWN,
-    ON_THEIR_REQUESTS,
-    on_his_own_requests,
-    on_his_own_tables,
-)
 from domo_core.policy.facts import decision_facts
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import NO_RIGHTS
-from domo_core.policy.roles import Actor, domo_actor
-from domo_core.policy.settings import load_policy_settings
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel, FakeSandbox

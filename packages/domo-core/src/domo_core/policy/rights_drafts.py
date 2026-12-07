@@ -42,12 +42,12 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Final, Literal, NamedTuple, Protocol, cast, get_args
 
+from domo_core.access.actor import DOMO_LABEL, ROLES, Role
+from domo_core.actions.catalog import MADE_LAUNCH_WITHOUT_A_YES, is_made
+from domo_core.actions.described import FactValue
 from domo_core.llm.types import JsonObject, ToolCall, ToolDefinition
-from domo_core.policy.actions import FactValue
 from domo_core.policy.asks import RuleAsk
-from domo_core.policy.catalog import MADE_LAUNCH_WITHOUT_A_YES, is_made
 from domo_core.policy.rights import Access, Approver, Right, RightsTable
-from domo_core.policy.roles import DOMO_LABEL, ROLES, Role
 from domo_core.text import is_plain_line
 
 ExampleOutcome = Literal["domo_judges", "asks_them", "asks_an_adult", "asks_the_owner", "refused"]

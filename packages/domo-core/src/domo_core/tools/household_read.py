@@ -33,16 +33,16 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Account, Person, WebSession
 from domo_core.accounts.sessions import active_at
+from domo_core.actions.described import DescribedAction
 from domo_core.household.models import Invitation
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import whose
 from domo_core.people.models import MadeRole
 from domo_core.people.reach import has_account, known_records
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.people_tools import BETWEEN_PEOPLE
 

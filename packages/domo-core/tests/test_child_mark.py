@@ -5,17 +5,17 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of, is_visiting, marks_of
+from domo_core.actions.catalog import ACTION_FACTS, DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction, FactValue
+from domo_core.actions.subjects import Subject, concerned_of
 from domo_core.notes.models import Note
 from domo_core.notes.upkeep import erase_notes_of_departed_guests
 from domo_core.policy import barrier
-from domo_core.policy.actions import DescribedAction, FactValue
 from domo_core.policy.barrier import NeedsApproval
-from domo_core.policy.catalog import ACTION_FACTS, DEFAULT_POLICY
 from domo_core.policy.facts import facts_of
 from domo_core.policy.rights import NO_RIGHTS, RightsTable
-from domo_core.policy.roles import Actor
-from domo_core.policy.subjects import Subject, concerned_of
 from domo_core.tools.context import tools_for
 from domo_core.tools.registry import TOOLS
 from sqlalchemy import select
@@ -72,7 +72,7 @@ async def test_a_guest_role_reads_as_visiting(add_person):
 
 
 def test_no_actor_is_built_from_a_role_outside_actors_py():
-    allowed = {"accounts/actors.py", "policy/roles.py"}
+    allowed = {"accounts/actors.py", "access/actor.py"}
     built = re.compile(r"Actor\([^)]*as_role\(|Actor\(\s*[\w.]+(?:\(\))?,\s*[\w.]*role")
     replaced = re.compile(r"replace\(\s*[\w.]*actor\w*\s*,[^)]*role=")
     found = []

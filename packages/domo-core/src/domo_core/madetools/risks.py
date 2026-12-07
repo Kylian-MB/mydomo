@@ -17,7 +17,7 @@ reviewer checks; nothing here opens an address or binds an account (the request 
 runs). They are kept only when there are some. An operation that acts on things of the house may
 name the argument of a call that carries their identifiers (``targets``, a name of
 ``OPERATION_PATTERN``'s shape): what such a call does is then about those things
-(``madetools.offered``, ``policy.subjects``); kept only when said. An operation whose risks
+(``madetools.offered``, ``actions.subjects``); kept only when said. An operation whose risks
 are ``physical`` alone may say ``"harmless": true`` (``Risks.harmless``): done by mistake it
 hurts nobody, locks nobody out, exposes nothing and costs nothing (a light, a speaker's volume;
 never a lock, an alarm, a garage door, heating, an oven, a valve); declared by Domo when he builds
@@ -36,11 +36,11 @@ from typing import Final, cast
 from domo_common.gatekeeper_api import OpenAddress, Zone
 from pydantic import ValidationError
 
+from domo_core.actions.catalog import NO_RISK, PolicyTables, Risks, risks_of
 from domo_core.madetools.asks import OPERATION_PATTERN, ActAsk, OutAsk, ProgramAsk
 from domo_core.memory.service import refuses_secret_shapes
 from domo_core.outward.literal import literal_zone
 from domo_core.outward.models import ACCOUNT_NAME_PATTERN
-from domo_core.policy.catalog import NO_RISK, PolicyTables, Risks, risks_of
 from domo_core.text import is_plain_line
 
 # How many operations a tool has at most, and the longest ``says``.

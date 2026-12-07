@@ -18,7 +18,10 @@ import pytest
 from chat_support import confirmation_cards, status_of, turn_tools
 from domo_common.i18n import t
 from domo_common.meanings import meaning
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.channels.page import render as page_render
 from domo_core.channels.page.abilities import PAGE
 from domo_core.chat.models import Conversation
@@ -45,13 +48,10 @@ from domo_core.confirmations.store import (
 )
 from domo_core.conversation import execution
 from domo_core.conversation import turn as conversation_turn
+from domo_core.household.settings import PolicySettings
 from domo_core.llm.types import ChatMessage, ToolCall
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Asked
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.rights import NO_RIGHTS
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import PolicySettings
 from domo_core.prompts import (
     HouseholdLine,
     KeyShown,

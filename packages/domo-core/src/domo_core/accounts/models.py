@@ -100,7 +100,7 @@ class Person(Base):
     last_review_due: Mapped[bool] = mapped_column(server_default=text("false"))
     # The name the person calls Domo by ("Brenda", ``tools.profile.DomoName``): shown to them
     # alone, where the code writes "Domo" itself. ``None``: they see the house's name for him
-    # (``policy.settings``), else "Domo" (``naming.name_shown``).
+    # (``household.settings``), else "Domo" (``naming.name_shown``).
     calls_domo: Mapped[str | None]
     standing: Mapped[Standing] = mapped_column(server_default=text("'lives_here'"))
     # A record made as a child carries the mark, unless it says otherwise.

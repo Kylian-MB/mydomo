@@ -70,6 +70,8 @@ import anyio
 from pydantic import JsonValue
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 
 # The case and how it is built live in ``confirmations.case``; their names stay importable here.
@@ -97,9 +99,7 @@ from domo_core.llm.types import (
     ModelCallError,
     ToolCall,
 )
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Ask, Asked, NeverAsk, most_demanding, most_demanding_asked
-from domo_core.policy.roles import Actor
 from domo_core.text import is_plain_line
 
 __all__ = [

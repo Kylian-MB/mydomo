@@ -6,10 +6,10 @@ from datetime import datetime
 from typing import Final, Literal
 from uuid import UUID
 
+from domo_core.access.actor import Actor, Standing
 from domo_core.accounts.actors import actor_of as accounts_actor_of
 from domo_core.accounts.models import Person
 from domo_core.llm.types import JsonObject
-from domo_core.policy.roles import Actor, Standing
 
 
 @dataclass(frozen=True)

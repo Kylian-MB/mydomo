@@ -26,8 +26,11 @@ from unittest.mock import ANY
 import pytest
 from chat_support import confirmation_cards, status_of
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.describe import describe_for_people
 from domo_core.confirmations.models import Confirmation, ConfirmationStep
 from domo_core.confirmations.steps import mark_step, steps_of
@@ -35,12 +38,9 @@ from domo_core.confirmations.store import ANSWER_BY_THE_OWNER, ANSWER_EXPLICITLY
 from domo_core.conversation.execution import NOT_ALLOWED_DETAIL
 from domo_core.household.service import disable
 from domo_core.household.succession import SuccessorEntry, replace_successors
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import NeverAsk
 from domo_core.policy.barrier import Allow, NeedsApproval
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.decision import ChainBasis
-from domo_core.policy.roles import Actor
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.chain import (
     MAX_STEPS,

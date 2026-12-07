@@ -8,13 +8,13 @@ from typing import Any
 
 import pytest
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import ACTION_FACTS
 from domo_core.confirmations.judge import Judgement
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.llm.types import ToolCall
 from domo_core.people import links, records
 from domo_core.people.acts import why
 from domo_core.people.models import PersonAct, PersonLink
-from domo_core.policy.catalog import ACTION_FACTS
 from domo_core.tools.registry import TOOLS
 from sqlalchemy import func, select
 from test_concerned_person import _judge, _people, _turn

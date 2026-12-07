@@ -8,6 +8,7 @@ import json
 from typing import Any
 
 import pytest
+from domo_core.actions.catalog import CHANGES_NOTHING, MANNER_NOTE, NAME_ACTIONS, SILENT_ACTIONS
 from domo_core.conversation.seen import (
     ID_CHARS,
     NO_SEEN,
@@ -22,7 +23,6 @@ from domo_core.conversation.seen import (
     short_scalars,
     told_by_the_code,
 )
-from domo_core.policy.catalog import CHANGES_NOTHING, MANNER_NOTE, NAME_ACTIONS, SILENT_ACTIONS
 
 REQUEST = "3f2b8c1e-7a4d-4e9b-9c1d-2f6a8b0c4d5e"
 # Ids of a real house: 20 characters or more in one piece, with a digit (the shape of a token).

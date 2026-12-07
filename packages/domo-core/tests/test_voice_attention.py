@@ -36,6 +36,7 @@ from domo_core.confirmations.models import Confirmation
 from domo_core.conversation.events import Ended, Event, Words
 from domo_core.conversation.service import Conversation
 from domo_core.conversation.speaker import Speaker
+from domo_core.household.settings import HEAR_OUTSIDE_KEY, VOICE_GESTURE_KEY, update_policy_setting
 from domo_core.llm.models import Provider
 from domo_core.llm.spending_models import ModelCall
 from domo_core.llm.types import (
@@ -46,7 +47,6 @@ from domo_core.llm.types import (
     ToolChoice,
     ToolDefinition,
 )
-from domo_core.policy.settings import HEAR_OUTSIDE_KEY, VOICE_GESTURE_KEY, update_policy_setting
 from domo_core.proofs.kinds import PROOF_KINDS, SpokenPhraseProof, phrase_ref
 from domo_core.proofs.service import agree
 from domo_core.tools.context import ToolContext

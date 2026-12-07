@@ -96,9 +96,12 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor, Role, as_role, domo_actor
 from domo_core.accounts.models import Person
 from domo_core.accounts.passkeys import PasskeySite
 from domo_core.accounts.sessions import active_at
+from domo_core.actions.catalog import MADE_PREFIX, PolicyTables, on_his_own_tables, shown
+from domo_core.actions.open_catalog import load_policy
 from domo_core.chat.agent import MAX_CALLS_PER_ANSWER
 from domo_core.chat.context_window import merge_consecutive_roles, select_history
 from domo_core.chat.models import Message, MessageAction
@@ -134,6 +137,7 @@ from domo_core.db import SessionFactory, read_or_nothing
 from domo_core.gatekeeper_client import GatekeeperClient
 from domo_core.household import nicknames
 from domo_core.household.service import name_in_use, ownership_note
+from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.household.succession import list_successors
 from domo_core.identity.clues import kept_clues
 from domo_core.learning.shown import went_wrong_shown
@@ -176,12 +180,8 @@ from domo_core.people.reach import has_account, known_records
 from domo_core.plans.models import Plan
 from domo_core.plans.schedule import as_local
 from domo_core.plans.service import builds_waited_on, waiting_of
-from domo_core.policy.catalog import MADE_PREFIX, PolicyTables, on_his_own_tables, shown
 from domo_core.policy.facts import effect_unknown, left_nothing
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import RightsTable, load_rights
-from domo_core.policy.roles import Actor, Role, as_role, domo_actor
-from domo_core.policy.settings import PolicySettings, load_policy_settings
 from domo_core.prompts import (
     MAX_FORMER_RULES_SHOWN,
     MAX_OWED_SHOWN,
@@ -295,7 +295,7 @@ class TurnDeps:
     is built and its models listed, the replies being written (``streaming_replies``: one process
     writes them, claimed there), the settings, the gatekeeper, the clock, the tools and the
     catalog of the barrier (``policy``: each turn lays the open kinds over it once,
-    ``policy.open_catalog.load_policy``, and keeps that in ``ToolContext.policy``), what writes
+    ``actions.open_catalog.load_policy``, and keeps that in ``ToolContext.policy``), what writes
     people's texts (``None``: nothing is written), the tasks
     the turns run in (``wakes``), what writes the heads of the cards a turn shows (``None``: none
     is written), the arrival turns that run (``None``: Domo is offered none) and whoever
@@ -834,7 +834,7 @@ def _as_the_model_sees_it(
     A reply cut short is an answer, as far as it went. A reply starts with one line per action it
     took, in order (``_HistoryRequests.line``): those stay even when the reply failed.
 
-    An action has a line when it is shown (``policy.catalog.shown``) or kept something of its
+    An action has a line when it is shown (``actions.catalog.shown``) or kept something of its
     call (``MessageAction.seen``): a launch of one of his own tools, a program run by hand, a
     change of a tool are silent on the page and had no line at all, so a reply that switched a
     thing stood alone in the history with nothing of what was done; they have their line from
@@ -1221,7 +1221,7 @@ async def prepare_turn(
     upkeep turn. With ``on_his_own`` (a launch for the house woke him, in the owner's
     conversation: spec 5.1, 5.8) Domo acts on his own: every call of the turn is judged with his
     own rights (``ToolContext.on_his_own``), what is about the person's own things is not his by
-    default there (``policy.catalog.on_his_own_tables``), the tools offered are those his rights
+    default there (``actions.catalog.on_his_own_tables``), the tools offered are those his rights
     give him, the notes left for the person wait for a turn of theirs, and what he launches is for
     the house.
 

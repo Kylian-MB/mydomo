@@ -18,16 +18,16 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from chat_support import dump, live_http_client, status_of
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.household.models import Invitation
 from domo_core.household.service import create_invitation
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import Allow, NeedsApproval, Refuse, decide
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.facts import facts_of
 from domo_core.policy.rights import Right, RightsTable
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel

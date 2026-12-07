@@ -21,15 +21,15 @@ from api_support import ApiPilot
 from chat_support import ChatPilot, ChatServer
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.subjects import Subject
 from domo_core.audit.models import AuditEntry
 from domo_core.confirmations.case import gather
 from domo_core.conversation.speaker import Clue, Speaker
 from domo_core.memory.embedder import NO_EMBEDDER
 from domo_core.memory.models import Memory
 from domo_core.memory.service import keep
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.subjects import Subject
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.memory_tools import CAUTION, SECRET_REFUSED, origin_for
 from domo_core.tools.registry import TOOLS

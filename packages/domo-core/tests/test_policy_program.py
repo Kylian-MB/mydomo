@@ -3,8 +3,8 @@ decision, the request's risks, whether it is for Domo (the house), whether a sta
 covers it and whether a yes was given for it (``policy.program.judge_request``)."""
 
 import pytest
+from domo_core.actions.catalog import NO_RISK, Risks
 from domo_core.policy.barrier import Allow, NeedsApproval, Refuse
-from domo_core.policy.catalog import NO_RISK, Risks
 from domo_core.policy.program import Go, NeedsYes, No, answers, judge_request, judge_under_yes
 
 

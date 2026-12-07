@@ -11,19 +11,19 @@ from datetime import timedelta
 
 from api_support import API, ApiPilot, pairing_code, plain_client
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
 from domo_core.accounts.passkeys import RP_NAME, registration_options
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.chat.models import Conversation
 from domo_core.confirmations.describe import example_situation
 from domo_core.confirmations.routes import card_now
 from domo_core.confirmations.store import awaiting_approval, create_confirmation
-from domo_core.policy.actions import DescribedAction
+from domo_core.household.settings import load_policy_settings, update_policy_setting
 from domo_core.policy.asks import Asked
 from domo_core.policy.models import RightsDraft
 from domo_core.policy.rights_drafts import Draft, Example, draft_as_json
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import load_policy_settings, update_policy_setting
 from domo_core.texts.view import REFERENCE
 from domo_core.tools.notes import notes_to_tell
 from domo_core.tools.registry import TOOLS

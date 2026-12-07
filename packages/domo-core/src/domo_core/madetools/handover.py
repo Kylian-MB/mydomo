@@ -47,6 +47,7 @@ from domo_common.sandbox_api import JsonObject
 from pydantic import JsonValue
 from sqlalchemy import func, or_, select, true, update
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at
 from domo_core.audit.log import append_audit
@@ -54,7 +55,6 @@ from domo_core.madetools.launch import ForWhom, LaunchDeps, Launched, launch, la
 from domo_core.madetools.means import Chain, WakeFor
 from domo_core.madetools.models import HandRun, LaunchStop, MadeTool, MadeToolRun
 from domo_core.madetools.settings import own_values, span, value
-from domo_core.policy.roles import Actor
 from domo_core.prompts import ToolWake
 
 logger = logging.getLogger(__name__)

@@ -14,13 +14,13 @@ from typing import Any
 
 import pytest
 from domo_core.accounts.models import Account, Person
+from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.judge import Judgement
 from domo_core.confirmations.models import Confirmation
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.llm.types import ToolCall
 from domo_core.people import directives, made_roles, promises, records
 from domo_core.people.models import AccessPromise, MadeRole, PersonAct
-from domo_core.policy.actions import DescribedAction
 from domo_core.tools import promise_tools
 from domo_core.tools.registry import TOOLS
 from sqlalchemy import func, select
@@ -1138,8 +1138,8 @@ async def test_alex_says_in_words_how_dana_may_promise_and_it_binds_making_and_k
     with no end for Sam then waits for Alex's yes, and once he gave it, keeping that very stay
     asks nobody again. Her promise for Tom says no days: Tom has no account, so keeping it gives
     a stay with no end, beyond what she promised, and Alex is asked then."""
+    from domo_core.actions.catalog import DEFAULT_POLICY
     from domo_core.confirmations.service import decide_confirmation, requester_context
-    from domo_core.policy.catalog import DEFAULT_POLICY
     from test_rights_writer import Writer, submit
 
     people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)

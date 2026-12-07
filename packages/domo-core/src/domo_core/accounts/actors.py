@@ -6,8 +6,8 @@ person's record, so a protection never depends on the name of a role.
 
 from sqlalchemy import ColumnElement, or_
 
+from domo_core.access.actor import Actor, as_role
 from domo_core.accounts.models import Person
-from domo_core.policy.roles import Actor, as_role
 
 
 def is_child(person: Person) -> bool:

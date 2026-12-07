@@ -42,6 +42,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
 from domo_core.accounts.passkeys import PasskeySite
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.open_catalog import load_policy
 from domo_core.channels.page.cards import ActionCard, action_card
 from domo_core.channels.page.proof import proof_offers_of
 from domo_core.channels.sse import ClientGone, RelaySink
@@ -82,12 +84,10 @@ from domo_core.conversation.events import (
     Words,
 )
 from domo_core.db import SessionFactory
+from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.llm.types import JsonObject
 from domo_core.naming import name_shown
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import RightsTable, load_rights
-from domo_core.policy.settings import PolicySettings, load_policy_settings
 from domo_core.texts.cards import KeptHead, head_of, heads_of
 from domo_core.texts.view import Texts
 from domo_core.tools.model_key import KEY_FORM_PATH
@@ -279,7 +279,7 @@ async def cards_of(
 ) -> dict[uuid.UUID, list[ActionCard | ConfirmationCard]]:
     """The cards of the actions of the replies among ``messages`` (oldest first), as ``person``
     sees them at ``now``, by reply (none for an action that is never shown,
-    ``policy.catalog.SILENT_ACTIONS``, nor for a failed attempt the same reply made good,
+    ``actions.catalog.SILENT_ACTIONS``, nor for a failed attempt the same reply made good,
     ``conversation.cards.shown_actions``): an action that asked for a yes shows its request, as
     it is now (or, under the reply that answered the person's words deciding it, what came of
     it). The buttons the steps of a chain left are on the request's own card: under the reply
@@ -288,7 +288,7 @@ async def cards_of(
     offers the means the person has where their page was opened (``site``, F12)."""
     store = ConversationStore(session)
     stored = await store.actions_of(m.id for m in messages if m.role == "assistant")
-    # What is never shown (Domo's memory, ``policy.catalog.SILENT_ACTIONS``), and a failed
+    # What is never shown (Domo's memory, ``actions.catalog.SILENT_ACTIONS``), and a failed
     # attempt the same answer made good (spec 6.7), have no card (``shown_actions``).
     actions = {
         message_id: shown_ones

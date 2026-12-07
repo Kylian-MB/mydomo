@@ -22,7 +22,10 @@ import pytest
 from chat_support import ChatPilot, ChatServer, ToolCallingModel
 from conversation_support import Collecting, request_of, said
 from domo_common.sandbox_api import RunRequest, RunResult
+from domo_core.access.actor import Actor, domo_actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.models import AuditEntry
 from domo_core.channels.page import routes as page_routes
 from domo_core.channels.turns import app_turn_deps
@@ -58,10 +61,7 @@ from domo_core.madetools.offered import READ_AS, offers
 from domo_core.madetools.schema import schema_problem
 from domo_core.madetools.service import fingerprint, ready_tools
 from domo_core.madetools.settings import SETTINGS, set_for_tool, set_house
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.facts import decision_facts
-from domo_core.policy.roles import Actor, domo_actor
 from domo_core.sandbox_client import NO_SANDBOX
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS

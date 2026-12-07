@@ -66,6 +66,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.catalog import PolicyTables
 from domo_core.audit.log import append_audit
 from domo_core.chat.agent import ActionRecord
 from domo_core.confirmations.chain import (
@@ -91,7 +92,6 @@ from domo_core.conversation.prepare import TurnDeps
 from domo_core.conversation.starts import Wakes, notifier, spawn_wake
 from domo_core.household.models import Invitation
 from domo_core.policy.asks import Ask, Asked, most_demanding, most_demanding_asked
-from domo_core.policy.catalog import PolicyTables
 from domo_core.policy.decision import ChainBasis
 from domo_core.policy.rights import load_rights
 from domo_core.tools.chain import (

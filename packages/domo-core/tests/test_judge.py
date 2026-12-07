@@ -13,8 +13,11 @@ import anyio
 import fakes
 import pytest
 from chat_support import last_audit
+from domo_core.access.actor import Actor, domo_actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person, WebSession
+from domo_core.actions.catalog import DEFAULT_POLICY, WARNED_FACTS
+from domo_core.actions.described import DescribedAction
 from domo_core.channels.page.speaker import page_speaker
 from domo_core.chat.models import Conversation, Message, MessageAction
 from domo_core.confirmations import case as case_module
@@ -66,11 +69,8 @@ from domo_core.learning.record import note_went_wrong
 from domo_core.llm.types import ChatMessage, JsonObject, ToolCall
 from domo_core.memory.models import Memory
 from domo_core.memory.service import keep
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Asked, NeverAsk
-from domo_core.policy.catalog import DEFAULT_POLICY, WARNED_FACTS
 from domo_core.policy.facts import PersonHistory, person_history
-from domo_core.policy.roles import Actor, domo_actor
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import OwnIdea, ToolContext
 from domo_core.tools.registry import TOOLS

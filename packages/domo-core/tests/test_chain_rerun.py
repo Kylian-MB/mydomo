@@ -30,7 +30,9 @@ import domo_core.confirmations.chain as chain_run
 import domo_core.conversation.execution as execution
 import pytest
 from chat_support import ChatPilot, status_of
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.chain import (
     CHECK_FAILED,
     KNOWN_NOT_DONE,
@@ -43,9 +45,7 @@ from domo_core.confirmations.store import confirmations_by_id
 from domo_core.conversation.execution import JUDGE_REFUSED_DETAIL
 from domo_core.household.models import Invitation
 from domo_core.llm.types import JsonObject, ToolCall, ToolDefinition
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.facts import decision_facts
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import ToolContext, ToolOutcome
 from domo_core.tools.registry import TOOLS
 from domo_core.web.deps import get_tool_registry

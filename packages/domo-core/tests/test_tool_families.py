@@ -11,12 +11,12 @@ from pathlib import Path
 import domo_core.prompts as prompts
 import pytest
 from chat_support import CORE_WEIGHT_BUDGET
+from domo_core.access.actor import Actor, as_role
+from domo_core.actions.described import DescribedAction
 from domo_core.conversation import prepare
 from domo_core.conversation.shelf import Shelves
 from domo_core.llm.adapters.anthropic import _request_tools  # pyright: ignore[reportPrivateUsage]
 from domo_core.llm.types import ToolDefinition
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.roles import Actor, as_role
 from domo_core.tools import families
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.families import (

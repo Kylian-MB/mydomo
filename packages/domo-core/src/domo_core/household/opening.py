@@ -49,7 +49,9 @@ from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from domo_core.access.actor import DOMO_LABEL
 from domo_core.accounts.models import Person
+from domo_core.actions.subjects import owner_of_now
 from domo_core.db import SessionFactory
 from domo_core.household.models import Invitation
 from domo_core.household.service import (
@@ -71,8 +73,6 @@ from domo_core.llm.types import (
 from domo_core.people.acts import note_act, tell_owner_of
 from domo_core.people.directives import in_force, note_exceptions
 from domo_core.people.models import OwnerDirective, PersonAct, PersonLink
-from domo_core.policy.roles import DOMO_LABEL
-from domo_core.policy.subjects import owner_of_now
 from domo_core.prompts import exception_at_opening_prompt
 from domo_core.text import first_name_key
 

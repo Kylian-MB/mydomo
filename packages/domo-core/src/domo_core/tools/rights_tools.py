@@ -57,16 +57,18 @@ from pydantic import JsonValue
 from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import DOMO_LABEL, Actor, Role, as_role
 from domo_core.accounts.actors import VISITING, is_child, is_visiting
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.audit.models import AuditEntry
 from domo_core.confirmations.describe import example_moment, example_situation
 from domo_core.household.service import former_persons, left_on
+from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.naming import name_shown
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.facts import decision_facts, made_up_facts
 from domo_core.policy.models import PolicyRight, RightsDraft
 from domo_core.policy.rights import load_rights, paused_rights
@@ -86,8 +88,6 @@ from domo_core.policy.rights_writer import (
     WriterTooSlow,
     write_draft,
 )
-from domo_core.policy.roles import DOMO_LABEL, Actor, Role, as_role
-from domo_core.policy.settings import PolicySettings, load_policy_settings
 from domo_core.texts.view import REFERENCE
 from domo_core.tools.context import (
     InvalidArguments,

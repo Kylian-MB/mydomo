@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from chat_support import an_actor
+from domo_core.access.actor import ROLES
 from domo_core.channels.api.auth import API
 from domo_core.channels.page.abilities import PAGE
 from domo_core.chat.models import MessageAction
@@ -17,7 +18,6 @@ from domo_core.conversation.channel import NOBODY_LISTENS, Abilities
 from domo_core.conversation.prepare import action_line
 from domo_core.household.service import OWNERSHIP_NOTE_DAYS
 from domo_core.memory.service import SAID_BY_YOU
-from domo_core.policy.roles import ROLES
 from domo_core.prompts import (
     FORM_LINE,
     MAX_HOUSEHOLD_SHOWN,
@@ -889,7 +889,7 @@ def test_the_tools_kept_from_the_person_are_named_and_never_called_missing():
     """The owner's trial of 0.9.1: an adult asked to add their child, and Domo, who did not know
     the tool existed, said he had none and that the feature might be missing. What the rights keep
     from a person is named, by its tools' names alone, with what Domo does about it."""
-    from domo_core.policy.catalog import DEFAULT_POLICY, is_silent
+    from domo_core.actions.catalog import DEFAULT_POLICY, is_silent
     from domo_core.tools.context import tools_kept_from
 
     kept = tools_kept_from(an_actor("child"), TOOLS, DEFAULT_POLICY)
@@ -917,7 +917,7 @@ def test_a_silent_tool_the_rights_keep_is_never_named():
     """Review of trial fix 1: every silent action is allowed to every role by default, so the
     default policy cannot show that a silent tool is left out. Here a policy keeps a silent tool
     and a tool that is not from a child: only the second is named."""
-    from domo_core.policy.catalog import (
+    from domo_core.actions.catalog import (
         ALLOWED_ACTIONS,
         KNOWN_ACTIONS,
         PolicyTables,
@@ -940,7 +940,7 @@ def test_a_silent_tool_the_rights_keep_is_never_named():
 def test_a_tool_the_turn_left_out_is_not_named_as_kept():
     """A tool a turn's registry leaves out (an upkeep turn's, say, ``key_add`` alone) is not named
     as kept from the person either: only what exists in the turn and the rights keep is."""
-    from domo_core.policy.catalog import DEFAULT_POLICY
+    from domo_core.actions.catalog import DEFAULT_POLICY
     from domo_core.tools.context import tools_kept_from
 
     only = {name: tool for name, tool in TOOLS.items() if name == "key_add"}
@@ -961,7 +961,7 @@ def test_an_arrival_has_no_list_of_tools_of_its_own():
 
 
 def test_no_line_of_kept_tools_for_the_owner_nor_without_tools():
-    from domo_core.policy.catalog import DEFAULT_POLICY
+    from domo_core.actions.catalog import DEFAULT_POLICY
     from domo_core.tools.context import tools_kept_from
 
     # Inviting is in no role (ruling 14): it is kept from an adult, as changing a role is.

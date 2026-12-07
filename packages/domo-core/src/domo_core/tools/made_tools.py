@@ -6,7 +6,7 @@ finds one, gives one a time to launch at (spec 5.5 to 5.7), reads and changes th
 tools, for the house or for one tool (spec 12.1, ``madetools.settings``), goes back to an earlier
 version of one and runs its examples again (spec 12.3).
 
-All eleven are silent (``policy.catalog.TOOL_ACTIONS``): never judged, never shown, in anyone's
+All eleven are silent (``actions.catalog.TOOL_ACTIONS``): never judged, never shown, in anyone's
 turn, a guest's too. Domo decides on his own judgement, while he serves anyone's request, and
 nobody is told unless they ask: the descriptions say so. Each call is Domo's own act
 (``tools.context.ActsAsDomo``, Task 9): the barrier judges it with his own rights, never the
@@ -95,8 +95,12 @@ from pydantic import JsonValue
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor, actor_label
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.catalog import MADE_PREFIX
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.log import append_audit
 from domo_core.household.service import resolve_person
 from domo_core.llm.types import JsonObject, ToolDefinition
@@ -140,12 +144,8 @@ from domo_core.outward.models import DOMO, OpenAddress
 from domo_core.outward.service import owner_s_closing_by
 from domo_core.people.owners_rules import owner_now, whose
 from domo_core.plans.schedule import as_local, next_after
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Asked
-from domo_core.policy.catalog import MADE_PREFIX
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Actor, actor_label
 from domo_core.sandbox_client import SandboxUnavailable
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH, is_plain_line
 from domo_core.tools.context import (
@@ -168,7 +168,7 @@ from domo_core.tools.plan_tools import (
 )
 from domo_core.world.service import tool_gone as world_tool_gone
 
-# What a call leaves under the reply: a card nobody reads (``policy.catalog.TOOL_ACTIONS``).
+# What a call leaves under the reply: a card nobody reads (``actions.catalog.TOOL_ACTIONS``).
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 
 # What a build's purpose and examples may be: settings of Domo's, the house's (2026-11-22,
@@ -835,7 +835,7 @@ class MadeToolRemove:
             await refuse_unchecked(session, list(ended.scalars()))
             # The owner's rules on its kind stay: a tool made again under this name is still
             # closed to whom he closed it to (only its kind's default opening is made anew, by
-            # the build: ``policy.open_catalog.replace_kind``; the kind's row stays meanwhile).
+            # the build: ``actions.open_catalog.replace_kind``; the kind's row stays meanwhile).
             await session.flush()
             await append_audit(
                 session,

@@ -44,6 +44,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import PolicyTables
+from domo_core.actions.described import cut_to_a_fact
 from domo_core.confirmations.describe import description_for_a_model
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.store import about_the_house, requester_of
@@ -59,8 +61,6 @@ from domo_core.llm.types import (
     ToolCall,
 )
 from domo_core.people.models import MadeRole
-from domo_core.policy.actions import cut_to_a_fact
-from domo_core.policy.catalog import PolicyTables
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import RightsTable
 from domo_core.prompts import yes_weighing_prompt

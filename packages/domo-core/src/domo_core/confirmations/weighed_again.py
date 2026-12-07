@@ -28,13 +28,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.catalog import PolicyTables
+from domo_core.actions.open_catalog import load_policy
 from domo_core.confirmations import weighing
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.service import may_decide, requester_context, weigh_held_again
 from domo_core.conversation.prepare import TurnDeps, made_tool_deps, made_tool_finder
 from domo_core.conversation.starts import Wakes, WakeVia, notifier, spawn_wake
-from domo_core.policy.catalog import PolicyTables
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import load_rights
 from domo_core.tools.context import ToolContext
 from domo_core.upkeep import UpkeepPass

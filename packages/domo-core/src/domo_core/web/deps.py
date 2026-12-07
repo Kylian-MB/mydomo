@@ -12,6 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import SESSION_COOKIE, resolve_session
+from domo_core.actions.catalog import DEFAULT_POLICY, PolicyTables
+from domo_core.actions.open_catalog import load_policy
 from domo_core.config import CoreSettings
 
 # Re-exported (``as``): the pages import the type of the session factory from here.
@@ -21,8 +23,6 @@ from domo_core.llm.factory import ModelFactory, build_chat_model
 from domo_core.llm.listing import ModelLister, list_models
 from domo_core.llm.models import Provider
 from domo_core.llm.types import ChatModel
-from domo_core.policy.catalog import DEFAULT_POLICY, PolicyTables
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import load_rights
 from domo_core.sandbox_client import NO_SANDBOX, Sandbox
 from domo_core.tools.registry import TOOLS, InternalTool
@@ -170,7 +170,7 @@ def get_tool_registry() -> Mapping[str, InternalTool]:
 
 
 def get_policy() -> PolicyTables:
-    """The tables the policy barrier decides from (``policy.catalog.DEFAULT_POLICY``). Tests
+    """The tables the policy barrier decides from (``actions.catalog.DEFAULT_POLICY``). Tests
     replace it to try other levels or rights."""
     return DEFAULT_POLICY
 
@@ -180,7 +180,7 @@ async def policy_now(
     base: Annotated[PolicyTables, Depends(get_policy)],
 ) -> PolicyTables:
     """The tables of ``get_policy`` with the kinds of the open catalog laid over them, as the
-    database holds them now (``policy.open_catalog.load_policy``): for a page whose request may
+    database holds them now (``actions.open_catalog.load_policy``): for a page whose request may
     meet one of them (a right on one of Domo's own tools). Nothing is written: the read ends
     its transaction, so that the request's session holds no connection while it goes on."""
     policy = await load_policy(session, base)

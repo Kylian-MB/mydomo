@@ -35,7 +35,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
-from domo_core.policy.settings import PolicySettings, load_policy_settings
+from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.texts.formatting import local_amount, local_date, plain_date
 from domo_core.texts.languages import version_read
 from domo_core.texts.store import Reader, written

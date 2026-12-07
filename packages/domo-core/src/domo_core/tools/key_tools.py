@@ -66,7 +66,9 @@ from sqlalchemy import Select, delete, exists, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction, FactValue
 from domo_core.audit.log import append_audit
 from domo_core.gatekeeper_client import GatekeeperClient, GatekeeperError
 from domo_core.household.service import resolve_person
@@ -104,8 +106,6 @@ from domo_core.llm.spending import (
 )
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people.owners_rules import is_the_owner_now
-from domo_core.policy.actions import DescribedAction, FactValue
-from domo_core.policy.roles import Actor
 from domo_core.text import is_plain_line
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.model_key import REKEY_REQUEST_PARAM, key_named, vault_form_shown

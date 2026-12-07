@@ -15,11 +15,11 @@ from zoneinfo import ZoneInfo
 from babel import Locale, UnknownLocaleError
 from domo_common.text_rules import language_tag
 
+from domo_core.access.actor import Role, Standing
 from domo_core.conversation.channel import NOBODY_LISTENS, Abilities
 from domo_core.llm.lessons import LESSON_DAYS
 from domo_core.llm.types import Effort, JsonObject
 from domo_core.naming import DEFAULT_NAME
-from domo_core.policy.roles import Role, Standing
 
 if TYPE_CHECKING:
     # Only for the type of a trust figure: the prompts read nothing of the trust themselves.

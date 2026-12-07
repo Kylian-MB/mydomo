@@ -113,6 +113,7 @@ from domo_core.accounts.models import Account, Person
 from domo_core.accounts.passkey_routes import new_passkey_options_throttle
 from domo_core.accounts.passwords import hash_password
 from domo_core.accounts.throttle import LoginThrottle
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.audit.models import AuditEntry
 from domo_core.chat.models import Conversation, Message
 from domo_core.config import CoreSettings
@@ -123,6 +124,11 @@ from domo_core.db import create_engine, make_session_factory
 from domo_core.gatekeeper_client import GatekeeperClient, new_http_client
 from domo_core.household.models import Invitation
 from domo_core.household.service import Joining, accept_invitation, create_invitation
+from domo_core.household.settings import (
+    PolicySettings,
+    load_policy_settings,
+    update_policy_setting,
+)
 from domo_core.llm.adapters import anthropic as anthropic_adapter
 from domo_core.llm.adapters import google as google_adapter
 from domo_core.llm.adapters import openai_compat as openai_adapter
@@ -130,13 +136,7 @@ from domo_core.llm.provider_kinds import ProviderKind
 from domo_core.llm.types import ChatModel
 from domo_core.migrate import upgrade_to_head
 from domo_core.notes.models import Note
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.models import PolicyRight
-from domo_core.policy.settings import (
-    PolicySettings,
-    load_policy_settings,
-    update_policy_setting,
-)
 from domo_core.proofs.service import agree
 from domo_core.setup_flow.code import rotate_setup_code
 from domo_core.setup_flow.middleware import mark_setup_done

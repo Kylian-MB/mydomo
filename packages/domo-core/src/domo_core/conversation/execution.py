@@ -57,7 +57,7 @@ other way:
    "waiting for a yes" when nothing waits).
 
 Who each call is judged as (``judged_actor_of``): the person who asks, but Domo himself
-(``policy.roles.domo_actor``, his own rights and facts) for a tool whose every call is his own act
+(``access.actor.domo_actor``, his own rights and facts) for a tool whose every call is his own act
 (``ActsAsDomo``: making his tools) and for every call of a turn he acts in on his own
 (``ToolContext.on_his_own``: a launch for the house woke him). The barrier, the facts a limit reads,
 the history the yes-judge reads and every audit entry of the call are his then (the judge's case
@@ -65,7 +65,7 @@ still reads the words of the person whose turn it is, when one is: ``consult_the
 request that waits is stored in a person's conversation (``confirmations``: a requester is a
 person). For an idea of his (his mark, a turn he began, a turn on his own) that the barrier asks
 nobody's agreement for, it waits for the person the thing concerns, as the code says
-(``policy.subjects.concerned_of``: whom it belongs to, the owner for the house; never the judge,
+(``actions.subjects.concerned_of``: whom it belongs to, the owner for the house; never the judge,
 never the owner by default): here when that is the person of the turn, else in their own
 conversation, as news for them (``_waits``); nobody is asked, and the action is refused, when the
 household has no owner now. What the barrier asks (an adult for a child, an owner's approver)
@@ -139,9 +139,24 @@ from domo_common.timing import Steps, timing_logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import DOMO_SUBJECT_ID, Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.catalog import (
+    CHANGES_NOTHING,
+    JUDGED_WITHIN,
+    PROGRAM_RUN,
+    SILENT_YET_HIS_IDEA,
+    WARNED_FACTS,
+    Risks,
+    is_made,
+    is_silent,
+    needs_the_judge,
+    warned_since,
+)
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.subjects import concerned_of, keys_of, owner_of_now, subject_of
 from domo_core.chat.agent import ActionRecord
 from domo_core.chat.store import ConversationStore
 from domo_core.confirmations.case import (
@@ -178,12 +193,12 @@ from domo_core.confirmations.store import (
 from domo_core.conversation.cards import storable
 from domo_core.conversation.visits import news_for
 from domo_core.household.service import names_among, whole_names
+from domo_core.household.settings import load_policy_settings
 from domo_core.learning.models import Kind
 from domo_core.learning.record import note_went_wrong, reason_code
 from domo_core.learning.undone import note_undoing
 from domo_core.llm.choices import load_choices
 from domo_core.llm.types import JsonObject, ToolCall
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Ask, Asked, NeverAsk, most_demanding, most_demanding_asked
 from domo_core.policy.barrier import (
     Allow,
@@ -196,23 +211,8 @@ from domo_core.policy.barrier import (
     stricter,
     writes_for_domo,
 )
-from domo_core.policy.catalog import (
-    CHANGES_NOTHING,
-    JUDGED_WITHIN,
-    PROGRAM_RUN,
-    SILENT_YET_HIS_IDEA,
-    WARNED_FACTS,
-    Risks,
-    is_made,
-    is_silent,
-    needs_the_judge,
-    warned_since,
-)
 from domo_core.policy.decision import ChainBasis, decide_now, doubted
 from domo_core.policy.rights import Approver, load_rights
-from domo_core.policy.roles import DOMO_SUBJECT_ID, Actor
-from domo_core.policy.settings import load_policy_settings
-from domo_core.policy.subjects import concerned_of, keys_of, owner_of_now, subject_of
 from domo_core.texts.view import REFERENCE
 
 # From ``tools.context``, not ``tools.registry``: the registry holds the tools that manage
@@ -507,7 +507,7 @@ def _takes_the_mark(tool: InternalTool) -> bool:
 def _subject_key(
     ctx: ToolContext, record: ActionRecord, action: DescribedAction | None
 ) -> str | None:
-    """What the action is about (``policy.subjects``, the one place that builds it): read from the
+    """What the action is about (``actions.subjects``, the one place that builds it): read from the
     result of the tool once it ran, and from the facts before; ``None`` for an action nothing
     described (a refused name, arguments that were rejected)."""
     if action is None:
@@ -600,7 +600,7 @@ async def store_action(
 
     The one place that knows an action undid what the assistant did or decided himself (spec
     9.2): a person's action ``done`` in their own turn (``_may_undo_his``) that takes back, on the
-    same thing (``policy.subjects.keys_of``: its keys and aliases), what he did or his judge
+    same thing (``actions.subjects.keys_of``: its keys and aliases), what he did or his judge
     let through (``learning.undone.note_undoing``: guarded, it never loses the record) leaves its
     facts, with the person's own words of the turn as why (``ToolContext.said``), and what is
     returned holds the line he is told (``StoredAction.undoes``: the day and the type, nothing of
@@ -2038,7 +2038,7 @@ async def _waits(
 
 @dataclass(frozen=True)
 class _Concerned:
-    """The person who answers for a thing (``policy.subjects.concerned_of``), with their name as
+    """The person who answers for a thing (``actions.subjects.concerned_of``), with their name as
     it is now."""
 
     id: uuid.UUID
@@ -2053,7 +2053,7 @@ _THE_PERSON_IT_CONCERNS: Final = "the person it concerns"
 async def _concerned(
     ctx: ToolContext, action: DescribedAction
 ) -> _Concerned | Literal["nobody"] | None:
-    """Who answers for what ``action`` is about, as the code says (``policy.subjects``: whom the
+    """Who answers for what ``action`` is about, as the code says (``actions.subjects``: whom the
     thing belongs to, the owner for the house), read within ``_CHECK_SECONDS``: ``"nobody"`` when
     the household has no owner now, ``None`` when it could not be read (logged)."""
     with anyio.move_on_after(_CHECK_SECONDS):

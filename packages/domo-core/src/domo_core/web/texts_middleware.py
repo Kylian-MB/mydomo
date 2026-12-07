@@ -67,8 +67,8 @@ from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import SESSION_COOKIE, person_of_session
 from domo_core.channels.api import API_PATH
 from domo_core.db import SessionFactory
+from domo_core.household.settings import load_policy_settings
 from domo_core.naming import DEFAULT_NAME, name_shown
-from domo_core.policy.settings import load_policy_settings
 from domo_core.setup_flow.middleware import setup_is_done
 from domo_core.texts.languages import browser_language, version_read
 from domo_core.texts.models import WrittenText

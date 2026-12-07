@@ -38,9 +38,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
+from domo_core.actions.catalog import Risks
 from domo_core.policy.asks import Ask
 from domo_core.policy.barrier import Decision, NeedsApproval, Refuse
-from domo_core.policy.catalog import Risks
 from domo_core.policy.rights import Approver
 
 # Why a request needs a yes: it costs and nothing covers it, an owner's rule asks before its

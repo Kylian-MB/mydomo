@@ -15,8 +15,8 @@ from typing import Final, Protocol, cast
 
 from domo_common.meanings import has_meaning
 
+from domo_core.actions.catalog import shown
 from domo_core.chat.models import MessageAction
-from domo_core.policy.catalog import shown
 from domo_core.texts import cards
 from domo_core.texts.cards import HeadSource
 from domo_core.texts.view import Texts
@@ -61,7 +61,7 @@ def made_good(failed: Attempt, later: Attempt) -> bool:
 
 def shown_actions(actions: Sequence[MessageAction]) -> list[MessageAction]:
     """The actions of one answer, as stored, that the people see, in their order: not those that
-    are never shown (``policy.catalog.shown``: the silent ones, but while one waits for a yes),
+    are never shown (``actions.catalog.shown``: the silent ones, but while one waits for a yes),
     nor a failed attempt that a later call of the same tool, in the same answer, made good
     (``made_good``, spec 6.7: the person sees what was done). A failed attempt alone is still
     shown. Every action stays stored all the same, and in the history the model reads (it learns

@@ -21,6 +21,7 @@ from domo_common.gatekeeper_api import OutRequest, OutResponse
 from domo_common.sandbox_api import JsonObject, RunRequest
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY, Risks
 from domo_core.gatekeeper_client import GatekeeperClient, OutRefused
 from domo_core.madetools import means as means_module
 from domo_core.madetools.asks import AskNotRight, OutAsk, read_ask
@@ -36,7 +37,6 @@ from domo_core.madetools.risks import (
 from domo_core.madetools.settings import set_for_tool
 from domo_core.outward.models import ServiceAccount, account_ref
 from domo_core.outward.service import open_address
-from domo_core.policy.catalog import DEFAULT_POLICY, Risks
 from fakes import FakeAsk, FakeRefused
 from llm_support import CORE_TOKEN
 from test_madetools_handover import add_tool, all_audit, audit_of, by_program, deps_of

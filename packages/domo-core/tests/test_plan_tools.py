@@ -17,10 +17,10 @@ import pytest
 from chat_support import ChatPilot
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.audit.models import AuditEntry
 from domo_core.plans import service as plans_service
 from domo_core.plans.models import Plan
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.plan_tools import PAST, SECRET_REFUSED, plain_reason
 from domo_core.tools.registry import TOOLS

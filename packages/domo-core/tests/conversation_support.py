@@ -6,6 +6,7 @@ from collections.abc import Callable
 from datetime import datetime
 
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.chat.models import Message
 from domo_core.chat.store import ConversationStore
 from domo_core.config import CoreSettings
@@ -17,7 +18,6 @@ from domo_core.conversation.starts import Wakes
 from domo_core.db import SessionFactory
 from domo_core.gatekeeper_client import GatekeeperClient
 from domo_core.llm.types import ChatModel
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.tools.registry import TOOLS
 from fakes import FakeModelLister, fake_factory
 

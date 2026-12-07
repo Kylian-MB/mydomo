@@ -110,6 +110,7 @@ from domo_core.db import SessionFactory, create_engine, load_models, make_sessio
 from domo_core.deliveries.service import DeliveryNotes
 from domo_core.gatekeeper_client import GatekeeperClient, load_core_token, new_http_client
 from domo_core.household import routes as household_routes
+from domo_core.household.settings import load_policy_settings
 from domo_core.household.upkeep import (
     departures_pass,
     lost_weighings_pass,
@@ -131,7 +132,6 @@ from domo_core.naming import DEFAULT_NAME, name_shown
 from domo_core.notes.upkeep import notes_pass
 from domo_core.people.hooks import RecordListeners
 from domo_core.plans.upkeep import plans_pass
-from domo_core.policy.settings import load_policy_settings
 from domo_core.sandbox_client import SandboxClient
 from domo_core.sandbox_client import new_http_client as new_sandbox_http_client
 from domo_core.setup_flow import model_routes, owner_routes

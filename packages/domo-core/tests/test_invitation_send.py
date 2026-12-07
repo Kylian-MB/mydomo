@@ -16,6 +16,7 @@ from urllib.parse import quote
 import pytest
 from domo_common.gatekeeper_api import OutRequest, OutResponse
 from domo_common.sandbox_api import JsonObject, RunRequest
+from domo_core.access.actor import domo_actor
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
 from domo_core.chat.models import MessageAction
@@ -32,7 +33,6 @@ from domo_core.people import directives
 from domo_core.people.acts import AUDIT_ACTION
 from domo_core.people.models import PersonAct
 from domo_core.people.sealed import MARKER_PREFIX, SealedLinks
-from domo_core.policy.roles import domo_actor
 from fakes import FakeAsk, FakeRefused, FakeSandbox
 from sqlalchemy import select
 from test_concerned_person import _judge, _people, _turn

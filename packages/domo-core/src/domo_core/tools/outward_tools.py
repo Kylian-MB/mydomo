@@ -69,8 +69,12 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor, actor_label, domo_actor
 from domo_core.accounts.actors import is_child, is_visiting
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import MADE_PREFIX, NET_OPEN_HOST
+from domo_core.actions.described import DescribedAction, FactValue
+from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.log import append_audit
 from domo_core.confirmations.models import Confirmation
 from domo_core.gatekeeper_client import GatekeeperError
@@ -105,12 +109,8 @@ from domo_core.outward.service import (
 )
 from domo_core.outward.service import close_address as close_the_address
 from domo_core.people.owners_rules import owner_now, whose
-from domo_core.policy.actions import DescribedAction, FactValue
 from domo_core.policy.asks import Asked
-from domo_core.policy.catalog import MADE_PREFIX, NET_OPEN_HOST
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import Approver, load_rights
-from domo_core.policy.roles import Actor, actor_label, domo_actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome, WaitsForAYes
 from domo_core.tools.notes import MAX_NOTE_LENGTH, note_text_from
 

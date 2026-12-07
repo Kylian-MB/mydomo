@@ -16,6 +16,8 @@ import pytest
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person, WebSession
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.subjects import owner_of_now
 from domo_core.audit.log import append_audit
 from domo_core.chat.models import MessageAction
 from domo_core.confirmations.judge import fallback
@@ -40,10 +42,8 @@ from domo_core.people.directives import set_directive
 from domo_core.people.models import MadeRole, OwnerDirective, PersonAct, PersonLink, RecordMerge
 from domo_core.people.reach import known_records
 from domo_core.plans.models import Plan
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Asked
 from domo_core.policy.models import PolicyRight
-from domo_core.policy.subjects import owner_of_now
 from domo_core.trust.models import TrustFact
 from sqlalchemy import func, select
 from test_concerned_person import _judge, _people, _turn

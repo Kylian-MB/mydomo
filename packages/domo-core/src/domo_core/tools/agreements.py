@@ -26,16 +26,16 @@ from typing import Final, cast
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
+from domo_core.actions.catalog import MADE_PREFIX
+from domo_core.actions.described import DescribedAction, FactValue
+from domo_core.actions.open_catalog import load_policy
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools.models import OFFERED_PREFIX, MadeTool, StandingAgreement
 from domo_core.madetools.risks import operations_of
 from domo_core.madetools.service import tool_named
-from domo_core.policy.actions import DescribedAction, FactValue
 from domo_core.policy.asks import Asked
-from domo_core.policy.catalog import MADE_PREFIX
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Actor
 from domo_core.prompts import AgreementLine
 from domo_core.tools.context import (
     HOUSE_SET_ON_A_YES,

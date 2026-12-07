@@ -10,6 +10,8 @@ from datetime import UTC, datetime, timedelta
 
 import anyio
 import pytest
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.subjects import HOUSE, Subject
 from domo_core.chat.models import MessageAction
 from domo_core.confirmations import case as case_module
 from domo_core.confirmations.case import (
@@ -29,8 +31,6 @@ from domo_core.memory.embedder import NO_EMBEDDER, Embedder
 from domo_core.memory.models import Memory
 from domo_core.memory.service import keep
 from domo_core.memory.told import agreed_asking, told
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.subjects import HOUSE, Subject
 from domo_core.trust.service import note as note_fact
 from domo_core.trust.service import trust_of
 from sqlalchemy import select, text

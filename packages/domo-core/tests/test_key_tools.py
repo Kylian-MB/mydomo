@@ -22,6 +22,7 @@ from chat_support import Card, dump
 from domo_common.gatekeeper_api import FORM_TEXT_KEYS, ProviderRoute, SecretRequestCreate
 from domo_common.i18n import t
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.models import AuditEntry
 from domo_core.confirmations.chain import newly_warned
 from domo_core.confirmations.describe import describe_type
@@ -33,7 +34,6 @@ from domo_core.llm.models import Provider, ProviderModel, ProviderUser, new_prov
 from domo_core.llm.provider_keys import binding_for, general_when_none
 from domo_core.llm.router import usable_keys
 from domo_core.llm.spending_models import ModelCall
-from domo_core.policy.actions import DescribedAction
 from domo_core.texts.models import WrittenText
 from domo_core.texts.view import CatalogTexts
 from fakes import LISTED_MODELS, FakeChatModel

@@ -15,14 +15,14 @@ from typing import Any
 from chat_support import ChatPilot
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.subjects import Subject
 from domo_core.audit.models import AuditEntry
 from domo_core.confirmations.case import gather
 from domo_core.memory.embedder import NO_EMBEDDER
 from domo_core.memory.models import Memory
 from domo_core.memory.service import SAID_BY_YOU
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.subjects import Subject
 from domo_core.prompts import build_system_prompt
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS

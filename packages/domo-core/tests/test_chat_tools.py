@@ -26,6 +26,8 @@ from chat_support import (
 )
 from domo_common.i18n import t
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY, PolicyTables
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import verify_audit_chain
 from domo_core.channels.page import render as page_render
 from domo_core.channels.page.abilities import PAGE
@@ -44,8 +46,6 @@ from domo_core.llm.types import (
     ToolCall,
     ToolDefinition,
 )
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY, PolicyTables
 from domo_core.prompts import (
     HouseholdLine,
     KeyShown,

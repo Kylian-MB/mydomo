@@ -20,13 +20,13 @@ from domo_common.gatekeeper_api import ProviderRoute, SecretRequestCreate
 from domo_common.i18n import t
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY, needs_the_judge
 from domo_core.llm.models import Provider, ProviderModel, ProviderUser
 from domo_core.llm.picker import ModelPicker
 from domo_core.llm.provider_keys import binding_for
 from domo_core.llm.real_spend import ANTHROPIC_VERSION, correct_factor, real_spend_supported
 from domo_core.llm.refresh import CATALOG_ROUTE, RATES_ROUTE
 from domo_core.llm.spending_models import ExchangeRate, ModelCall, RealSpend
-from domo_core.policy.catalog import DEFAULT_POLICY, needs_the_judge
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS, InvalidArguments
 from fakes import LISTED_MODELS, FakeChatModel, FakeModelLister, fake_factory

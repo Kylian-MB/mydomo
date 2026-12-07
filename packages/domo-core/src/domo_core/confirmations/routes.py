@@ -81,6 +81,8 @@ from domo_core.accounts.passkey_routes import get_passkey_options_throttle
 from domo_core.accounts.passkeys import PasskeyRejected, PasskeySite, passkey_availability_of
 from domo_core.accounts.passwords import Argon2Busy, busy_headers
 from domo_core.accounts.throttle import LoginThrottle
+from domo_core.actions.catalog import PolicyTables
+from domo_core.actions.open_catalog import load_policy
 from domo_core.channels.page.abilities import PAGE
 from domo_core.channels.page.cards import ActionCard, CardButton, action_card, card_buttons
 from domo_core.channels.page.proof import ProofOffer, page_place, proof_offer, proof_offers_of
@@ -130,14 +132,12 @@ from domo_core.confirmations.weighing import is_held, lost, owner_judge
 from domo_core.conversation.cards import card_sentence
 from domo_core.conversation.service import Conversation
 from domo_core.gatekeeper_client import GatekeeperClient
+from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.llm.factory import ModelFactory
 from domo_core.llm.listing import ModelLister
 from domo_core.naming import name_shown
 from domo_core.policy.asks import Ask
-from domo_core.policy.catalog import PolicyTables
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import RightsTable, load_rights
-from domo_core.policy.settings import PolicySettings, load_policy_settings
 from domo_core.proofs.kinds import PROOF_KINDS
 from domo_core.proofs.service import ProofHeldBack, prove
 from domo_core.texts import cards

@@ -13,23 +13,23 @@ refused when someone in the household, or an invitation that waits, has it: it w
 as another. That is checked when the call is described and again when it runs. The audit entry
 holds the setting's key and no name at all, neither the old nor the new.
 
-It is silent (``policy.catalog.SILENT_ACTIONS``): no card, no line in the history.
+It is silent (``actions.catalog.SILENT_ACTIONS``): no card, no line in the history.
 """
 
 from typing import Final
 
+from domo_core.access.actor import Actor
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.household.service import lock_display_names, name_in_use
-from domo_core.llm.types import JsonObject, ToolDefinition
-from domo_core.naming import DEFAULT_NAME, MAX_DOMO_NAME_LENGTH
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import (
+from domo_core.household.settings import (
     HOUSE_DOMO_NAME,
     HOUSE_DOMO_NAME_BEFORE,
     load_policy_settings,
     update_policy_setting,
 )
+from domo_core.llm.types import JsonObject, ToolDefinition
+from domo_core.naming import DEFAULT_NAME, MAX_DOMO_NAME_LENGTH
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.profile import domo_name_from
 
@@ -41,7 +41,7 @@ _NOT_THE_OWNER: Final = (
 )
 _NAME_TAKEN: Final = "someone in the household, or an invitation that waits, has this name"
 
-# What a call leaves under the reply: a card nobody reads (``policy.catalog.SILENT_ACTIONS``).
+# What a call leaves under the reply: a card nobody reads (``actions.catalog.SILENT_ACTIONS``).
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 
 

@@ -18,7 +18,7 @@ a column of that row lives here, and every column naming a person points at ``pe
   of.
 
 An author (``created_by``, ``by``, ``asked_by``, ``dropped_by``) is the text ``domo`` or
-``person:<uuid>``, as ``policy.roles.actor_label`` writes it.
+``person:<uuid>``, as ``access.actor.actor_label`` writes it.
 """
 
 import uuid

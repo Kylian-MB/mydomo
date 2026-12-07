@@ -14,11 +14,15 @@ name all the same (``ToolContext.made_tool_named``, the path ``tool_find`` relie
 
 The call is Domo's own act (``ActsAsDomo``), looks at what the person may use only (a tool closed
 to them is ``not_possible``, as ``tool_look``'s guard), changes nothing (``library.look``:
-``policy.catalog.TOOL_READ_ACTIONS``), and is silent: never judged, never shown."""
+``actions.catalog.TOOL_READ_ACTIONS``), and is silent: never judged, never shown."""
 
 import re
 from typing import Final, Literal, cast
 
+from domo_core.access.actor import Actor
+from domo_core.actions.catalog import MADE_PREFIX
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.open_catalog import load_policy
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools.library_index import ways_of
 from domo_core.madetools.models import NAME_PATTERN, OFFERED_PREFIX, MadeToolVersion, ToolBuild
@@ -26,11 +30,7 @@ from domo_core.madetools.offered import definition_of
 from domo_core.madetools.risks import RISK_WORDS, operations_of
 from domo_core.madetools.service import tool_named
 from domo_core.outward.service import open_for
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import MADE_PREFIX
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 
 LIBRARY_LOOK: Final = "library.look"

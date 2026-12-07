@@ -53,7 +53,7 @@ reads the turn any more (``Listener.reading``), what the call would show only on
 person's card (``ToolContext.no_reader``). The head of a card Domo writes on the moment is
 written before its event is given (``TurnDeps.card_heads``: a hook of the application, the
 heads being texts of the page), whoever listens. An action that is never shown (Domo's memory,
-``policy.catalog.SILENT_ACTIONS``) gives no event and no head at all; once a turn that kept or
+``actions.catalog.SILENT_ACTIONS``) gives no event and no head at all; once a turn that kept or
 changed a memory is over, the vectors the memories lack are computed in a task of the application
 (``memory_vectors``), never in the turn.
 
@@ -121,7 +121,11 @@ import anyio
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from domo_core.access.actor import Actor, Role
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import MADE_PREFIX, PROGRAM_RUN, is_made, is_silent
+from domo_core.actions.catalog import shown as action_shown
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.chat.agent import (
     TOGETHER_AT_ONCE,
@@ -205,6 +209,7 @@ from domo_core.conversation.shelf import set_aside
 from domo_core.conversation.speaker import joined_by
 from domo_core.conversation.visits import clear_news
 from domo_core.db import SessionFactory
+from domo_core.household.settings import PolicySettings
 from domo_core.learning.record import note_went_wrong
 from domo_core.llm.catalog import Catalog
 from domo_core.llm.costs import estimate_tokens
@@ -230,15 +235,10 @@ from domo_core.memory.embedder import Embedder
 from domo_core.memory.search import embed_missing
 from domo_core.memory.service import mark_served
 from domo_core.people.directives import for_others
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Ask, most_demanding
-from domo_core.policy.catalog import MADE_PREFIX, PROGRAM_RUN, is_made, is_silent
-from domo_core.policy.catalog import shown as action_shown
 from domo_core.policy.decision import doubted
 from domo_core.policy.facts import effect_unknown, kept_own, left_nothing
 from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Actor, Role
-from domo_core.policy.settings import PolicySettings
 from domo_core.prompts import (
     NO_MEMORY,
     AboutToExpire,
@@ -1224,7 +1224,7 @@ class Turn:
     @property
     def acted(self) -> bool:
         """Whether the turn, once it ran, took an action that is shown (an action that is never
-        shown, ``policy.catalog.SILENT_ACTIONS``, does not count), whatever came of it."""
+        shown, ``actions.catalog.SILENT_ACTIONS``, does not count), whatever came of it."""
         return self._acted
 
     @property
@@ -1843,7 +1843,7 @@ class Turn:
         """Give the action of ``record``. Its head is written first, when Domo writes such cards
         on the moment (``TurnDeps.card_heads``): a request's for each of its readers, the person of
         this turn waiting a moment at most for theirs; an action's for the person of this turn. An
-        action that is never shown (``policy.catalog.SILENT_ACTIONS``) gives nothing."""
+        action that is never shown (``actions.catalog.SILENT_ACTIONS``) gives nothing."""
         if not action_shown(record.action_type or "", record.status):
             # Never shown, whatever came of it (spec 6.2): no head asked of a model, no event.
             return

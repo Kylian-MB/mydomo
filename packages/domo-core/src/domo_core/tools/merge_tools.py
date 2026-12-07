@@ -22,14 +22,14 @@ from typing import Final
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Account, Person
+from domo_core.actions.described import DescribedAction
 from domo_core.learning.undone import note_his_mistake
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import hooks, merge, records, whose
 from domo_core.people.acts import tell_owner, tell_owner_of
 from domo_core.people.models import PersonAct, RecordMerge
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.people_tools import record_named
 

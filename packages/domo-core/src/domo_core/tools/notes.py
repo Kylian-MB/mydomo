@@ -119,19 +119,19 @@ from typing import Final
 from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor, actor_label, domo_actor
 from domo_core.accounts.actors import VISITING
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction, FactValue
 from domo_core.audit.log import append_audit
 from domo_core.db import SessionFactory
 from domo_core.household.service import resolve_person
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.router import text_keys
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.naming import name_shown
 from domo_core.notes.models import Note
 from domo_core.people import reach
-from domo_core.policy.actions import DescribedAction, FactValue
-from domo_core.policy.roles import Actor, actor_label, domo_actor
-from domo_core.policy.settings import load_policy_settings
 from domo_core.prompts import MAX_NOTES_TOLD, NoteToTell
 from domo_core.text import is_plain_line
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome

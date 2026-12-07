@@ -14,7 +14,7 @@ roles, every role for a tool Domo made, and the owner's rights, who may close a 
 ``ToolContext.made_tool_named``) and goes the same way as an offered one.
 
 A call goes through the barrier as any call (``conversation.execution.handle_tool_call``), but is
-never shown and never judged (``made.*``: ``policy.catalog.is_silent``, ``needs_the_judge``); it
+never shown and never judged (``made.*``: ``actions.catalog.is_silent``, ``needs_the_judge``); it
 runs in the sandbox (``launch.launch``, ``cause="turn"``), as long as its ``run_seconds``: the tool
 bounds its own time (``BoundsItsOwnSteps``), handing a long run over to the background
 (``handover.launch_in_a_turn``). What its program asks while it runs is answered then
@@ -26,7 +26,7 @@ used, any other argument is refused). Such a call is described as ``made.<name>`
 the yes (``{"operation", "amount_cents", "yes": true, "approver"}``): it waits for the stop's
 approver, asking what the stop asks, why being what the operation says (``AsksItsYes.waits_for``,
 ``conversation.execution.handle_tool_call``), and is stored and shown as any request that waits
-(``policy.catalog.shown``). Only the person's own plain yes for a cost (``their_own_cost``: within
+(``actions.catalog.shown``). Only the person's own plain yes for a cost (``their_own_cost``: within
 their limit, which the code applied before the stop existed) is weighed by the yes-judge first,
 with what it costs and what they spent before of the kind (``cost_of``): a usual one runs at once,
 and the assistant tells them after (spec part 12). The yes runs the stored call, which takes the yes
@@ -61,9 +61,13 @@ from sqlalchemy import Select, String, func, literal, or_, select
 from sqlalchemy import cast as cast_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import MOST_THINGS, Risks
+from domo_core.actions.described import DescribedAction, FactValue
 from domo_core.db import SessionFactory
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import ToolDefinition
 from domo_core.madetools.handover import AskingTool, launch_in_a_turn, stop_of
 from domo_core.madetools.launch import (
@@ -95,13 +99,9 @@ from domo_core.madetools.yes import (
 from domo_core.memory.models import Memory
 from domo_core.plans.models import Plan
 from domo_core.plans.schedule import as_local
-from domo_core.policy.actions import DescribedAction, FactValue
 from domo_core.policy.asks import Asked, AskedBy
-from domo_core.policy.catalog import MOST_THINGS, Risks
 from domo_core.policy.facts import LEFT_NOTHING, LEFT_OWN, OUTCOME_UNKNOWN, STOPPED_FOR_A_YES
 from domo_core.policy.rights import Approver, load_rights
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import load_policy_settings
 from domo_core.prompts import WORLD_FILLED_NAMING, BeingBuilt, ToolAside
 from domo_core.tools.context import (
     InternalTool,

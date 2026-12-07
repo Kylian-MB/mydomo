@@ -9,10 +9,10 @@ from datetime import UTC, datetime
 import pytest
 from chat_support import ChatPilot
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.chat.models import MessageAction
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.service import may_decide, may_see
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.policy.rights import NO_RIGHTS
 from sqlalchemy import select
 

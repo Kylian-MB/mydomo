@@ -17,6 +17,16 @@ from uuid import uuid4
 import domo_core
 import pytest
 from domo_common.sandbox_api import ANSWER_CEILING_BYTES, Machine
+from domo_core.access.actor import domo_actor
+from domo_core.actions.catalog import (
+    DEFAULT_POLICY,
+    NOT_ON_HIS_OWN,
+    PROGRAM_ACTIONS,
+    is_silent,
+    needs_the_judge,
+    on_his_own_tables,
+)
+from domo_core.actions.described import DescribedAction
 from domo_core.db import SessionFactory
 from domo_core.madetools import asks, program_actions, settings
 from domo_core.madetools.launch import LaunchDeps
@@ -34,19 +44,9 @@ from domo_core.madetools.settings import (
     value,
 )
 from domo_core.policy import barrier, program
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import Allow, Refuse
-from domo_core.policy.catalog import (
-    DEFAULT_POLICY,
-    NOT_ON_HIS_OWN,
-    PROGRAM_ACTIONS,
-    is_silent,
-    needs_the_judge,
-    on_his_own_tables,
-)
 from domo_core.policy.facts import facts_of
 from domo_core.policy.rights import NO_RIGHTS, Right, RightsTable
-from domo_core.policy.roles import domo_actor
 from domo_core.tools.context import ActsAsDomo, InvalidArguments, ToolContext
 from domo_core.tools.registry import TOOLS
 from fakes import FakeSandbox

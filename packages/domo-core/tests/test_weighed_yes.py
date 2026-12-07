@@ -17,8 +17,11 @@ from typing import Any
 
 import anyio
 import pytest
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person
+from domo_core.actions.catalog import DEFAULT_POLICY, HOUSE_SET
+from domo_core.actions.described import CUT_MARK, MAX_FACT_TEXT_LENGTH, DescribedAction
 from domo_core.audit.models import AuditEntry
 from domo_core.chat.models import Conversation
 from domo_core.confirmations import weighed_again, weighing
@@ -31,14 +34,11 @@ from domo_core.confirmations.service import (
     weigh_held_again,
 )
 from domo_core.confirmations.store import awaiting_approval, create_confirmation
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import JsonObject, ModelCallError
-from domo_core.policy.actions import CUT_MARK, MAX_FACT_TEXT_LENGTH, DescribedAction
 from domo_core.policy.asks import Asked
-from domo_core.policy.catalog import DEFAULT_POLICY, HOUSE_SET
 from domo_core.policy.models import PolicyRight
 from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import load_policy_settings
 from domo_core.prompts import yes_weighing_prompt
 from domo_core.texts.view import REFERENCE
 from domo_core.tools.context import ToolContext, ToolOutcome

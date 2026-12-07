@@ -32,6 +32,7 @@ from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
+from domo_core.household.settings import load_policy_settings
 from domo_core.madetools.models import (
     AgreementPer,
     DeclaredSpending,
@@ -41,7 +42,6 @@ from domo_core.madetools.models import (
 from domo_core.policy.asks import Ask
 from domo_core.policy.program import Why
 from domo_core.policy.rights import Approver
-from domo_core.policy.settings import load_policy_settings
 
 # Whose yes, from the least demanding to the most.
 _APPROVERS: tuple[Approver, ...] = ("self", "adult", "owner")

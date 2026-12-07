@@ -6,7 +6,7 @@ the call fill its placeholders (``{name}``...). Those arguments were written by 
 model, on a person's behalf): they are inserted as text, cut to a reasonable length, and the
 templates escape them when they are shown. A type without a sentence, or a sentence whose
 placeholders the arguments do not fill, gets the general one (``action.describe``); one of
-Domo's own tools (a kind of the open catalog, ``policy.open_catalog``) is told by the
+Domo's own tools (a kind of the open catalog, ``actions.open_catalog``) is told by the
 description Domo wrote for it, in the household's language, as it is. Each sentence
 is made with the ``Texts`` of whoever reads it (``texts.view``; "in ``texts``" below), and what a
 model reads with ``REFERENCE``, the English one.
@@ -99,11 +99,35 @@ from domo_common.meanings import has_meaning
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import ROLES, Role
+from domo_core.actions.catalog import (
+    ACTION_FACTS,
+    NO_KINDS,
+    PROGRAM_RUN,
+    TEXT_CHANGES,
+    OpenKind,
+    is_made,
+)
+from domo_core.actions.described import DescribedAction, FactValue
+from domo_core.actions.open_catalog import open_kinds
 from domo_core.confirmations.models import Confirmation, ConfirmationStep
 from domo_core.confirmations.steps import StepButton, button_of, maybe_done
 from domo_core.confirmations.store import action_type_of, effective_arguments
 from domo_core.household.models import Invitation
 from domo_core.household.service import GUEST_DAYS_DEFAULT
+from domo_core.household.settings import (
+    DEFAULT_TOOLS_BASE_MB,
+    HEAR_OUTSIDE_KEY,
+    LIFETIME_KEY,
+    SETTING_DEFAULTS,
+    TIME_ZONE_KEY,
+    TOOLS_BASE_KEY,
+    VOICE_GESTURE_KEY,
+    VOICE_UNSURE_KEY,
+    WRITER_SECONDS_KEY,
+    InvalidSetting,
+    validate_setting,
+)
 from domo_core.household.succession import (
     entries_from,
     list_successors,
@@ -120,32 +144,8 @@ from domo_core.llm.spending import (
 from domo_core.llm.types import JsonObject
 from domo_core.madetools.models import OFFERED_PREFIX
 from domo_core.naming import DEFAULT_NAME
-from domo_core.policy.actions import DescribedAction, FactValue
-from domo_core.policy.catalog import (
-    ACTION_FACTS,
-    NO_KINDS,
-    PROGRAM_RUN,
-    TEXT_CHANGES,
-    OpenKind,
-    is_made,
-)
 from domo_core.policy.models import RightsDraft
-from domo_core.policy.open_catalog import open_kinds
 from domo_core.policy.rights_drafts import Draft, Example, ImaginedNow, Moment, stored_draft
-from domo_core.policy.roles import ROLES, Role
-from domo_core.policy.settings import (
-    DEFAULT_TOOLS_BASE_MB,
-    HEAR_OUTSIDE_KEY,
-    LIFETIME_KEY,
-    SETTING_DEFAULTS,
-    TIME_ZONE_KEY,
-    TOOLS_BASE_KEY,
-    VOICE_GESTURE_KEY,
-    VOICE_UNSURE_KEY,
-    WRITER_SECONDS_KEY,
-    InvalidSetting,
-    validate_setting,
-)
 from domo_core.texts.view import REFERENCE, Texts
 from domo_core.tools.context import InvalidArguments
 

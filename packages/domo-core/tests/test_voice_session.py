@@ -6,7 +6,9 @@ import uuid
 from collections.abc import Awaitable, Callable
 
 import pytest
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.channels.page.abilities import PAGE
 from domo_core.channels.voice import session as session_module
 from domo_core.channels.voice.live import LIVE_VOICES
@@ -23,8 +25,6 @@ from domo_core.llm.speech.at_home import AtHome
 from domo_core.llm.speech.client import SpeechError
 from domo_core.llm.spending_models import ModelCall
 from domo_core.llm.types import ToolCall
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS
 from domo_core.web.app import create_app

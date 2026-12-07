@@ -107,7 +107,7 @@ class MessageAction(Base):
         CheckConstraint("seen IS NULL OR char_length(seen::text) <= 1000", name="seen_length"),
         # The assistant's reason, one line (``confirmations.judge.MAX_JUDGE_REASON_LENGTH``).
         CheckConstraint("char_length(idea_reason) <= 200", name="idea_reason_length"),
-        # "What was done about this thing, lately" (``policy.subjects``).
+        # "What was done about this thing, lately" (``actions.subjects``).
         Index(
             "ix_message_actions_subject_key_created_at",
             "subject_key",
@@ -124,7 +124,7 @@ class MessageAction(Base):
     confirmation_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("confirmations.id"))
     summary: Mapped[dict[str, object]] = mapped_column(JSONB)
     by_domo: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
-    # What the action is about (``policy.subjects.subject_of``); ``None``: not known.
+    # What the action is about (``actions.subjects.subject_of``); ``None``: not known.
     subject_key: Mapped[str | None]
     # Why the assistant did it, when it was his own idea; ``None`` for what a person asked.
     idea_reason: Mapped[str | None]

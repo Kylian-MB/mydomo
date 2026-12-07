@@ -9,18 +9,18 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from chat_support import an_actor
+from domo_core.access.actor import ROLES, Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
-from domo_core.household.models import Invitation
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import (
+from domo_core.actions.catalog import (
     DEFAULT_POLICY,
     KNOWN_ACTIONS,
     OWNER_ONLY_ACTIONS,
     PolicyTables,
 )
+from domo_core.actions.described import DescribedAction
+from domo_core.household.models import Invitation
 from domo_core.policy.rights import Right, RightsTable
-from domo_core.policy.roles import ROLES, Actor
 from domo_core.tools.context import ToolContext, ToolOutcome
 from domo_core.tools.registry import TOOLS, InternalTool, InvalidArguments, tools_for
 from sqlalchemy import select
@@ -540,7 +540,7 @@ def test_the_owners_own_tools_never_say_the_owner():  # F9, spec 5.7.3
         "domo_core.confirmations.steps",
         "domo_core.confirmations.describe",
         "domo_core.channels.page.key_routes",
-        "domo_core.policy.key_forms",
+        "domo_core.channels.page.key_forms",
         "domo_core.household.service",
         "domo_core.household.succession",
         "domo_core.household.routes",

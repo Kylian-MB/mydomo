@@ -1,5 +1,5 @@
 """The actions of the catalog a running program may do itself (``act``, spec 5.2 "Action"), by type
-(``PROGRAM_HANDLERS``: the code's ``policy.catalog.PROGRAM_ACTIONS``).
+(``PROGRAM_HANDLERS``: the code's ``actions.catalog.PROGRAM_ACTIONS``).
 
 Each one describes what it would do for the barrier (``describe``, from its arguments alone) and
 does it once it is let through (``run``), for whom the launch is made (``LaunchScope.for_whom``,
@@ -25,15 +25,15 @@ from pydantic import JsonValue
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.actions.catalog import MADE_PREFIX
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.open_catalog import load_policy
 from domo_core.madetools.models import NAME_PATTERN, MadeTool, MadeToolTrigger
 from domo_core.madetools.schema import schema_problem
 from domo_core.madetools.service import tool_named
 from domo_core.madetools.settings import told, value
 from domo_core.memory.service import refuses_secrets_beside_thing_ids
 from domo_core.plans.schedule import as_local, next_after
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import MADE_PREFIX
-from domo_core.policy.open_catalog import load_policy
 from domo_core.policy.rights import load_rights
 from domo_core.tools.context import InvalidArguments
 from domo_core.tools.plan_tools import household_zone, in_zone, parse_repeat, parse_when
@@ -242,5 +242,5 @@ class LaunchWhen:
         return told
 
 
-# The actions a program may do, by type: those of ``policy.catalog.PROGRAM_ACTIONS``.
+# The actions a program may do, by type: those of ``actions.catalog.PROGRAM_ACTIONS``.
 PROGRAM_HANDLERS: Final[Mapping[str, ProgramAction]] = {"tool.launch_when": LaunchWhen()}

@@ -36,6 +36,7 @@ from domo_core.household.service import (
     create_invitation,
     reveal_link,
 )
+from domo_core.household.settings import INVITEE_GENERAL_KEY, update_policy_setting
 from domo_core.llm.catalog import shipped_catalog
 from domo_core.llm.models import ProviderUser
 from domo_core.llm.newcomers import newcomers_told, untold_newcomers
@@ -48,7 +49,6 @@ from domo_core.people.acts import owed_rows
 from domo_core.people.forget import forget
 from domo_core.people.models import PersonAct, PersonLink
 from domo_core.policy.models import PolicyRight
-from domo_core.policy.settings import INVITEE_GENERAL_KEY, update_policy_setting
 from domo_core.texts.view import REFERENCE, CatalogTexts, RecueilTexts
 from domo_core.web.deps import get_clock
 from domo_core.web.templating import create_templates, render_fragment

@@ -2,7 +2,7 @@
 ``link_drop``.
 
 A link is "Dana is the mother of Alex" (``people.links``). Both tools are silent: nobody is asked,
-nothing is shown (``policy.catalog``); the code's own guards hold on them (a link stands only by
+nothing is shown (``actions.catalog``); the code's own guards hold on them (a link stands only by
 the word of who can know), and an idea of the assistant's still reaches them
 (``SILENT_YET_HIS_IDEA``). No tool here checks the speaker's rights: a person's own request is the
 rights' to refuse (the gestures are in no role), a call the assistant marked as his own is the
@@ -14,15 +14,15 @@ assistant's own. What the tools give back is data for the assistant: he writes e
 
 from typing import Final
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import links, records, whose
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.people_tools import record_named
 
-# What a call leaves under the reply: a card nobody reads (``policy.catalog.SILENT_ACTIONS``).
+# What a call leaves under the reply: a card nobody reads (``actions.catalog.SILENT_ACTIONS``).
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 _RELATION_PROPERTY: Final[JsonObject] = {
     "type": "string",

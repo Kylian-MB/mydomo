@@ -22,10 +22,12 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from chat_support import Card, dump, live_http_client, status_of
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person, WebSession
 from domo_core.accounts.sessions import SESSION_COOKIE
 from domo_core.accounts.throttle import MAX_FAILED_ATTEMPTS, WINDOW
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.channels.page.cards import action_card
 from domo_core.conversation.visits import what_is_new
 from domo_core.household.models import Invitation
@@ -42,8 +44,6 @@ from domo_core.household.service import (
     reveal_link,
 )
 from domo_core.llm.types import ToolCall
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.roles import Actor
 from domo_core.proofs.service import means_of
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import InvalidArguments, ToolContext

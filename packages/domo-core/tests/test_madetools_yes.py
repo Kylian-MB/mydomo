@@ -23,8 +23,12 @@ from chat_support import ChatPilot, ChatServer
 from conftest import FakeClock
 from domo_common.i18n import t
 from domo_common.sandbox_api import JsonObject, RunRequest
+from domo_core.access.actor import Actor, domo_actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY, Risks
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.open_catalog import load_policy
 from domo_core.channels.turns import app_turn_deps
 from domo_core.confirmations.describe import describe_type
 from domo_core.confirmations.models import Confirmation
@@ -42,11 +46,7 @@ from domo_core.madetools.offered import READ_AS, STOPPED_NEXT, offer_named, outc
 from domo_core.madetools.risks import OperationsNotRight, read_operations
 from domo_core.madetools.settings import set_house
 from domo_core.madetools.yes import take_yes
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY, Risks
 from domo_core.policy.facts import STOPPED_FOR_A_YES, decision_facts
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.roles import Actor, domo_actor
 from domo_core.prompts import ToolWake
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import InvalidArguments, ToolContext

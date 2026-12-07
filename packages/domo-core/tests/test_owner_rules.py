@@ -12,20 +12,20 @@ import uuid
 from typing import Any
 
 import pytest
+from domo_core.access.actor import domo_actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import KEPT_RULES_FACT
+from domo_core.actions.described import CUT_MARK, MAX_FACT_TEXT_LENGTH
 from domo_core.conversation import execution as execution_module
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.household.service import transfer_ownership
+from domo_core.household.settings import GUESTS_OWN_KEY, update_policy_setting
 from domo_core.llm.models import ProviderUser
 from domo_core.llm.types import ToolCall
 from domo_core.people import directives, made_roles, owners_rules
 from domo_core.people.forget import KEPT_WORDS_TOLD
 from domo_core.people.models import MadeRole, OwnerDirective, RoleAccess
-from domo_core.policy.actions import CUT_MARK, MAX_FACT_TEXT_LENGTH
-from domo_core.policy.catalog import KEPT_RULES_FACT
 from domo_core.policy.models import PolicyRight, PolicySetting
-from domo_core.policy.roles import domo_actor
-from domo_core.policy.settings import GUESTS_OWN_KEY, update_policy_setting
 from domo_core.prompts import build_system_prompt
 from sqlalchemy import select
 from test_concerned_person import _people, _turn
@@ -306,7 +306,7 @@ def owner_rule_tool(name: str) -> Any:
 
 
 def test_the_removal_is_described_with_its_facts() -> None:
-    from domo_core.policy.catalog import ACTION_FACTS
+    from domo_core.actions.catalog import ACTION_FACTS
 
     assert set(ACTION_FACTS["people.owner_rule_remove"]) == {
         "kind",
@@ -1209,8 +1209,8 @@ async def test_the_assistant_never_lifts_alex_s_rules_on_the_house_s_yes_or_on_t
     counting) and "tell me each time the assistant gives an access on his own"; he gave the house
     to Dana. In Tom's turn the assistant's own idea to remove either is not possible, nothing
     judged; Dana removes them."""
-    from domo_core.policy.catalog import HOUSE_SET
-    from domo_core.policy.settings import TELL_ACCESS_KEY
+    from domo_core.actions.catalog import HOUSE_SET
+    from domo_core.household.settings import TELL_ACCESS_KEY
 
     people = await _house(session_factory)
     alex = people["Alex"]

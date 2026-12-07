@@ -21,13 +21,13 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from domo_core.access.actor import Role, as_role
 from domo_core.accounts.models import Person
 from domo_core.llm.catalog import Catalog
 from domo_core.llm.models import Provider
 from domo_core.llm.router import key_label
 from domo_core.llm.spending import period_start, spent_usd, usd_per
 from domo_core.llm.spending_models import KeyNewcomer, ModelCall
-from domo_core.policy.roles import Role, as_role
 
 # Most newcomers told in one turn; the others wait for the next one.
 MAX_NEWCOMERS_TOLD: Final = 10

@@ -8,6 +8,7 @@ from typing import Any, cast
 
 import pytest
 from domo_common.sandbox_api import JsonObject
+from domo_core.actions.subjects import keys_of
 from domo_core.chat.models import Message
 from domo_core.conversation.speaker import Speaker
 from domo_core.llm.types import ChatChunk, ToolCall, ToolResult
@@ -16,7 +17,6 @@ from domo_core.madetools.models import MadeTool
 from domo_core.madetools.offered import MadeToolOffer
 from domo_core.madetools.risks import OperationsNotRight, kept_operations, read_operations
 from domo_core.memory import service as memory_service
-from domo_core.policy.subjects import keys_of
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.registry import TOOLS
 from domo_core.tools.world_tools import READ_AS_SOURCE

@@ -16,6 +16,8 @@ import pytest
 from chat_support import consume_sse, post_message
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.subjects import keys_of, subject_of
 from domo_core.audit.log import verify_audit_chain
 from domo_core.audit.models import AuditEntry
 from domo_core.chat.models import Conversation, Message
@@ -41,10 +43,8 @@ from domo_core.people.models import (
     PersonLink,
     RecordMerge,
 )
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.asks import Asked
 from domo_core.policy.models import PolicyRight
-from domo_core.policy.subjects import keys_of, subject_of
 from domo_core.tools.registry import TOOLS
 from domo_core.trust.models import TrustFact
 from fakes import FakeChatModel

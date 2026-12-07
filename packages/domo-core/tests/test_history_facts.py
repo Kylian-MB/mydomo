@@ -4,11 +4,11 @@ is not done."""
 
 from datetime import UTC, datetime
 
+from domo_core.access.actor import domo_actor
+from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.models import Confirmation
-from domo_core.policy.actions import DescribedAction
 from domo_core.policy.barrier import Allow, record_decision
 from domo_core.policy.facts import domo_judge_history, person_history
-from domo_core.policy.roles import domo_actor
 
 INVITE = "household.invite"
 NOTE = DescribedAction("core", "note.leave", None, "message", "household")

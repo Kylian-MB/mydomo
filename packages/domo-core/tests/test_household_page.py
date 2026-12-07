@@ -11,6 +11,8 @@ from importlib import resources
 from domo_common.i18n import t
 from domo_common.meanings import holes
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import KNOWN_ACTIONS, OpenKind
+from domo_core.actions.open_catalog import add_kind
 from domo_core.household import routes
 from domo_core.household.models import Invitation
 from domo_core.household.routes import label_key
@@ -22,8 +24,6 @@ from domo_core.people.models import (
     PersonAct,
     RoleAccess,
 )
-from domo_core.policy.catalog import KNOWN_ACTIONS, OpenKind
-from domo_core.policy.open_catalog import add_kind
 from domo_core.texts.view import CatalogTexts
 from sqlalchemy import select
 from web_support import in_words

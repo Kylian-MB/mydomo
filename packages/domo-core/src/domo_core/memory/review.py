@@ -115,9 +115,11 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, func, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import as_role
 from domo_core.accounts.actors import VISITING, actor_of, is_visiting
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at, is_active
+from domo_core.actions import catalog
 from domo_core.chat.agent import ActionRecord, TurnDone, TurnFailed, run_turn
 from domo_core.chat.models import Conversation, Message, MessageAction
 from domo_core.chat.store import ConversationStore
@@ -132,6 +134,7 @@ from domo_core.conversation.prepare import (
 from domo_core.conversation.service import reply_is_alive
 from domo_core.conversation.starts import news_kept, reply_under_way
 from domo_core.household.service import GUEST_DAYS_DEFAULT
+from domo_core.household.settings import load_policy_settings
 from domo_core.learning.models import WentWrong
 from domo_core.learning.record import reason_code
 from domo_core.llm.catalog_store import current_catalog
@@ -153,10 +156,7 @@ from domo_core.memory.service import source_of, told_unconfirmed, visible_to, wh
 from domo_core.people import reach
 from domo_core.people.models import PersonAct
 from domo_core.people.whose import reason_of
-from domo_core.policy import catalog
 from domo_core.policy.rights import RightsTable, load_rights
-from domo_core.policy.roles import as_role
-from domo_core.policy.settings import load_policy_settings
 from domo_core.prompts import MemoryLine, build_review_prompt, sendable, today_of
 from domo_core.tools.context import (
     MAX_IDEA_REASON_LENGTH,
