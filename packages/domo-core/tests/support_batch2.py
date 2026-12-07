@@ -10,6 +10,7 @@ import json
 import re
 import uuid
 from collections.abc import Sequence
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from html import unescape
@@ -18,13 +19,20 @@ from zoneinfo import ZoneInfo
 
 from chat_support import PILOT_MODELS, ChatPilot, ChatServer
 from domo_core.access.models import STARTING_ROLES, AccessGrant, AccessLock
+from domo_core.accounts.actors import actor_of
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.channels.turns import app_turn_deps
 from domo_core.conversation.prepare import PLAN_MARKER
+from domo_core.learning.models import WentWrong
 from domo_core.llm.models import Provider, ProviderModel, new_provider_id
 from domo_core.llm.spending_models import SpendingLimit
 from domo_core.llm.types import ChatMessage
+from domo_core.memory.models import Memory
+from domo_core.memory.told import told
 from domo_core.plans.service import make
 from domo_core.plans.upkeep import plans_pass
+from domo_core.tools.context import ToolContext
+from domo_core.tools.registry import TOOLS
 from fakes import FakeCall, is_judge_call
 from sqlalchemy import select, update
 
@@ -225,3 +233,61 @@ def due_in(system: str) -> list[dict[str, Any]]:
         if line.startswith(DUE_HEADING):
             return json.loads(line.removeprefix(DUE_HEADING))
     return []
+
+
+# --- "stop asking me for this" (as ``test_confirmation_tools`` writes it) -------------------------
+
+AGREE = "asking_agreed"
+AGREED_AT = datetime(2030, 1, 1, 12, 0, tzinfo=UTC)
+SAID = "Oui, vas-y. Plus besoin de me le redemander pour ça."
+NO_NEED = "Plus besoin de me le redemander"
+
+
+def agreeing(
+    person: Any, session: Any, *, answers_them: bool = True, said: tuple[str, ...] = (SAID,)
+) -> ToolContext:
+    """The context of ``person``'s turn, on ``session`` (its commits only release a savepoint);
+    ``answers_them``: the turn answers a message of theirs, which ``said`` holds (their messages
+    of the turn, one by one)."""
+    return ToolContext(
+        session_factory=lambda: nullcontext(session),
+        actor=actor_of(person),
+        person=person,
+        conversation_id=uuid.uuid4(),
+        origin="",
+        gatekeeper=None,  # type: ignore[arg-type]
+        clock=lambda: AGREED_AT,
+        registry=TOOLS,
+        policy=DEFAULT_POLICY,
+        reply_message_id=uuid.uuid4() if answers_them else None,
+        said=said[0] if said else None,
+        said_later=tuple(said[1:]),
+    )
+
+
+async def told_of(session: Any, person_id: uuid.UUID) -> dict[str, bool | None]:
+    """What the person was told they cannot take back, and whether to keep asking, by type."""
+    rows = await session.scalars(
+        select(Memory).where(Memory.said_by_id == person_id, Memory.origin == "told_by_domo")
+    )
+    return {memory.action_type: memory.told_keep_asking for memory in rows}
+
+
+async def warned(session: Any, person: Any, *action_types: str) -> None:
+    """The person was told once that each of ``action_types`` cannot be taken back."""
+    for action_type in action_types:
+        await told(
+            session,
+            person_id=person.id,
+            action_type=action_type,
+            reason="you cannot take it back",
+            answer="yes",
+            now=AGREED_AT,
+        )
+
+
+async def facts(session_factory: Any) -> list[WentWrong]:
+    """What went wrong, noted (as ``test_undone`` reads it)."""
+    async with session_factory() as reader:
+        found = await reader.scalars(select(WentWrong).order_by(WentWrong.at, WentWrong.kind))
+        return list(found.all())
