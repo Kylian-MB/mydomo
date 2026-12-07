@@ -479,10 +479,18 @@ def test_a_childs_note_reaches_the_owner_with_no_adult_in_between(household: Hou
     expect(reply.locator(".confirmation-card")).to_have_count(0)
 
     assert notes_to(stack, OWNER_DISPLAY_NAME, "Coucou") == "1"
-    shown = send_and_wait(owner, tool_message("note_show", {"note": note_id_of(stack, "Coucou")}))
+    coucou = note_id_of(stack, "Coucou")
+    shown = send_and_wait(owner, tool_message("note_show", {"note": coucou}))
     expect(shown.locator(".action-text")).to_have_text(
         filled("action.card.done.note.show.noted", "en", name=SAM.display_name, words="Coucou"),
         timeout=T,
+    )
+    # Then he says that he told it. A note not yet told is told again in each of the owner's
+    # turns: words from outside, which send what opens rights (giving access) to the judge
+    # (level 0, ``outside_before``); the scenarios after this one need his turns to be his own.
+    told = send_and_wait(owner, tool_message("note_told", {"note": coucou}))
+    expect(told.locator(".action-text")).to_have_text(
+        t("action.card.done.note.told", "en", name=SAM.display_name), timeout=T
     )
 
 
@@ -958,7 +966,10 @@ def test_the_owner_asks_for_his_yes_before_removing_anyone(household: Household)
     expect(reply_text(locked)).to_have_text("Fake tool result: done")
     lock_id = database_text(
         stack,
-        f"SELECT id FROM access_locks WHERE words = '{REMOVE_LOCK_WORDS}' AND ended_at IS NULL",
+        # The words hold a quote, doubled for SQL.
+        "SELECT id FROM access_locks WHERE words = '"
+        + REMOVE_LOCK_WORDS.replace("'", "''")
+        + "' AND ended_at IS NULL",
     )
     assert str(uuid.UUID(lock_id)) == lock_id
 
