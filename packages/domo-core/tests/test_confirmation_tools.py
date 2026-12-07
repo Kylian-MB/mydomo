@@ -8,9 +8,11 @@ The changed action is judged again: it runs without a new question when the judg
 unless Domo asks again (more than the judge: ``ask_again`` or ``ask_before_acting``) or the
 request asks an explicit yes or a proof (words never give those): it then becomes a new request.
 
-The tests use ``profile_rename``, which waits for a yes when the judge asks one (the fake judge
-says yes by default): the observable effect is the name the person is called by. The chat pilots
-talk with Domo on a live server (see ``chat_support.py``).
+The tests use ``profile_rename``, which waits for a yes when the judge asks one: Alex's renaming is
+his own (natural access), so a lock with a condition in words puts it before the judge in every
+test of Alex's here (``adult_chat``), and the judge of a ``say_with_tool`` turn
+asks (``support_batch1.ASK``). The observable effect is the name the person is called by. The chat
+pilots talk with Domo on a live server (see ``chat_support.py``).
 """
 
 import asyncio
@@ -23,7 +25,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from chat_support import Reply, confirmation_cards, status_of
+from chat_support import confirmation_cards, status_of
 from domo_common.i18n import t
 from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
@@ -31,7 +33,6 @@ from domo_core.actions.catalog import (
     CHANGES_NOTHING,
     DEFAULT_POLICY,
     KNOWN_ACTIONS,
-    PolicyTables,
     is_silent,
 )
 from domo_core.actions.described import DescribedAction
@@ -49,25 +50,20 @@ from domo_core.conversation import execution
 from domo_core.llm.types import ChatChunk, ChatMessage, ChatUsage, ToolCall, ToolDefinition
 from domo_core.memory.models import Memory
 from domo_core.memory.told import told
-from domo_core.policy.models import RightsDraft
 from domo_core.tools.context import ToolContext, ToolOutcome
 from domo_core.tools.registry import TOOLS, InvalidArguments
-from domo_core.web.deps import get_policy, get_tool_registry
-from fakes import JUDGE_DEFAULT as JUDGE_ASKS
+from domo_core.web.deps import get_tool_registry
 from fakes import FakeCall, FakeChatModel, is_reader_call
 from sqlalchemy import select, text, update
-from test_rights_tools import (
-    SUMMARY,
-    THREE_DAYS,
-    DomoAndWriter,
-    WriterAnswer,
-    alex_invites,
-    drafts,
-    live,
-    propose,
-    rights_of,
-)
+from support_batch1 import ASK, judged_for
 from web_support import audit_entries
+
+
+@pytest.fixture
+async def adult_chat(adult_chat, session_factory):
+    """Alex, whose renaming goes to the judge (a lock with a condition in words on it)."""
+    await judged_for(session_factory, adult_chat.person, "profile.rename")
+    return adult_chat
 
 
 def amend(rid, args, ask_again=False, note=None):
@@ -86,7 +82,7 @@ async def test_a_yes_with_a_change_runs_the_changed_action(
 ):  # Review Focus 6
     rid = str(
         (
-            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
         ).pending_confirmation_id
     )
     adult_chat.use_model(
@@ -105,7 +101,7 @@ async def test_no_change_without_the_persons_answer(
 ):  # Review Focus 6
     rid = str(
         (
-            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
         ).pending_confirmation_id
     )
     reply = await adult_chat.say_with_tool(
@@ -122,7 +118,7 @@ async def test_a_change_with_bad_arguments_changes_nothing(
 ):  # Review Focus 6
     rid = str(
         (
-            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
         ).pending_confirmation_id
     )
     adult_chat.use_model(FakeChatModel(tool_script=["change", amend(rid, {"name": ""}), "Hmm."]))
@@ -135,7 +131,7 @@ async def test_domo_can_choose_to_ask_again(
 ):  # ask_again is Domo asking more than the judge: a plain yes, with his reason
     rid = str(
         (
-            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
         ).pending_confirmation_id
     )
     adult_chat.use_model(
@@ -160,26 +156,6 @@ async def test_domo_can_choose_to_ask_again(
     )
     await adult_chat.say("oui")
     assert await display_name_of(adult_chat.person) == "Alex C"
-
-
-async def test_an_explicit_yes_asked_turns_a_change_into_a_new_request(
-    adult_chat, display_name_of, confirmation_status, confirmation_ask
-):  # F2: words never give an explicit yes
-    rid = str(
-        (
-            await adult_chat.say_with_tool(
-                "profile_rename", {"name": "Alex B"}, judge="explicit_yes: odd"
-            )
-        ).pending_confirmation_id
-    )
-    adult_chat.use_model(
-        FakeChatModel(tool_script=["change", amend(rid, {"name": "Alex C"}), "Confirme Alex C."])
-    )
-    reply = await adult_chat.say("Tu peux le faire après avoir mis Alex C")
-    assert await confirmation_status(rid) == "replaced"
-    assert await display_name_of(adult_chat.person) == "Alex"
-    new = json.loads(reply.model_result_text)["request_id"]
-    assert await confirmation_ask(new) == ("explicit_yes", "judge", "odd")
 
 
 async def test_domo_may_ask_more_on_a_change(
@@ -212,7 +188,7 @@ async def test_domo_may_ask_more_on_a_change(
 async def test_domo_can_ask_for_an_explicit_check(adult_chat, display_name_of):
     rid = str(
         (
-            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
         ).pending_confirmation_id
     )
     await adult_chat.say_with_tool(
@@ -230,7 +206,7 @@ async def test_domo_can_ask_for_an_explicit_check(adult_chat, display_name_of):
 async def test_domo_can_expire_a_request(adult_chat, display_name_of):  # Review Focus 2
     rid = str(
         (
-            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
         ).pending_confirmation_id
     )
     await adult_chat.say_with_tool("confirmation_expire", {"request_id": rid})
@@ -239,7 +215,7 @@ async def test_domo_can_expire_a_request(adult_chat, display_name_of):  # Review
 
 
 async def test_domo_can_remind_and_the_card_comes_back(adult_chat):
-    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     again = await adult_chat.say_with_tool(
         "confirmation_remind", {"request_id": str(reply.pending_confirmation_id)}
     )
@@ -247,8 +223,11 @@ async def test_domo_can_remind_and_the_card_comes_back(adult_chat):
     assert again.actions[0]["status"] == "done" and '"reminders": 1' in again.model_result_text
 
 
-async def test_domo_cannot_touch_someone_elses_request(adult_chat, child_chat, confirmation_status):
-    reply = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
+async def test_domo_cannot_touch_someone_elses_request(
+    adult_chat, child_chat, confirmation_status, session_factory
+):
+    await judged_for(session_factory, child_chat.person, "profile.rename")
+    reply = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"}, judge=ASK)
     rid = str(reply.pending_confirmation_id)
     for tool, args in [
         ("confirmation_expire", {"request_id": rid}),
@@ -265,7 +244,7 @@ async def test_an_executed_change_is_recorded_and_says_what_changed(
     adult_chat, chat_server
 ):  # R75: an executed change runs and shows the amended arguments
     rid = (
-        await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+        await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     ).pending_confirmation_id
     adult_chat.use_model(
         FakeChatModel(
@@ -319,7 +298,7 @@ async def test_the_change_is_allowed_for_this_turn_only(
 ):  # Review Focus 6
     rid = str(
         (
-            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
         ).pending_confirmation_id
     )
     adult_chat.use_model(FakeChatModel(tool_script=["change", "Tu veux quel nom ?"]))
@@ -339,7 +318,7 @@ async def test_a_change_is_applied_once(
 ):  # the grant is used up by the change it allowed
     rid = str(
         (
-            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
         ).pending_confirmation_id
     )
     adult_chat.use_model(
@@ -363,7 +342,7 @@ async def test_a_change_cannot_name_another_tool(
 ):  # Review Focus 6: the tool is the request's
     rid = str(
         (
-            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
         ).pending_confirmation_id
     )
     other_tool = ToolCall(
@@ -386,21 +365,11 @@ async def test_a_change_cannot_name_another_tool(
     assert await display_name_of(adult_chat.person) == "Alex"
 
 
-async def test_a_change_the_barrier_refuses_is_not_run(
-    adult_chat, chat_server, display_name_of, confirmation_status
-):  # the changed action goes through the barrier again
-    rid = str(
-        (
-            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
-        ).pending_confirmation_id
-    )
-    no_rename = PolicyTables(
-        known=KNOWN_ACTIONS,
-        allowed={
-            role: actions - {"profile.rename"} for role, actions in DEFAULT_POLICY.allowed.items()
-        },
-    )
-    chat_server.app.dependency_overrides[get_policy] = lambda: no_rename
+async def test_a_change_a_lock_refuses_is_not_run(
+    adult_chat, owner_member, lock_access, display_name_of, confirmation_status
+):  # the changed action is decided by access again: a lock set since wins
+    rid = await _rename_request(adult_chat)
+    await lock_access("profile.rename", person=adult_chat.person)
     adult_chat.use_model(
         FakeChatModel(tool_script=["change", amend(rid, {"name": "Alex C"}), "Ah, non."])
     )
@@ -414,43 +383,28 @@ async def test_a_change_the_barrier_refuses_is_not_run(
     assert await display_name_of(adult_chat.person) == "Alex"
 
 
-async def test_a_change_a_limit_refuses_ends_refused_for_the_limit(
-    adult_chat, grant, display_name_of, confirmation_status
-):  # the changed action meets the owner's limits as they are now
+async def test_a_change_after_an_ask_me_first_was_set_waits_for_its_setter(
+    adult_chat, owner_member, lock_access, chat_server, display_name_of, confirmation_status
+):  # ruling R40: the changed action is a new request, decided by access as it is now
     rid = await _rename_request(adult_chat)
-    await grant("profile.rename", role="adult", limit='"refuse"', summary="Adults keep a name.")
+    await lock_access("profile.rename", person=adult_chat.person, ask_me_first=True)
     adult_chat.use_model(
-        FakeChatModel(tool_script=["change", amend(rid, {"name": "Alex C"}), "Ah, non."])
-    )
-    reply = await adult_chat.say("d'accord, mais Alex C")
-    assert json.loads(reply.model_result_text) == {
-        "status": "done",
-        "outcome": "refused",
-        "reason": "limit",
-    }
-    assert await confirmation_status(rid) == "refused"
-    assert await display_name_of(adult_chat.person) == "Alex"
-
-
-async def test_a_change_after_a_rule_was_raised_needs_the_stricter_yes(
-    adult_chat, grant, chat_server, display_name_of, confirmation_status
-):  # Ruling R7, F21: what the owner's rule asks now
-    rid = await _rename_request(adult_chat)
-    await grant("profile.rename", role="adult", ask="explicit_yes")
-    adult_chat.use_model(
-        FakeChatModel(tool_script=["change", amend(rid, {"name": "Alex C"}), "Confirme ?"])
+        FakeChatModel(tool_script=["change", amend(rid, {"name": "Alex C"}), "Le propriétaire ?"])
     )
     reply = await adult_chat.say("oui, mais Alex C")
-    # Not run: the change is a new request, asking what the rule asks: the explicit yes.
     result = json.loads(reply.model_result_text)
-    assert (result["outcome"], result["answer_with"]) == ("asked_again", ANSWER_EXPLICITLY)
+    assert result["answer_with"] == ANSWER_BY_THE_OWNER
     assert await confirmation_status(rid) == "replaced"
     assert await display_name_of(adult_chat.person) == "Alex"
     async with chat_server.session_factory() as reader:
         new = (
             await reader.execute(select(Confirmation).where(Confirmation.status == "pending"))
         ).scalar_one()
-    assert (new.ask, new.asked_by, new.approver_kind) == ("explicit_yes", "rule", "self")
+    assert (new.approver_kind, new.amended_arguments, new.arguments) == (
+        "owner",
+        None,
+        {"name": "Alex C"},
+    )
 
 
 async def test_a_new_request_keeps_what_domo_could_not_tell(
@@ -476,35 +430,11 @@ async def test_a_new_request_keeps_what_domo_could_not_tell(
     assert (new.ask, new.ask_reason) == ("yes", "Is Alex C a real name?")
 
 
-async def test_a_change_whose_yes_is_now_the_owners_waits_for_the_owner(
-    adult_chat, grant, chat_server, display_name_of, confirmation_status
-):  # Ruling R27, on the way of a change
-    rid = await _rename_request(adult_chat)
-    await grant("profile.rename", role="adult", approver="owner")
-    adult_chat.use_model(
-        FakeChatModel(tool_script=["change", amend(rid, {"name": "Alex C"}), "Le propriétaire ?"])
-    )
-    reply = await adult_chat.say("oui, mais Alex C")
-    result = json.loads(reply.model_result_text)
-    assert (result["outcome"], result["answer_with"]) == ("approver_changed", ANSWER_BY_THE_OWNER)
-    assert await confirmation_status(rid) == "replaced"
-    assert await display_name_of(adult_chat.person) == "Alex"
-    async with chat_server.session_factory() as reader:
-        new = (
-            await reader.execute(select(Confirmation).where(Confirmation.status == "pending"))
-        ).scalar_one()
-    assert (new.approver_kind, new.amended_arguments, new.arguments) == (
-        "owner",
-        None,
-        {"name": "Alex C"},
-    )
-
-
 async def test_the_reply_that_asks_again_makes_and_shows_the_new_request(
     adult_chat, chat_server
 ):  # R74: the reply that makes the new request shows it
     rid = (
-        await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+        await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     ).pending_confirmation_id
     adult_chat.use_model(
         FakeChatModel(
@@ -546,7 +476,7 @@ async def test_the_reply_that_asks_again_makes_and_shows_the_new_request(
 async def test_a_new_request_keeps_the_explicit_check(adult_chat, chat_server, display_name_of):
     rid = str(
         (
-            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
         ).pending_confirmation_id
     )
     await adult_chat.say_with_tool(
@@ -585,8 +515,11 @@ async def test_the_service_never_runs_a_change_that_asked_an_explicit_yes(
     def never(requester, conversation_id):
         raise AssertionError("nothing may run")
 
-    reply = await adult_chat.say_with_tool(
-        "profile_rename", {"name": "Alex B"}, judge="explicit_yes: odd"
+    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
+    rid = str(reply.pending_confirmation_id)
+    # Domo asks a firm yes of it, for a reason of his own: words never give it.
+    await adult_chat.say_with_tool(
+        "confirmation_require_explicit", {"request_id": rid, "reason": "Unusual for you."}
     )
     outcome = await decide_confirmation(
         session_factory=chat_server.session_factory,
@@ -607,7 +540,7 @@ async def test_the_service_never_runs_a_change_that_asked_an_explicit_yes(
 async def test_a_button_runs_what_the_card_shows(
     adult_chat, chat_server, display_name_of
 ):  # R75: the arguments a card describes are the ones a yes runs
-    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     async with chat_server.session_factory() as writer:
         await writer.execute(
             text("""UPDATE confirmations SET amended_arguments = '{"name": "Alex Z"}'""")
@@ -625,7 +558,7 @@ async def test_a_button_runs_what_the_card_shows(
 async def test_a_reminder_lets_the_next_yes_answer_the_request(
     adult_chat, display_name_of
 ):  # R74: the reply that reminds presents the request again
-    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     adult_chat.use_model(FakeChatModel(tool_script=["unclear", "Je sais lister la maison."]))
     await adult_chat.say("qu'est-ce que tu sais faire ?")
     again = await adult_chat.say_with_tool(
@@ -640,7 +573,7 @@ async def test_a_reminder_lets_the_next_yes_answer_the_request(
 
 
 async def test_reminders_are_counted_and_domo_sees_them(adult_chat, chat_server):
-    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     rid = str(reply.pending_confirmation_id)
     await adult_chat.say_with_tool("confirmation_remind", {"request_id": rid})
     again = await adult_chat.say_with_tool("confirmation_remind", {"request_id": rid})
@@ -656,7 +589,7 @@ async def test_reminders_are_counted_and_domo_sees_them(adult_chat, chat_server)
 async def test_an_explicit_check_shows_its_reason_on_the_card(adult_chat, chat_server):
     rid = str(
         (
-            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
         ).pending_confirmation_id
     )
     reply = await adult_chat.say_with_tool(
@@ -679,18 +612,17 @@ async def test_an_explicit_check_shows_its_reason_on_the_card(adult_chat, chat_s
 async def test_an_explicit_check_never_asks_less_than_the_request_does(
     adult_chat, confirmation_ask, audit_actions
 ):  # Domo asks more, never less
-    rid = str(
-        (
-            await adult_chat.say_with_tool(
-                "profile_rename", {"name": "Alex B"}, judge="proof: not sure"
-            )
-        ).pending_confirmation_id
+    # Domo asked a proof of who speaks before the renaming, for a reason of his own.
+    rename = ToolCall("r1", "profile_rename", json.dumps({"name": "Alex B"}))
+    adult_chat.use_model(
+        FakeChatModel(tool_script=[ask_before("proof", "not sure"), rename, "ok"], judge="do")
     )
+    rid = str((await adult_chat.say("appelle-moi Alex B")).pending_confirmation_id)
     reply = await adult_chat.say_with_tool(
         "confirmation_require_explicit", {"request_id": rid, "reason": "Unusual for you."}
     )
     assert json.loads(reply.model_result_text) == {"status": "done", "already": "proof"}
-    assert await confirmation_ask(rid) == ("proof", "judge", "not sure")
+    assert await confirmation_ask(rid) == ("proof", "domo", "not sure")
     assert "confirmation.explicit_required" not in await audit_actions()
 
 
@@ -703,7 +635,7 @@ async def test_the_reason_of_an_explicit_check_is_one_short_line(
 ):
     rid = str(
         (
-            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
         ).pending_confirmation_id
     )
     reply = await adult_chat.say_with_tool(
@@ -720,7 +652,7 @@ async def test_the_reason_of_an_explicit_check_is_one_short_line(
 
 
 async def test_an_expiry_by_domo_is_audited_and_the_card_says_expired(adult_chat, chat_server):
-    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     rid = str(reply.pending_confirmation_id)
     dropped = await adult_chat.say_with_tool("confirmation_expire", {"request_id": rid})
     assert json.loads(dropped.model_result_text) == {"status": "done"}
@@ -746,7 +678,7 @@ async def test_domo_cannot_remind_someone_elses_request_or_an_unknown_one(
 ):
     """Someone else's request is shown only to whoever may say yes to it (spec 5.1: an adult may
     show a child's, ``test_approver_in_words``): a child may not show an adult's."""
-    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     rid = str(reply.pending_confirmation_id)
     reminded = await child_chat.say_with_tool("confirmation_remind", {"request_id": rid})
     assert reminded.actions[0] == {
@@ -761,7 +693,7 @@ async def test_domo_cannot_remind_someone_elses_request_or_an_unknown_one(
     assert await confirmation_status(rid) == "pending"
 
 
-async def test_members_get_the_request_tools_and_guests_do_not(adult_chat, guest_chat, chat_server):
+async def test_members_and_guests_get_the_request_tools(adult_chat, guest_chat, chat_server):
     async def opened_for(chat, *families: str) -> None:
         """The families ``families`` are open in the conversation of ``chat`` (which exists
         once they spoke)."""
@@ -788,7 +720,9 @@ async def test_members_get_the_request_tools_and_guests_do_not(adult_chat, guest
     model = guest_chat.use_model(FakeChatModel(["ok"]))
     await guest_chat.say("salut")
     names = {tool.name for tool in model.calls[0].tools}
-    assert not any(name.startswith("confirmation_") for name in names)
+    # No code hides them from a guest any more (design of step 3: a right not given no longer
+    # hides anything); a request of his own is his to manage.
+    assert {"confirmation_remind", "confirmation_amend"} <= names
     # A guest may leave early, as every member may leave (spec 5.9).
     assert "household_leave" in names
 
@@ -841,7 +775,7 @@ async def test_a_request_tool_refuses_malformed_arguments(name, arguments):
 
 
 async def test_the_history_tells_what_became_of_a_request_decided_by_button(adult_chat):
-    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     model = adult_chat.use_model(FakeChatModel(["ok"]))
     await adult_chat.say("hmm")
     assert (
@@ -856,7 +790,7 @@ async def test_the_history_tells_what_became_of_a_request_decided_by_button(adul
 async def test_the_history_tells_what_became_of_a_changed_request(adult_chat):
     rid = str(
         (
-            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+            await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
         ).pending_confirmation_id
     )
     adult_chat.use_model(
@@ -878,7 +812,7 @@ async def test_the_history_tells_what_became_of_a_changed_request(adult_chat):
 
 
 async def test_the_history_tells_that_domo_dropped_a_request(adult_chat, session_factory):
-    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     dropped = await adult_chat.say_with_tool(
         "confirmation_expire", {"request_id": str(reply.pending_confirmation_id)}
     )
@@ -1020,7 +954,7 @@ class PeekTool:
 
 
 async def _rename_request(chat) -> str:
-    reply = await chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    reply = await chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     return str(reply.pending_confirmation_id)
 
 
@@ -1147,9 +1081,9 @@ async def test_a_request_whose_run_took_too_long_keeps_the_doubt_in_the_history(
     assert history[3] == ChatMessage("assistant", f"{unknown}\n{answered.text}")
 
 
-async def test_a_new_request_audits_what_the_barrier_said(
+async def test_a_new_request_asks_what_access_says_of_the_changed_action(
     adult_chat, chat_server
-):  # Minor 3: the policy decision on the changed action, not the stored level
+):  # Minor 3: decided on the changed action, not the stored level
     rid = await _rename_request(adult_chat)
     adult_chat.use_model(
         FakeChatModel(
@@ -1161,15 +1095,8 @@ async def test_a_new_request_audits_what_the_barrier_said(
         new = (
             await reader.execute(select(Confirmation).where(Confirmation.status == "pending"))
         ).scalar_one()
-        entries = await audit_entries(reader)
-    # The new request asks what the old one asked; the audit says what the barrier said.
+    # The new request asks what the old one asked, of Alex himself.
     assert (new.ask, new.approver_kind) == ("yes", "self")
-    decisions = [
-        e.details
-        for e in entries
-        if e.action == "policy.decision" and e.details["action_type"] == "profile.rename"
-    ]
-    assert decisions[-1]["decision"] == "allow"
 
 
 async def test_a_card_never_shows_a_request_the_viewer_may_not_see(
@@ -1177,7 +1104,7 @@ async def test_a_card_never_shows_a_request_the_viewer_may_not_see(
 ):  # Minor 6: whatever tool named it
     # An adult's own request: only that adult may see it (an adult may see a child's request,
     # which they approve, but no child sees an adult's).
-    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex Secret"})
+    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex Secret"}, judge=ASK)
     peek = PeekTool(reply.pending_confirmation_id)
     seen_by = {**TOOLS, "household_list": peek}
     chat_server.app.dependency_overrides[get_tool_registry] = lambda: seen_by
@@ -1344,327 +1271,6 @@ async def test_domo_cannot_manage_a_request_already_decided(
     assert await confirmation_status(rid) == "executed"
 
 
-# --- a change on a draft of rights, drafted again by the writer (spec 5.3) -----------------------
-
-TWO_DAYS_WORDS = "Alex peut inviter des invités, 2 jours au plus"
-TWO_DAYS_SUMMARY = "Alex peut inviter des invités, 2 jours au plus."
-CHANGE = "3 jours au lieu de 2"
-# What Domo is told when the writer asks a question instead of drafting the rights again.
-WRITER_ASKS = (
-    "nothing has changed: the request still waits as it was. Ask the owner the question; with "
-    "their answer, propose the rights again (and drop this request)"
-)
-
-
-async def _rights_request(
-    owner_chat, alex: uuid.UUID, session_factory, judge: str = "yes"
-) -> tuple[str, RightsDraft]:
-    """The owner has the writer draft "Alex may invite guests, 2 days at most" (``rights_propose``),
-    then asks to apply it (``rights_apply``, the judge answering ``judge``): the request, waiting
-    for their yes, and its draft."""
-    await propose(owner_chat, TWO_DAYS_WORDS, alex_invites(alex, summary=TWO_DAYS_SUMMARY, days=2))
-    [draft] = await drafts(session_factory)
-    reply = await owner_chat.say_with_tool("rights_apply", {"draft": str(draft.id)}, judge=judge)
-    assert reply.actions == [{"tool": "rights_apply", "status": "waiting"}]
-    return str(reply.pending_confirmation_id), draft
-
-
-async def _change_rights(
-    owner_chat, calls: list[ToolCall], *writer_answers: WriterAnswer, judge: str = JUDGE_ASKS
-) -> tuple[Reply, DomoAndWriter]:
-    """The owner answers the request with "yes, but 3 days instead of 2" (the classifier reads a
-    change); Domo makes ``calls``, the writer answers ``writer_answers``, and the yes-judge
-    answers ``judge`` about the changed draft (it asks a yes of it, unless told otherwise)."""
-    model = owner_chat.use_model(
-        DomoAndWriter(calls, *writer_answers, verdict="change", judge=judge)
-    )
-    try:
-        return await owner_chat.say(f"oui, mais {CHANGE}"), model
-    finally:
-        owner_chat.use_model(FakeChatModel(["ok"]))
-
-
-async def test_a_change_on_a_draft_of_rights_the_judge_lets_go_is_applied_at_once(
-    owner_chat, adult_member, confirmation_status, session_factory
-):
-    """A change of rights changed in words was always a new request (the owner's yes, by
-    default). It is judged like any other change now (2026-11-15): the judge lets it go, so the
-    words of the change are the owner's yes to the new draft."""
-    alex = adult_member.person.id
-    rid, first = await _rights_request(owner_chat, alex, session_factory)
-    reply, model = await _change_rights(
-        owner_chat, [amend(rid, {"change": CHANGE})], alex_invites(alex), judge="do"
-    )
-    [result] = model.results
-    assert result["outcome"] == "executed", result
-    [kept, second] = await drafts(session_factory)
-    assert kept.id == first.id and second.owner_words == f"{TWO_DAYS_WORDS}\n\n{CHANGE}"
-    assert await confirmation_status(rid) == "executed"
-    assert reply.actions == [{"tool": "confirmation_amend", "status": "done"}]
-    # The new draft is the one in force, not the one the request first carried.
-    [right] = live(await rights_of(session_factory))
-    assert (right.draft_id, right.summary) == (second.id, SUMMARY)
-    assert right.limit_expression == THREE_DAYS
-
-
-async def test_a_change_on_a_draft_of_rights_never_spares_the_proof_the_owner_asks(
-    owner_chat, adult_member, grant, confirmation_status, session_factory
-):
-    """Review M5: the owner asked for a proof before his rights change. A change in words on
-    such a request, which the judge lets go, still asks that proof: words never give one, and the
-    judge never lowers what a rule of the owner asks."""
-    alex = adult_member.person.id
-    await grant(
-        "rights.apply",
-        person=owner_chat.person,
-        ask="proof",
-        summary="Always a proof before my rights change.",
-    )
-    rid, first_draft = await _rights_request(owner_chat, alex, session_factory, judge="do")
-    async with session_factory() as reader:
-        first = await reader.get(Confirmation, uuid.UUID(rid))
-        assert first is not None and (first.ask, first.asked_by) == ("proof", "rule")
-    reply, model = await _change_rights(
-        owner_chat, [amend(rid, {"change": CHANGE})], alex_invites(alex), judge="do"
-    )
-    [result] = model.results
-    assert result["outcome"] == "asked_again", result
-    async with session_factory() as reader:
-        asked = await reader.get(Confirmation, uuid.UUID(result["request_id"]))
-        assert asked is not None
-        assert (asked.status, asked.ask, asked.asked_by) == ("pending", "proof", "rule")
-    # Nothing was applied: neither the first draft nor the new one is in force.
-    [_, second] = await drafts(session_factory)
-    in_force = {right.draft_id for right in live(await rights_of(session_factory))}
-    assert second.id not in in_force and first_draft.id not in in_force
-
-
-async def test_a_change_on_a_draft_of_rights_has_the_writer_draft_it_again_and_asks_again(
-    owner_chat, adult_member, confirmation_status, session_factory
-):
-    alex = adult_member.person.id
-    rid, first = await _rights_request(owner_chat, alex, session_factory)
-    reply, model = await _change_rights(
-        owner_chat, [amend(rid, {"change": CHANGE})], alex_invites(alex)
-    )
-    [result] = model.results
-    assert result["outcome"] == "asked_again"
-    # The yes the judge asks of the changed draft: in words or the button.
-    assert result["answer_with"] == ANSWER_IN_WORDS
-    new = result["request_id"]
-    async with session_factory() as reader:
-        asked = await reader.get(Confirmation, uuid.UUID(new))
-        assert asked is not None and (asked.ask, asked.asked_by) == ("yes", "judge")
-    # The writer read the owner's words, then their change.
-    [call] = model.writer_calls
-    words = f"{TWO_DAYS_WORDS}\n\n{CHANGE}"
-    assert words in call.messages[0].content  # type: ignore[union-attr]
-    [kept, second] = await drafts(session_factory)
-    assert kept.id == first.id and kept.owner_words == TWO_DAYS_WORDS
-    assert second.owner_words == words
-    # The new draft is a new request that replaces the old one: the owner reads its rights and
-    # its examples before saying yes.
-    assert await confirmation_status(rid) == "replaced"
-    assert await confirmation_status(new) == "pending"
-    async with session_factory() as reader:
-        replacing = await reader.get(Confirmation, uuid.UUID(new))
-        assert replacing is not None and replacing.arguments == {"draft": str(second.id)}
-    assert reply.pending_confirmation_id == uuid.UUID(new)
-    [card] = confirmation_cards(reply.cards_html)
-    assert SUMMARY in card and TWO_DAYS_SUMMARY not in card
-    assert "Dana" in card and "Finn" in card
-    assert await rights_of(session_factory) == []
-    # One yes: "I confirm" applies the new draft.
-    owner_chat.use_model(FakeChatModel(["unclear"]))
-    answer = await owner_chat.say("je confirme")
-    assert answer.actions == [{"tool": "rights_apply", "status": "done"}]
-    assert await confirmation_status(new) == "executed"
-    [right] = live(await rights_of(session_factory))
-    assert (right.draft_id, right.summary) == (second.id, SUMMARY)
-    assert right.limit_expression == THREE_DAYS and right.owner_words == words
-
-
-@pytest.mark.parametrize(
-    "judge,asked",
-    [
-        ("explicit_yes: many rights at once", ("explicit_yes", "judge", "many rights at once")),
-        ("proof: not sure it is you", ("proof", "judge", "not sure it is you")),
-    ],
-)
-async def test_a_change_of_rights_never_asks_less_than_the_request_did(
-    owner_chat, adult_member, confirmation_status, confirmation_ask, session_factory, judge, asked
-):  # review I1, pre-flight F2: the old ask stays a minimum
-    alex = adult_member.person.id
-    rid, _ = await _rights_request(owner_chat, alex, session_factory, judge=judge)
-    assert await confirmation_ask(rid) == asked
-    _, model = await _change_rights(
-        owner_chat, [amend(rid, {"change": CHANGE})], alex_invites(alex)
-    )
-    [result] = model.results
-    assert result["outcome"] == "asked_again"
-    new = result["request_id"]
-    # The new draft asks what the judge asked, with his reason: more than the owner's plain yes.
-    assert await confirmation_ask(new) == asked
-    # A plain yes applies nothing.
-    owner_chat.use_model(FakeChatModel(["Il faut plus qu'un oui."]))
-    await owner_chat.say("oui")
-    assert await confirmation_status(new) == "pending"
-    assert live(await rights_of(session_factory)) == []
-
-
-async def test_a_change_of_rights_keeps_the_explicit_yes_domo_asked_for(
-    owner_chat, adult_member, confirmation_status, confirmation_ask, session_factory
-):  # review I1: Domo's raise counts as the judge's does
-    alex = adult_member.person.id
-    rid, _ = await _rights_request(owner_chat, alex, session_factory)
-    await owner_chat.say_with_tool(
-        "confirmation_require_explicit", {"request_id": rid, "reason": "A big change."}
-    )
-    assert await confirmation_ask(rid) == ("explicit_yes", "domo", "A big change.")
-    _, model = await _change_rights(
-        owner_chat, [amend(rid, {"change": CHANGE})], alex_invites(alex)
-    )
-    [result] = model.results
-    assert (result["outcome"], result["answer_with"]) == ("asked_again", ANSWER_EXPLICITLY)
-    new = result["request_id"]
-    assert await confirmation_ask(new) == ("explicit_yes", "domo", "A big change.")
-    owner_chat.use_model(FakeChatModel(["Dis « je confirme »."]))
-    await owner_chat.say("oui")
-    assert await confirmation_status(new) == "pending"
-    assert live(await rights_of(session_factory)) == []
-
-
-async def test_a_question_of_the_writer_leaves_the_request_waiting(
-    owner_chat, adult_member, confirmation_status, session_factory, audit_actions
-):
-    alex = adult_member.person.id
-    rid, first = await _rights_request(owner_chat, alex, session_factory)
-    # The writer asks; Domo changes the request again in the same turn, and the writer asks
-    # again: the change stays allowed for the turn.
-    reply, model = await _change_rights(
-        owner_chat,
-        [amend(rid, {"change": CHANGE}), amend(rid, {"change": "3 jours, pour tout le monde"})],
-        {"question": "Pour les invités seulement ?"},
-        {"question": "Et pour les adultes ?"},
-    )
-    assert reply.actions == [{"tool": "confirmation_amend", "status": "done"}] * 2
-    assert model.results == [
-        {
-            "status": "done",
-            "outcome": "writer_asks",
-            "question": "Pour les invités seulement ?",
-            "detail": WRITER_ASKS,
-        },
-        {
-            "status": "done",
-            "outcome": "writer_asks",
-            "question": "Et pour les adultes ?",
-            "detail": WRITER_ASKS,
-        },
-    ]
-    # The request waits as it was, and no draft was written.
-    assert await confirmation_status(rid) == "pending"
-    assert [d.id for d in await drafts(session_factory)] == [first.id]
-    assert "confirmation.decided" not in await audit_actions()
-    # The reply says Domo needs to know more; it does not present the request again.
-    assert t("action.card.done.rights.propose.question", "en") in _plain(reply.cards_html)
-    assert reply.pending_confirmation_id is None
-
-
-async def test_the_writer_runs_without_the_requests_lock(
-    owner_chat, adult_member, confirmation_status, session_factory
-):  # F18: a writer may take minutes; a button on the same request is not held up meanwhile
-    alex = adult_member.person.id
-    rid, first = await _rights_request(owner_chat, alex, session_factory)
-    pressed: list[str] = []
-
-    async def the_button_answers_meanwhile() -> None:
-        # Another tab presses the button of the request while the writer writes (a tab that does
-        # not wait for the wake its button starts: that wake waits for this turn).
-        async with owner_chat.server.browser(owner_chat.member, waits_for_wakes=False) as tab:
-            async with asyncio.timeout(10):
-                answer = await tab.post(
-                    f"/confirmations/{rid}/approve", headers={"hx-request": "true"}
-                )
-        pressed.append(status_of(answer))
-
-    _, model = await _change_rights(
-        owner_chat,
-        [amend(rid, {"change": CHANGE})],
-        the_button_answers_meanwhile,
-        alex_invites(alex),
-    )
-    assert pressed == ["executed"]
-    assert model.results == [{"status": "done", "outcome": "already_decided"}]
-    assert await confirmation_status(rid) == "executed"
-    # The draft the button applied is the one in force; the one written meanwhile is never
-    # applied.
-    [right] = live(await rights_of(session_factory))
-    assert right.draft_id == first.id
-    await owner_chat.server.wait_for_wakes()
-
-
-async def test_the_time_of_a_change_of_rights_is_read_after_the_writer(
-    owner_chat, adult_member, confirmation_status, session_factory
-):  # final review M11: the writer may take minutes
-    alex = adult_member.person.id
-    rid, _ = await _rights_request(owner_chat, alex, session_factory)
-
-    async def minutes_pass() -> None:
-        owner_chat.clock.advance(timedelta(minutes=4))
-
-    _, model = await _change_rights(
-        owner_chat, [amend(rid, {"change": CHANGE})], minutes_pass, alex_invites(alex)
-    )
-    [result] = model.results
-    assert result["outcome"] == "asked_again"
-    async with session_factory() as reader:
-        new = await reader.get(Confirmation, uuid.UUID(result["request_id"]))
-        assert new is not None and new.created_at == owner_chat.clock()
-
-
-async def test_a_request_of_rights_whose_lifetime_ends_while_the_writer_writes_expires(
-    owner_chat, adult_member, confirmation_status, session_factory
-):  # final review M11
-    alex = adult_member.person.id
-    rid, _ = await _rights_request(owner_chat, alex, session_factory)
-
-    async def a_week_passes() -> None:
-        owner_chat.clock.advance(timedelta(hours=169))
-
-    _, model = await _change_rights(
-        owner_chat, [amend(rid, {"change": CHANGE})], a_week_passes, alex_invites(alex)
-    )
-    assert model.results == [{"status": "done", "outcome": "expired"}]
-    assert await confirmation_status(rid) == "expired"
-    assert await rights_of(session_factory) == []
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"draft": str(uuid.UUID(int=1))},
-        {"change": 3},
-        {"change": CHANGE, "draft": str(uuid.UUID(int=1))},
-        {},
-    ],
-)
-async def test_a_draft_is_changed_in_words_only(
-    owner_chat, adult_member, confirmation_status, session_factory, change
-):
-    rid, first = await _rights_request(owner_chat, adult_member.person.id, session_factory)
-    reply, model = await _change_rights(owner_chat, [amend(rid, change)])
-    assert reply.actions == [
-        {"tool": "confirmation_amend", "status": "invalid", "reason": "invalid"}
-    ]
-    assert model.results[0]["detail"] == (
-        "a change of rights is changed in words: give change, what the owner wants different"
-    )
-    assert model.writer_calls == []
-    assert await confirmation_status(rid) == "pending"
-    assert [d.id for d in await drafts(session_factory)] == [first.id]
-
-
 # --- Domo asks more than the judge, never less ----------------------------------------------
 
 
@@ -1695,11 +1301,14 @@ async def test_domo_may_ask_more_on_the_next_action_never_less(owner_chat, confi
     assert (waiting["asked_by"], waiting["why"]) == ("domo", "a lot at once")
 
 
-async def test_domo_never_lowers_what_the_judge_asks(owner_chat, confirmation_ask):
+async def test_domo_never_lowers_what_the_judge_asks(owner_chat, adult_member, confirmation_ask):
+    # Handing his role over cannot be undone and he was never told: the judge doubts who speaks,
+    # and a proof is asked of something that sensitive (design of step 3, part 3.4).
+    transfer = ToolCall("t1", "household_transfer_ownership", json.dumps({"person": "Alex"}))
     owner_chat.use_model(
-        FakeChatModel(tool_script=[ask_before("yes"), invite("Dana"), "ok"], judge="proof: never")
+        FakeChatModel(tool_script=[ask_before("yes"), transfer, "ok"], judge="proof: never")
     )
-    reply = await owner_chat.say("invite Dana")
+    reply = await owner_chat.say("give Alex the house")
     assert await confirmation_ask(reply.pending_confirmation_id) == ("proof", "judge", "never")
 
 
@@ -1741,7 +1350,8 @@ async def test_a_raise_without_an_action_is_forgotten_with_the_turn(
     assert await count_invitations() == 1
 
 
-async def test_a_raise_never_overrides_a_do_not(owner_chat, stored_notes):
+async def test_a_raise_never_overrides_a_do_not(owner_chat, stored_notes, session_factory):
+    await judged_for(session_factory, owner_chat.person, "note.leave")
     owner_chat.use_model(
         FakeChatModel(
             tool_script=[
@@ -1758,8 +1368,9 @@ async def test_a_raise_never_overrides_a_do_not(owner_chat, stored_notes):
 
 
 async def test_a_raise_is_used_up_by_a_refused_action(
-    owner_chat, adult_member, count_invitations, stored_notes
+    owner_chat, adult_member, count_invitations, stored_notes, session_factory
 ):  # F15
+    await judged_for(session_factory, owner_chat.person, "note.leave")
     owner_chat.use_model(
         FakeChatModel(
             tool_script=[
