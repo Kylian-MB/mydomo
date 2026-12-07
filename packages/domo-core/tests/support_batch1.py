@@ -18,21 +18,24 @@ from chat_support import ChatPilot
 from domo_common.sandbox_api import RunRequest
 from domo_core.access import grants as access_grants
 from domo_core.access.grants import Bounds, On
-from domo_core.access.models import AccessLock
+from domo_core.access.models import AccessGrant, AccessLock
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import DEFAULT_POLICY, on_his_own_tables
+from domo_core.actions.open_catalog import load_policy
 from domo_core.llm.catalog import UNKNOWN_PRICES, shipped_catalog
 from domo_core.llm.models import Provider, ProviderModel, new_provider_id
 from domo_core.llm.picker import ModelPicker
 from domo_core.llm.router import Route
 from domo_core.llm.spending import reserve
 from domo_core.llm.spending_models import ModelCall, SpendingLimit
-from domo_core.madetools.models import ActionKind, MadeTool, MadeToolVersion
+from domo_core.madetools.launch import HOUSE, ForWhom, LaunchDeps, Launched, launch
+from domo_core.madetools.models import ActionKind, LaunchStop, MadeTool, MadeToolVersion
 from domo_core.madetools.service import fingerprint
+from domo_core.prompts import ToolWake
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS
-from fakes import FakeAsk, FakeSandbox
+from fakes import FakeAsk, FakeRefused, FakeSandbox
 from pydantic import JsonValue
 from sqlalchemy import select
 
@@ -325,3 +328,122 @@ def alone(ctx: ToolContext) -> ToolContext:
 async def leave(ctx: ToolContext, recipient: str, text: str = "Hi", **more: Any) -> Any:
     """A note to ``recipient`` left through the real tool."""
     return await TOOLS["note_leave"].execute({"recipient": recipient, "text": text, **more}, ctx)
+
+
+# --- a launch that stops for its cost (as ``test_madetools_yes`` and ``test_program_run`` make
+# them, which this batch does not import: another batch rewrites them) --------------------------
+
+ORDER: dict[str, Any] = {
+    "order": {"says": "Order the pizzas of the week.", "risks": ["costs", "outward"]},
+    "follow": {"says": "Follow the order.", "risks": []},
+}
+ARGUMENTS: dict[str, Any] = {"n": 2}
+# Whom a launch woke, with what.
+Woken = list[tuple[uuid.UUID, list[ToolWake]]]
+# A program run by hand: its code, its arguments.
+HAND_CODE = "# by hand\ndef run(entry):\n    return entry['arguments']['n'] * 2\n"
+WRITE: dict[str, Any] = {"do": "write", "sql": "SELECT 1", "params": [], "space": "common"}
+
+
+class Shop:
+    """The program of ``order``: it begins ``order`` at the price of the moment, then writes the
+    order in its corner of the base and gives back how many orders it holds."""
+
+    def __init__(self, price: int = 3250) -> None:
+        self.price = price
+        self.ordered = 0
+
+    async def __call__(self, request: RunRequest, ask: FakeAsk) -> JsonValue:
+        await ask({"do": "begin", "operation": "order", "amount_cents": self.price})
+        self.ordered += 1
+        return self.ordered
+
+
+def deps_at(session_factory: Any, clock: Any, sandbox: FakeSandbox, woken: Woken) -> LaunchDeps:
+    """What a launch needs, with a waker that notes whom it woke with what."""
+
+    async def waker(person_id: uuid.UUID, said: Sequence[ToolWake], *, on_his_own: bool) -> bool:
+        woken.append((person_id, list(said)))
+        return True
+
+    return LaunchDeps(
+        session_factory=session_factory,
+        sandbox=sandbox,
+        clock=clock,
+        policy_base=DEFAULT_POLICY,
+        wakes=None,
+        waker=waker,
+        tools_base=None,
+    )
+
+
+async def launched(
+    deps: LaunchDeps, tool_id: uuid.UUID, person: Person | None, yes: LaunchStop | None = None
+) -> Launched:
+    """``tool_id`` launched by a trigger for ``person`` (``None``: for the house)."""
+    for_whom = HOUSE if person is None else ForWhom(person)
+    return await launch(
+        deps, tool_id, arguments=ARGUMENTS, for_whom=for_whom, cause="trigger", yes=yes
+    )
+
+
+async def stops(session_factory: Any) -> list[LaunchStop]:
+    async with session_factory() as reader:
+        return list(
+            (await reader.scalars(select(LaunchStop).order_by(LaunchStop.created_at))).all()
+        )
+
+
+async def policy_of(session_factory: Any) -> Any:
+    """The catalog with the kinds of Domo's tools, as a decision outside a turn reads it."""
+    async with session_factory() as session:
+        return await load_policy(session, DEFAULT_POLICY)
+
+
+def by_hand(**more: Any) -> dict[str, Any]:
+    """The arguments of a program run by hand."""
+    return {"code": HAND_CODE, "arguments": {"n": 21}, "operations": {}, **more}
+
+
+def writes_after(operation: str, amount: int | None = None) -> Any:
+    """A program that begins ``operation`` (with ``amount``, when given), then writes in the
+    common space; it gives back what came of the write (its refusal, or ``None``)."""
+
+    async def program(request: RunRequest, ask: FakeAsk) -> JsonValue:
+        begin: dict[str, Any] = {"do": "begin", "operation": operation}
+        if amount is not None:
+            begin["amount_cents"] = amount
+        await ask(begin)
+        try:
+            await ask(WRITE)
+        except FakeRefused as refused:
+            return refused.reason
+        return "written"
+
+    return program
+
+
+def an_agreement(
+    tool_id: uuid.UUID,
+    for_person_id: uuid.UUID | None,
+    *,
+    operation: str = "order",
+    amount: int = 4000,
+    times: int = 1,
+    per: str = "week",
+    weekdays: list[int] | None = None,
+) -> AccessGrant:
+    """A standing agreement: a grant on the tool's operation, for the person (or the house, for
+    ``None``: on the assistant), its days said Monday 1 to Sunday 7."""
+    return AccessGrant(
+        subject_kind="assistant" if for_person_id is None else "person",
+        person_id=for_person_id,
+        scope_kind="operation",
+        scope=f"{tool_id}:{operation}",
+        amount_cents_at_most=amount,
+        times=times,
+        per=per,
+        weekdays=[] if weekdays is None else [day - 1 for day in weekdays],
+        reason="a standing agreement",
+        set_by="domo" if for_person_id is None else f"person:{for_person_id}",
+    )

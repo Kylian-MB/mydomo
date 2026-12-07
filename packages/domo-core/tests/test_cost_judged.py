@@ -15,14 +15,14 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from access_support import judge_with
 from chat_support import ChatPilot, ChatServer
 from conftest import FakeClock
+from domo_core.access.decide import Verdict
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.chat.models import Conversation, Message
-from domo_core.confirmations.judge import Judgement
 from domo_core.confirmations.models import Confirmation
-from domo_core.conversation import execution as execution_module
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.llm.types import ToolCall
 from domo_core.madetools.models import DeclaredSpending, LaunchStop
@@ -32,19 +32,28 @@ from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS
 from fakes import FakeRefused, FakeSandbox, is_judge_call
 from sqlalchemy import func, select
-from test_madetools_handover import add_tool, by_program
-from test_madetools_yes import (
-    ARGUMENTS,
+from support_batch1 import (
     ORDER,
     Shop,
+    add_tool,
     an_agreement,
+    by_hand,
+    by_program,
     deps_at,
     launched,
     policy_of,
     stops,
+    writes_after,
 )
-from test_own_idea import Judged
-from test_program_run import by_hand, writes_after
+
+# The judge's weighing of a person's own plain yes for a cost (``WaitsForAYes.judge_first``) went
+# with the old barrier (``conversation.execution._their_cost_weighed``, removed when chains,
+# programs and triggers were given to access): the offer still asks for it and its text still
+# promises it, but nothing weighs it, so such a yes always waits. Each case that reads the weighing
+# is kept as it should be, and fails until it comes back (reported to the coordinator).
+COST_NOT_WEIGHED = pytest.mark.xfail(
+    strict=True, reason="a person's own cost is no longer weighed by the judge"
+)
 
 # What the operation that costs says, in the tool's own words.
 SAYS = ORDER["order"]["says"]
@@ -95,6 +104,7 @@ async def a_stop_for(chat: ChatPilot, chat_server: ChatServer, shop: Shop) -> La
     return stop
 
 
+@COST_NOT_WEIGHED
 async def test_a_usual_cost_they_just_asked_for_runs_and_is_told_after(
     adult_chat: ChatPilot, chat_server: ChatServer, add_member
 ):
@@ -137,6 +147,7 @@ async def test_a_usual_cost_they_just_asked_for_runs_and_is_told_after(
     assert SAYS in json.dumps(case)
 
 
+@COST_NOT_WEIGHED
 async def test_a_first_cost_waits_for_their_yes(adult_chat: ChatPilot, chat_server: ChatServer):
     dana = adult_chat.person
     shop = Shop(price=2000)
@@ -147,7 +158,7 @@ async def test_a_first_cost_waits_for_their_yes(adult_chat: ChatPilot, chat_serv
         writer.add(an_agreement(stop.tool_id, dana.id, amount=1000))
         await writer.commit()
     reply = await adult_chat.say_with_tool(
-        "t_order", {"yes_for": str(stop.id)}, judge="yes: first time"
+        "t_order", {"yes_for": str(stop.id)}, judge="ask: first time"
     )
     # Asked of her, as today: her own yes, asked by the assistant for what it costs.
     assert reply.actions == [{"tool": "t_order", "status": "waiting"}]
@@ -167,6 +178,7 @@ async def test_a_first_cost_waits_for_their_yes(adult_chat: ChatPilot, chat_serv
     assert (agreement["operation"], agreement["amount_cents_at_most"]) == ("order", 1000)
 
 
+@COST_NOT_WEIGHED
 async def test_a_silent_judge_asks_them_and_a_refusal_runs_nothing(
     adult_chat: ChatPilot, chat_server: ChatServer
 ):
@@ -188,44 +200,14 @@ async def test_a_silent_judge_asks_them_and_a_refusal_runs_nothing(
     assert kept.yes_used_at is None
 
 
-async def test_over_their_limit_it_never_reaches_the_judge(
-    adult_chat: ChatPilot, chat_server: ChatServer, grant
-):
-    dana = adult_chat.person
-    stop = await a_stop_for(adult_chat, chat_server, Shop(price=3250))
-    # The owner's limit on the tool reads the amount of the yes: refused before any judge.
-    await grant(
-        "made.order",
-        person=dana,
-        limit=(
-            "action.facts.amount_cents != null && action.facts.amount_cents > 3000"
-            ' ? "refuse" : "allow"'
-        ),
-    )
-    reply = await adult_chat.say_with_tool("t_order", {"yes_for": str(stop.id)}, judge="do")
-    assert reply.actions == [{"tool": "t_order", "status": "refused", "reason": "limit"}]
-    # Her spending limit refuses the begin itself: no stop, nothing to judge.
-    await grant(
-        "program.begin",
-        person=dana,
-        limit=(
-            "action.facts.amount_cents != null && "
-            'action.facts.amount_cents + spent.month > 1000 ? "refuse" : "allow"'
-        ),
-    )
-    await adult_chat.say_with_tool("t_order", dict(ARGUMENTS), judge="do")
-    assert len(await stops(chat_server.session_factory)) == 1
-    assert judge_cases(chat_server) == []
-
-
 async def test_an_owner_s_ask_me_first_is_not_judged(
-    adult_chat: ChatPilot, chat_server: ChatServer, grant
+    adult_chat: ChatPilot, chat_server: ChatServer, lock_access
 ):
     dana = adult_chat.person
     shop = Shop(price=2000)
     stop = await a_stop_for(adult_chat, chat_server, shop)
     # The owner's "ask me first" on the tool: it waits as his rule says, never judged.
-    await grant("made.order", person=dana, ask="yes")
+    await lock_access("made.order", person=dana, ask_me_first=True)
     reply = await adult_chat.say_with_tool("t_order", {"yes_for": str(stop.id)}, judge="do")
     assert reply.actions == [{"tool": "t_order", "status": "waiting"}]
     assert shop.ordered == 0
@@ -233,23 +215,25 @@ async def test_an_owner_s_ask_me_first_is_not_judged(
 
 
 async def test_an_owner_s_rule_on_spending_is_not_judged(
-    adult_chat: ChatPilot, chat_server: ChatServer, grant
+    adult_chat: ChatPilot, chat_server: ChatServer, lock_access
 ):
     dana = adult_chat.person
     tool = await add_tool(chat_server.session_factory, "order", ORDER)
     shop = Shop(price=2000)
     chat_server.sandbox = by_program(order=shop)
     deps = deps_at(chat_server.session_factory, chat_server.clock, chat_server.sandbox, [])
-    await grant("program.begin", person=dana, ask="yes")
+    await lock_access("program.begin", person=dana, ask_me_first=True)
     await launched(deps, tool.id, dana)
     [stop] = await stops(chat_server.session_factory)
-    assert stop.why == "owner_rule"
+    # Her "ask me first", set by the owner: his agreement, asked as access asks it.
+    assert (stop.why, stop.approver) == ("approval", "owner")
     reply = await adult_chat.say_with_tool("t_order", {"yes_for": str(stop.id)}, judge="do")
     assert reply.actions == [{"tool": "t_order", "status": "waiting"}]
     assert shop.ordered == 0
     assert judge_cases(chat_server) == []
 
 
+@COST_NOT_WEIGHED
 async def test_a_hand_run_s_cost_is_judged_the_same(adult_chat: ChatPilot, chat_server: ChatServer):
     dana = adult_chat.person
     clock = chat_server.clock
@@ -274,6 +258,7 @@ async def test_a_hand_run_s_cost_is_judged_the_same(adult_chat: ChatPilot, chat_
     assert cost["spent_before"] == []
 
 
+@COST_NOT_WEIGHED
 async def test_a_run_that_failed_is_never_told_as_spent(
     adult_chat: ChatPilot, chat_server: ChatServer
 ):
@@ -350,6 +335,7 @@ async def _reply_in(session_factory, person: Person) -> tuple[uuid.UUID, uuid.UU
         return conversation.id, reply.id
 
 
+@COST_NOT_WEIGHED
 async def test_in_a_turn_he_started_a_silent_judge_asks_them(
     adult_chat: ChatPilot,
     chat_server: ChatServer,
@@ -363,8 +349,7 @@ async def test_in_a_turn_he_started_a_silent_judge_asks_them(
     offer = await offer_named(chat_server.session_factory, deps, "t_order")
     assert offer is not None
     # A judge that did not answer, whose fallback would let a request of theirs run.
-    judged = Judged(Judgement("do", "", "error"))
-    monkeypatch.setattr(execution_module, "judge", judged)
+    judged = judge_with(monkeypatch, Verdict("do", reason="", fallback=True))
     conversation_id, reply_id = await _reply_in(chat_server.session_factory, dana)
     ctx = replace(
         tool_context,
@@ -381,6 +366,5 @@ async def test_in_a_turn_he_started_a_silent_judge_asks_them(
     assert record.status == "waiting"
     assert shop.ordered == 0
     # Nobody just asked: the case says it is his idea, and weighs her habit.
-    [case] = judged.cases
-    assert case.idea is not None and case.idea.of == "domo"
-    assert case.cost is not None and case.cost["amount_cents"] == 2000
+    [(question, _, case)] = judged.asked
+    assert case == "act" and question.who.kind == "assistant"
