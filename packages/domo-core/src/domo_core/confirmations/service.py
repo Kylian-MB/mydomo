@@ -174,6 +174,7 @@ from domo_core.access.actor import (
     Actor,
     domo_actor,
 )
+from domo_core.access.again import held_back
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
@@ -192,6 +193,7 @@ from domo_core.chat.agent import ActionRecord
 from domo_core.chat.models import Message
 from domo_core.chat.store import ConversationStore
 from domo_core.confirmations import weighing
+from domo_core.confirmations.again import decided_again
 from domo_core.confirmations.chain import paused, request_told, waits_again
 from domo_core.confirmations.describe import (
     describe_chain,
@@ -279,12 +281,10 @@ from domo_core.policy.barrier import (
     Decision,
     NeedsApproval,
     Refuse,
-    given_for_an_idea,
     record_decision,
-    stricter,
     writes_for_domo,
 )
-from domo_core.policy.decision import ChainBasis, decide_now
+from domo_core.policy.decision import ChainBasis
 from domo_core.policy.rights import Approver, RightsTable, load_rights
 from domo_core.text import is_plain_line
 from domo_core.texts.view import REFERENCE
@@ -1382,15 +1382,16 @@ async def idea_decided_with_the_speaker(
     domo: Decision,
     now: datetime,
 ) -> Decision:
-    """The barrier's decision on an idea of Domo's made in ``speaker``'s turn, replayed (ruling
-    R26, as ``conversation.execution`` decides it at first): his own decision (``domo``) and the
-    one for the speaker, a right merely not given counted as given (``barrier.given_for_an_idea``),
-    the stricter standing (``barrier.stricter``): what the owner wrote for them or their role, and
-    an adult's agreement for a child, still hold."""
-    theirs = given_for_an_idea(policy, speaker.role, action.action_type, child=speaker.child)
-    # His side (`domo`) read the owner's directives, with his exception: not again here.
-    person = await decide_now(session, speaker, action, theirs, now, directives_read=True)
-    return stricter(person, domo)
+    """The decision on an idea of Domo's made in ``speaker``'s turn, at its yes: his own
+    (``domo``), unless the base or a lock on the speaker holds it back (``access.again``): what
+    the owner or an adult locked for them still holds."""
+    if isinstance(domo, Refuse):
+        return domo
+    held = await held_back(session, speaker, action, policy, now)
+    if held is None:
+        return domo
+    reason = "owner_directive" if held.reason == "directive" else "not_allowed"
+    return Refuse(reason, side="person")
 
 
 async def _made_tool(ctx: ToolContext, name: str) -> InternalTool | None:
@@ -2128,7 +2129,7 @@ async def _decide(
                 session, c, current, via=via, now=now, means=means, why=_NO_LONGER_POSSIBLE
             )
             return "refused", _refused_yes(c, "no_longer_possible")
-        decision = await decide_now(session, actor, now_action, policy, now)
+        decision = await decided_again(session, actor, now_action, policy, now)
         if idea_speaker is not None:
             decision = await idea_decided_with_the_speaker(
                 session, idea_speaker, now_action, policy, decision, now
@@ -2912,7 +2913,7 @@ async def _amend(
         if action.action_type != action_type_of(c):
             raise InvalidArguments("invalid", "a change keeps the same kind of action")
 
-        decision = await decide_now(session, actor, action, ctx.policy, now)
+        decision = await decided_again(session, actor, action, ctx.policy, now)
         if isinstance(decision, Refuse) and for_others:
             return await _change_refused(session, c, person, actor, action, decision)
         replay = (actor, action, decision)
@@ -3223,7 +3224,7 @@ async def _amend_his_own(
             )
         if action.action_type != action_type_of(c):
             raise InvalidArguments("invalid", "a change keeps the same kind of action")
-        decision = await decide_now(session, actor, action, run_ctx.policy, now)
+        decision = await decided_again(session, actor, action, run_ctx.policy, now)
         lacks = False
         if in_a_turn:
             # Born of his mark in a person's turn: their socle holds, as at first.
@@ -4048,7 +4049,7 @@ async def _amend_rights(
             )
         if action.action_type != action_type_of(c):
             raise InvalidArguments("invalid", "a change keeps the same kind of action")
-        decision = await decide_now(session, actor, action, ctx.policy, now)
+        decision = await decided_again(session, actor, action, ctx.policy, now)
         replay = (actor, action, decision)
         if isinstance(decision, Refuse):
             await _mark_decided(

@@ -13,6 +13,7 @@ from domo_core.actions.described import DescribedAction
 from domo_core.conversation import access_step
 from domo_core.conversation.execution import handle_tool_call
 from test_concerned_person import _people, _requests, _turn, take_back
+from test_made_tools_tools import _yes
 
 
 class FakeJudge:
@@ -126,3 +127,30 @@ async def test_access_that_cannot_be_read_runs_nothing(session_factory, judged, 
     record = await handle_tool_call(take_back(people["Alex"]), ctx=ctx, reply_id=reply_id)
     assert record.status != "done"
     assert record.model_result["reason"] == "not_read"
+
+
+async def test_the_yes_of_whose_thing_it_is_runs_it(session_factory, judged):
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "adult"))
+    _answers(judged, Verdict("ask", reason="it is Paul's"))
+    ctx, reply_id, _ = await _turn(session_factory, people["Dana"])
+    await handle_tool_call(take_back(people["Paul"]), ctx=ctx, reply_id=reply_id)
+    [request] = await _requests(session_factory)
+    outcome, _ = await _yes(ctx, request.id, people["Paul"])
+    assert outcome == "executed"
+    assert len(judged.asked) == 1
+
+
+async def test_a_lock_set_while_it_waited_holds_it_back_at_the_yes(session_factory, judged):
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "adult"))
+    alex, dana = people["Alex"], people["Dana"]
+    _answers(judged, Verdict("ask", reason="it is Paul's"))
+    ctx, reply_id, _ = await _turn(session_factory, dana)
+    await handle_tool_call(take_back(people["Paul"]), ctx=ctx, reply_id=reply_id)
+    [request] = await _requests(session_factory)
+    async with session_factory() as writer:
+        await set_lock(
+            writer, actor_of(alex), On("person", dana.id), "type", "device.remove", "not now"
+        )
+        await writer.commit()
+    outcome, _ = await _yes(ctx, request.id, people["Paul"])
+    assert outcome == "refused"

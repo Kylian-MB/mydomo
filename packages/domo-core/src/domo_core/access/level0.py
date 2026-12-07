@@ -474,6 +474,20 @@ def _together(answers: Iterable[tuple[ThingFacts | None, Answer]]) -> Answer:
     return last
 
 
+def holds_back(question: Question) -> No | None:
+    """What still holds an act back once someone said yes to it (part 3.4, the yes path): the base,
+    or a lock without a condition on it or on one of its things, set since; nothing else is read
+    again (the yes answered the rest)."""
+    refused = _base(question)
+    if refused is not None:
+        return refused
+    for thing in (None, *question.things):
+        locked = _locked(question, thing)
+        if isinstance(locked, No):
+            return locked
+    return None
+
+
 def decide(question: Question) -> Answer:
     """Whether the assistant does it now, by code alone (see the module docstring)."""
     refused = _base(question)
