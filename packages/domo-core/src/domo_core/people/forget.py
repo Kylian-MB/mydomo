@@ -208,8 +208,20 @@ WHAT_FORGETTING_DOES: Final[Mapping[str, Fate]] = {
     # A thing they owned stays in the house and becomes the house's (a null owner is the
     # house's): the lamp is still there, it is no longer said to be theirs.
     "things.owner_person_id": "emptied",
+    # A room of theirs becomes a common room the same way.
+    "places.owner_person_id": "emptied",
     # Where they were seen is about them: it goes, as their identity clues do.
     "presence.person_id": "deleted",
+    # What they could do goes, with the roles they held and the verdicts weighed for them; a lock
+    # on them stays, as an owner's deny does (it holds if they are known again). A condition on
+    # their presence no longer finds them, and a lock that asked them first asks nobody.
+    "access_grants.person_id": "deleted",
+    "access_grants.present_person_id": "emptied",
+    "access_locks.person_id": "kept",
+    "access_locks.present_person_id": "emptied",
+    "access_locks.ask_first_of": "emptied",
+    "person_roles.person_id": "deleted",
+    "access_verdicts.person_id": "deleted",
 }
 
 _PERSON: Final = "person:"

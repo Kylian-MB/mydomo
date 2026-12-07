@@ -201,7 +201,7 @@ async def test_the_ceiling_holds_at_write(session, action_type):
     with pytest.raises(AboveTheCeiling) as refused:
         await made_role(session, "neighbour", base="adult", allow=(action_type,))
     assert refused.value.types == (action_type,)
-    assert await session.scalar(select(MadeRole.id)) is None
+    assert await session.scalar(select(MadeRole.id).where(MadeRole.starting.is_(False))) is None
 
 
 async def test_a_type_the_catalog_does_not_know_is_no_access(session):

@@ -80,6 +80,7 @@ class Asking:
     in_their_turn: bool = True
     things: tuple[UUID, ...] = ()
     amount_cents: int | None = None
+    unknown_things: bool = False
 
 
 def who_of(actor: Actor, roles: Iterable[UUID] = ()) -> Who:
@@ -315,7 +316,7 @@ async def gather(
     effect = effect_of(action, policy)
     whose, belongs_to = whose_of(action, actor)
     things = await things_of(session, asking.things)
-    unknown = len({thing.id for thing in things}) < len(set(asking.things))
+    unknown = asking.unknown_things or len({thing.id for thing in things}) < len(set(asking.things))
     risks = risks_of(action.action_type, policy)
     house_gesture = risks.physical or bool(things)
     rules = await rules_of(session, who)

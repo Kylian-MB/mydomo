@@ -324,6 +324,35 @@ class MadeToolOffer:
         argument = None if called is None else self._targets.get(called)
         if argument is None:
             return None, ()
+        ids, ruled, _ = await self._touched_ids(arguments, ctx)
+        known = [str(one) for one in ids]
+        fact = " ".join(known) if 1 <= len(known) <= MOST_THINGS else None
+        return fact, ruled
+
+    async def touched(
+        self, arguments: JsonObject, ctx: ToolContext
+    ) -> tuple[tuple[uuid.UUID, ...], bool]:
+        """Every thing of this tool the call touches (``_things``' rule, however many: the
+        whole house when it names none), and whether it names one the world does not know, for
+        access (``conversation.access_step``). A call that carries the yes of a stop touches what
+        the stop's own arguments name."""
+        found = await self._yes_of(arguments, ctx)
+        if found is not None:
+            arguments = cast(JsonObject, dict(found.arguments))
+        called = self._called(arguments)
+        if called is None or self._targets.get(called) is None:
+            return (), False
+        ids, _, unknown = await self._touched_ids(arguments, ctx)
+        return ids, unknown
+
+    async def _touched_ids(
+        self, arguments: JsonObject, ctx: ToolContext
+    ) -> tuple[tuple[uuid.UUID, ...], tuple[str, ...], bool]:
+        """The things the call touches, in the order named (see ``_things``), those the
+        household's rules name among them, and whether it names one the world does not know."""
+        called = self._called(arguments)
+        argument = None if called is None else self._targets.get(called)
+        assert argument is not None
         named: list[str] = []
         given: object = arguments.get(argument)
         if isinstance(given, str):
@@ -357,8 +386,8 @@ class MadeToolOffer:
             known = list(dict.fromkeys(ids[source] for source in named if source in ids))
         else:
             known = list(ids.values())
-        fact = " ".join(known) if 1 <= len(known) <= MOST_THINGS else None
-        return fact, ruled
+        unknown = any(source not in ids for source in named)
+        return tuple(uuid.UUID(one) for one in known), ruled, unknown
 
     async def waits_for(self, arguments: JsonObject, ctx: ToolContext) -> WaitsForAYes | None:
         """What the call waits for (``AsksItsYes``, ``waits_for_its_yes``)."""

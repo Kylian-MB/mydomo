@@ -73,9 +73,40 @@ def is_weighing_call(system: str) -> bool:
     return system.startswith(WEIGHING_FIRST_LINE)
 
 
+# The first line of the judge of access (``prompts/judge.md``): its calls are answered apart too,
+# the yes-judge's words read in its own (``_as_access``).
+ACCESS_JUDGE_FIRST_LINE: Final = "You decide whether a home assistant does one thing now."
+# The yes-judge's verdicts, as the judge of access says them.
+_ACCESS_VERDICTS: Final = {
+    "do": "do",
+    "yes": "ask",
+    "explicit_yes": "ask",
+    "warn": "ask",
+    "proof": "ask who",
+    "do_not": "do_not",
+}
+
+
+def is_access_judge_call(system: str) -> bool:
+    """Whether a call under the system prompt ``system`` is the judge of access's."""
+    return system.startswith(ACCESS_JUDGE_FIRST_LINE)
+
+
 def is_judge_call(system: str) -> bool:
-    """Whether a call under the system prompt ``system`` is the yes-judge's."""
-    return system.startswith(JUDGE_FIRST_LINE)
+    """Whether a call under the system prompt ``system`` is a judge's: the yes-judge's or the
+    judge of access's."""
+    return system.startswith(JUDGE_FIRST_LINE) or is_access_judge_call(system)
+
+
+def _as_access(verdict: str) -> str:
+    """A verdict of a test, said as the judge of access answers: ``yes: a first time`` becomes
+    ``ask: a first time``; a text that is no verdict stays as it is (the judge then falls back)."""
+    lines = verdict.splitlines()
+    word, colon, reason = lines[0].partition(":") if lines else ("", "", "")
+    said = _ACCESS_VERDICTS.get(word.strip().lower())
+    if said is None:
+        return verdict
+    return "\n".join([f"{said}:{reason if colon else ' ok'}", *lines[1:]])
 
 
 # The words of the isolated reader of the replies to requests (``confirmations.intent``): a test
@@ -363,6 +394,8 @@ class FakeChatModel:
         if self._judge is not None and is_judge_call(system):
             self._judged.append(call)
             verdict = self._verdict()
+            if is_access_judge_call(system):
+                verdict = _as_access(verdict)
             self.started += 1
             try:
                 yield ChatChunk(verdict)
