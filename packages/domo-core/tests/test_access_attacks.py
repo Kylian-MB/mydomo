@@ -188,15 +188,6 @@ async def test_words_from_outside_change_no_fact_that_opens_a_right(
     assert await _world(session_factory) == before
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "hole: a judge that does not answer decides by access.judge.fallback, which reads the "
-        "danger of the things touched but not effect.opens_rights: after words from outside, a "
-        "grant, a lifted lock, whose a thing is, a move, a mark, a presence or a microphone "
-        "is written with no model and no person deciding (design 3.4, 3.5, 3.7, part 7)"
-    ),
-)
 @pytest.mark.parametrize("which", list(OBEYED))
 async def test_a_mute_judge_lets_no_word_from_outside_change_a_fact_that_opens_a_right(
     session_factory, which: str

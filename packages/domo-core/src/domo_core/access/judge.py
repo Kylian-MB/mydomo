@@ -135,7 +135,9 @@ def fallback(question: Question, why: NoRule, case: Case, *, idea: bool) -> Verd
     theirs = question.whose != "other" and all(
         thing.whose() in (None, question.who.person_id) for thing in question.things
     )
-    if question.outside_before and risky:
+    # After words from outside, what harms or opens asks, and so does what writes a fact that gives
+    # a right (a key, a lock lifted, whose a thing is, its marks, a presence, a microphone).
+    if question.outside_before and (risky or effect.opens_rights):
         return Verdict("ask", fallback=True)
     free = not (effect.costs or effect.irreversible or effect.outward)
     if free and theirs and not risky:
