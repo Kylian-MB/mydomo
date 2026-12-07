@@ -600,7 +600,8 @@ wins over any access.
 **A condition in words.** What the code can check, it checks: an end, hours,
 days, a number of times, an amount. Anything else ("unless her mother is
 there") is kept in words, and only the judge reads it: an access with words is
-never a yes of the code alone.
+never a yes of the code alone, and a lock with words holds unless the judge
+says its exception is met.
 
 **Roles are bundles.** A role is a named bundle of accesses and locks. Giving
 or taking a role is one sentence too ("give him the friend role").
@@ -632,7 +633,7 @@ that a small model can learn from them later.
 
 **If the judge does not answer** within 3 seconds (or fails): what can be
 undone, costs nothing and is nobody else's is done, if it neither harms nor
-opens; anything else is asked. An idea of the assistant's is not done (he may
+opens; a lock with words holds; anything else is asked. An idea of the assistant's is not done (he may
 come back to it later). When the doubt is on who speaks, he asks, with a proof
 for what is sensitive.
 

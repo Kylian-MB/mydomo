@@ -654,7 +654,8 @@ dis. Un verrou l'emporte sur n'importe quel accès.
 **Une condition en mots.** Ce que le code sait vérifier, il le vérifie : une
 fin, des heures, des jours, un nombre de fois, un montant. Le reste (« sauf si
 sa mère est là ») est gardé en mots, et seul le juge le lit : un accès avec des
-mots n'est jamais un oui du code seul.
+mots n'est jamais un oui du code seul, et un verrou avec des mots tient, sauf si
+le juge dit que l'exception est remplie.
 
 **Les rôles sont des ensembles.** Un rôle est un ensemble d'accès et de verrous
 qui porte un nom. Donner ou retirer un rôle se dit aussi en une phrase
@@ -690,7 +691,7 @@ qu'un petit modèle puisse en apprendre plus tard.
 
 **Si le juge ne répond pas** en 3 secondes (ou s'il échoue) : ce qui se défait,
 ne coûte rien et n'est à personne d'autre est fait, si ça ne peut ni blesser
-ni ouvrir ; tout le reste est demandé. Une idée de l'assistant n'est pas faite
+ni ouvrir ; un verrou avec des mots tient ; tout le reste est demandé. Une idée de l'assistant n'est pas faite
 (il peut y revenir plus tard). Quand le doute porte sur qui parle, il demande,
 avec une preuve pour ce qui est sensible.
 
