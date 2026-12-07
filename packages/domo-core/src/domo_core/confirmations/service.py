@@ -2365,6 +2365,10 @@ async def _amend(
             on_his_own=False,
             # The clues of who speaks are the changer's: never read as the requester's.
             speaker=ctx.speaker if requester.id == ctx.person.id else None,
+            # So are the words of this turn: the judge would read an approver's words as the
+            # requester's own.
+            said=ctx.said if requester.id == ctx.person.id else None,
+            said_later=ctx.said_later if requester.id == ctx.person.id else (),
         )
         # Described, judged and audited as the call was when it was asked (final review I3).
         actor = judged_actor_of(tool, run_ctx)
@@ -2638,6 +2642,9 @@ async def _amend_his_own(
             else _in_their_turn(ctx.policy),
             # The clues of who speaks are the answerer's: never read as the requester's.
             speaker=ctx.speaker if requester.id == ctx.person.id else None,
+            # So are the words of this turn.
+            said=ctx.said if requester.id == ctx.person.id else None,
+            said_later=ctx.said_later if requester.id == ctx.person.id else (),
         )
         actor = domo_actor()
         action: DescribedAction | None = None
@@ -3377,6 +3384,9 @@ async def _amend_chain(
         on_his_own=False,
         # The clues of who speaks are the decider's: never read as the requester's.
         speaker=ctx.speaker if requester.id == decider.id else None,
+        # So are the words of this turn: the judge would read the decider's as the requester's.
+        said=ctx.said if requester.id == decider.id else None,
+        said_later=ctx.said_later if requester.id == decider.id else (),
     )
     done_actions = [DescribedAction.from_json(row.action) for row in done if row.action is not None]
     plan: ChainPlan | None = None

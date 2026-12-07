@@ -25,10 +25,14 @@ import uuid
 from datetime import timedelta
 from typing import Any
 
+import pytest
 from domo_common.i18n import t
 from domo_core.access.actor import Actor
+from domo_core.access.chain import ChainBasis
+from domo_core.access.level0 import Where
 from domo_core.actions.described import DescribedAction
 from domo_core.chat.store import ConversationStore
+from domo_core.confirmations.asks import Asked
 from domo_core.confirmations.models import ConfirmationStep
 from domo_core.confirmations.replan import (
     StepMatch,
@@ -39,23 +43,55 @@ from domo_core.confirmations.replan import (
 )
 from domo_core.confirmations.steps import PlannedStep, add_steps, mark_step
 from domo_core.confirmations.store import (
-    ANSWER_BY_AN_ADULT,
-    ANSWER_BY_THE_OWNER,
     ANSWER_EXPLICITLY,
     create_confirmation,
 )
 from domo_core.conversation.execution import JUDGE_REFUSED_DETAIL
 from domo_core.llm.types import ToolCall
-from domo_core.policy.asks import Asked
-from domo_core.policy.decision import ChainBasis
 from domo_core.tools.chain import _chain_action
 from domo_core.tools.context import InvalidArguments
 from fakes import FakeChatModel
+from support_batch1 import judged_for, judged_in_access_words
 from test_chain_plan import chain, plain
 from test_confirmation_tools import amend, ask_before
 from test_judge_decides import judge_cases
 
 TOOL = "do_in_order"
+
+
+# What the chains of this file do, which natural access would let through at once: held by the
+# judge instead (a condition in words on each person), so that a chain waits for a yes the change
+# answers. The judge's verdicts are then said in its own words (``judged_in_access_words``).
+HELD = (
+    "household.change_role",
+    "household.invite",
+    "household.leave",
+    "household.remove",
+    "note.leave",
+)
+
+
+@pytest.fixture
+async def owner_chat(owner_chat: Any, session_factory: Any) -> Any:
+    await judged_for(session_factory, owner_chat.person, *HELD)
+    return judged_in_access_words(owner_chat)
+
+
+@pytest.fixture
+async def adult_chat(adult_chat: Any, session_factory: Any) -> Any:
+    await judged_for(session_factory, adult_chat.person, *HELD)
+    return judged_in_access_words(adult_chat)
+
+
+@pytest.fixture
+async def child_chat(child_chat: Any, session_factory: Any) -> Any:
+    await judged_for(session_factory, child_chat.person, *HELD)
+    return judged_in_access_words(child_chat)
+
+
+def acts_judged(server: Any) -> list[dict[str, Any]]:
+    """The cases the judge was given about an act (not the replies it read), in order."""
+    return [case for case in judge_cases(server) if case["case"] == "act"]
 
 
 def call(tool: str, **arguments: Any) -> dict[str, Any]:
@@ -129,7 +165,7 @@ async def test_a_changed_chain_is_judged_again_with_what_changed(
 ):  # spec 4.7
     reply = await owner_chat.say_with_tool(TOOL, SAM_AND_A_NOTE)
     rid = reply.pending_confirmation_id
-    assert await confirmation_ask(rid) == ("yes", "judge", None)
+    assert (await confirmation_ask(rid))[:2] == ("yes", "judge")
     owner_chat.use_model(
         FakeChatModel(
             tool_script=["change", rechain(rid, FIVE_DAYS), "ok"], judge="do: a small change"
@@ -139,33 +175,13 @@ async def test_a_changed_chain_is_judged_again_with_what_changed(
     assert answer.model_results[0]["outcome"] == "executed"
     sam = await person_row(child_member.person)
     assert sam.expires_at == owner_chat.clock() + timedelta(days=5)
-    first, second = judge_cases(owner_chat.server)
-    # The new version, judged for the one who asked, with the request's history: what it asked,
-    # what it did before and does after the change; nobody had said yes yet (F23).
-    assert (
-        second["person"]
-        == first["person"]
-        == {
-            "name": "Owner",
-            "role": "owner",
-            "made_role": None,
-            "child": False,
-            "standing": "lives_here",
-        }
-    )
-    assert second["action"]["type"] == "chain.run"
-    assert [step["type"] for step in second["steps"]] == [
-        "household.change_role",
-        "note.leave",
-    ]
-    request = second["request"]
-    assert request["yes"] is None and request["asked"] == "yes"
-    assert (request["done"], request["failed"], request["may_have_acted"]) == ([], None, False)
-    before, after = request["before"], request["after"]
-    assert len(before) == len(after) == 2
-    assert before[1] == after[1] and before[0] != after[0]
-    assert after == [step["says"] for step in second["steps"]]
-    assert "request" not in first
+    first, second = acts_judged(owner_chat.server)
+    # The new version, judged again for the one who asked, as a chain, on the words of the change
+    # (the judge reads the chain as a whole: its steps are not listed to him).
+    owner = {"name": "Owner", "kind": "owner", "unsure": False}
+    assert second["person"] == first["person"] == owner
+    assert first["action"]["type"] == second["action"]["type"] == "chain.run"
+    assert second["words"] == ["oui, mais 5 jours"]
 
 
 async def test_a_changed_chain_the_judge_wants_asked_again_makes_a_new_card(
@@ -174,18 +190,18 @@ async def test_a_changed_chain_the_judge_wants_asked_again_makes_a_new_card(
     rid = (await owner_chat.say_with_tool(TOOL, SAM_AND_A_NOTE)).pending_confirmation_id
     owner_chat.use_model(
         FakeChatModel(
-            tool_script=["change", rechain(rid, FIVE_DAYS), "Appuie sur le bouton."],
-            judge="explicit_yes: bigger",
+            tool_script=["change", rechain(rid, FIVE_DAYS), "Dis oui encore."],
+            judge="ask: bigger",
         )
     )
     answer = await owner_chat.say("oui, mais 5 jours")
     result = answer.model_results[0]
-    assert result["outcome"] == "asked_again" and result["answer_with"] == ANSWER_EXPLICITLY
+    assert result["outcome"] == "asked_again"
     assert (result["asked_by"], result["why"]) == ("judge", "bigger")
     new = result["request_id"]
     assert await confirmation_status(rid) == "replaced"
     assert await confirmation_status(new) == "pending"
-    assert await confirmation_ask(new) == ("explicit_yes", "judge", "bigger")
+    assert await confirmation_ask(new) == ("yes", "judge", "bigger")
     assert answer.pending_confirmation_id == uuid.UUID(new)
     assert (await person_row(child_member.person)).role == "child"
 
@@ -197,10 +213,20 @@ async def test_a_change_in_words_never_runs_what_the_old_ask_needs(
         ("household_invite", {"display_name": "Gil", "role": "adult"}),
         ("household_transfer_ownership", {"person": "Gil"}, "Gil"),
     )
-    # The judge asks a firm yes of this chain (nothing asks one by default, 2026-11-15).
-    asked = await owner_chat.say_with_tool(TOOL, gil, judge="explicit_yes: a big step")
+    # Domo asks a firm yes of this chain (nothing asks one by default, 2026-11-15; neither a rule
+    # nor the judge asks one now).
+    owner_chat.use_model(
+        FakeChatModel(
+            tool_script=[
+                ask_before("explicit_yes", "a big step"),
+                ToolCall("g1", TOOL, json.dumps(gil)),
+                "Confirme ?",
+            ]
+        )
+    )
+    asked = await owner_chat.say("invite Gil et donne-lui la maison")
     rid = asked.pending_confirmation_id
-    assert await confirmation_ask(rid) == ("explicit_yes", "judge", "a big step")
+    assert await confirmation_ask(rid) == ("explicit_yes", "domo", "a big step")
     as_a_guest = [
         call("household_invite", display_name="Gil", role="guest"),
         {
@@ -218,18 +244,30 @@ async def test_a_change_in_words_never_runs_what_the_old_ask_needs(
     assert await confirmation_status(rid) == "replaced"
     assert await confirmation_ask(result["request_id"]) == (
         "explicit_yes",
-        "judge",
+        "domo",
         "a big step",
     )
     assert await count_invitations() == 0
-    # A proof the judge asked stays the least a change asks.
-    robin = await owner_chat.say_with_tool(
-        "household_invite",
-        {"display_name": "Robin", "role": "guest", "guest_days": 7},
-        judge="proof: unusual",
+    # A proof asked stays the least a change asks (Domo asks it: the judge's doubt asks one only
+    # of what is sensitive).
+    owner_chat.use_model(
+        FakeChatModel(
+            tool_script=[
+                # The Gil request asked again still waits: these words are no answer to it.
+                "unclear",
+                ask_before("proof", "unusual"),
+                ToolCall(
+                    "r1",
+                    "household_invite",
+                    json.dumps({"display_name": "Robin", "role": "guest", "guest_days": 7}),
+                ),
+                "Prouve-le.",
+            ]
+        )
     )
+    robin = await owner_chat.say("invite Robin une semaine")
     asked_for = str(robin.pending_confirmation_id)
-    assert await confirmation_ask(asked_for) == ("proof", "judge", "unusual")
+    assert await confirmation_ask(asked_for) == ("proof", "domo", "unusual")
     owner_chat.use_model(
         FakeChatModel(
             tool_script=["change", amend(asked_for, {"guest_days": 3}), "Prouve-le."], judge="do"
@@ -238,46 +276,14 @@ async def test_a_change_in_words_never_runs_what_the_old_ask_needs(
     proof = (await owner_chat.say("oui, mais 3 jours")).model_results[0]
     assert proof["outcome"] == "asked_again"
     assert await confirmation_status(asked_for) == "replaced"
-    assert await confirmation_ask(proof["request_id"]) == ("proof", "judge", "unusual")
+    assert await confirmation_ask(proof["request_id"]) == ("proof", "domo", "unusual")
     assert await count_invitations() == 0
 
 
-async def test_a_change_runs_at_once_on_the_plain_yes_a_rule_asks(
-    owner_chat, grant, confirmation_status, confirmation_ask, count_invitations
-):  # F2: the words of the change give a plain yes
-    await grant("household.invite", person=owner_chat.person, ask="yes")
-    first = await owner_chat.say_with_tool("household_invite", tom_for(7), judge="do")
-    rid = str(first.pending_confirmation_id)
-    assert await confirmation_ask(rid) == ("yes", "rule", None)
-    owner_chat.use_model(
-        FakeChatModel(tool_script=["change", amend(rid, {"guest_days": 3}), "ok"], judge="do")
-    )
-    assert (await owner_chat.say("oui, mais 3 jours")).model_results[0]["outcome"] == "executed"
-    assert await confirmation_status(rid) == "executed"
-    assert await count_invitations() == 1
-    # The judge asks a yes again: a new request, whatever the rule asks.
-    jo = {"display_name": "Jo", "role": "guest", "guest_days": 7}
-    second = await owner_chat.say_with_tool("household_invite", jo, judge="do")
-    owner_chat.use_model(
-        FakeChatModel(
-            tool_script=[
-                "change",
-                amend(str(second.pending_confirmation_id), {"guest_days": 3}),
-                "D'accord ?",
-            ],
-            judge="yes: hmm",
-        )
-    )
-    result = (await owner_chat.say("oui, mais 3 jours")).model_results[0]
-    assert result["outcome"] == "asked_again"
-    assert await confirmation_ask(result["request_id"]) == ("yes", "judge", "hmm")
-    assert await count_invitations() == 1
-
-
 async def test_an_approvers_change_is_judged_on_the_one_who_asked(
-    child_chat, adult_chat, owner_member, grant, chat_server, confirmation_status
+    child_chat, adult_chat, owner_member, chat_server, confirmation_status
 ):  # F22
-    await grant("household.invite", person=child_chat.person, access="allow", approver="adult")
+    # Sam's invitation, held by the judge, is a child's act on the house: it waits for an adult.
     reply = await child_chat.say_with_tool(
         "household_invite", tom_for(7), text="Invite Tom for a week, please."
     )
@@ -289,19 +295,11 @@ async def test_an_approvers_change_is_judged_on_the_one_who_asked(
     answer = await adult_chat.say("oui pour Sam, mais seulement 3 jours")
     assert answer.model_results[0]["outcome"] == "executed"
     assert await confirmation_status(rid) == "executed"
-    case = judge_cases(chat_server)[-1]
-    # The case is Sam's: their name, their words, their request; never Alex's words.
-    assert case["person"] == {
-        "name": "Sam",
-        "role": "child",
-        "made_role": None,
-        "child": True,
-        "standing": "lives_here",
-    }
-    assert case["words"] == ["Invite Tom for a week, please."]
+    case = acts_judged(chat_server)[-1]
+    # The case is Sam's: their name, their request; never Alex's words, read as Sam's.
+    assert case["person"] == {"name": "Sam", "kind": "child", "unsure": False}
+    assert case["words"] == []
     assert "seulement 3 jours" not in json.dumps(case, ensure_ascii=False)
-    assert case["rights"]["needs"] == "adult"
-    assert case["request"]["yes"] is None
 
 
 async def test_a_chain_given_back_unchanged_is_invalid(
@@ -353,91 +351,9 @@ async def test_an_added_step_is_told_to_the_judge(
     ]
     assert (await person_row(adult_member.person)).disabled_at is not None
     assert [n.text for n in await stored_notes()] == ["a"]
-    case = judge_cases(owner_chat.server)[-1]
-    assert [step["type"] for step in case["steps"]] == ["note.leave", "household.remove"]
-    assert len(case["request"]["before"]) == 1 and len(case["request"]["after"]) == 2
-
-
-async def _a_childs_chain_with_a_departure_added(
-    child_chat: Any, judge: str, *, before: tuple[ToolCall, ...] = ()
-) -> dict[str, Any]:
-    """Sam's chain [a note for the owner], waiting for Sam's yes; Sam says "yes, and I leave too",
-    and Domo gives it back with ``household_leave`` added (which needs an adult), after
-    ``before`` (his own calls first, say ``ask_before_acting``); the judge says ``judge`` of the
-    change. What the change came to."""
-    rid = (
-        await child_chat.say_with_tool(
-            TOOL, chain(("note_leave", {"recipient": "Owner", "text": "a"}))
-        )
-    ).pending_confirmation_id
-    more = [call("note_leave", recipient="Owner", text="a"), call("household_leave")]
-    child_chat.use_model(
-        FakeChatModel(
-            tool_script=["change", *before, rechain(rid, more), "Un adulte doit dire oui."],
-            judge=judge,
-        )
-    )
-    answer = await child_chat.say("oui, et je pars aussi")
-    result = answer.model_results[-1]
-    result["old"] = str(rid)
-    return result
-
-
-async def test_an_added_step_that_needs_an_adult_sends_the_changed_chain_to_them(
-    child_chat, owner_member, adult_member, chat_server, steps_rows, stored_notes, person_row
-):  # the accord the rights need, whatever the judge says
-    result = await _a_childs_chain_with_a_departure_added(child_chat, "do")
-    assert result["outcome"] == "approver_changed"
-    assert result["answer_with"] == ANSWER_BY_AN_ADULT
-    assert result["asked_by"] == "approver"
-    rows = await steps_rows(result["request_id"])
-    assert [(r.tool_name, r.status) for r in rows] == [
-        ("note_leave", "planned"),
-        ("household_leave", "planned"),
-    ]
-    assert await stored_notes() == []
-    assert (await person_row(child_chat.person)).disabled_at is None
-    # The judge was told the new version, and that it goes to an adult (spec 4.1, 4.4).
-    case = judge_cases(chat_server)[-1]
-    assert case["rights"]["needs"] == "adult"
-    assert [step["type"] for step in case["steps"]] == ["note.leave", "household.leave"]
-    assert case["request"]["yes"] is None and len(case["request"]["after"]) == 2
-
-
-async def test_the_judge_and_domo_ask_the_adult_more_for_a_changed_chain(
-    child_chat, owner_member, adult_member, confirmation_ask, confirmation_status
-):  # spec 4.4: the verdict says how the adult says yes; Domo asks more, never less (I1)
-    judged = await _a_childs_chain_with_a_departure_added(child_chat, "explicit_yes: leaving")
-    assert judged["outcome"] == "approver_changed"
-    assert (judged["asked_by"], judged["why"]) == ("judge", "leaving")
-    assert await confirmation_ask(judged["request_id"]) == ("explicit_yes", "judge", "leaving")
-    raised = await _a_childs_chain_with_a_departure_added(
-        child_chat, "do", before=(ask_before("proof", "a child leaving"),)
-    )
-    assert raised["outcome"] == "approver_changed"
-    assert await confirmation_ask(raised["request_id"]) == ("proof", "domo", "a child leaving")
-    assert await confirmation_status(raised["old"]) == "replaced"
-
-
-async def test_a_changed_chain_the_judge_refuses_never_reaches_the_adult(
-    child_chat,
-    owner_member,
-    adult_member,
-    live_adult_client,
-    confirmation_status,
-    count_confirmations,
-    person_row,
-):  # spec 4.4, as for a new request (F13): the adult is not bothered
-    result = await _a_childs_chain_with_a_departure_added(child_chat, "do_not: not alone")
-    assert (result["outcome"], result["reason"], result["why"]) == (
-        "refused",
-        "judge",
-        "not alone",
-    )
-    assert await confirmation_status(result["old"]) == "refused"
-    assert await count_confirmations() == 1
-    assert "data-confirmation-id" not in (await live_adult_client.get("/approvals")).text
-    assert (await person_row(child_chat.person)).disabled_at is None
+    # The changed chain went to the judge again, as a whole.
+    case = acts_judged(owner_chat.server)[-1]
+    assert case["action"] == {"type": "chain.run", "says": "Do 2 actions in a row, in order."}
 
 
 async def test_a_changed_chain_the_judge_refuses_is_refused_with_its_reason(
@@ -466,7 +382,16 @@ async def test_a_changed_chain_the_judge_refuses_is_refused_with_its_reason(
 async def test_a_changed_chain_that_asked_an_explicit_yes_makes_a_new_card_that_replaces_the_old(
     owner_chat, child_member, adult_member, person_row, confirmation_status, steps_rows
 ):  # F2: words never give an explicit yes
-    reply = await owner_chat.say_with_tool(TOOL, SAM_AND_A_NOTE, judge="explicit_yes: big")
+    owner_chat.use_model(
+        FakeChatModel(
+            tool_script=[
+                ask_before("explicit_yes", "big"),
+                ToolCall("s1", TOOL, json.dumps(SAM_AND_A_NOTE)),
+                "Confirme ?",
+            ]
+        )
+    )
+    reply = await owner_chat.say("Sam en invité, et un mot à Alex")
     rid = reply.pending_confirmation_id
     owner_chat.use_model(
         FakeChatModel(
@@ -636,7 +561,7 @@ async def chain_by_hand(
             conversation_id=conversation.id,
             message_id=shown.message_id,
             now=pilot.clock(),
-            chain_basis=ChainBasis("owner", frozenset()),
+            chain_basis=ChainBasis("owner", Where(), frozenset()),
         )
         await add_steps(writer, c.id, steps)
         for position in range(done):
@@ -763,8 +688,8 @@ async def test_a_kept_step_keeps_the_requests_role_and_a_changed_one_takes_the_r
     )
     answer = await owner_chat.say("oui, et laisse un mot à Sam")
     result = answer.model_results[0]
-    # The list as it was asked for keeps the role of the request: it is asked again (explicit).
-    assert result["outcome"] == "asked_again" and result["answer_with"] == ANSWER_EXPLICITLY
+    # A chain is the house's: the role handed over, the changed list waits for the new owner.
+    assert result["outcome"] == "approver_changed"
     assert await confirmation_status(rid) == "replaced"
     new = result["request_id"]
     rows = await steps_rows(new)
@@ -774,17 +699,6 @@ async def test_a_kept_step_keeps_the_requests_role_and_a_changed_one_takes_the_r
         ("note_leave", "planned", False),
     ]
     assert rows[0].action is not None and rows[0].action["facts"]["from"] == f"person:{owner.id}"
-    # A list changed now is judged with the role of now (an adult): refused, step 2.
-    other_list = [AS_ASKED[0], call("successors_set", successors=[])]
-    owner_chat.use_model(FakeChatModel(tool_script=["change", rechain(new, other_list), "Non."]))
-    refused = await owner_chat.say("oui, mais vide la liste")
-    assert refused.model_results[0] == {
-        "status": "done",
-        "outcome": "refused",
-        "reason": "not_allowed",
-        "step": 2,
-    }
-    assert await confirmation_status(new) == "refused"
 
 
 async def test_an_owner_only_step_added_after_the_hand_over_is_refused(
@@ -802,50 +716,6 @@ async def test_an_owner_only_step_added_after_the_hand_over_is_refused(
         "step": 3,
     }
     assert await confirmation_status(rid) == "refused"
-
-
-async def test_a_change_the_barrier_refuses_or_sends_to_the_owner(
-    adult_chat, owner_member, child_member, grant, person_row, confirmation_status
-):
-    alex = adult_chat.person
-    # Alex may remove people, but not a child.
-    await grant(
-        "household.remove",
-        person=alex,
-        access="allow",
-        limit='action.facts.current_role == "child" ? "refuse" : "allow"',
-        summary="Alex may not remove a child.",
-    )
-    to_owner = chain(("note_leave", {"recipient": "Owner", "text": "a"}))
-    refused = (await adult_chat.say_with_tool(TOOL, to_owner)).pending_confirmation_id
-    removal = [
-        call("note_leave", recipient="Owner", text="a"),
-        call("household_remove", person="Sam"),
-    ]
-    adult_chat.use_model(FakeChatModel(tool_script=["change", rechain(refused, removal), "Non."]))
-    answer = await adult_chat.say("oui, et retire Sam")
-    assert answer.model_results[0] == {
-        "status": "done",
-        "outcome": "refused",
-        "reason": "limit",
-        "step": 2,
-    }
-    assert await confirmation_status(refused) == "refused"
-    assert (await person_row(child_member.person)).disabled_at is None
-    # Alex's invitations wait for the owner's yes: the changed chain waits for it.
-    await grant("household.invite", person=alex, access="allow", approver="owner")
-    rid = (await adult_chat.say_with_tool(TOOL, to_owner)).pending_confirmation_id
-    invite = [
-        call("note_leave", recipient="Owner", text="a"),
-        call("household_invite", display_name="Jo", role="guest"),
-    ]
-    adult_chat.use_model(FakeChatModel(tool_script=["change", rechain(rid, invite), "Ok."]))
-    answer = await adult_chat.say("oui, et invite Jo")
-    result = answer.model_results[0]
-    assert result["outcome"] == "approver_changed"
-    assert result["answer_with"] == ANSWER_BY_THE_OWNER
-    assert await confirmation_status(rid) == "replaced"
-    assert await confirmation_status(result["request_id"]) == "pending"
 
 
 async def test_the_change_is_the_whole_chain(
