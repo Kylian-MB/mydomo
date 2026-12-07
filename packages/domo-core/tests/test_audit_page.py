@@ -20,10 +20,10 @@ import domo_core
 import pytest
 from domo_common.i18n import t
 from domo_common.meanings import SIGN, all_keys, has_meaning, holes
+from domo_core.access.models import Verdict
 from domo_core.accounts.sessions import SESSION_COOKIE, create_session
 from domo_core.audit import routes as audit_routes
 from domo_core.audit.log import FORBIDDEN_DETAIL_KEYS, append_audit
-from domo_core.confirmations.judge import Verdict
 from domo_core.confirmations.service import AmendOutcome, DecideOutcome
 from domo_core.people.acts import AUDIT_ACTION
 from domo_core.people.models import Act

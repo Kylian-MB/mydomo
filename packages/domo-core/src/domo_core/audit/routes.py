@@ -87,12 +87,10 @@ LINE_FACTS: Final[Mapping[str, Mapping[str, tuple[str, FactKind]]]] = {
     "spending.real_read": {"count": ("days", "count")},
     "spending.limit_set": {"amount": ("amount", "amount")},
     "models.level_set": {"model": ("model", "text")},
-    "policy.decision": {"decision": ("decision", "barrier")},
     "judge.verdict": {"decision": ("verdict", "verdict")},
     "confirmation.decided": {"decision": ("outcome", "outcome")},
     "chain.continued": {"count": ("steps", "count")},
     "chain.paused": {"step": ("step", "count")},
-    "chain.arrived": {"step": ("step", "count")},
     "chain.resumed": {"name": ("arrived", "person")},
     "chain.stopped": {"step": ("step", "count")},
     "rights.paused": {"name": ("person_id", "person"), "count": ("count", "count")},
@@ -148,6 +146,7 @@ LINE_FACTS: Final[Mapping[str, Mapping[str, tuple[str, FactKind]]]] = {
     "trust.corrected": {"name": ("about", "person")},
     # Which microphone, and for how long: never a word of the voice.
     "voice.stranger_paused": {"name": ("microphone", "text"), "count": ("minutes", "count")},
+    "voice.stranger_gesture": {"name": ("microphone", "text")},
 }
 
 # A kind of line said otherwise when one of its details is a text: that detail, and the line said

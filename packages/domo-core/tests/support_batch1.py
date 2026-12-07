@@ -9,6 +9,7 @@ condition dite en mots"). The fake model's judge then answers what the test scri
 
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -20,6 +21,7 @@ from domo_core.access.grants import Bounds, On
 from domo_core.access.models import AccessLock
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY, on_his_own_tables
 from domo_core.llm.catalog import UNKNOWN_PRICES, shipped_catalog
 from domo_core.llm.models import Provider, ProviderModel, new_provider_id
 from domo_core.llm.picker import ModelPicker
@@ -28,6 +30,8 @@ from domo_core.llm.spending import reserve
 from domo_core.llm.spending_models import ModelCall, SpendingLimit
 from domo_core.madetools.models import ActionKind, MadeTool, MadeToolVersion
 from domo_core.madetools.service import fingerprint
+from domo_core.tools.context import ToolContext
+from domo_core.tools.registry import TOOLS
 from fakes import FakeAsk, FakeSandbox
 from pydantic import JsonValue
 from sqlalchemy import select
@@ -287,3 +291,37 @@ async def offered_in_a_turn(chat: ChatPilot) -> tuple[set[str], str]:
     main = [call for call in chat.server.calls[first:] if call.tools]
     assert main, "the turn offered no tool"
     return {tool.name for tool in main[0].tools}, main[0].system
+
+
+# --- a call's context, a note left (as ``test_notes`` and ``test_notes_of_domo`` make them, which
+# this batch does not import: another batch rewrites them) ---------------------------------------
+
+
+def call_context(
+    person: Person, session_factory: Any, clock: Any, *, described: Any = None, said: Any = None
+) -> ToolContext:
+    """The context of a call of ``person``'s, in a conversation of no consequence."""
+    return ToolContext(
+        session_factory=session_factory,
+        actor=actor_of(person),
+        person=person,
+        conversation_id=uuid.uuid4(),
+        origin="https://domo.example.com/",
+        gatekeeper=None,  # type: ignore[arg-type]
+        clock=clock,
+        registry=TOOLS,
+        policy=DEFAULT_POLICY,
+        reply_message_id=None,
+        described_action=described,
+        said=said,
+    )
+
+
+def alone(ctx: ToolContext) -> ToolContext:
+    """``ctx`` for a turn the assistant acts in on his own, as the core makes one."""
+    return replace(ctx, on_his_own=True, policy=on_his_own_tables(ctx.policy))
+
+
+async def leave(ctx: ToolContext, recipient: str, text: str = "Hi", **more: Any) -> Any:
+    """A note to ``recipient`` left through the real tool."""
+    return await TOOLS["note_leave"].execute({"recipient": recipient, "text": text, **more}, ctx)
