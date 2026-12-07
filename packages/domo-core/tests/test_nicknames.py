@@ -343,9 +343,9 @@ async def test_the_card_and_the_judge_read_the_whole_name_for_a_nickname(
     assert "“Dana Moreau”" in card and "Juju" not in card
     [judged] = model.judge_calls()
     told = json.dumps([dump(item) for item in judged.messages], ensure_ascii=False)
-    # The judge never reads the nickname as a name of the house (its dossier names the act by its
-    # target, not by the card's words: ledger B14).
-    assert "“Juju”" not in told and f"person:{dana.id}" in told
+    # The judge never reads the nickname as a name of the house: its dossier says the act in
+    # plain words, with the whole name, as the card does (only the person's own words say "Juju").
+    assert "“Juju”" not in told and "“Dana Moreau”" in told
 
 
 # --- whose words name the people: an approver's change, a chain that waits ------------------------

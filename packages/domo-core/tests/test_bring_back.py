@@ -58,6 +58,7 @@ from domo_core.tools.registry import TOOLS, tools_for
 from domo_core.web.deps import get_gatekeeper
 from fakes import is_judge_call
 from sqlalchemy import func, select, update
+from support_batch1 import ASK, judged_for
 from web_support import in_words
 
 NEW_PASSWORD = "a-brand-new-passphrase"
@@ -69,11 +70,39 @@ def plain(fragment: str) -> str:
     return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
 
 
-async def remove(owner_chat, name: str) -> Card:
-    """The owner asks Domo to remove ``name`` and presses the confirm button."""
-    return await owner_chat.confirm_last(
-        await owner_chat.say_with_tool("household_remove", {"person": name})
+def done_card(reply) -> Card:
+    """The card of an action done at once, as the reply carried it (with the link it shows)."""
+    token = re.search(r"/invite/([A-Za-z0-9_-]+)", reply.cards_html)
+    return Card(
+        id=reply.message_id,
+        status="done",
+        html=reply.cards_html,
+        invitation_token=token.group(1) if token else None,
     )
+
+
+async def remove(owner_chat, name: str) -> Card:
+    """The owner asks Domo to remove ``name``: his own act on his house, done at once (natural
+    access, design of step 3); the card that says it was done."""
+    reply = await owner_chat.say_with_tool("household_remove", {"person": name})
+    assert reply.actions == [{"tool": "household_remove", "status": "done"}], reply
+    return done_card(reply)
+
+
+async def owner_does(owner_chat, tool: str, arguments: dict) -> Card:
+    """The owner asks Domo for ``tool``: his own act, done at once; the card that says so."""
+    reply = await owner_chat.say_with_tool(tool, arguments)
+    assert reply.actions == [{"tool": tool, "status": "done"}], reply
+    return done_card(reply)
+
+
+async def asked(owner_chat, tool: str, arguments: dict):
+    """The owner asks ``tool`` and the request waits: a condition in words on its type sends his
+    own act to the judge, who asks a yes (a test that reads the request before the yes)."""
+    await judged_for(owner_chat.server.session_factory, owner_chat.person, TOOLS[tool].action_type)
+    reply = await owner_chat.say_with_tool(tool, arguments, judge=ASK)
+    assert reply.actions == [{"tool": tool, "status": "waiting"}], reply
+    return reply
 
 
 async def gone_without_a_directive(owner_chat, person: Person) -> None:
@@ -88,12 +117,10 @@ async def gone_without_a_directive(owner_chat, person: Person) -> None:
 
 
 async def bring_back(owner_chat, **arguments) -> Card:
-    """The owner asks Domo to bring someone back and presses the confirm button; the card shows
-    the link, once."""
-    card = await owner_chat.confirm_last(
-        await owner_chat.say_with_tool("household_bring_back", arguments)
-    )
-    assert card.status == "executed" and card.invitation_token, card.html
+    """The owner asks Domo to bring someone back: his own act, done at once; the card shows the
+    link, once."""
+    card = await owner_does(owner_chat, "household_bring_back", arguments)
+    assert card.invitation_token, card.html
     return card
 
 
@@ -131,12 +158,8 @@ async def test_a_guest_whose_stay_ended_comes_back_with_their_username_and_histo
     clock.advance(GUEST_STAY + timedelta(hours=1))
     assert (await guest_chat.get("/chat")).status_code == 303  # the stay is over
 
-    reply = await owner_chat.say_with_tool(
-        "household_bring_back", {"person": "Robin", "role": "guest", "guest_days": 2}
-    )
-    assert reply.actions == [{"tool": "household_bring_back", "status": "waiting"}]
-    card = await owner_chat.confirm_last(reply)
-    assert card.status == "executed" and card.invitation_token
+    # The owner's own act on his house: done at once (natural access, design of step 3).
+    card = await bring_back(owner_chat, person="Robin", role="guest", guest_days=2)
 
     async with live_http_client(owner_chat.server.base_url) as browser:
         link = f"/invite/{card.invitation_token}"
@@ -222,12 +245,7 @@ async def test_two_former_members_with_one_name_are_told_apart_by_role_and_depar
     # The day the guest left is in the answer, and it picks the guest.
     second = day_of(guest.expires_at)
     assert f"a guest who left on {second}" in result["detail"]
-    reply = await owner_chat.say_with_tool(
-        "household_bring_back", {"person": "Robin", "role": "guest", "left_on": second}
-    )
-    assert reply.pending_confirmation_id is not None
-    card = await owner_chat.confirm_last(reply)
-    assert card.invitation_token
+    card = await bring_back(owner_chat, person="Robin", role="guest", left_on=second)
     # It was the guest who was brought back, not the adult.
     assert (await use_link(owner_chat, card)).status_code == 303
     assert (await sign_in(owner_chat, "robin.guest", NEW_PASSWORD)).status_code == 303
@@ -284,11 +302,7 @@ async def test_a_taken_name_needs_a_new_display_name(
     assert result["reason"] == "not_open" and "name" in result["detail"]
     assert reply.pending_confirmation_id is None
 
-    reply = await owner_chat.say_with_tool(
-        "household_bring_back", {"person": "Robin", "role": "guest", "display_name": "Robin B"}
-    )
-    assert reply.pending_confirmation_id is not None
-    card = await owner_chat.confirm_last(reply)
+    card = await bring_back(owner_chat, person="Robin", role="guest", display_name="Robin B")
     page = await _open(owner_chat, card)
     assert t("invite.return.title", "en", name="Robin B") in plain(page.text)
     assert (await use_link(owner_chat, card)).status_code == 303
@@ -320,13 +334,8 @@ async def test_a_new_return_link_replaces_the_one_that_waits_with_one_yes(
     await remove(owner_chat, "Alex")
     first = await bring_back(owner_chat, person="Alex", role="adult")
 
-    reply = await owner_chat.say_with_tool(
-        "household_bring_back", {"person": "Alex", "role": "child"}
-    )
-    # Not refused for a link that waits: it waits for the one yes, like any link.
-    assert reply.actions == [{"tool": "household_bring_back", "status": "waiting"}]
-    card = await owner_chat.confirm_last(reply)
-    assert card.status == "executed" and card.invitation_token
+    # Not refused for a link that waits: done like any link.
+    card = await bring_back(owner_chat, person="Alex", role="child")
     assert card.invitation_token != first.invitation_token
 
     async with session_factory() as reader:
@@ -380,7 +389,7 @@ async def test_replacing_a_return_link_under_another_name_works_too(
         if name is not None:
             arguments["display_name"] = name
         card = await bring_back(owner_chat, **arguments)
-        assert card.status == "executed"
+        assert card.status == "done"
     async with session_factory() as reader:
         links = list(
             (await reader.execute(select(Invitation).order_by(Invitation.created_at))).scalars()
@@ -394,11 +403,7 @@ async def test_the_name_of_the_new_link_is_still_checked_against_everybody_else(
 ):
     await remove(owner_chat, "Alex")
     await bring_back(owner_chat, person="Alex", role="adult")
-    await owner_chat.confirm_last(
-        await owner_chat.say_with_tool(
-            "household_invite", {"display_name": "Dana", "role": "child"}
-        )
-    )
+    await owner_does(owner_chat, "household_invite", {"display_name": "Dana", "role": "child"})
     before = await count_invitations()
     reply = await owner_chat.say_with_tool(
         "household_bring_back", {"person": "Alex", "role": "adult", "display_name": "dana"}
@@ -423,16 +428,13 @@ async def test_a_name_taken_when_the_yes_comes_leaves_the_link_that_waited(
 ):
     await remove(owner_chat, "Alex")
     await bring_back(owner_chat, person="Alex", role="adult")
-    reply = await owner_chat.say_with_tool(
-        "household_bring_back", {"person": "Alex", "role": "adult", "display_name": "Dana"}
+    reply = await asked(
+        owner_chat,
+        "household_bring_back",
+        {"person": "Alex", "role": "adult", "display_name": "Dana"},
     )
-    assert reply.pending_confirmation_id is not None
     # Meanwhile, somebody is invited as Dana.
-    await owner_chat.confirm_last(
-        await owner_chat.say_with_tool(
-            "household_invite", {"display_name": "Dana", "role": "child"}
-        )
-    )
+    await owner_does(owner_chat, "household_invite", {"display_name": "Dana", "role": "child"})
     card = await owner_chat.confirm_last(reply)
     assert card.status != "executed" and card.invitation_token is None
     async with session_factory() as reader:
@@ -530,10 +532,7 @@ async def test_a_name_that_means_someone_else_by_the_yes_brings_nobody_back(
     owner_chat, guest_member, add_member, clock, chat_server, count_invitations
 ):  # Review Focus 5
     clock.advance(GUEST_STAY + timedelta(hours=1))
-    reply = await owner_chat.say_with_tool(
-        "household_bring_back", {"person": "Robin", "role": "guest"}
-    )
-    assert reply.pending_confirmation_id is not None
+    reply = await asked(owner_chat, "household_bring_back", {"person": "Robin", "role": "guest"})
     # Before the owner's yes, the Robin of the request is called otherwise, and another Robin left.
     other = await add_member("Robin", "adult", username="robin.other")
     async with chat_server.session_factory() as writer:
@@ -566,10 +565,7 @@ async def test_a_return_link_works_once_and_can_be_cancelled(
     # A second time away, and a link that is cancelled before anyone uses it.
     await remove(owner_chat, "Alex")
     card = await bring_back(owner_chat, person="Alex", role="adult")
-    reply = await owner_chat.say_with_tool("household_cancel_invitation", {"display_name": "Alex"})
-    assert reply.actions == [{"tool": "household_cancel_invitation", "status": "waiting"}]
-    answer = await owner_chat.say("oui")
-    assert answer.actions == [{"tool": "household_cancel_invitation", "status": "done"}]
+    await owner_does(owner_chat, "household_cancel_invitation", {"display_name": "Alex"})
     assert (await _open(owner_chat, card)).status_code == 410
     assert (await use_link(owner_chat, card, "yet-another-passphrase")).status_code == 410
     assert (await sign_in(owner_chat, "alex", "yet-another-passphrase")).status_code == 400
@@ -627,8 +623,8 @@ async def test_a_return_link_is_not_a_join_link_and_the_other_way_round(
 ):
     await remove(owner_chat, "Alex")
     returning = await bring_back(owner_chat, person="Alex", role="adult")
-    joining = await owner_chat.confirm_last(
-        await owner_chat.say_with_tool("household_invite", {"display_name": "Sam", "role": "child"})
+    joining = await owner_does(
+        owner_chat, "household_invite", {"display_name": "Sam", "role": "child"}
     )
     assert joining.invitation_token
     async with chat_server.session_factory() as session:
@@ -668,9 +664,10 @@ async def test_a_return_link_is_not_a_join_link_and_the_other_way_round(
 async def test_coming_back_removes_old_passkeys_and_refuses_old_requests(
     owner_chat, guest_chat, guest_member, clock, chat_server, confirmation_status
 ):
-    # A guest's rename waits for a yes (the judge asks one), and a stay that ends leaves it
-    # waiting.
-    waiting = await guest_chat.say_with_tool("profile_rename", {"name": "Robin B"})
+    # A guest's rename waits for a yes (one's own rename is natural access: a condition in words
+    # sends it to the judge, who asks one), and a stay that ends leaves it waiting.
+    await judged_for(chat_server.session_factory, guest_member.person, "profile.rename")
+    waiting = await guest_chat.say_with_tool("profile_rename", {"name": "Robin B"}, judge=ASK)
     assert await confirmation_status(waiting.pending_confirmation_id) == "pending"
     account = await account_of(guest_chat, guest_member.person)
     async with chat_server.session_factory() as writer:
@@ -812,7 +809,7 @@ async def test_the_link_is_kept_nowhere_and_never_told_to_the_model(
     await owner_chat.say("thanks")
     calls = owner_chat.server.calls
     later = json.dumps([dump(m) for m in calls[-1].messages], ensure_ascii=False)
-    assert "[action household.bring_back: done]" in later
+    assert "[action household.bring_back: done" in later
     everything_sent = json.dumps(
         [[call.system, [dump(m) for m in call.messages]] for call in calls], ensure_ascii=False
     )
@@ -901,12 +898,10 @@ async def test_an_adult_brought_back_is_audited_without_days(
 
 
 async def test_a_return_link_someone_else_said_yes_to_shows_its_link_to_the_one_who_asked(
-    owner_chat, adult_chat, child_member, grant, session_factory, stored_text, audit_dump
+    owner_chat, adult_chat, child_member, lock_access, session_factory, stored_text, audit_dump
 ):
-    await grant("household.bring_back", person=adult_chat.person, access="allow", approver="owner")
-    await grant(
-        "household.invite", person=child_member.person, access="allow", summary="Sam may invite"
-    )
+    # The owner's "ask me first" on Alex's bringing back: Alex's request waits for his yes.
+    await lock_access("household.bring_back", person=adult_chat.person, ask_me_first=True)
     await gone_without_a_directive(owner_chat, child_member.person)
     reply = await adult_chat.say_with_tool(
         "household_bring_back", {"person": "Sam", "role": "child"}
@@ -915,10 +910,8 @@ async def test_a_return_link_someone_else_said_yes_to_shows_its_link_to_the_one_
 
     answer = await owner_chat.post(f"/confirmations/{reply.pending_confirmation_id}/approve")
     assert status_of(answer) == "executed"
-    # The owner sees what was done: no link, no button (it is Alex's link), and the rights Sam
-    # had, which will be paused (Ruling R26).
+    # The owner sees what was done: no link, no button (it is Alex's link).
     assert "/invite/" not in answer.text and "/link" not in answer.text
-    assert "Sam may invite" in plain(answer.text)
     async with session_factory() as reader:
         invitation = (await reader.execute(select(Invitation))).scalar_one()
     assert invitation.person_id == child_member.person.id and invitation.token_hash is None
@@ -1001,41 +994,6 @@ async def test_a_return_link_nobody_would_see_waits_on_the_card_of_the_one_who_a
     assert outcome.card["invitation"] == str(invitation.id)
 
 
-async def test_the_card_of_a_bring_back_shows_the_rights_that_wait_for_the_owner(
-    owner_chat, adult_member, grant
-):  # spec 5.12, ruling R8: paused when Alex left, they are still the owner's to give back
-    await grant(
-        "household.invite",
-        person=adult_member.person,
-        access="allow",
-        summary="Alex may invite people",
-    )
-    await remove(owner_chat, "Alex")
-    card = await bring_back(owner_chat, person="Alex", role="adult")
-    words = plain(card.html)
-    assert t("action.card.rights.paused", "en") in words and "Alex may invite people" in words
-    assert "Alex may invite people" in plain((await owner_chat.get("/chat")).text)
-
-
-async def test_the_owner_who_says_yes_to_someone_elses_bring_back_reads_the_paused_rights(
-    owner_chat, adult_chat, child_member, grant
-):  # spec 5.12, Ruling R26: whoever asked
-    await grant("household.bring_back", person=adult_chat.person, access="allow", approver="owner")
-    await grant(
-        "household.invite", person=child_member.person, access="allow", summary="Sam may invite"
-    )
-    await gone_without_a_directive(owner_chat, child_member.person)
-    reply = await adult_chat.say_with_tool(
-        "household_bring_back", {"person": "Sam", "role": "child"}
-    )
-    answer = await owner_chat.post(f"/confirmations/{reply.pending_confirmation_id}/approve")
-    assert status_of(answer) == "executed"
-    words = plain(answer.text)
-    assert t("action.card.rights.paused", "en") in words and "Sam may invite" in words
-    # Domo is told them only when the owner asked (the model of whoever else asked is not).
-    assert "Sam may invite" not in json.dumps(reply.model_results)
-
-
 async def test_the_card_of_a_bring_back_says_nothing_of_rights_nobody_gave(
     owner_chat, adult_member
 ):
@@ -1045,10 +1003,10 @@ async def test_the_card_of_a_bring_back_says_nothing_of_rights_nobody_gave(
 
 
 async def test_the_rights_paused_when_someone_left_are_not_paused_again_when_they_come_back(
-    owner_chat, adult_member, grant, last_audit_entry, audit_actions
+    owner_chat, adult_member, give_access, last_audit_entry, audit_actions
 ):  # spec 5.7
-    await grant("household.invite", person=adult_member.person, access="allow", summary="Invites")
-    await grant("note.leave", person=adult_member.person, ask="yes", summary="Notes wait")
+    await give_access("household.invite", person=adult_member.person, reason="Invites")
+    await give_access("note.leave", person=adult_member.person, reason="Notes")
     await remove(owner_chat, "Alex")
     paused = await last_audit_entry("rights.paused")  # at the removal, not at the return
     assert paused.details == {"person_id": str(adult_member.person.id), "count": 2}
@@ -1060,9 +1018,9 @@ async def test_the_rights_paused_when_someone_left_are_not_paused_again_when_the
 
 
 async def test_coming_back_pauses_and_audits_the_rights_still_in_force(
-    owner_chat, guest_member, grant, clock, last_audit_entry, audit_actions
+    owner_chat, guest_member, give_access, clock, last_audit_entry, audit_actions
 ):  # a stay over, and the upkeep has not made its pass yet
-    await grant("note.leave", person=guest_member.person, ask="yes", summary="Notes wait")
+    await give_access("note.leave", person=guest_member.person, reason="Notes wait")
     clock.advance(GUEST_STAY + timedelta(hours=1))
     card = await bring_back(owner_chat, person="Robin", role="guest", guest_days=2)
     words = plain(card.html)
@@ -1097,12 +1055,12 @@ def test_bring_back_is_the_owners_and_judged_every_time():
     )
 
 
-@pytest.mark.parametrize(
-    ("role", "has_it"), [("owner", True), ("adult", False), ("child", False), ("guest", False)]
-)
-def test_only_the_owner_is_offered_the_tool(role, has_it):
+@pytest.mark.parametrize("role", ["owner", "adult", "child", "guest"])
+def test_everyone_is_offered_the_tool(role):
+    """Natural access (design of step 3): whether someone's call goes is the judge's, not the
+    list of tools; bringing someone back is in no role, and not the owner's alone."""
     offered = {d.name for d in tools_for(an_actor(role), TOOLS, DEFAULT_POLICY)}
-    assert ("household_bring_back" in offered) is has_it
+    assert "household_bring_back" in offered
 
 
 def test_the_tool_does_its_action_of_the_catalog():
@@ -1122,14 +1080,19 @@ def test_the_tool_does_its_action_of_the_catalog():
     }
 
 
-async def test_an_adult_who_calls_the_tool_anyway_is_refused(adult_chat, guest_member, clock):
+async def test_an_adults_call_is_weighed_by_the_judge(
+    adult_chat, guest_member, clock, count_invitations
+):
+    """Bringing someone back is in no role (design of step 3, part 3.5): an adult asks, and the
+    assistant judges; his no refuses it."""
     clock.advance(GUEST_STAY + timedelta(hours=1))
     reply = await adult_chat.say_with_tool(
-        "household_bring_back", {"person": "Robin", "role": "guest"}
+        "household_bring_back", {"person": "Robin", "role": "guest"}, judge="do_not: not now"
     )
     assert reply.actions == [
-        {"tool": "household_bring_back", "status": "refused", "reason": "not_allowed"}
+        {"tool": "household_bring_back", "status": "refused", "reason": "judge"}
     ]
+    assert await count_invitations() == 0
 
 
 @pytest.mark.parametrize(

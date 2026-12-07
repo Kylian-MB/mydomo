@@ -388,36 +388,35 @@ async def test_the_owner_may_entrust_a_device_too(owner_chat):
     assert len(CODE.findall(reply.cards_html)) == 1
 
 
-async def test_a_child_or_a_guest_may_not_unless_the_owner_gives_the_right(
-    child_chat, guest_chat, grant, revoke_right, session_factory
+async def test_a_child_or_a_guest_entrusts_their_own_device_unless_a_lock_keeps_it(
+    child_chat, guest_chat, lock_access, end_access, session_factory
 ):
+    """What the code fixed for a child is gone (design of step 3, part 3.8): a device of one's
+    own is one's own (natural access, part 3.3), a child's and a guest's too; a lock the owner sets
+    keeps it from them alone, whatever the judge would say."""
+    locks = {}
     for chat in (child_chat, guest_chat):
-        assert "device_entrust" not in [
+        assert "device_entrust" in [
             d.name for d in tools_for(an_actor(chat.person.role), TOOLS, DEFAULT_POLICY)
         ]
-        reply = await chat.say_with_tool("device_entrust", {}, judge="do")
-        assert reply.actions == [
+        reply = await chat.say_with_tool("device_entrust", {}, judge="do_not: never asked")
+        assert reply.actions == [{"tool": "device_entrust", "status": "done"}]
+        assert len(CODE.findall(reply.cards_html)) == 1
+        locks[chat.person.id] = await lock_access("device.entrust", person=chat.person)
+    async with session_factory() as reader:
+        pairings = len((await reader.execute(select(DevicePairing))).all())
+    for chat in (child_chat, guest_chat):
+        again = await chat.say_with_tool("device_entrust", {}, judge="do")
+        assert again.actions == [
             {"tool": "device_entrust", "status": "refused", "reason": "not_allowed"}
         ]
-        assert not CODE.findall(reply.cards_html)
+        assert not CODE.findall(again.cards_html)
     async with session_factory() as reader:
-        assert (await reader.execute(select(DevicePairing))).first() is None
-    # Reserved to adults (ruling 16): the owner's right for the child opens it, an adult agreeing
-    # first unless that right says the child agrees for themselves.
-    opened = await grant("device.entrust", person=child_chat.person, access="allow")
-    waiting = await child_chat.say_with_tool("device_entrust", {}, judge="do")
-    assert waiting.actions == [{"tool": "device_entrust", "status": "waiting"}]
-    assert waiting.model_results[-1]["by"] == "an adult"
-    await revoke_right(opened)
-    await grant("device.entrust", person=child_chat.person, access="allow", approver="self")
+        assert len((await reader.execute(select(DevicePairing))).all()) == pairings
+    # Lifted for the child alone: the guest's lock still holds.
+    await end_access(locks[child_chat.person.id])
     reply = await child_chat.say_with_tool("device_entrust", {}, judge="do")
     assert reply.actions == [{"tool": "device_entrust", "status": "done"}]
-    assert len(CODE.findall(reply.cards_html)) == 1
-    # The right is the child's own: the guest is still refused.
-    again = await guest_chat.say_with_tool("device_entrust", {}, judge="do")
-    assert again.actions == [
-        {"tool": "device_entrust", "status": "refused", "reason": "not_allowed"}
-    ]
 
 
 def context_of(person: Person, session_factory, clock, **more) -> ToolContext:
@@ -594,19 +593,18 @@ async def test_an_adult_does_not_remove_the_device_of_another_but_the_owner_does
 
 
 async def test_removing_is_described_by_whose_device_and_never_its_name(
-    adult_chat, session_factory, live_clock, last_audit_entry
+    adult_chat, session_factory, live_clock
 ):
+    """What access reads of a removal (the journal no longer keeps the code's decisions): whose
+    device it is, never its name."""
     async with session_factory() as writer:
         device, _ = await paired(writer, adult_chat.person, "Alex laptop", at=live_clock())
         await writer.commit()
-    await adult_chat.say_with_tool("device_remove", {"device": "Alex laptop"})
-    decision = await last_audit_entry("policy.decision")
-    assert decision.details["action_type"] == "device.remove"
-    assert decision.details["facts"] == {
-        "person": f"person:{adult_chat.person.id}",
-        "is_self": True,
-    }
-    assert "laptop" not in json.dumps(decision.details).lower()
+    ctx = context_of(adult_chat.person, session_factory, live_clock)
+    described = await TOOLS["device_remove"].describe({"device": "Alex laptop"}, ctx.actor, ctx)
+    assert described.action_type == "device.remove"
+    assert described.facts == {"person": f"person:{adult_chat.person.id}", "is_self": True}
+    assert "laptop" not in json.dumps([described.target, dict(described.facts)]).lower()
 
 
 async def test_a_request_that_waits_is_still_about_the_same_device(

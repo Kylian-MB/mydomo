@@ -20,6 +20,7 @@ from domo_core.actions.catalog import (
     KNOWN_ACTIONS,
     OWNER_ONLY_ACTIONS,
     PolicyTables,
+    rights_type,
 )
 from domo_core.actions.described import DescribedAction
 from domo_core.household.models import Invitation
@@ -617,7 +618,13 @@ def test_a_lock_on_a_person_hides_its_tool_from_them_alone():  # spec 5.9
     locked = gates(sam, a_rule("lock", "household.invite"))
     shown = names(tools_for(sam, TOOLS, DEFAULT_POLICY, gates=locked))
     assert "household_invite" not in shown
-    assert shown == [name for name in _all_but_the_owner_s() if name != "household_invite"]
+    # The lock covers what follows inviting's rules too (``RIGHTS_OF``: giving a link again).
+    assert "invitation_link_again" not in shown
+    assert shown == [
+        name
+        for name in _all_but_the_owner_s()
+        if rights_type(TOOLS[name].action_type) != "household.invite"
+    ]
     assert "household_invite" in names(tools_for(jo, TOOLS, DEFAULT_POLICY, gates=gates(jo)))
 
 

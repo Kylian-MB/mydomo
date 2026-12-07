@@ -452,8 +452,9 @@ async def test_a_sleeping_access_under_a_directive_does_not_wake(owner_chat: Cha
         await writer.commit()
     await owner_chat.say("Tom is back.")
     [refused] = await reviewed(owner_chat, his("household_bring_back", person="Tom"))
-    # The tool keeps a withdrawn person out itself.
-    assert (refused["status"], refused["reason"]) == ("invalid", "not_possible")
+    # The owner's directive binds the assistant too: access refuses it before the tool is reached
+    # (it would keep a withdrawn person out itself).
+    assert (refused["status"], refused["reason"]) == ("refused", "owner_directive"), refused
     async with server.session_factory() as reader:
         assert tom.id not in {p.id for p in await active_persons(reader, owner_chat.clock())}
 
