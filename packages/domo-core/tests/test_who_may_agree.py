@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import domo_core
+from access_support import yes_to
 from domo_core.access.actor import Actor, domo_actor
 from domo_core.actions.catalog import DEFAULT_POLICY, an_adult_agrees_for
 from domo_core.actions.described import DescribedAction
@@ -161,3 +162,21 @@ def test_one_rule_says_when_an_adult_agrees_for_a_child():
     # Neither level 0 nor who answers for a thing branch on a role's name for it.
     for module in ("access/level0.py", "access/decide.py", "actions/subjects.py"):
         assert 'role == "child"' not in (SOURCE / module).read_text(encoding="utf-8"), module
+
+
+async def test_an_adult_s_ask_me_first_on_a_child_s_rename_runs_at_the_adult_s_yes(
+    session_factory, lock_access
+):
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "child"))
+    dana, paul = people["Dana"], people["Paul"]
+    await lock_access("profile.rename", person=paul, by=dana, ask_me_first=True)
+    ctx, reply_id, _ = await _turn(session_factory, paul)
+    rename = ToolCall("r", "profile_rename", json.dumps({"name": "Paulo"}))
+    record = await handle_tool_call(rename, ctx=ctx, reply_id=reply_id)
+    assert record.status == "waiting", record.model_result
+    [request] = await _requests(session_factory)
+    assert (request.concerned_id, request.asked_by) == (dana.id, "rule")
+    # The one who set "ask me first" answers for it, though the name is Paul's: her yes is never
+    # read as the yes of someone the thing no longer concerns.
+    outcome, ran = await yes_to(ctx, request.id, dana)
+    assert outcome == "executed", ran

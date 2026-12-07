@@ -147,6 +147,9 @@ async def decided(
 ) -> Outcome | Undecided:
     """Whether the call runs now (see the module docstring); ``danger``: the real danger Domo
     said for it (``emergency``), which the judge reads when a lock forbids it."""
+    # Here, not at the top: the describing reads the confirmations, which read this.
+    from domo_core.confirmations.describe import describe_for_people
+
     things: tuple[UUID, ...] = ()
     unknown = False
     with anyio.move_on_after(_FACTS_SECONDS + JUDGE_SECONDS):
@@ -168,7 +171,9 @@ async def decided(
                     words=_words(ctx),
                     memories=await _memories(session, sorted(ctx.memories_found)),
                     idea=None if idea is None else (idea.reason or "his own idea"),
-                    says=action.target or "",
+                    # What the call does in plain words, as a chain's steps are told: never a
+                    # bare id the judge cannot read ("person:<id>").
+                    says=describe_for_people(action, arguments, REFERENCE),
                     extra={} if danger is None else {"danger": danger},
                 )
                 judge = AccessJudge(session, model, context, local)

@@ -197,24 +197,27 @@ async def stored_request(chat: ChatPilot, confirmation_id) -> Confirmation:
         return found
 
 
-async def test_the_card_of_a_request_made_with_sam_says_samuel(owner_chat: ChatPilot, add_member):
+async def test_the_card_of_a_request_made_with_sam_says_samuel(
+    owner_chat: ChatPilot, adult_chat: ChatPilot, add_member
+):
     samuel = await add_member("Samuel", "adult")
-    model = owner_chat.use_model(
+    # An adult asks it: the house's people are no natural access, the judge weighs it and asks.
+    model = adult_chat.use_model(
         FakeChatModel(
             tool_script=[call("household_remove", {"person": "Sam"}, "c1"), "Shall I?"],
             judge="yes",
         )
     )
-    reply = await owner_chat.say("Remove Sam")
+    reply = await adult_chat.say("Remove Sam")
     assert reply.actions == [{"tool": "household_remove", "status": "waiting"}]
-    request = await stored_request(owner_chat, reply.pending_confirmation_id)
+    request = await stored_request(adult_chat, reply.pending_confirmation_id)
     # What is stored and run names him whole...
     assert dict(request.arguments) == {"person": "Samuel"}
     assert request.action["target"] == f"person:{samuel.id}"
     # ...and so do the card, the page and the judge: never "Sam" alone.
     card = html.unescape(re.sub(r"<[^>]+>", " ", reply.cards_html))
     assert "“Samuel”" in card and "“Sam”" not in card
-    page = html.unescape((await owner_chat.get("/chat")).text)
+    page = html.unescape((await adult_chat.get("/chat")).text)
     assert "“Samuel”" in page and "“Sam”" not in page
     [judged] = model.judge_calls()
     told = json.dumps([dump(item) for item in judged.messages], ensure_ascii=False)
@@ -236,7 +239,7 @@ async def test_remove_sam_while_sams_invitation_waits_removes_nobody(
         assert found is not None and found.disabled_at is None
 
 
-async def test_a_chain_names_whom_its_steps_act_on_whole(owner_chat: ChatPilot, add_member):
+async def test_a_chain_names_whom_its_steps_act_on_whole(adult_chat: ChatPilot, add_member):
     await add_member("Samuel", "adult", username="samuel")
     chain = {
         "steps": [
@@ -244,8 +247,9 @@ async def test_a_chain_names_whom_its_steps_act_on_whole(owner_chat: ChatPilot, 
             {"tool": "note_leave", "arguments": {"recipient": "sam", "text": "Welcome back"}},
         ]
     }
-    reply = await owner_chat.say_with_tool("do_in_order", chain, judge="yes")
-    request = await stored_request(owner_chat, reply.pending_confirmation_id)
+    # An adult asks it: the judge weighs the change of role, and asks.
+    reply = await adult_chat.say_with_tool("do_in_order", chain, judge="ask: sure?")
+    request = await stored_request(adult_chat, reply.pending_confirmation_id)
     steps = request.arguments["steps"]
     assert steps[0]["arguments"]["person"] == "Samuel"
     assert steps[1]["arguments"]["recipient"] == "Samuel"
