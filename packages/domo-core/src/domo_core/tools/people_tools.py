@@ -26,7 +26,7 @@ household relays the wish of someone else, which he judges.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time
 from typing import Final, cast, get_args
 from uuid import UUID
@@ -36,7 +36,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
 from domo_core.access.gate import gate_of
-from domo_core.access.models import AccessGrant
+from domo_core.access.models import STARTING_ROLES, AccessGrant
+from domo_core.access.question import rules_of
 from domo_core.accounts.models import Account, Person, Standing
 from domo_core.accounts.sessions import is_active
 from domo_core.actions.described import DescribedAction
@@ -640,7 +641,18 @@ async def _may_look_at_others(session: AsyncSession, ctx: ToolContext, actor: Ac
     if actor.subject != "person":
         return False
     gate = await gate_of(session, actor, ctx.policy, ctx.clock())
-    return gate.granted("people.look")
+    if not gate.open("people.look"):
+        return False
+    # Every starting role holds ``people.look`` for each one's own record (ledger R12): that
+    # grant opens nobody else's, so the grants are read again without those roles. Any other
+    # grant on the type counts here, with words or hours too: access reads those at the call.
+    who = replace(gate.who, roles=gate.who.roles - frozenset(STARTING_ROLES.values()))
+    rules = await rules_of(session, who, local_now=gate.now or ctx.clock())
+    return any(
+        rule.kind == "grant"
+        and (rule.scope_kind, rule.scope) in (("type", "people.look"), ("all", ""))
+        for rule in rules
+    )
 
 
 class RecordLook:

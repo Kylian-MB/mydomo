@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 from domo_core.access.actor import Actor, domo_actor
+from domo_core.access.decide import Verdict
+from domo_core.access.models import AccessGrant
 from domo_core.accounts.actors import actor_of, is_child
 from domo_core.accounts.models import Account, Person
 from domo_core.actions import open_catalog
@@ -22,7 +24,6 @@ from domo_core.actions.catalog import (
 )
 from domo_core.audit.models import AuditEntry
 from domo_core.chat.models import MessageAction
-from domo_core.confirmations.judge import Judgement, fallback
 from domo_core.confirmations.models import Confirmation
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.conversation.visits import what_is_new
@@ -42,12 +43,12 @@ from domo_core.people import records, whose
 from domo_core.people.acts import why
 from domo_core.people.directives import set_directive, under_directive
 from domo_core.people.models import PersonAct, PersonLink
-from domo_core.policy.models import PolicyRight
 from domo_core.tools.context import InvalidArguments
 from domo_core.tools.registry import TOOLS
 from domo_core.trust.models import TrustFact
 from fakes import FakeAsk, FakeRefused
 from sqlalchemy import func, select
+from support_batch3 import facts_seen, judge_seeing
 from test_concerned_person import _facts, _judge, _people, _turn
 from test_madetools_handover import BEGIN, add_tool, by_program, deps_of
 from test_madetools_means import launched
@@ -55,6 +56,8 @@ from test_own_idea import LIVE, mark
 
 NOW = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
 WHY = "Paul says his friend Tom comes on Saturday"
+# A judge that stays silent: what the fallback of design 3.4 answers for an idea of his.
+SILENT = Verdict("do_not", reason="", fallback=True)
 
 
 class Ticking:
@@ -119,14 +122,8 @@ async def test_a_child_talking_of_a_friend_lets_the_assistant_open_a_record_and_
     assert (tom.state, tom.origin, tom.origin_reason) == ("known", "domo", WHY)
     assert (tom.standing, tom.is_child, tom.first_access_at) == ("visiting", True, None)
     # Silent: the judge is not asked, nothing waits for anyone's yes.
-    assert judged.cases == []
+    assert judged.asked == []
     assert await _count(session_factory, Confirmation) == 0
-    [decision] = [
-        entry
-        for entry in await _audit(session_factory, "policy.decision")
-        if entry.details["action_type"] == "people.open"
-    ]
-    assert decision.actor == "domo"
     async with session_factory() as reader:
         stored = await reader.scalar(
             select(MessageAction).where(MessageAction.action_type == "people.open")
@@ -153,13 +150,18 @@ def test_his_own_act_without_a_reason_is_invalid_and_a_reason_without_the_mark_t
     assert refused.value.code == "too_long"
 
 
-async def test_paul_asking_for_it_himself_is_refused(session_factory, monkeypatch):
+async def test_paul_asking_for_it_himself_is_the_judge_s_and_his_no_makes_nobody(
+    session_factory, monkeypatch
+):
+    """No code refuses a child's own request to open a record: no rule covers it, the judge
+    weighs it, and his no makes nobody."""
     people = await _people(session_factory, ("Alex", "owner"), ("Paul", "child"))
-    _judge(monkeypatch)
+    judged = _judge(monkeypatch, Verdict("do_not", reason="Paul only plays"))
     ctx, reply_id, _ = await _turn(session_factory, people["Paul"])
     record = await handle_tool_call(open_tom(is_child=True), ctx=ctx, reply_id=reply_id)
     assert record.status == "refused"
-    assert record.model_result["reason"] == "not_allowed"
+    assert record.model_result["reason"] == "judge"
+    assert len(judged.asked) == 1
     assert await _persons(session_factory, "Tom") == []
 
 
@@ -206,10 +208,7 @@ async def test_two_records_may_have_the_same_name(session_factory, monkeypatch):
 async def test_saying_who_one_is_gives_nothing_by_itself(session_factory, monkeypatch):
     people = await _people(session_factory, ("Alex", "owner"), ("Sam", "guest"))
     sam = people["Sam"]
-    judged = _judge(
-        monkeypatch,
-        Judgement("do_not", reason="not now", noted="Sam only said who he is"),
-    )
+    judged = judge_seeing(monkeypatch, Verdict("do_not", reason="Sam only said who he is"))
     ctx, reply_id, _ = await _turn(session_factory, sam)
     become_adult = call("household_change_role", {"person": "Sam", "role": "adult"})
     # The assistant's own call carries his reason (``people.whose``).
@@ -221,18 +220,18 @@ async def test_saying_who_one_is_gives_nothing_by_itself(session_factory, monkey
         async with session_factory() as reader:
             return (await reader.get(Person, sam.id)).role  # type: ignore[union-attr]
 
-    # Pin 1: Sam's own call, not marked: the rights refuse, no judge is asked.
+    # Pin 1: Sam's own call, not marked: the base keeps a role change from a guest, no judge
+    # is asked.
     own = await handle_tool_call(become_adult, ctx=ctx, reply_id=reply_id)
-    assert own.status in ("refused", "invalid") and judged.cases == []
+    assert own.status in ("refused", "invalid") and judged.asked == []
     assert await role() == "guest"
     # Pin 2: the marked call reaches the judge with what it must weigh, and a no changes nothing.
     await handle_tool_call(mark(), ctx=ctx, reply_id=reply_id)
     marked = await handle_tool_call(his_idea, ctx=ctx, reply_id=reply_id)
     assert marked.status == "refused"
-    [case] = judged.cases
-    assert case.action["facts"]["serves_the_speaker"] is True  # type: ignore[index]
-    idea = case.as_json()["idea"]
-    assert idea["born_of_words_of"] == "Sam" and idea["they_lack_the_right"] is True
+    assert facts_seen(judged)["serves_the_speaker"] is True
+    # The judge reads it as the assistant's idea, born of Sam's words.
+    assert judged.contexts[-1].idea
     assert await role() == "guest"
     [fact] = await _facts(session_factory)
     assert (fact.kind, fact.action_type, fact.of_domo) == (
@@ -242,18 +241,18 @@ async def test_saying_who_one_is_gives_nothing_by_itself(session_factory, monkey
     )
     assert fact.subject_key == f"person:{sam.id}"
     # Pin 3: a judge that stays silent twice: the idea is refused, nothing waits.
-    silent = _judge(monkeypatch, fallback("no_model", they_asked=False))
+    silent = _judge(monkeypatch, SILENT)
     await handle_tool_call(mark(), ctx=ctx, reply_id=reply_id)
     quiet = await handle_tool_call(his_idea, ctx=ctx, reply_id=reply_id)
-    assert len(silent.cases) == 2
-    assert quiet.status == "refused" and quiet.model_result["reason"] == "judge_silent"
+    assert len(silent.asked) == 1
+    assert quiet.status == "refused" and quiet.model_result["reason"] == "judge"
     assert await _count(session_factory, Confirmation) == 0
     assert await role() == "guest"
 
 
 async def test_someone_else_s_record_is_not_the_speaker_s(session_factory, monkeypatch):
     people = await _people(session_factory, ("Alex", "owner"), ("Sam", "guest"), ("Dana", "adult"))
-    judged = _judge(monkeypatch, Judgement("do_not", reason="not now"))
+    judged = judge_seeing(monkeypatch, Verdict("do_not", reason="not now"))
     ctx, reply_id, _ = await _turn(session_factory, people["Sam"])
     await handle_tool_call(mark(), ctx=ctx, reply_id=reply_id)
     await handle_tool_call(
@@ -264,7 +263,7 @@ async def test_someone_else_s_record_is_not_the_speaker_s(session_factory, monke
         ctx=ctx,
         reply_id=reply_id,
     )
-    assert judged.cases[0].action["facts"]["serves_the_speaker"] is False  # type: ignore[index]
+    assert facts_seen(judged)["serves_the_speaker"] is False
 
 
 # --- the trace -----------------------------------------------------------------------------------
@@ -505,7 +504,7 @@ async def test_lifting_a_child_s_mark_on_his_own_idea_is_judged(session_factory,
     judge weighs it, told the date is Tom's own word."""
     people = await _people(session_factory, ("Alex", "owner"))
     tom, adult = await _marked_tom_who_said_his_age(session_factory, people["Alex"])
-    judged = _judge(monkeypatch)
+    judged = judge_seeing(monkeypatch)
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     lift = call(
         "record_complete",
@@ -514,9 +513,7 @@ async def test_lifting_a_child_s_mark_on_his_own_idea_is_judged(session_factory,
     await handle_tool_call(mark("Tom is nineteen"), ctx=ctx, reply_id=reply_id)
     done = await handle_tool_call(lift, ctx=ctx, reply_id=reply_id)
     assert done.status == "done", done.model_result
-    [case] = judged.cases
-    facts = case.action["facts"]
-    assert isinstance(facts, dict)
+    facts = facts_seen(judged)
     assert (facts["person"], facts["born_on"], facts["age"]) == (f"person:{tom.id}", adult, 19)
     assert facts["date_from"] == "their_word"
     async with session_factory() as reader:
@@ -533,15 +530,12 @@ async def _marked_tom(session_factory: Any, alex: Person) -> Person:
 
 async def _lift_facts(session_factory: Any, monkeypatch: Any, speaker: Person, **more: Any):
     """The facts the judge reads when the assistant lifts Tom's mark in ``speaker``'s turn."""
-    judged = _judge(monkeypatch)
+    judged = judge_seeing(monkeypatch)
     ctx, reply_id, _ = await _turn(session_factory, speaker)
     await handle_tool_call(mark("Tom is nineteen"), ctx=ctx, reply_id=reply_id)
     arguments = {"person": "Tom", "is_child": False, "reason": "Tom is nineteen", **more}
     await handle_tool_call(call("record_complete", arguments), ctx=ctx, reply_id=reply_id)
-    [case] = judged.cases
-    facts = case.action["facts"]
-    assert isinstance(facts, dict)
-    return facts
+    return facts_seen(judged)
 
 
 async def test_a_date_given_in_the_call_is_told_as_given_now(session_factory, monkeypatch):
@@ -635,7 +629,7 @@ async def test_his_own_lift_tells_the_owner_when_he_judges_so(session_factory, m
 async def test_a_mark_lift_his_judge_is_silent_on_is_left_undone(session_factory, monkeypatch):
     people = await _people(session_factory, ("Alex", "owner"))
     tom, adult = await _marked_tom_who_said_his_age(session_factory, people["Alex"])
-    _judge(monkeypatch, fallback("no_model", they_asked=False))
+    _judge(monkeypatch, SILENT)
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     await handle_tool_call(mark("Tom is nineteen"), ctx=ctx, reply_id=reply_id)
     done = await handle_tool_call(
@@ -661,7 +655,7 @@ async def test_the_owner_s_own_order_to_lift_the_mark_is_not_judged(session_fact
         call("record_complete", {"person": "Tom", "is_child": False}), ctx=ctx, reply_id=reply_id
     )
     assert done.status == "done", done.model_result
-    assert judged.cases == []
+    assert judged.asked == []
     async with session_factory() as reader:
         found = await reader.get(Person, tom.id)
         assert found is not None and not found.is_child
@@ -1101,7 +1095,7 @@ async def test_a_program_never_makes_a_person_nor_gives_access(
     # No open kind takes the name of a gesture of the people.
     async with session_factory() as session:
         for gesture in ("people.open", "role.create", "access.promise", "household.invite"):
-            kind = OpenKind(gesture, False, False, False, False, {}, frozenset(), "A kind.")
+            kind = OpenKind(gesture, False, False, False, False, {}, "A kind.")
             with pytest.raises(open_catalog.KindRefused):
                 await open_catalog.add_kind(session, kind, now=NOW)
     # A launch that asks for it is refused, and no person is made.
@@ -1222,13 +1216,13 @@ async def test_a_right_to_look_at_records_the_owner_gave_works(session_factory, 
     assert refused.status == "invalid", refused.model_result
     async with session_factory() as writer:
         writer.add(
-            PolicyRight(
+            AccessGrant(
+                subject_kind="person",
                 person_id=people["Dana"].id,
-                action_type="people.look",
-                access="allow",
-                summary="Dana may look at the records.",
-                owner_words="she may see the records",
-                created_by=people["Alex"].id,
+                scope_kind="type",
+                scope="people.look",
+                reason="she may see the records",
+                set_by=f"person:{people['Alex'].id}",
             )
         )
         await writer.commit()
@@ -1266,49 +1260,32 @@ async def test_the_owner_s_planned_turn_looks_at_a_record(session_factory, monke
     assert whose.is_an_order({}, ctx)
 
 
-async def test_a_right_to_look_at_one_record_is_read_with_its_condition(
+async def test_a_grant_with_words_to_look_at_records_lets_the_call_reach_access(
     session_factory, monkeypatch
 ):
-    """Alex wrote "Dana may look at Paul's record": Dana sees Paul's, not Tom's, and still her
-    own (the right is about others' records: written as the rights writer is told to)."""
+    """Alex said "Dana may look at Paul's record": a grant with those words. The tool no longer
+    keeps Dana from another record; what the words allow is access's to read at the call. Her
+    own record is hers with no grant, named or not."""
     people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "child"))
-    paul = people["Paul"]
     async with session_factory() as writer:
         writer.add(
-            Person(
-                display_name="Tom",
-                role="guest",
-                state="known",
-                origin="domo",
-                origin_reason="Dana spoke of him",
-                standing="visiting",
-            )
-        )
-        writer.add(
-            PolicyRight(
+            AccessGrant(
+                subject_kind="person",
                 person_id=people["Dana"].id,
-                action_type="people.look",
-                access="allow",
-                limit_expression=(
-                    "action.facts.own_record || "
-                    f'action.facts.person == "person:{paul.id}" ? "allow" : "refuse"'
-                ),
-                summary="Dana may look at Paul's record.",
-                owner_words="she may see Paul's record",
-                created_by=people["Alex"].id,
+                scope_kind="type",
+                scope="people.look",
+                words="only Paul's record",
+                reason="she may see Paul's record",
+                set_by=f"person:{people['Alex'].id}",
             )
         )
         await writer.commit()
+    _judge(monkeypatch)
     ctx, reply_id, _ = await _turn(session_factory, people["Dana"])
     looked = await handle_tool_call(
         call("record_look", {"person": "Paul"}), ctx=ctx, reply_id=reply_id
     )
     assert looked.status == "done", looked.model_result
-    refused = await handle_tool_call(
-        call("record_look", {"person": "Tom"}), ctx=ctx, reply_id=reply_id
-    )
-    assert refused.status != "done", refused.model_result
-    assert "Dana spoke of him" not in json.dumps(refused.model_result)
     own = await handle_tool_call(call("record_look", {}), ctx=ctx, reply_id=reply_id)
     assert own.status == "done", own.model_result
     # Naming herself is her own look too.
@@ -1328,13 +1305,12 @@ async def test_whether_the_owner_is_told_of_his_own_removal_is_his_judgement(
     )
     async with session_factory() as writer:
         writer.add(
-            PolicyRight(
-                for_domo=True,
-                action_type="household.remove",
-                access="allow",
-                summary="The assistant may.",
-                owner_words="you may",
-                created_by=people["Alex"].id,
+            AccessGrant(
+                subject_kind="assistant",
+                scope_kind="type",
+                scope="household.remove",
+                reason="you may",
+                set_by=f"person:{people['Alex'].id}",
             )
         )
         await writer.commit()
@@ -1374,18 +1350,8 @@ async def test_someone_passing_who_now_lives_here_is_judged_never_silent(
         sam = await writer.get(Person, people["Sam"].id)
         assert sam is not None
         sam.standing = "visiting"
-        writer.add(
-            PolicyRight(
-                for_domo=True,
-                action_type="household.change_role",
-                access="allow",
-                summary="The assistant may.",
-                owner_words="you may",
-                created_by=people["Alex"].id,
-            )
-        )
         await writer.commit()
-    judged = _judge(monkeypatch)
+    judged = judge_seeing(monkeypatch)
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     await handle_tool_call(mark(WHY), ctx=ctx, reply_id=reply_id)
     silent = await handle_tool_call(
@@ -1405,8 +1371,7 @@ async def test_someone_passing_who_now_lives_here_is_judged_never_silent(
     )
     assert moved.status == "done", moved.model_result
     assert moved.card["key"] == "action.card.done.household.change_role.lives_here"
-    [case] = [c for c in judged.cases if c.action["type"] == "household.change_role"]  # type: ignore[index]
-    assert case.action["facts"]["comes_to_live"] is True  # type: ignore[index]
+    assert facts_seen(judged, "household.change_role")["comes_to_live"] is True
     async with session_factory() as reader:
         found = await reader.get(Person, people["Sam"].id)
     assert found is not None and found.standing == "lives_here"
