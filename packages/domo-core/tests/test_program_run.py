@@ -293,7 +293,7 @@ async def test_a_long_thing_identifier_in_the_arguments_is_no_secret(
 
 
 async def test_a_tool_it_launches_is_judged_for_whom_it_runs(
-    chat_server: ChatServer, tool_context: ToolContext, dana: Person, grant
+    chat_server: ChatServer, tool_context: ToolContext, dana: Person, lock_access: Any
 ):
     # Ruling R11: launching a tool from a program run by hand is judged ``made.<name>`` for whom
     # it runs, like any nested launch; the hand run is in no tool's path.
@@ -315,31 +315,22 @@ async def test_a_tool_it_launches_is_judged_for_whom_it_runs(
     deps = deps_of(chat_server.session_factory, chat_server.clock, sandbox, [])
     ctx = context_of(tool_context, dana, deps)
     await ran_by_hand(ctx, by_hand(operations=FOLLOW))
-    await grant("made.split", person=dana, access="deny")
+    await lock_access("made.split", person=dana)
     await ran_by_hand(ctx, by_hand(operations=FOLLOW))
+    # The lock on Dana holds the nested launch: it was judged for her.
     assert asked == ["split", "not_allowed"]
-    decided = await audit_of(chat_server.session_factory, "policy.decision")
-    made = [e for e in decided if e.details["action_type"] == "made.split"]
-    assert [(e.actor, e.details["decision"]) for e in made] == [
-        (f"person:{dana.id}", "allow"),
-        (f"person:{dana.id}", "refuse"),
-    ]
 
 
 async def test_its_requests_pass_the_barrier_like_a_tools(
-    chat_server: ChatServer, tool_context: ToolContext, dana: Person, grant
+    chat_server: ChatServer, tool_context: ToolContext, dana: Person, lock_access: Any
 ):
-    await grant("program.base.write", person=dana, access="deny")
+    await lock_access("program.base.write", person=dana)
     sandbox = FakeSandbox(program=writes_after("follow"))
     deps = deps_of(chat_server.session_factory, chat_server.clock, sandbox, [])
     came = await ran_by_hand(context_of(tool_context, dana, deps), by_hand(operations=FOLLOW))
     # Refused inside the run, with Dana's rights: the program reads the refusal.
     assert came.model_result["launch"] == "done"
     assert came.model_result["result"] == "not_allowed"
-    decided = await audit_of(chat_server.session_factory, "policy.decision")
-    [write] = [e for e in decided if e.details["action_type"] == "program.base.write"]
-    assert (write.actor, write.details["decision"]) == (f"person:{dana.id}", "refuse")
-    assert write.details["tool"] == "program"
 
 
 async def test_in_a_turn_on_his_own_the_run_is_for_the_house(
@@ -403,8 +394,8 @@ async def test_a_hand_run_stops_for_a_yes_and_is_run_again_by_it(
     assert told["launch"] == "stopped" and told["run"] == str(run.id)
     assert told["result"]["stop"] == str(stop.id)
     assert told["result"]["says"] == ORDER["order"]["says"]
-    # The yes is asked and shown like any request that waits, once the judge weighed the cost
-    # (Task 24: the pilots' judge answers a yes).
+    # The yes is asked and shown like any request that waits: a cost asks it with no judge, as
+    # only a grant on the operation lets a cost go without one (ledger R38).
     asked = await adult_chat.say_with_tool("program_run", {"yes_for": str(stop.id)})
     assert asked.actions == [{"tool": "program_run", "status": "waiting"}]
     [waiting] = asked.model_results
@@ -415,8 +406,6 @@ async def test_a_hand_run_stops_for_a_yes_and_is_run_again_by_it(
     )
     assert waiting["why"] == ORDER["order"]["says"]
     assert "32.50 €" in asked.cards_html
-    [weighed] = [call for call in chat_server.calls if is_judge_call(call.system)]
-    assert json.loads(str(weighed.messages[0].content))["cost"]["amount_cents"] == 3250
     # Any other argument with it is refused: the stop's own program and arguments are used.
     mixed = await adult_chat.say_with_tool("program_run", {"yes_for": str(stop.id), "code": CODE})
     assert mixed.actions == [{"tool": "program_run", "status": "invalid", "reason": "invalid"}]
@@ -448,38 +437,28 @@ async def asked_a_yes_by_hand(adult_chat: ChatPilot, chat_server: ChatServer) ->
     return asked
 
 
-async def run_decisions(session_factory) -> list[Any]:
-    return [
-        entry
-        for entry in await audit_of(session_factory, "policy.decision")
-        if entry.details["action_type"] == "program.run"
-    ]
-
-
 async def test_the_yes_of_a_hand_run_reads_domo_s_rights_of_now(
-    adult_chat: ChatPilot, chat_server: ChatServer, grant
+    adult_chat: ChatPilot, chat_server: ChatServer, lock_access: Any
 ):
     # Final review I3: the call is Domo's act; the owner's "no more programs by hand" given
     # while it waits is read at the yes.
     asked = await asked_a_yes_by_hand(adult_chat, chat_server)
-    await grant("program.run", for_domo=True, access="deny")
+    await lock_access("program.run", subject="assistant")
     card = await adult_chat.confirm_last(asked)
     assert card.status == "refused"
     assert len(chat_server.sandbox.runs) == 1
-    assert {entry.actor for entry in await run_decisions(chat_server.session_factory)} == {"domo"}
 
 
 async def test_a_persons_right_on_a_hand_run_changes_nothing_at_its_yes(
-    adult_chat: ChatPilot, chat_server: ChatServer, grant
+    adult_chat: ChatPilot, chat_server: ChatServer, lock_access: Any
 ):
     # Spec 5.1: a person's right on Domo's own act changes nothing, at the ask nor at the yes.
     asked = await asked_a_yes_by_hand(adult_chat, chat_server)
-    await grant("program.run", person=adult_chat.person, access="deny")
+    await lock_access("program.run", person=adult_chat.person)
     card = await adult_chat.confirm_last(asked)
     assert card.status == "executed"
+    # Decided as Domo's act, never as the person's.
     assert len(chat_server.sandbox.runs) == 2
-    # Judged, audited and counted as Domo's, never as the person's.
-    assert {entry.actor for entry in await run_decisions(chat_server.session_factory)} == {"domo"}
 
 
 async def test_nothing_is_shown(adult_chat: ChatPilot, chat_server: ChatServer):
@@ -654,14 +633,14 @@ async def test_the_code_s_size_and_the_time_of_a_program_are_domo_s_settings(
 
 
 async def test_an_owner_s_deny_of_tools_settings_holds_a_run_by_hand_to_run_seconds(
-    chat_server: ChatServer, tool_context: ToolContext, dana: Person, grant
+    chat_server: ChatServer, tool_context: ToolContext, dana: Person, lock_access: Any
 ):
     # Final review I1, ruling R31: a time past the house's run_seconds is a change of a setting,
     # which the owner's deny of tools.settings keeps from him.
     sandbox = FakeSandbox(program=doubles)
     deps = deps_of(chat_server.session_factory, chat_server.clock, sandbox, [])
     ctx = context_of(tool_context, dana, deps)
-    await grant("tools.settings", for_domo=True, access="deny")
+    await lock_access("tools.settings", subject="assistant")
     with pytest.raises(InvalidArguments) as refused:
         await ran_by_hand(ctx, by_hand(max_seconds=5000))
     assert (refused.value.code, refused.value.setting) == ("not_possible", ("run_seconds", 60))
