@@ -1657,8 +1657,12 @@ async def _decide(
                 session, c, current, via=via, now=now, means=means, why=_NO_LONGER_POSSIBLE
             )
             return "refused", _refused_yes(c, "no_longer_possible")
-        if c.concerned_id is not None and not await _still_concerns(
-            session, c, now_action, requester.id, now
+        if (
+            c.concerned_id is not None
+            # Asked of whoever set "ask me first" (``asked_by`` ``rule``): their yes answers for
+            # their lock, never for whose the thing is.
+            and c.asked_by != "rule"
+            and not await _still_concerns(session, c, now_action, requester.id, now)
         ):
             # The thing is someone else's now (given away, entrusted): this yes no longer
             # answers for it.
