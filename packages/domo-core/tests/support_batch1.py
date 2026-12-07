@@ -22,6 +22,7 @@ from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.llm.catalog import UNKNOWN_PRICES, shipped_catalog
 from domo_core.llm.models import Provider, ProviderModel, new_provider_id
+from domo_core.llm.picker import ModelPicker
 from domo_core.llm.router import Route
 from domo_core.llm.spending import reserve
 from domo_core.llm.spending_models import ModelCall, SpendingLimit
@@ -170,6 +171,18 @@ def route_on(key: Provider, *, model_id: str = "example-sonnet-1") -> Route:
         prices=UNKNOWN_PRICES,
         task="conversation",
         price_known=False,
+    )
+
+
+def picker_on(key: Provider, session_factory: Any, clock: Any, factory: Any, **options: Any) -> Any:
+    """The model picker of the key's giver on ``key`` (as ``test_picker`` makes it)."""
+    return ModelPicker(
+        session_factory=session_factory,
+        model_factory=factory,
+        provider=key,
+        person_id=key.given_by,
+        clock=clock,
+        **options,
     )
 
 
