@@ -40,7 +40,7 @@ from domo_core.outward.service import open_address
 from domo_core.prompts import ToolWake
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS
-from fakes import FakeAsk, FakeRefused, FakeSandbox
+from fakes import FakeAsk, FakeRefused, FakeSandbox, _as_access
 from pydantic import JsonValue
 from sqlalchemy import select
 
@@ -86,6 +86,21 @@ async def judged_for(session_factory: Any, person: Person, *action_types: str) -
 # (``access.judge.read_verdict``): the chat pilots' ``say_with_tool`` hands the judge its words as
 # they are, and its old default ("yes") is no verdict of access's (the judge then falls back).
 ASK = "ask: it waits for a yes"
+
+
+def judged_in_access_words(chat: ChatPilot, default: str = ASK) -> ChatPilot:
+    """``chat`` whose ``say_with_tool`` hands the judge a test's verdict in the judge of access's
+    words (``fakes`` says ``yes`` as ``ask``, ``proof`` as ``ask who``...), ``default`` when the
+    test says none: the pilots hand it as it is, and an old word is no verdict of access's."""
+    said = chat.say_with_tool
+
+    async def say_with_tool(
+        name: str, args: dict[str, Any], *, text: str | None = None, judge: str = default
+    ) -> Any:
+        return await said(name, args, text=text, judge=_as_access(judge))
+
+    chat.say_with_tool = say_with_tool  # type: ignore[method-assign]
+    return chat
 
 
 # --- models' keys and their spending (as ``test_spending`` makes them, which this batch does not
