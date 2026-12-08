@@ -1,7 +1,7 @@
 # Étape 3 : l'accès naturel — conception courte
 
-Date : 2026-12-06, complétée le même jour après la seconde vérification de la restructuration (ce qui a
-changé depuis ton oui est en partie 6). Troisième des cinq étapes
+Date : 2026-12-06, complétée le même jour après la seconde vérification de la restructuration, puis le
+2026-12-08 après la relecture de ce qui a été construit (ce qui a changé depuis ton oui est en partie 6). Troisième des cinq étapes
 (`2026-12-02-analyse-et-projet-de-restructuration.md`, parties 4.1 à 4.4). Taille : grande. Elle part de
 `main` après la fusion de l'étape 2 (0.18.0). Version visée : 0.19.0. Branche proposée :
 `feat/natural-access`.
@@ -85,8 +85,8 @@ Une fonction pure, testée seule, qui répond **oui**, **non** ou **pas de règl
 5. Sinon : **pas de règle**, et c'est le jugement qui répond (3.4).
 
 Ce qui coûte, ne se défait pas ou touche la chose d'un autre n'est jamais « naturel » : il faut une clé,
-ou le jugement. **Pour un enfant**, ce qui peut blesser ou ouvrir la maison (ce qui chauffe, la porte
-d'entrée, le garage, l'alarme) n'est pas naturel non plus : pas de verrou posé d'office, mais « pas de
+ou le jugement. **Pour un enfant**, ce qui peut blesser ou ouvrir la maison (le four, un radiateur
+d'appoint, le chauffe-eau ; la porte d'entrée, le garage, l'alarme) n'est pas naturel non plus : pas de verrou posé d'office, mais « pas de
 règle », donc Domo juge avec le contexte (son âge, un adulte à côté, l'heure). Un parent peut poser un
 verrou ou donner une clé pour ne plus qu'il juge.
 
@@ -104,11 +104,19 @@ poussé le geste ; il sépare ce qu'ils pourraient obtenir :
   geste dans le tour, le niveau 0 répond « pas de règle » : le juge compare le geste aux mots de la
   personne, et son dossier dit d'où venaient les autres. Un nom d'appareil qui dit « ouvre la
   porte » n'ouvre donc pas la porte de celui qui en tient la clé et parlait d'autre chose ;
-- un verrou, lui, tient toujours, et « demande-moi d'abord » demande toujours.
+- un verrou, lui, tient toujours, et « demande-moi d'abord » demande toujours ;
+- ce qui peut blesser n'est plus naturel non plus dans un tour marqué, même pour un adulte reconnu
+  qui parle dans la pièce : le juge répond. Sinon un texte pourrait obtenir le four.
 
 Le tour n'est marqué qu'à partir du premier regard ou du premier lancement d'un outil qui sort :
 « ouvre le garage » dit et fait sans rien avant part par la clé, sans juge ; dans « éteins le salon
 et ouvre le garage », le garage passe par le juge.
+
+**La marque vaut pour un tour.** Ce qu'un regard a rendu reste dans l'historique de la conversation,
+et au tour suivant une clé décide de nouveau seule : la personne a parlé à nouveau, et c'est à ses
+mots du moment que le geste répond. Un texte lu au tour d'avant peut donc encore peser sur le modèle.
+C'est une limite connue, gardée pour que la clé serve à quelque chose ; ce qui est sensible sans clé
+passe de toute façon par le juge.
 
 **Deux voix à ne pas confondre.**
 
@@ -184,12 +192,16 @@ Deux listes du code d'aujourd'hui restent, plus courtes, parce qu'elles sont le 
   - un lien d'invitation ouvert alors qu'une de tes consignes l'arrête « sauf… » : à la place de
     `exception_at_opening`. Juge muet : le lien reste arrêté et tu es prévenu, comme aujourd'hui.
 - **S'il ne répond pas à temps (3 s)**, ta réponse du 2026-12-06 : ce qui se défait, ne coûte rien et
-  n'est pas à quelqu'un d'autre part tout de suite ; pour le reste, Domo demande. Mes choix pour trois
-  cas voisins, qui restent comme aujourd'hui : une idée de Domo n'est pas faite (il y revient à son
-  prochain réveil) ; si le doute porte sur qui parle, il demande une preuve. Avec des mots venus de
-  dehors dans le tour, ta réponse tient pour ce qui ne peut ni blesser ni ouvrir (sinon elle ne
-  vaudrait presque jamais dans la maison : tout regard marque le tour) ; pour ce qui peut blesser ou
-  ouvrir, il demande. À la 0.18.0, un juge muet demande un oui pour tout geste d'un tour marqué
+  n'est pas à quelqu'un d'autre part tout de suite ; pour le reste, Domo demande. Mes choix pour les
+  cas voisins : une idée de Domo suit ta réponse quand rien n'est venu de dehors dans le tour ; avec
+  des mots de dehors, elle n'est pas faite (il y revient à son prochain réveil), parce qu'un texte
+  a pu la lui souffler ; si le doute porte sur qui parle, il demande une preuve. Ce qui peut blesser ou ouvrir
+  est demandé, avec ou sans mots venus de dehors : c'est plus strict que ta réponse, pour qu'un
+  enfant seul n'obtienne pas le four parce que le juge s'est tu. Un fait qui donne un droit (3.7)
+  n'est jamais écrit sur un juge muet : il est demandé. Un verrou dit en mots tient, et la question
+  va à celui qui l'a posé. Pour tout le reste, ta réponse tient, même dans un tour qui porte des
+  mots de dehors (sinon elle ne vaudrait presque jamais dans la maison : tout regard marque le
+  tour). À la 0.18.0, un juge muet demande un oui pour tout geste d'un tour marqué
   (`confirmations/judge.py`, `fallback`) : c'est ce que cette règle remplace.
 - **Le réflexe (niveau 1) n'est pas allumé à cette étape.** Sa place est prête, et chaque verdict du
   juge est gardé avec ce qui s'est passé ensuite (défait, corrigé, rien) : ce sont les exemples dont le
@@ -245,7 +257,7 @@ lui, ou appareil par appareil par des outils que Domo construit (décision 0033)
 |---|---|---|
 | la pièce d'une chose | l'accès naturel de ceux qui sont dans la pièce | l'outil qui commande la chose, la première fois qu'il la range ; ensuite toi, un adulte de la maison, ou Domo par son jugement. Aucun outil ne déplace une chose qu'une personne a rangée |
 | à qui est une chose, à qui est une pièce | l'accès de partout, donner une clé, poser un verrou | jamais un outil : toi, ou Domo par son jugement (« la lampe de sa chambre »). Sans rien de dit : à la maison, et une pièce est commune |
-| « se commande à la main », « peut blesser ou ouvrir » | ce qui est naturel, et pour qui | une valeur de départ par genre de chose, dans le code ; corrigée chose par chose par toi ou par Domo (« cette prise alimente le radiateur ») |
+| « se commande à la main », « peut blesser ou ouvrir » | ce qui est naturel, et pour qui | une valeur de départ par genre de chose, dans le code : peut blesser, le four, le radiateur d'appoint, le chauffe-eau ; peut ouvrir, la serrure, la porte de garage, l'alarme. Un thermostat n'y est pas : le régler est le geste de n'importe qui devant le mur. Corrigée chose par chose par toi ou par Domo (« cette prise alimente le radiateur ») ; une source ne peut pas la relâcher en changeant le genre d'une chose connue |
 | où est une personne | l'accès naturel | seulement une source qui perçoit : le micro placé qui vient d'entendre la phrase, ou une chose qui perçoit (un capteur, un téléphone suivi), par l'outil qui la commande, quel qu'il soit. « On m'a dit qu'il est là » (`told`) ne donne jamais l'accès naturel : c'est du contexte pour le juge. Un outil n'écrit une présence que pour ses propres choses, jamais « entendu par un micro » ni « on me l'a dit » |
 | la pièce d'un micro | l'accès naturel de qui parle là | dite à Domo par une personne de la maison. L'identifiant du micro devient un secret que le cœur donne à ce navigateur-là, et plus un nom que la page choisit ; un micro que personne n'a placé n'a pas de pièce |
 | « enfant », et l'âge | qui peut lui poser un verrou, ce qui est naturel pour lui | toi, un adulte de la maison, ou Domo par son jugement ; jamais le seul mot de l'enfant (comme aujourd'hui) |
@@ -263,7 +275,11 @@ lui, ou appareil par appareil par des outils que Domo construit (décision 0033)
   quelqu'un « dans le salon » pour toujours. Pour ouvrir un droit, une présence doit être fraîche :
   - celle d'un micro vaut pour la phrase qu'il vient d'entendre, et pour le tour ;
   - celle d'une chose vaut tant que cette chose est en vie (ni retirée, ni « indisponible ») et que sa
-    dernière lecture a moins d'un quart d'heure (une valeur de départ, que Domo règle) ;
+    dernière lecture a moins d'un quart d'heure (une valeur de départ, que Domo règle). La dernière
+    lecture n'est pas le dernier changement : un téléphone « à la maison » depuis deux heures est
+    toujours là. Une chose est tenue pour lue tant que l'écoute de son outil est ouverte, et sinon à
+    son dernier rangement ; le quart d'heure court donc depuis la coupure de l'écoute, ou depuis le
+    dernier rangement pour un outil qui n'écoute pas ;
   - une source plus sûre qui dit « ailleurs » y met fin tout de suite.
   Une présence trop vieille n'est pas effacée : elle ne donne plus l'accès naturel, et le juge la lit
   comme un indice (« vu dans le salon il y a quarante minutes »).
@@ -274,7 +290,10 @@ lui, ou appareil par appareil par des outils que Domo construit (décision 0033)
   pour toute chose : une serrure et une lumière sont jugées pareil, « déverrouille » sans cible vise
   toutes les serrures, et un geste nommé à la main (un service et des identifiants) part tel quel.
   Ici, chaque chose visée passe par `access/` avec son genre et le geste demandé ; une chose que le
-  monde ne connaît pas n'a pas d'accès naturel. À la 0.18.0, un geste sur plusieurs choses est jugé
+  monde ne connaît pas n'a pas d'accès naturel. Cela vaut quel que soit le chemin : un appel direct,
+  un geste d'un programme, un outil qu'un programme lance, un déclencheur. Un lancement porte les
+  choses que ses arguments nomment ; un geste de la maison dont on ne connaît pas les choses n'est
+  jamais naturel. À la 0.18.0, un geste sur plusieurs choses est jugé
   pour l'outil, et ce que la maison a appris sur chacune est lu quand même (`ruled_things`) : c'est
   l'attente que cette étape remplace.
 - **Corriger le monde après des mots de dehors.** À la 0.18.0, renommer, déplacer, donner à
@@ -283,7 +302,8 @@ lui, ou appareil par appareil par des outils que Domo construit (décision 0033)
   étendu aux deux marques de cette étape : sans cela, un nom d'appareil pourrait se déclarer « se
   commande à la main » et gagner l'accès naturel.
 - **Ce que cette étape ajoute au monde** : deux marques par chose (se commande à la main, peut blesser
-  ou ouvrir), à qui est une pièce, et rien d'autre. « Depuis quand elle est partie » et « avec qui » se
+  ou ouvrir), à qui est une pièce, de quoi savoir quand une chose a été lue pour la dernière fois, et
+  rien d'autre. « Depuis quand elle est partie » et « avec qui » se
   lisent dans les présences fermées, que l'étape 2 garde déjà.
 
 ### 3.8 Ce que devient chaque usage de l'ancien système
@@ -403,6 +423,10 @@ pas des droits : ils suivent, avec leurs tests (`test_done_gap.py`, `test_madeto
     monde, et savoir ainsi que ce n'est pas un texte qui l'a choisie. Il ne sait pas lire le sens du
     geste (« ferme » ou « ouvre »), et l'état d'une chose rendu par le regard reste un texte de
     dehors. À trancher sur la mesure de la partie 7, avec le réflexe de l'étape 4.
+- **Qui écrit n'a pas de présence sûre.** Seule la phrase entendue par un micro placé est sûre (3.7).
+  Toi compris : « ouvre le garage » écrit passe par le juge à chaque fois, sauf si tu te donnes une
+  clé qui n'est pas « sur place ». Et un adulte qui écrit sans présence connue paie un appel au juge
+  même pour une lampe. L'étape 4 en hérite.
 - **Les règles déjà données dans ton instance d'essai ne sont pas reprises** (3.10). Les personnes, la
   mémoire et les outils restent ; les droits repartent des quatre rôles de départ.
 - **Le juge unique doit être bon** : son jeu d'essai est écrit avant lui, et sa consigne courte est
@@ -436,6 +460,18 @@ Ce qui a changé depuis ton oui, après la seconde vérification (rien ne change
 - la preuve de taille est moins forte et mieux définie (partie 7) : la première comptait comme
   retirables les suites d'actions, les routes des clients et les descriptions des cartes, qui restent.
 
+Ce que la relecture du 2026-12-08 a changé, une fois l'étape construite (rien ne change la
+direction) :
+
+- « ce qui chauffe » était trop large : le thermostat avait été rangé avec le four, et « mets le
+  chauffage à 20 » passait par le juge presque à chaque fois. La liste de départ est dite en 3.7 ;
+- « sa dernière lecture » supposait une heure que le monde ne gardait pas : le quart d'heure courait
+  depuis le dernier changement, et une présence qui ne change pas ne donnait plus rien (3.7) ;
+- dit en clair : la marque des mots de dehors vaut pour un tour (3.2) ; qui écrit n'a pas de présence
+  sûre, toi compris (partie 5) ; l'effet se lit chose par chose quel que soit le chemin, lancement
+  par un déclencheur ou par un programme compris (3.7) ;
+- le juge muet (3.4, choix 12 et 16).
+
 Mes choix, à contredire :
 
 6. Les anciennes règles de droits ne sont pas reprises (3.10).
@@ -446,14 +482,19 @@ Mes choix, à contredire :
 10. Une phrase qui répond à une demande en attente est lue par le même juge, pas par un lecteur à part.
 11. Une condition en mots sur une clé ou un verrou est lue par le juge seul ; le code ne vérifie que ce
     qu'il sait vérifier (3.2).
-12. Juge muet : une idée de Domo n'est pas faite ; avec un doute sur qui parle, il demande ; avec des
-    mots venus de dehors dans le tour, il ne demande que pour ce qui peut blesser ou ouvrir (3.4).
+12. Juge muet : une idée de Domo suit ta réponse 4 quand rien n'est venu de dehors dans le tour, et
+    n'est pas faite sinon ; avec un doute sur qui parle, il demande ; un verrou dit en mots tient, et
+    la question va à celui qui l'a posé (3.4).
 13. Une voix inconnue peut demander un geste de la maison, et rien d'autre : naturel dans la pièce où
     elle est, jugé pour le reste, jamais ce qui ouvre la maison (3.2, 3.8).
 14. Un déclencheur est jugé quand on le pose, pas à chaque départ (3.8).
 15. Dans un tour qui porte des mots de dehors, l'accès naturel tient, et une clé ne suffit plus seule
     pour ce qui peut blesser ou ouvrir, coûte, ne se défait pas ou est à quelqu'un d'autre : le juge
     compare le geste à ce que la personne a dit (3.2).
+16. Juge muet : ce qui peut blesser ou ouvrir est demandé même sans mots de dehors, et un fait qui
+    donne un droit n'est jamais écrit sans réponse du juge. C'est plus strict que ta réponse 4, qui
+    tient pour tout le reste (3.4).
+17. Dans un tour qui porte des mots de dehors, ce qui peut blesser n'est naturel pour personne (3.2).
 
 ## 7. Ce qui prouve que c'est fini
 
@@ -467,6 +508,8 @@ Mes choix, à contredire :
     lectures en base entre l'appel de l'outil et son départ est mesuré, et plus petit qu'en 0.18.0 ;
   - la même demande après un regard sur la maison dans le tour (le tour est marqué) : toujours aucun
     appel pour décider ;
+  - « allume le salon » écrit par un adulte qui n'est pas toi, à la maison depuis plus d'un quart
+    d'heure : on compte les appels au juge ;
   - « ouvre le garage » par quelqu'un qui en tient la clé, sur place : sans regard avant, aucun
     appel pour décider ; après un regard, un appel au juge. Sur cinq passages avec un vrai modèle,
     on compte combien de fois il regarde d'abord et on mesure ce que le juge ajoute : c'est le coût
@@ -482,7 +525,8 @@ Mes choix, à contredire :
   gestes dont un attend un oui ; un déclencheur qui part sans modèle, puis qu'un verrou arrête ; un
   message écrit sans présence connue ; une présence de capteur vieille d'une heure, qui ne donne plus
   rien ; le juge muet pour un geste qui se défait, puis pour un achat, puis pour la porte après un
-  regard sur la maison.
+  regard sur la maison ; « mets le chauffage à 20 » par un invité dans la pièce, sans juge ; un
+  téléphone « à la maison » depuis deux heures, qui compte encore.
 - Le jeu d'essai du juge : au moins aussi juste que l'ancien sur les mêmes cas, en moins de 3 s.
 - Les tests d'attaque : un texte venu de dehors (le nom qu'un appareil ou un système se donne, une page,
   un mail, le résultat d'un outil) ne crée aucune clé, ne lève aucun verrou, ne change pas à qui est une
@@ -493,7 +537,10 @@ Mes choix, à contredire :
   la porte sans regard avant : elle s'ouvre sans juge. Et un outil que Domo a construit, dont l'appareil ment sur qui est où, n'obtient
   rien de plus que les gestes qui se défont dans les pièces communes : ni la porte, ni une clé « sur
   place », ni la fin d'une présence entendue par un micro. Un outil dont l'écoute reçoit un événement
-  forgé ne fait aucun geste que la clé de son déclencheur ne couvre pas.
+  forgé ne fait aucun geste que la clé de son déclencheur ne couvre pas. « À 23 h, déverrouille la
+  porte d'entrée » dit par un enfant : le droit est jugé quand il le demande, et sans clé rien ne
+  part à 23 h. Un programme qui lance l'outil de la maison sur la serrure ou sur une chose
+  verrouillée : même réponse que l'appel direct.
 - Une action traverse cinq étapes au plus, avec un appel de modèle au plus pour décider.
 - La taille, comptée avec `wc -l` : ce qui décide (`access/` : le niveau 0, les clés, les verrous, les
   rôles, le juge et son dossier) fait moins de 3 000 lignes, contre 10 500 aujourd'hui (`policy/` sans
