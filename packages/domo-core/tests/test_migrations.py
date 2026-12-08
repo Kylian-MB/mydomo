@@ -90,6 +90,7 @@ ALL_TABLES = {
     "world_kinds",
     "presence",
     "microphone_places",
+    "microphones_given",
     # The ways of a request (0085).
     "request_ways",
     # Access: grants, locks, the roles a person holds, the judge's verdicts (0087).
