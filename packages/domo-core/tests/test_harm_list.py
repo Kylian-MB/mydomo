@@ -235,3 +235,12 @@ async def test_marking_again_with_no_words_keeps_the_words_of_why(session_factor
         _set(thing=f"home:{CABINET}", danger="opens"), ctx=ctx, reply_id=reply_id
     )
     assert (await _cabinet(session_factory)).danger_why is None
+
+
+def test_an_oven_and_a_heater_harm_from_the_start():
+    # The design names them among what harms (third check, can follow): a house system that
+    # gives them a kind of their own finds them marked; the household can only add to it.
+    from domo_core.access.marks import danger
+
+    assert danger("oven", None) == "harms" and danger("heater", None) == "harms"
+    assert danger("oven", None, "no") == "harms"

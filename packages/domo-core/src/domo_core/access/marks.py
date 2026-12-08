@@ -45,6 +45,10 @@ DANGER_OF_KINDS: Final[dict[str, Danger]] = {
     "garage_door": "opens",
     "alarm_control_panel": "opens",
     "water_heater": "harms",
+    # The design names them; a house system that gives them a kind of their own finds them here
+    # (one that gives them as a plain switch, the assistant marks: review W7).
+    "oven": "harms",
+    "heater": "harms",
 }
 
 
