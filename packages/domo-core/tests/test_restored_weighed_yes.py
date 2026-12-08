@@ -10,6 +10,7 @@ who asked.
 
 import json
 import uuid
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import anyio
@@ -330,6 +331,46 @@ async def test_two_yeses_at_once_weigh_once(session_factory):
     assert sorted(outcomes.values()) == ["already_decided", "executed"]
     assert len(model.weighing_calls()) == 1
     assert tool.runs == [{"text": "hello"}]
+
+
+class _Slow(FakeChatModel):
+    """A judge that thinks until ``go`` is set; ``thinking`` is set once he is asked."""
+
+    def __init__(self) -> None:
+        super().__init__(weighing="run")
+        self.thinking = anyio.Event()
+        self.go = anyio.Event()
+
+    async def stream(self, **kwargs: Any) -> AsyncGenerator[Any]:  # type: ignore[override]
+        self.thinking.set()
+        await self.go.wait()
+        async for item in super().stream(**kwargs):
+            yield item
+
+
+async def test_a_no_said_while_a_yes_is_weighed_wins(session_factory):
+    # Review W8: the weighing holds no lock while the judge thinks; Alex's no then wins, and
+    # Dana's yes, weighed "run", runs nothing.
+    people = await _house(session_factory)
+    tool = Recorded()
+    cid = await _paul_asks(session_factory, people["Paul"], tool)
+    model = _Slow()
+    outcomes: dict[str, str] = {}
+
+    async def dana_says_yes() -> None:
+        outcomes["Dana"], _ = await _answer(session_factory, cid, people["Dana"], tool, model)
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(dana_says_yes)
+        with anyio.fail_after(10):
+            await model.thinking.wait()
+            outcomes["Alex"], _ = await _answer(
+                session_factory, cid, people["Alex"], tool, model, approve=False
+            )
+        model.go.set()
+    assert outcomes == {"Alex": "refused", "Dana": "already_decided"}
+    assert tool.runs == []
+    assert (await _row(session_factory, cid)).status == "refused"
 
 
 async def test_one_s_own_yes_is_never_weighed(session_factory):

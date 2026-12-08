@@ -1395,6 +1395,23 @@ def declined_card(reason: str) -> JsonObject:
     }
 
 
+def _answered_meanwhile(c: Confirmation) -> ActionRecord:
+    """The record of a yes whose request was answered while the judge weighed it (a no said
+    then wins, review W8) or changed meanwhile: nothing of this yes ran."""
+    return ActionRecord(
+        tool_name=c.tool_name,
+        action_type=action_type_of(c),
+        status="refused",
+        confirmation_id=c.id,
+        model_result={"status": "refused", "reason": "already_decided"},
+        card={
+            "key": "confirmation.outcome.already_decided",
+            "params": {},
+            "reason": "already_decided",
+        },
+    )
+
+
 def _declined_yes(c: Confirmation, reason: str) -> ActionRecord:
     """The record of a yes the assistant weighed and declined (``weighed``), with his reason, for
     Domo to tell."""
@@ -1437,18 +1454,60 @@ async def _weighed_now(
     now: datetime,
     means: str | None,
     changed: bool = False,
-) -> tuple[Literal["refused", "approver_changed"], ActionRecord] | None:
-    """Someone else's yes weighed before it runs (``owes_a_weighing``), under the request's lock,
-    by one call of the judge (``access_step.judged_once``, case ``weigh``, ledger R28): ``None``
-    when it is owed none or the judge lets it go (``do``: it runs). ``ask`` sends the request to
+) -> tuple[Literal["refused", "approver_changed", "already_decided"], ActionRecord] | None:
+    """Someone else's yes weighed before it runs (``owes_a_weighing``) by one call of the judge
+    (``access_step.judged_once``, case ``weigh``, ledger R28): ``None`` when it is owed none or
+    the judge lets it go (``do``: it runs). ``ask`` sends the request to
     the owner (``approver_changed``: the one who said yes no longer answers it and still sees it,
     ``weighed_out_id``); ``do_not`` refuses it with the judge's reason. The judge reads the request
     as the one who asked's (``actor``, ``ctx``) and who said yes, and how; when the model does not
     answer, its own fallback decides; facts that cannot be read send it to the owner (nothing ran,
     nothing was refused). The audit entry ``confirmation.yes_weighed`` says what came of it (never
-    the reason); committed when it does not run."""
+    the reason); committed when it does not run.
+
+    The request's lock is let go while the judge thinks (review W8): what was written before is
+    committed, the yes unmarked; a no said meanwhile, or any answer that decided it, wins
+    (``already_decided``), as does a request changed meanwhile. Then the lock is taken again and
+    the yes marked back. A second yes while one is weighed weighs nothing (``_BEING_WEIGHED``)."""
     if not owes_a_weighing(c, decider):
         return None
+    if c.id in _BEING_WEIGHED:
+        _unmark(c)
+        return "already_decided", _answered_meanwhile(c)
+    marks = (c.decided_by, c.decided_at, c.decided_via, c.decided_message_id)
+    asked = (c.tool_name, c.arguments, c.amended_arguments, c.approver_kind)
+    _unmark(c)
+    await session.commit()
+    _BEING_WEIGHED.add(c.id)
+    try:
+        return await _weighed_unlocked(
+            session, c, decider, ctx=ctx, actor=actor, action=action, via=via, now=now,
+            means=means, changed=changed, marks=marks, asked=asked,
+        )  # fmt: skip
+    finally:
+        _BEING_WEIGHED.discard(c.id)
+
+
+# The requests whose yes is being weighed now, in this process (``_weighed_now``).
+_BEING_WEIGHED: Final[set[uuid.UUID]] = set()
+
+
+async def _weighed_unlocked(
+    session: AsyncSession,
+    c: Confirmation,
+    decider: Person,
+    *,
+    ctx: ToolContext,
+    actor: Actor,
+    action: DescribedAction,
+    via: DecidedVia,
+    now: datetime,
+    means: str | None,
+    changed: bool,
+    marks: tuple[uuid.UUID | None, datetime | None, str | None, uuid.UUID | None],
+    asked: tuple[object, ...],
+) -> tuple[Literal["refused", "approver_changed", "already_decided"], ActionRecord] | None:
+    """``_weighed_now`` once the request's lock is let go: the judge, then the lock again."""
     verdict = await judged_once(
         ctx,
         actor,
@@ -1462,6 +1521,13 @@ async def _weighed_now(
         },
         call=(c.tool_name, c.amended_arguments or c.arguments),
     )
+    if (
+        await _locked(session, c.id) is None
+        or c.status != "pending"
+        or (c.tool_name, c.arguments, c.amended_arguments, c.approver_kind) != asked
+    ):
+        return "already_decided", _answered_meanwhile(c)
+    c.decided_by, c.decided_at, c.decided_via, c.decided_message_id = marks
     kind = "owner" if isinstance(verdict, str) else verdict.verdict
     reason = "" if isinstance(verdict, str) else verdict.reason
     await append_audit(
