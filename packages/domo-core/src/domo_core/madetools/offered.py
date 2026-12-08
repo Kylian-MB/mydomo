@@ -57,8 +57,7 @@ from typing import Final, Literal, cast
 from zoneinfo import ZoneInfo
 
 from domo_common.sandbox_api import JsonObject
-from sqlalchemy import Select, String, func, literal, or_, select
-from sqlalchemy import cast as cast_
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
@@ -92,6 +91,8 @@ from domo_core.madetools.risks import operations_of, reaches_told
 from domo_core.madetools.schema import schema_problem, unsupported
 from domo_core.madetools.service import IN_PROGRESS, ready_tools
 from domo_core.madetools.settings import DIRECT_AT_MOST
+from domo_core.madetools.touched import called_of, touched_by
+from domo_core.madetools.touched import unread as touched_unread
 from domo_core.madetools.yes import (
     operation_grants,
     spent_like,
@@ -99,7 +100,6 @@ from domo_core.madetools.yes import (
     take_yes,
     weekdays_told,
 )
-from domo_core.memory.models import Memory
 from domo_core.plans.models import Plan
 from domo_core.plans.schedule import as_local
 from domo_core.prompts import WORLD_FILLED_NAMING, BeingBuilt, ToolAside
@@ -111,18 +111,6 @@ from domo_core.tools.context import (
     ToolOutcome,
     WaitsForAYes,
 )
-from domo_core.world import service as world
-from domo_core.world.models import Thing
-
-# The argument by which a call of a tool of several operations names the one it calls.
-CALLED_BY: Final = "do"
-# The argument by which a call of a tool that acts on things names a place instead of the things
-# it acts on (a convention of a tool's form, as ``do`` is): the things there are what it is about
-# (``_things``).
-PLACE_ARGUMENT: Final = "place"
-# How many things of a room are read to find those an act there is about (the program's own look
-# by place reads as many, and acts on some of them at most).
-ROOM_MOST: Final = 300
 
 # How many tools set aside the context of a turn names at most, the latest first (and as many
 # builds abandoned).
@@ -182,22 +170,6 @@ _UNKNOWN_CARD: Final[JsonObject] = {**_FAILED_CARD, "reason": OUTCOME_UNKNOWN}
 _LONG_AGO: Final = datetime.min.replace(tzinfo=UTC)
 
 
-async def _ruled(session: AsyncSession, touched: Select[uuid.UUID]) -> tuple[str, ...]:
-    """The ids of the things ``touched`` selects that a lesson is kept on (``thing:<id>``,
-    ``Memory.lesson_subject_key``), whoever it is for: the judge's case reads them as its rules
-    say when the launch is put to the judge (``confirmations.case``; a launch by someone the code
-    is sure of is not, and its program's requests pass checks that read no lesson). One query,
-    whatever the number of things: the things are never listed in Python, the rules are few."""
-    keys = select(literal("thing:") + cast_(touched.subquery().c.id, String))
-    rows = await session.scalars(
-        select(Memory.lesson_subject_key)
-        .where(Memory.kind == "lesson", Memory.lesson_subject_key.in_(keys))
-        .distinct()
-        .order_by(Memory.lesson_subject_key)
-    )
-    return tuple(str(key).removeprefix("thing:") for key in rows.all())
-
-
 def offered_name(name: str) -> str:
     """The name the tool ``name`` is offered to the model under (``t_<name>``)."""
     return f"{OFFERED_PREFIX}{name}"
@@ -227,6 +199,7 @@ class MadeToolOffer:
         self._name = tool.name
         # What each operation says (Domo's own words when he built it): why a yes is asked.
         declared = operations_of(tool.operations)
+        self._declared = declared
         self._operations: dict[str, str] = {
             name: operation.says for name, operation in declared.items()
         }
@@ -298,12 +271,8 @@ class MadeToolOffer:
         return described(self._name, yes_facts(found), for_house=found.for_person_id is None)
 
     def _called(self, arguments: JsonObject) -> str | None:
-        """The operation a call names: its only one when the tool has one, else the one its
-        ``do`` names (how the tools of the house name it); ``None`` when it names none."""
-        if len(self._operations) == 1:
-            return next(iter(self._operations))
-        named = arguments.get(CALLED_BY)
-        return named if isinstance(named, str) and named in self._operations else None
+        """The operation a call names (``touched.called_of``)."""
+        return called_of(self._declared, arguments)
 
     async def _things(
         self, arguments: JsonObject, ctx: ToolContext
@@ -348,46 +317,20 @@ class MadeToolOffer:
     async def _touched_ids(
         self, arguments: JsonObject, ctx: ToolContext
     ) -> tuple[tuple[uuid.UUID, ...], tuple[str, ...], bool]:
-        """The things the call touches, in the order named (see ``_things``), those the
+        """The things the call touches, in the order named (``touched.touched_by``), those the
         household's rules name among them, and whether it names one the world does not know."""
-        called = self._called(arguments)
-        argument = None if called is None else self._targets.get(called)
-        assert argument is not None
-        named: list[str] = []
-        given: object = arguments.get(argument)
-        if isinstance(given, str):
-            named.append(given)
-        elif isinstance(given, list):
-            named.extend(item for item in cast(list[object], given) if isinstance(item, str))
-        room = arguments.get(PLACE_ARGUMENT)
         async with ctx.session_factory() as session:
-            touched = select(Thing.id).where(Thing.tool_id == self._id, Thing.gone_at.is_(None))
-            if named:
-                touched = touched.where(Thing.source_id.in_(set(named)))
-            elif isinstance(room, str) and room.strip():
-                # A room and no ids: what the world holds there (as the program's look by room
-                # finds it: the place of that very name, ``world.look``, and as many) that
-                # something can be done to; the program acts on some of these at most.
-                looked = await world.look(session, room=room, tool_id=self._id, most=ROOM_MOST)
-                held = (
-                    [] if looked.widened else [one.ref.partition(":")[2] for one in looked.things]
-                )
-                named = held
-                touched = touched.where(
-                    Thing.source_id.in_(set(held)), func.jsonb_array_length(Thing.can) > 0
-                )
-            else:
-                # Neither: the whole house, every thing something can be done to.
-                touched = touched.where(func.jsonb_array_length(Thing.can) > 0)
-            rows = await session.execute(touched.add_columns(Thing.source_id))
-            ids = {source_id: str(thing_id) for thing_id, source_id in rows.all()}
-            ruled = await _ruled(session, touched)
-        if named:
-            known = list(dict.fromkeys(ids[source] for source in named if source in ids))
-        else:
-            known = list(ids.values())
-        unknown = any(source not in ids for source in named)
-        return tuple(uuid.UUID(one) for one in known), ruled, unknown
+            found = await touched_by(session, self._id, self._declared, arguments)
+        return found.ids, found.ruled, found.unknown
+
+    async def unread(self, arguments: JsonObject, ctx: ToolContext) -> bool:
+        """Whether the call acts in the house without saying on what (``touched.unread``): never
+        natural access (``conversation.access_step``). A call that carries the yes of a stop is
+        read with the stop's own arguments."""
+        found = await self._yes_of(arguments, ctx)
+        if found is not None:
+            arguments = cast(JsonObject, dict(found.arguments))
+        return touched_unread(self._declared, arguments)
 
     async def waits_for(self, arguments: JsonObject, ctx: ToolContext) -> WaitsForAYes | None:
         """What the call waits for (``AsksItsYes``, ``waits_for_its_yes``)."""

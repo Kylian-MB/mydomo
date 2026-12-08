@@ -63,12 +63,16 @@ async def program_decision(
     *,
     judge: ProgramJudge | None,
     things: Sequence[UUID] = (),
+    unknown_things: bool = False,
+    things_unread: bool = False,
     amount_cents: int | None = None,
     grant_ids: frozenset[UUID] | None = None,
     his_tools: bool = True,
 ) -> Decision:
     """Access's word on ``action`` for ``actor`` (see the module docstring), as a ``Decision``.
-    ``grant_ids``: the grants that count, when only some do (a trigger's own). Reads only, but
+    ``grant_ids``: the grants that count, when only some do (a trigger's own). ``things``: what
+    the gesture touches (``unknown_things``: it names one the world does not know;
+    ``things_unread``: it acts in the house without saying on what). Reads only, but
     for the judge's verdict, which it keeps. ``his_tools``: whether a tool of the assistant's
     launched for the house goes when level 0 has no rule (not one a trigger's run launches)."""
     settings = await load_policy_settings(session)
@@ -78,6 +82,8 @@ async def program_decision(
         "none" if actor.subject == "domo" else "written",
         in_their_turn=judge is not None,
         things=tuple(things),
+        unknown_things=unknown_things,
+        things_unread=things_unread,
         amount_cents=amount_cents,
         grant_ids=grant_ids,
     )

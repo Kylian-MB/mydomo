@@ -229,6 +229,7 @@ from domo_core.madetools.schema import schema_problem
 from domo_core.madetools.service import count_wake, tool_named
 from domo_core.madetools.settings import hit, span, starts, told, wait_for
 from domo_core.madetools.stops import Go, Judged, NeedsYes, answers, judge_under_yes
+from domo_core.madetools.touched import NOTHING, touched_by
 from domo_core.madetools.yes import (
     carried_over,
     declare,
@@ -1108,6 +1109,15 @@ class Means:
             # declared nor counted twice (the limits read this begin's amount, and what was spent
             # without that declaration).
             before = await self._declared_at(session, place) if spends else None
+            # What the operation acts on, read from the launch's arguments as a call in a turn
+            # reads them: thing by thing (review C1).
+            touched = (
+                await touched_by(
+                    session, self._scope.tool_id, {operation.name: operation}, self._scope.arguments
+                )
+                if risks.physical and self._scope.tool_id is not None
+                else NOTHING
+            )
             decision = await program_decision(
                 session,
                 self._scope.actor,
@@ -1116,6 +1126,9 @@ class Means:
                 now,
                 judge=self._judge(),
                 amount_cents=ask.amount_cents,
+                things=touched.ids,
+                unknown_things=touched.unknown,
+                things_unread=touched.unread,
             )
             zone = (await load_policy_settings(session)).time_zone if spends else None
             # Settled: its cost was let through before, up to that amount, and still stands. One

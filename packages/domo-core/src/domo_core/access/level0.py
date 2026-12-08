@@ -177,6 +177,9 @@ class Question:
     amount_cents: int | None = None
     now: datetime | None = None
     unknown_things: bool = False
+    # A gesture in the house whose things are not known (an operation that declares none, a
+    # launch that names no operation): never natural access (part 3.7, review C1).
+    things_unread: bool = False
     # The operation of a tool of the assistant's a program begins (``<tool id>:<operation>``),
     # which a grant on that operation covers (a standing agreement: ``covering_grant``).
     operation: str | None = None
@@ -405,6 +408,9 @@ def _natural(question: Question) -> bool:
     read or undone, or quiet (never weighed: the assistant's bookkeeping of what is theirs)."""
     who, effect = question.who, question.effect
     if who.kind != "person" or who.unsure:
+        return False
+    if question.things_unread:
+        # A gesture in the house that does not say on what is never natural (3.7, C1).
         return False
     if question.whose != "person":
         # What is the assistant's (his tools, memory, models) he judges (3.3).

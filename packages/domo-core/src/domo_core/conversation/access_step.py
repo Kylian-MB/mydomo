@@ -78,6 +78,14 @@ class TouchesThings(Protocol):
         ...
 
 
+@runtime_checkable
+class SaysItsThingsUnread(Protocol):
+    """A tool that says when a call acts in the house without saying on what
+    (``madetools.touched.unread``): never natural access."""
+
+    async def unread(self, arguments: JsonObject, ctx: ToolContext) -> bool: ...
+
+
 async def stored_things(
     ctx: ToolContext, tool_name: str, arguments: JsonObject
 ) -> tuple[tuple[UUID, ...], bool]:
@@ -165,6 +173,7 @@ async def asking_of(
     *,
     in_their_turn: bool,
     unknown_things: bool = False,
+    things_unread: bool = False,
 ) -> Asking:
     """How the call was asked: the channel and the microphone's room of the sentence, words from
     outside before it in the turn, the things it touches."""
@@ -182,6 +191,7 @@ async def asking_of(
         in_their_turn=in_their_turn,
         things=things,
         unknown_things=unknown_things,
+        things_unread=things_unread,
     )
 
 
@@ -260,11 +270,13 @@ async def decided(
     from domo_core.confirmations.describe import describe_for_people
 
     things: tuple[UUID, ...] = ()
-    unknown = False
+    unknown = unread = False
     with anyio.move_on_after(_DECIDING_SECONDS):
         try:
             if isinstance(tool, TouchesThings):
                 things, unknown = await tool.touched(arguments, ctx)
+            if isinstance(tool, SaysItsThingsUnread):
+                unread = await tool.unread(arguments, ctx)
             models = judges_with(ctx)
             async with ctx.session_factory() as session:
                 now = ctx.clock()
@@ -272,7 +284,7 @@ async def decided(
                 local = now.astimezone(settings.time_zone) if settings.time_zone else now
                 asking = await asking_of(
                     session, ctx, actor, things, in_their_turn=in_their_turn,
-                    unknown_things=unknown,
+                    unknown_things=unknown, things_unread=unread,
                 )  # fmt: skip
                 context = TurnContext(
                     name=_named(ctx, actor, settings),

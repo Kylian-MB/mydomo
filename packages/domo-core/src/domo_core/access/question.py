@@ -86,6 +86,7 @@ class Asking:
     grants given to them themselves that were in force then: one of theirs given since is left
     out (``None``: every grant in force counts).
 
+    ``things_unread``: a gesture in the house whose things are not known (``madetools.touched``).
     ``operation``: the operation of a tool of the assistant's a program begins (``<tool id>:
     <operation>``), for the grants on it (``level0.covering_grant``); ``not_counting``: a
     declaration of spending a relaunch replaces, never counted as one more use of a grant."""
@@ -102,6 +103,7 @@ class Asking:
     grant_ids: frozenset[UUID] | None = None
     operation: str | None = None
     not_counting: UUID | None = None
+    things_unread: bool = False
 
 
 def who_of(actor: Actor, roles: Iterable[UUID] = ()) -> Who:
@@ -561,7 +563,7 @@ async def gather(
     things = await things_of(session, asking.things)
     unknown = asking.unknown_things or len({thing.id for thing in things}) < len(set(asking.things))
     risks = risks_of(action.action_type, policy)
-    house_gesture = risks.physical or bool(things)
+    house_gesture = risks.physical or bool(things) or asking.things_unread
     rules = await rules_of(
         session,
         who,
@@ -609,5 +611,6 @@ async def gather(
         # The household's local time.
         now=local_now,
         unknown_things=unknown,
+        things_unread=asking.things_unread,
         operation=asking.operation,
     )

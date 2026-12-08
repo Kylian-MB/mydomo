@@ -132,6 +132,7 @@ from domo_core.madetools.risks import Operation, operations_of
 from domo_core.madetools.schema import schema_problem, unsupported
 from domo_core.madetools.service import count_launch, set_aside
 from domo_core.madetools.settings import all_values, hit, told
+from domo_core.madetools.touched import NOTHING, Touched, touched_by
 from domo_core.outward.literal import is_an_address, literal_zone
 from domo_core.outward.service import open_for
 from domo_core.people.sealed import SealedLinks
@@ -603,8 +604,11 @@ async def _judged(
     about: uuid.UUID | None,
     judge: "ProgramJudge | None" = None,
     trigger_id: uuid.UUID | None = None,
+    touched: Touched = NOTHING,
 ) -> Launched | None:
     """Access's word on launching the tool ``name`` for ``who`` (``access_of.program_decision``),
+    thing by thing: the things its arguments name (``touched``, ``madetools.touched``), as a
+    call in a turn reads them (review C1),
     ``None`` when it may go, else the launch refused (committed). Level 0 alone, no
     model, but for a tool a program launches in a person's turn (``judge``, the turn's); a
     trigger's launch reads the grant its trigger keeps (``trigger_id``, ``triggers.grant_of``)
@@ -623,6 +627,9 @@ async def _judged(
         now,
         judge=judge,
         grant_ids=grants,
+        things=touched.ids,
+        unknown_things=touched.unknown,
+        things_unread=touched.unread,
         # A tool launched within a trigger's run goes only by the trigger's key (part 3.8).
         his_tools=not (cause == "tool" and trigger_id is not None),
     )
@@ -740,6 +747,9 @@ async def _judged_and_counted(
                 about=None if person is None else person.id,
                 judge=judge,
                 trigger_id=trigger_id,
+                touched=await touched_by(
+                    session, tool.id, operations_of(tool.operations), arguments
+                ),
             )
             if refused is not None:
                 return refused
