@@ -8,8 +8,9 @@ it calls (``Operation.targets``; unknown identifiers are skipped and said); when
 a room (``PLACE_ARGUMENT``), the things of that room something can be done to, as the program's
 look by room finds them; when it names neither, every thing of the tool something can be done to
 (an act on the whole house). A call of an operation that acts in the house but declares no
-argument for its things, or that names no operation of a tool where one does, is a gesture
-whose things are not known (``Touched.unread``): never natural access (level 0)."""
+argument for its things is a gesture whose things are not known (``Touched.unread``): never
+natural access (level 0). A launch that names no operation is read at each begin of its
+program, where the operation is known."""
 
 import uuid
 from collections.abc import Mapping
@@ -65,7 +66,8 @@ def unread(operations: Mapping[str, Operation], arguments: JsonObject) -> bool:
     """Whether the call acts in the house without saying on what (see the module docstring)."""
     called = called_of(operations, arguments)
     if called is None:
-        return any(one.risks.physical and one.targets is None for one in operations.values())
+        # No operation named: each one its program begins is read at its begin (``means``).
+        return False
     operation = operations[called]
     return operation.risks.physical and operation.targets is None
 
