@@ -78,6 +78,7 @@ from domo_core.madetools.launch import (
     action_type_of,
     described,
 )
+from domo_core.madetools.means import JudgedLaunch
 from domo_core.madetools.models import (
     NAME_PATTERN,
     OFFERED_PREFIX,
@@ -293,6 +294,12 @@ class MadeToolOffer:
         ids, _, unknown = await self._touched_ids(arguments, ctx)
         return ids, unknown
 
+    async def _judged(self, arguments: JsonObject, ctx: ToolContext) -> JudgedLaunch:
+        """What the judge of the turn read when he let this launch go: its things, as the turn
+        read them (``touched``), and whether words from outside came before."""
+        things, _ = await self.touched(arguments, ctx)
+        return JudgedLaunch(outside=ctx.outside_text, things=frozenset(things))
+
     async def _touched_ids(
         self, arguments: JsonObject, ctx: ToolContext
     ) -> tuple[tuple[uuid.UUID, ...], tuple[str, ...], bool]:
@@ -347,9 +354,10 @@ class MadeToolOffer:
             judge=None if ctx.on_his_own else program_judge(ctx, ctx.actor),
             # Words from outside in the turn mark the program's gestures too (I4).
             outside=lambda: ctx.outside_text,
-            # The judge of the turn let this very launch go, with the words from outside it read
-            # then: his "do" covers its begin that knows no more (``Chain.judged``).
-            judged=ctx.outside_text if ctx.launch_judged and yes is None else None,
+            # The judge of the turn let this very launch go, on the things it reads and with the
+            # words from outside it read then: his "do" covers its begin that knows no more
+            # (``Chain.judged``).
+            judged=(await self._judged(arguments, ctx)) if ctx.launch_judged and not yes else None,
         )
         return said_by(outcome_of(launched), launched, self._name, self._reaches)
 

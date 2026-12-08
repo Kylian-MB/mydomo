@@ -52,7 +52,7 @@ from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at
 from domo_core.audit.log import append_audit
 from domo_core.madetools.launch import ForWhom, LaunchDeps, Launched, launch, launch_by_hand
-from domo_core.madetools.means import Chain, WakeFor
+from domo_core.madetools.means import Chain, JudgedLaunch, WakeFor
 from domo_core.madetools.models import HandRun, LaunchStop, MadeTool, MadeToolRun
 from domo_core.madetools.settings import own_values, span, value
 from domo_core.prompts import ToolWake
@@ -306,7 +306,7 @@ async def launch_in_a_turn(
     asked_by: Actor | None = None,
     judge: "ProgramJudge | None" = None,
     outside: Callable[[], bool] | None = None,
-    judged: bool | None = None,
+    judged: JudgedLaunch | None = None,
 ) -> Launched:
     """Launch ``tool`` for the turn of ``for_person`` (``None``: for the house, in a turn Domo
     acts in on his own, or a yes the owner gave to a stop of the house's; ``judged_as_domo``
@@ -325,7 +325,7 @@ async def launch_in_a_turn(
     ``judge``: the judge of the person's turn, for a gesture the code has no rule for
     (``madetools.access_of``); ``outside``: whether words from outside came before in the turn,
     read when each gesture is judged (review I4); ``judged``: the judge of the turn let this very
-    launch go, with words from outside before it or not (``Chain.judged``)."""
+    launch go, on what he read of it (``Chain.judged``)."""
     chain = Chain(turn_waits=True, judge=judge, outside=outside, judged=judged)
     whom: WakeFor = None if for_person is None else for_person.id
     wakes = deps.wakes
