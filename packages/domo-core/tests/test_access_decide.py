@@ -414,3 +414,15 @@ async def test_the_starting_bundles_let_a_child_keep_a_memory_without_the_judge(
     keep = DescribedAction("core", "memory.keep", None, "self_profile", "household")
     outcome = await decide_now(session, Asking(_actor(house["sam"])), keep, POLICY, judge, NOW)
     assert isinstance(outcome, Go) and judge.asked == []
+
+
+def test_the_starting_marks_are_the_design_s():
+    # Design 3.7 as amended: harms, the oven, a space heater, the water heater; opens, a lock,
+    # the garage door, the alarm; a thermostat is neither.
+    from domo_core.access.marks import danger
+
+    assert [danger(kind, None) for kind in ("oven", "heater", "water_heater")] == ["harms"] * 3
+    assert [danger(kind, None) for kind in ("lock", "garage_door", "alarm_control_panel")] == [
+        "opens"
+    ] * 3
+    assert danger("climate", None) == "no"

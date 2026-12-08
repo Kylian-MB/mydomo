@@ -1,7 +1,8 @@
 """The two marks of a thing that decide what is natural (design of step 3, part 3.7).
 
 Whether a thing is commanded by hand (a light on the wall, a shutter, the knob of a lock) and
-whether it can harm (what heats) or open the house (the front door, the garage, the alarm). Each
+whether it can harm (the oven, a space heater, the water heater) or open the house (a lock, the
+garage door, the alarm). A thermostat is neither: setting it is anyone's gesture at the wall. Each
 kind of thing has a starting value here, in the code; a person of the house or the assistant
 corrects it thing by thing ("this plug feeds the heater"), never a tool (``world.service``). A
 thing's own value, when one was set, wins over its kind's.
@@ -37,7 +38,6 @@ DANGER_OF_KINDS: Final[dict[str, Danger]] = {
     "lock": "opens",
     "garage_door": "opens",
     "alarm_control_panel": "opens",
-    "climate": "harms",
     "water_heater": "harms",
     "oven": "harms",
     "heater": "harms",
