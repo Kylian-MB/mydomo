@@ -610,7 +610,7 @@ async def _judged(
     trigger's launch reads the grant its trigger keeps (``trigger_id``, ``triggers.grant_of``)
     among the grants. Nobody can say yes outside a turn: what needs it is refused. A launch a
     trigger made that is refused is no longer silent: it is noted as a fact, and Domo is woken
-    once with the reason (``_refusal_noted``); a turn reads its own refusal."""
+    once with the reason (``refusal_noted``); a turn reads its own refusal."""
     # A launch for the house is judged as Domo's (``domo_actor``): it is the house's.
     action = described(name, for_house=who.subject == "domo")
     policy = await load_policy(session, deps.policy_base)
@@ -631,7 +631,7 @@ async def _judged(
     # Nobody can be asked here: a doubt on who asks needs someone's word, as an agreement does.
     reason = decision.reason if isinstance(decision, Refuse) else "needs_confirmation"
     first = (
-        await _refusal_noted(session, action, name, reason, now, about)
+        await refusal_noted(session, action, name, reason, now, about)
         if cause == "trigger"
         else False
     )
@@ -644,7 +644,7 @@ async def _judged(
     return Launched("refused", {"reason": reason})
 
 
-async def _refusal_noted(
+async def refusal_noted(
     session: AsyncSession,
     action: DescribedAction,
     name: str,

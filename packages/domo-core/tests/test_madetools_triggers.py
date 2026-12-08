@@ -30,12 +30,13 @@ from domo_core.madetools.service import set_aside
 from domo_core.madetools.triggers import TRIGGERS_PER_PASS, triggers_pass
 from domo_core.sandbox_client import SandboxUnavailable
 from domo_core.web import app as web_app
-from fakes import FakeAsk, FakeChatModel, FakeSandbox
+from fakes import FakeAsk, FakeChatModel, FakeRefused, FakeSandbox
 from pydantic import JsonValue
 from sqlalchemy import select, update
 from support_batch2 import open_page
 from test_madetools_handover import (
     BEGIN,
+    OPERATIONS,
     add_tool,
     by_program,
     by_tool,
@@ -425,6 +426,42 @@ async def test_a_trigger_the_rules_refuse_wakes_him_once_and_stands(
     # The trigger stands: it goes on at its next time.
     trigger = await trigger_row(server, trigger_id)
     assert trigger.state == "waiting" and trigger.due_at is not None
+
+
+async def test_a_begin_its_trigger_s_key_does_not_cover_wakes_him_once(owner_chat: ChatPilot):
+    # B4 as ruled: at each firing level 0 alone decides. The trigger's key covers "tip" only; the
+    # program begins "run": refused, and the assistant is woken once with why (the same refusal
+    # the next day is not told again), so that he may launch it himself.
+    server = owner_chat.server
+    model = owner_chat.use_model(FakeChatModel(["I will see."]))
+    operations = {**OPERATIONS, "tip": {"says": "Leaves a tip.", "risks": []}}
+    tool = await add_tool(server.session_factory, "tally", operations)
+    begun: list[JsonValue] = []
+
+    async def begins_run(request: Any, ask: FakeAsk) -> JsonValue:
+        try:
+            begun.append(await ask(BEGIN))
+        except FakeRefused as refused:
+            begun.append({"refused": str(refused)})
+        return None
+
+    server.sandbox = by_program(tally=begins_run)
+    await add_trigger(
+        server,
+        tool,
+        kind="time",
+        due_at=server.clock() + LATER,
+        repeat="FREQ=DAILY",
+        arguments={"do": "tip"},
+    )
+    server.clock.advance(LATER)
+    await run_the_pass(server)
+    server.clock.advance(timedelta(days=1))
+    await run_the_pass(server)
+    assert len(begun) == 2 and all("refused" in str(answer) for answer in begun), begun
+    [call] = tool_calls(model.calls)
+    [told] = data_lines(call.system, "tally")
+    assert (told["trouble"], told["reason"]) == ("launch_refused", "key_does_not_cover")
 
 
 async def test_a_house_wake_wakes_the_owner(owner_chat: ChatPilot, adult_chat: ChatPilot):

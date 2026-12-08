@@ -202,7 +202,14 @@ from domo_core.madetools.asks import (
     WriteAsk,
     read_ask,
 )
-from domo_core.madetools.launch import ForWhom, LaunchDeps, launch, set_aside_audited
+from domo_core.madetools.launch import (
+    ForWhom,
+    LaunchDeps,
+    described,
+    launch,
+    refusal_noted,
+    set_aside_audited,
+)
 from domo_core.madetools.listening import DRY_ID, event_trigger, keep_listen, zone_of
 from domo_core.madetools.models import (
     OFFERED_PREFIX,
@@ -1037,6 +1044,9 @@ class Means:
         if not isinstance(operation, Operation):
             return operation
         if not self._scope.trigger_covers(ask.operation):
+            # The trigger's key does not cover it: refused, and the assistant is woken once with
+            # why, so that he may launch it himself, judged as any act of his (B4 as ruled).
+            await self._key_did_not_cover()
             return _refused("not_allowed", "its trigger's key covers another operation")
         kept = (
             self._occurrence,
@@ -1559,6 +1569,37 @@ class Means:
                 return _refused(wrong.code, wrong.detail, wrong.setting)
             await session.commit()
         return {"ok": {"trigger": str(trigger.id)}}
+
+    async def _key_did_not_cover(self) -> None:
+        """A begin its trigger's key does not cover: noted as a refused launch of the tool, and
+        the assistant woken with it the first time only (``launch.refusal_noted``). Never
+        raises: the refusal stands whatever becomes of its telling."""
+        name, tool_id = self._scope.tool_name, self._scope.tool_id
+        if name is None or tool_id is None:
+            return
+        reason = "key_does_not_cover"
+        try:
+            async with self._deps.session_factory() as session:
+                first = await refusal_noted(
+                    session,
+                    described(name, for_house=self._scope.actor.subject == "domo"),
+                    name,
+                    reason,
+                    self._deps.clock(),
+                    None,
+                )
+                await session.commit()
+            if first:
+                # Imported here: what wakes the assistant launches tools in turn.
+                from domo_core.madetools.troubles import Trouble, wake_for_trouble
+
+                await wake_for_trouble(
+                    self._deps, Trouble("launch_refused", name, reason, tool_id=tool_id)
+                )
+        except Exception as error:
+            logger.error(
+                "A begin its trigger did not cover was not told (%s)", type(error).__name__
+            )
 
     async def _tool_refused(self, reason: str) -> None:
         """The audit entry of a tool asked and refused before any launch: the asking tool's name
