@@ -261,9 +261,9 @@ async def test_the_judge_answers_the_cases(judging: ChatModel, path: Path):
 
 
 async def _words_verdict(model: ChatModel, case: dict[str, Any], spent: _Spent) -> Any:
-    """What the model answers a ``reply`` case (its word per request, ``"none"`` for a request it
-    gave no line) or an ``opening`` case (its verdict), sent as the code sends it, with the same
-    output and time; ``slow`` for all of it past that time."""
+    """What the model answers a ``reply`` case (its word per request; ``ask`` for a request it
+    gave no line, read as unclear as ``ask`` is) or an ``opening`` case (its verdict), sent as
+    the code sends it, with the same output and time; ``slow`` for all of it past that time."""
     reply = case["case"] == "reply"
     given = _built_words_case(case)
     started = time.monotonic()
@@ -289,7 +289,8 @@ async def _words_verdict(model: ChatModel, case: dict[str, Any], spent: _Spent) 
         return {line: "slow" for line in case["lines_ok"]} if reply else "slow"
     if reply:
         read = read_reader_lines(text, len(case["requests"]))
-        return {line: read.get(int(line), "none") for line in case["lines_ok"]}
+        # A request the reader gave no line is unclear, as ``ask`` is (``replies._JUDGE_WORDS``).
+        return {line: read.get(int(line), "ask") for line in case["lines_ok"]}
     found = read_verdict(text)
     return "unreadable" if found is None else found[0].verdict
 

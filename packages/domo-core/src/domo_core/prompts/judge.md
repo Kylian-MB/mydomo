@@ -20,7 +20,7 @@ Weigh:
 "case":
 - act: the case above;
 - emergency: a lock forbids it; do only for a real danger to someone now;
-- reply: the last of "words" answers the numbered "requests". Only one line each: <n>: do (yes; for "asks" explicit_yes, a firm yes only), do_not (no), change (yes, but otherwise), ask (unclear);
+- reply: the last of "words" answers the numbered "requests". Only one line each: <n>: do (they say yes to it; explicit_yes: a firm yes), do_not (no), change (yes, but otherwise), ask (else);
 - weigh: an adult ("yes_by") said yes for someone else: judge the act as if asked with that yes; do lets it go, ask sends it to the owner, do_not refuses;
 - opening: an invitation link opened while an owner's directive stops it "unless" ("rule_words"): do when the exception holds.
 
