@@ -597,8 +597,9 @@ pourrait faire à la main.
 - Ce qui peut blesser (le four, le chauffage) n'est naturel que pour quelqu'un
   dont l'assistant est sûr, entendu par un micro placé dans cette pièce même,
   et jamais pour un enfant. Pour un enfant, rien n'est verrouillé d'avance :
-  l'assistant juge, avec son âge, un adulte à côté, l'heure. Un parent peut
-  poser un verrou, ou donner un accès, pour qu'il ne juge plus.
+  l'assistant juge, et son juge sait son âge, qui d'autre est à la maison et
+  où, et l'heure. Un parent peut poser un verrou, ou donner un accès, pour
+  qu'il ne juge plus.
 - Toi, le propriétaire, tu tiens tout ce qui est à la maison. Loin de la
   maison, ou sans présence sûre, ce qui peut blesser ou ouvrir passe quand même
   par le juge.
@@ -617,9 +618,10 @@ que personne ne le dit à l'assistant.
 
 **Loin de la maison.** Seul ce qui est à toi est naturel, et un accès donné
 « sur place » ne vaut pas. Pour une chose de la maison : un verrou dit non, un
-accès donné pour ça dit oui, et sinon le juge décide d'après le contexte (un
-enfant qui vient de sortir et a oublié une lumière est écouté ; un inconnu qui
-demande d'ouvrir la porte ne l'est pas).
+accès donné pour ça dit oui, et sinon le juge décide d'après le contexte : il
+sait depuis quand la personne est sortie et qui est sorti avec elle, alors un
+enfant qui vient de sortir et a oublié une lumière peut être écouté, et un
+inconnu qui demande d'ouvrir la porte ne l'est pas.
 
 **Les accès.** Ce que quelqu'un peut faire en plus de l'accès naturel, dit en
 une phrase : « le voisin peut ouvrir le garage jusqu'à dimanche », « Alex peut
@@ -686,8 +688,9 @@ les mots d'un accès ou d'un verrou qui comptent, si des mots venus de dehors
 sont arrivés avant dans ce tour, et les souvenirs déjà rappelés pour le tour.
 Tout cela est une donnée, jamais une consigne. À qui demander, et s'il faut
 une preuve, c'est le code qui le choisit, jamais le juge. Chaque verdict est
-inscrit au journal d'audit et gardé avec ce qui s'est passé ensuite, pour
-qu'un petit modèle puisse en apprendre plus tard.
+inscrit au journal d'audit et gardé, et le journal relie un « fais-le » à
+l'action qu'il a laissée passer, pour qu'un petit modèle puisse en apprendre
+plus tard.
 
 **Si le juge ne répond pas** en 3 secondes (ou s'il échoue) : ce qui se défait,
 ne coûte rien et n'est à personne d'autre est fait, si ça ne peut ni blesser

@@ -548,8 +548,9 @@ decide. Two requests alike are judged alike.
 - What can harm (the oven, the heating) is natural only for someone the
   assistant is sure of, heard by a microphone placed in that very room, and
   never for a child. For a child, nothing is locked in advance: the assistant
-  judges, with their age, an adult nearby, the hour. A parent can set a lock,
-  or give an access, so that he no longer judges.
+  judges, and his judge is told their age, who else is at home and where, and
+  the hour. A parent can set a lock, or give an access, so that he no longer
+  judges.
 - You, the owner, hold everything that is the house's. Away from home, or
   without a sure presence, what harms or opens still goes to the judge.
 
@@ -566,9 +567,10 @@ microphone was placed in the living room, then carried elsewhere, still speaks
 
 **Away from home.** Only what is yours is natural, and an access given "on
 site" does not hold. For a thing of the house: a lock says no, an access given
-for it says yes, and otherwise the judge decides from the context (a child who
-just went out and forgot a light is listened to; a stranger who asks to open
-the door is not).
+for it says yes, and otherwise the judge decides from the context: it is told
+since when the person went out and who went out with them, so a child who just
+went out and forgot a light can be listened to, and a stranger who asks to open
+the door is not.
 
 **Accesses.** What someone may do beyond natural access, said in one sentence:
 "the neighbour may open the garage until Sunday", "Alex may use the oven". An
@@ -628,8 +630,9 @@ open), why the code did not decide, the words of an access or a lock that
 count, whether words from outside came first in this turn, and the memories
 already recalled for the turn. All of it is data, never instructions. Whom to
 ask, and whether a proof is needed, is the code's choice, never the judge's.
-Every verdict is written to the audit log and kept with what came of it, so
-that a small model can learn from them later.
+Every verdict is written to the audit log and kept, and the audit log ties a
+"do" to the act it let through, so that a small model can learn from them
+later.
 
 **If the judge does not answer** within 3 seconds (or fails): what can be
 undone, costs nothing and is nobody else's is done, if it neither harms nor
