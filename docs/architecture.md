@@ -118,15 +118,16 @@ Un geste que le code décide seul traverse deux étapes ; avec le juge, cinq au 
 (lumière, volet, prise, télé, son) : dans la pièce où est la personne, ou dans une pièce commune
 quand elle est à la maison ; ou sur ce qui est à elle, où qu'elle soit. Jamais ce qui coûte, ne se
 défait pas ou est à quelqu'un d'autre. Jamais ce qui ouvre la maison (serrure, garage, alarme) :
-il faut une clé, souvent « sur place », ou le juge. Ce qui peut blesser (ce qui chauffe) n'est
+il faut une clé, souvent « sur place », ou le juge. Ce qui peut blesser (le four, un radiateur
+d'appoint, le chauffe-eau ; pas le thermostat) n'est
 naturel que pour une personne reconnue, qui n'est pas un enfant, et qui parle dans la pièce. Ces deux marques ont une valeur de
 départ par genre de chose (`access/marks.py`), qu'une personne ou l'assistant corrige chose par
 chose ; une source ne peut pas les relâcher en changeant le genre d'une chose connue.
 
 **Où est quelqu'un.** La pièce du micro placé qui vient d'entendre la phrase : c'est la seule
 présence « sûre », quand la voix est reconnue. Sinon, une présence perçue par une chose, tant que
-cette chose est en vie et que son état a changé depuis moins d'un quart d'heure : assez pour les
-gestes naturels, jamais sûre. Ce qu'on lui a dit (« il est là ») ne donne aucun accès. Un message
+cette chose est en vie et qu'elle a été lue depuis moins d'un quart d'heure (elle est tenue pour
+lue tant que l'écoute de son outil est ouverte) : assez pour les gestes naturels, jamais sûre. Ce qu'on lui a dit (« il est là ») ne donne aucun accès. Un message
 écrit sans présence connue n'a pas de pièce.
 
 **Les clés, les verrous, les rôles.** Une clé (`access_grants`) ou un verrou (`access_locks`) porte
@@ -251,10 +252,9 @@ preuve est demandée si la chose est sensible.
   historique garde dans ses anciens messages (`conversation/prepare.py`). Repris à l'étape 4.
 - Un programme qui a marché n'est pas gardé comme appel direct : il faut encore le construire comme un
   outil. Repris à l'étape 4.
-- Sans micro placé, la présence donne peu. Une présence perçue par une chose ne compte que quinze
-  minutes après son dernier changement : un téléphone « à la maison » depuis deux heures ne donne
-  plus rien. Un geste écrit par quelqu'un d'autre que le propriétaire passe alors par le juge, et
-  pour le propriétaire lui-même dès que la chose peut blesser ou ouvrir.
+- Qui écrit n'a pas de présence sûre. Sans présence perçue par une chose, un geste écrit par
+  quelqu'un d'autre que le propriétaire passe par le juge, même pour une lampe ; et pour le
+  propriétaire lui-même dès que la chose peut blesser ou ouvrir. Repris à l'étape 4.
 - Quand le juge demande, c'est au propriétaire que la question va pour une suite d'actions, une
   demande changée ou un programme arrêté, même si une autre personne est nommée (celle à qui la
   chose appartient, celle qui a dit « demande-moi d'abord »). Et ce qu'une demande produit quand
