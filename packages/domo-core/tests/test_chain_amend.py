@@ -353,7 +353,12 @@ async def test_an_added_step_is_told_to_the_judge(
     assert [n.text for n in await stored_notes()] == ["a"]
     # The changed chain went to the judge again, as a whole.
     case = acts_judged(owner_chat.server)[-1]
-    assert case["action"] == {"type": "chain.run", "says": "Do 2 actions in a row, in order."}
+    # The chain's own facts reach the judge too (B15): how many steps, waits and later checks.
+    assert case["action"] == {
+        "type": "chain.run",
+        "says": "Do 2 actions in a row, in order.",
+        "facts": {"checked_in_turn": 0, "steps": 2, "waits": 0},
+    }
 
 
 async def test_a_changed_chain_the_judge_refuses_is_refused_with_its_reason(
