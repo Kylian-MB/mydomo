@@ -46,6 +46,7 @@ from domo_core.accounts.models import Person
 from domo_core.actions.catalog import WARNED_FACTS
 from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
+from domo_core.llm.lessons import UNREADABLE_VERDICT
 from domo_core.llm.types import ChatChunk, ChatMessage, ChatModel, ModelCallError, ToolCall
 from domo_core.text import is_plain_line
 from domo_core.world.models import Place, Thing
@@ -369,6 +370,9 @@ class AccessJudge:
     calls: int = 0
     kept: list[UUID] = field(default_factory=list[UUID])
     pick: Callable[[], Awaitable[ChatModel | None]] | None = None
+    # A lesson about the judge's model (``llm.lessons``) when it answered and its verdict could
+    # not be read: it may be too weak for the task, and the picker learns it.
+    lesson: Callable[[str], Awaitable[None]] | None = None
 
     async def __call__(
         self, question: Question, why: NoRule, action: DescribedAction, case: Case
@@ -386,6 +390,8 @@ class AccessJudge:
         said = await ask_model(self.model, case_json)
         read = None if said is None else read_verdict(said)
         if read is None:
+            if said is not None and self.lesson is not None:
+                await self.lesson(UNREADABLE_VERDICT)
             verdict = fallback(question, why, case, idea=self.context.idea is not None)
             noted = ""
         else:

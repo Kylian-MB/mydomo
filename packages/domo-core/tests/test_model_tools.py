@@ -500,11 +500,6 @@ async def test_a_failure_domo_notes_has_a_reason_from_the_list(owner_chat, sessi
             )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the judge of access notes no lesson about its model when its verdict cannot be read "
-    "(the old yes-judge's note_failure went with it)",
-)
 async def test_an_unreadable_verdict_is_a_lesson_about_the_judge(owner_chat, session_factory):
     # The owner's lock in words sends his renaming to the judge (it goes at once otherwise).
     await judged_for(session_factory, owner_chat.person, "profile.rename")

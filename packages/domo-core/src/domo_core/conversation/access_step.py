@@ -10,7 +10,7 @@ someone else's yes.
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Final, Literal, Protocol, runtime_checkable
 from uuid import UUID
@@ -105,6 +105,19 @@ async def _judge_model(ctx: ToolContext) -> ChatModel | None:
     except Exception as error:
         logger.error("The judge's model could not be found (%s)", type(error).__name__)
         return None
+
+
+def _lesson(ctx: ToolContext) -> Callable[[str], Awaitable[None]] | None:
+    """How the judge notes a lesson about its model (``ModelPicker.note_failure``): on the
+    picker it asks (``judges_with``), ``None`` when there is none."""
+    models = judges_with(ctx)
+    if models is None:
+        return None
+
+    async def lesson(reason: str) -> None:
+        await models.note_failure("judge", reason)
+
+    return lesson
 
 
 async def _heard_at(session: AsyncSession, ctx: ToolContext) -> UUID | None:
@@ -271,7 +284,7 @@ async def decided(
                     says=describe_for_people(action, arguments, REFERENCE),
                     extra={} if danger is None else {"danger": danger},
                 )
-                judge = AccessJudge(session, None, context, local)
+                judge = AccessJudge(session, None, context, local, lesson=_lesson(ctx))
                 # The judge's model is found only if the code leaves the call to him.
                 judge.pick = None if models is None else lambda: models.model_for("judge")
                 outcome = await decide_now(
@@ -329,7 +342,7 @@ async def judged_once(
                     says=says,
                     extra={} if extra is None else extra,
                 )
-                verdict = await AccessJudge(session, model, context, local)(
+                verdict = await AccessJudge(session, model, context, local, lesson=_lesson(ctx))(
                     question, NoRule(why=why, doubt=doubt), action, case
                 )
                 await session.commit()
@@ -374,7 +387,7 @@ async def chain_decided(
                     idea=None if idea is None else (idea.reason or "his own idea"),
                     says=describe_chain(plan.arguments, REFERENCE),
                 )
-                judge = AccessJudge(session, model, context, local)
+                judge = AccessJudge(session, model, context, local, lesson=_lesson(ctx))
                 outcome = await judge_chain(
                     session, asking, plan.action, ctx.policy, judge, now, found.no_rule,
                     local_now=local, steps_effect=found.effect,
@@ -418,7 +431,9 @@ def yes_judge(ctx: ToolContext, actor: Actor, says: str) -> Judge:
                 memories=await _memories(session, sorted(ctx.memories_found)),
                 says=says,
             )
-            verdict = await AccessJudge(session, model, context, local)(question, why, action, case)
+            verdict = await AccessJudge(session, model, context, local, lesson=_lesson(ctx))(
+                question, why, action, case
+            )
             await session.commit()
             return verdict
 
@@ -442,7 +457,7 @@ def program_judge(ctx: ToolContext, actor: Actor) -> "ProgramJudge":
                 memories=await _memories(session, sorted(ctx.memories_found)),
                 says=action.target or "",
             )
-            verdict = await AccessJudge(session, model, context, local)(
+            verdict = await AccessJudge(session, model, context, local, lesson=_lesson(ctx))(
                 question, why, action, "act"
             )
             await session.commit()
