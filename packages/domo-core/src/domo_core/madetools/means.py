@@ -282,10 +282,14 @@ type WakeFor = uuid.UUID | None
 @dataclass(frozen=True)
 class JudgedLaunch:
     """What the judge of a person's turn read when he let a launch go: whether words from
-    outside came before it (``outside``) and the things it reads (``things``)."""
+    outside came before it (``outside``), the things it reads (``things``), the operation it
+    names (``operation``, ``None`` when it names none) and whether it says on what it acts
+    (``unread``: it does not)."""
 
     outside: bool
     things: frozenset[uuid.UUID]
+    operation: str | None = None
+    unread: bool = False
 
 
 @dataclass
@@ -713,7 +717,9 @@ class Means:
         self._ends = AsyncExitStack()
         # What the judge of the turn said of each kind of gesture of this launch, the code having
         # no rule for it: asked once per kind (``access_of``).
-        self._said: dict[tuple[str, bool, tuple[str, ...], tuple[uuid.UUID, ...]], Verdict] = {}
+        self._said: dict[
+            tuple[str, str | None, bool, bool, tuple[str, ...], tuple[uuid.UUID, ...]], Verdict
+        ] = {}
 
     async def end(self) -> None:
         """What the run leaves behind is let go once it ended: a dry run's transaction of the tools'
@@ -907,8 +913,12 @@ class Means:
             # another thing, nor a lock with words it did not read.
             if self._launch_covers(question, why, action):
                 return LAUNCH_JUDGED
+            # Nor another operation, nor a gesture that does not say on what it acts (review-3
+            # X4).
             key = (
                 action.action_type,
+                None if self._begun is None else self._begun.name,
+                question.things_unread,
                 question.outside_before,
                 tuple(sorted(str(thing.id) for thing in question.things)),
                 why.lock_ids,
@@ -923,16 +933,22 @@ class Means:
 
     def _launch_covers(self, question: Question, why: NoRule, action: DescribedAction) -> bool:
         """Whether the judge's "do" on this launch, in the turn, covers ``action``: a begin of
-        the chain's first launch (no yes relaunched it) on no thing he did not read for it, under
-        no lock, with the same words from outside before it as when he read the launch. It knows
-        no more than what he let go: asking him again would only cost a call."""
+        the chain's first launch (no yes relaunched it), of the operation the launch named, on no
+        thing he did not read for it, saying on what it acts unless the launch did not either,
+        under no lock, with the same words from outside before it as when he read the launch
+        (review-3 T1, T2). It knows no more than what he let go: asking him again would only
+        cost a call."""
         scope = self._scope
         judged = scope.chain.judged
+        begun = self._begun
         return (
             judged is not None
             and action.action_type == PROGRAM_BEGIN
             and scope.depth == 0
             and scope.yes is None
+            and begun is not None
+            and judged.operation == begun.name
+            and (judged.unread or not question.things_unread)
             and question.outside_before == judged.outside
             and all(thing.id in judged.things for thing in question.things)
             and not why.lock_ids

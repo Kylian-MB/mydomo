@@ -148,7 +148,7 @@ def fallback(question: Question, why: NoRule, case: Case, *, idea: bool) -> Verd
     if why.doubt == "who":
         return Verdict("ask", "who", fallback=True)
     effect = question.effect
-    risky = any(thing.danger != "no" for thing in question.things)
+    risky = question.risky
     theirs = question.whose != "other" and all(
         thing.whose() in (None, question.who.person_id) for thing in question.things
     )

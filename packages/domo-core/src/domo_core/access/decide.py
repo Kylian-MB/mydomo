@@ -175,7 +175,7 @@ async def whom(
     owner = await _owner_now(session, now)
     if other is not None:
         return "yes", ("owner" if other == owner else "adult"), other
-    if who.child and any(thing.danger != "no" for thing in question.things):
+    if who.child and question.risky:
         # What harms or opens is never answered by a child (3.2), their own thing included, nor
         # by a voice taken for them (review N10): an adult says yes.
         return "yes", "adult", None

@@ -89,6 +89,12 @@ def test_silent_what_is_undone_free_and_nobodys_else_goes():
     assert fallback(_question(LIGHT), WHY, "act", idea=False) == Verdict("do", fallback=True)
 
 
+def test_silent_a_gesture_whose_things_are_not_known_asks():
+    # Review-3 T1: a gesture that does not say on what it acts may be on what harms or opens, as
+    # level 0 reads it: silent, the judge asks, as for what harms.
+    assert fallback(_question(things_unread=True), WHY, "act", idea=False).verdict == "ask"
+
+
 def test_silent_what_opens_asks_and_an_idea_follows_the_owners_rule():
     assert fallback(_question(DOOR), WHY, "act", idea=False).verdict == "ask"
     # His idea follows the rule when nothing came from outside (B1a): undone, free, the house's.

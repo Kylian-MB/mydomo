@@ -298,7 +298,12 @@ class MadeToolOffer:
         """What the judge of the turn read when he let this launch go: its things, as the turn
         read them (``touched``), and whether words from outside came before."""
         things, _ = await self.touched(arguments, ctx)
-        return JudgedLaunch(outside=ctx.outside_text, things=frozenset(things))
+        return JudgedLaunch(
+            outside=ctx.outside_text,
+            things=frozenset(things),
+            operation=called_of(self._declared, arguments),
+            unread=touched_unread(self._declared, arguments),
+        )
 
     async def _touched_ids(
         self, arguments: JsonObject, ctx: ToolContext

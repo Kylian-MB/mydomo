@@ -311,10 +311,16 @@ async def test_a_do_on_the_lamp_never_answers_for_the_door(session_factory, live
     action = _beginning()
     why = NoRule(("no grant covers it",))
     on_lamp = cast(
-        Question, SimpleNamespace(outside_before=False, things=(SimpleNamespace(id=lamp),))
+        Question,
+        SimpleNamespace(
+            outside_before=False, things_unread=False, things=(SimpleNamespace(id=lamp),)
+        ),
     )
     on_door = cast(
-        Question, SimpleNamespace(outside_before=False, things=(SimpleNamespace(id=lock),))
+        Question,
+        SimpleNamespace(
+            outside_before=False, things_unread=False, things=(SimpleNamespace(id=lock),)
+        ),
     )
     await once(on_lamp, why, action)
     await once(on_lamp, why, action)

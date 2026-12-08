@@ -337,6 +337,15 @@ async def test_what_harms_in_a_childs_own_room_is_answered_by_an_adult(session, 
         assert isinstance(found, Ask) and (found.approver, found.ask) == ("adult", "yes"), found
 
 
+async def test_a_childs_gesture_whose_things_are_not_known_is_answered_by_an_adult(session, house):
+    # Review-3 T1: a gesture that does not say on what it acts may be on what harms or opens:
+    # the judge's ask on it is never the child's own to answer.
+    asks = FakeJudge(Verdict("ask"))
+    unread = Asking(_actor(house["sam"]), "voice", house["living"].id, things_unread=True)
+    found = await decide_now(session, unread, THEIR_GESTURE, POLICY, asks, NOW)
+    assert isinstance(found, Ask) and (found.approver, found.ask) == ("adult", "yes"), found
+
+
 async def test_a_lock_with_words_the_assistant_set_is_answered_by_the_owner(session, house):
     # Review I1: a lock with words he set has no person behind it; the one it holds back never
     # answers it.

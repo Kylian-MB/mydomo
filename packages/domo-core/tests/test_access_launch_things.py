@@ -161,3 +161,56 @@ async def test_a_room_or_house_gesture_carries_only_the_things_it_applies_to(
     assert opened.ids == (ids["lock.patio"],)
     # No gesture said: every thing something can be done to, as before.
     assert set(unsaid.ids) == {ids["light.living"], ids["lock.patio"]}
+
+
+SEVERAL: dict[str, Any] = {
+    "light": {"says": "lights things", "risks": ["physical"], "targets": "ids"},
+    "dim": {"says": "dims things", "risks": ["physical"], "targets": "ids"},
+    "zap": {"says": "zaps things", "risks": ["physical"], "targets": "ids"},
+    "act": {"says": "acts on the house", "risks": ["physical"]},
+}
+
+
+def _beginning(*operations: str) -> Any:
+    async def program(request: Any, ask: FakeAsk) -> None:
+        for operation in operations:
+            await ask({"do": "begin", "operation": operation})
+
+    return program
+
+
+@pytest.mark.parametrize(
+    ("begins", "calls"),
+    [
+        # Review-3 T2/X4: the launch named « light »; a begin of another operation, even on the
+        # same lamp, or of one that does not say on what it acts, is judged on its own.
+        (("act",), 2),
+        (("dim", "zap"), 3),
+        (("light",), 1),
+    ],
+    ids=["unread-operation", "two-other-operations", "the-same-operation"],
+)
+async def test_the_judge_s_do_on_a_launch_covers_its_own_operation_alone(
+    adult_chat: Any, chat_server: Any, session_factory: Any, begins: Any, calls: Any
+):
+    tool = await add_tool(session_factory, "home", SEVERAL)
+    async with session_factory() as writer:
+        kind = await writer.get(ActionKind, "made.home")
+        assert kind is not None
+        kind.physical = True
+        living = Place(name="Living room", names=[], pinned=[])
+        writer.add(living)
+        await writer.flush()
+        writer.add(
+            Thing(tool_id=tool.id, source_id="light.living", kind="light", place_id=living.id,
+                  names=[], can=["turn_on"], pinned=[], state={"state": "off"})
+        )  # fmt: skip
+        await writer.commit()
+    chat_server.sandbox = by_program(home=_beginning(*begins))
+    call = ToolCall("h1", "t_home", json.dumps({"do": "light", "ids": ["light.living"]}))
+    model = FakeChatModel(tool_script=[call, "Done."], judge="do")
+    adult_chat.use_model(model)
+
+    await adult_chat.say("allume le salon")
+
+    assert len(model.judge_calls()) == calls

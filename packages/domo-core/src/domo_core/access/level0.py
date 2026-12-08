@@ -197,6 +197,13 @@ class Question:
     # A person's act that is the assistant's own word too (a note in his name).
     in_his_name: bool = False
 
+    @property
+    def risky(self) -> bool:
+        """Whether the act may be on what harms or opens: a thing of it is marked, or it does not
+        say on what it acts (review N6, review-3 T1). One meaning, read by level 0, the judge's
+        fallback and whom the code asks."""
+        return self.things_unread or any(thing.danger != "no" for thing in self.things)
+
 
 @dataclass(frozen=True)
 class Yes:
@@ -563,9 +570,7 @@ def _one(question: Question, thing: ThingFacts | None) -> Answer:
         return NoRule(("the house is not sure who speaks",), doubt="who")
     theirs = None if thing is None else thing.whose()
     someone_elses = question.whose == "other" or (theirs is not None and theirs != who.person_id)
-    # A gesture whose things are not known may be on what harms or opens (review N6).
-    risky = question.things_unread or any(thing.danger != "no" for thing in question.things)
-    if who.owner and not someone_elses and (not risky or question.where.sure):
+    if who.owner and not someone_elses and (not question.risky or question.where.sure):
         # Away, or without a sure presence, what harms or opens goes to the judge (3.6, 3.7).
         return Yes("owner")
     if question.effect.opens_rights:
