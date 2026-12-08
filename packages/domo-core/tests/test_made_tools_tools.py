@@ -1093,12 +1093,12 @@ async def test_a_trigger_is_judged_when_it_is_set_and_keeps_its_things_alone(
     assert [tuple(key) for key in keys] == [("thing", str(lamp))]
 
 
-async def test_a_trigger_whose_launch_does_not_say_on_what_is_not_set(
+async def test_a_trigger_for_a_device_the_world_does_not_hold_keeps_its_key_on_the_operation(
     session_factory: SessionFactory,
 ):
-    # No key covers a gesture that does not say on what it acts (review W1), and nobody judges a
-    # trigger's firing: such a trigger would never go. It is refused when it is set, with why, the
-    # house's own included, instead of being kept and never firing.
+    # Review-3 X3: a tool he built for a device the world does not hold says no things; its
+    # trigger is still judged when set, and keeps its key on that very operation, which covers
+    # its gesture at each firing (level 0's ``_granted``), never on the whole tool.
     alex, *_ = await household(session_factory)
     tool_id = await _home(session_factory)
     async with session_factory() as writer:
@@ -1106,11 +1106,43 @@ async def test_a_trigger_whose_launch_does_not_say_on_what_is_not_set(
         assert tool is not None
         tool.operations = {"act": {"says": "acts on the house", "risks": ["physical"]}}
         await writer.commit()
-    refused = await refusal(
+    await run(
         "tool_launch_when", context(alex, session_factory), name="home",
         when="2030-01-08T23:00:00+00:00", arguments={"do": "act"}, **{"for": "house"},
     )  # fmt: skip
+    (trigger,) = await trigger_rows(session_factory)
+    async with session_factory() as reader:
+        keys = (
+            await reader.execute(
+                select(AccessGrant.scope_kind, AccessGrant.scope).where(
+                    AccessGrant.trigger_id == trigger.id
+                )
+            )
+        ).all()
+    assert [tuple(key) for key in keys] == [("operation", f"{tool_id}:act")]
+
+
+async def test_a_trigger_that_names_no_operation_of_a_tool_acting_in_the_house_is_not_set(
+    session_factory: SessionFactory,
+):
+    # Which operation it calls, its program alone says: no key can stand for it. Not set, and
+    # the model is told what clears it: the operation named in ``do``.
+    alex, *_ = await household(session_factory)
+    tool_id = await _home(session_factory)
+    async with session_factory() as writer:
+        tool = await writer.get(MadeTool, tool_id)
+        assert tool is not None
+        tool.operations = {
+            "act": {"says": "acts on the house", "risks": ["physical"]},
+            "look": {"says": "reads the house", "risks": []},
+        }
+        await writer.commit()
+    refused = await refusal(
+        "tool_launch_when", context(alex, session_factory), name="home",
+        when="2030-01-08T23:00:00+00:00", arguments={}, **{"for": "house"},
+    )  # fmt: skip
     assert refused.code == "not_possible"
+    assert "`do`" in (refused.detail or "")
     assert await trigger_rows(session_factory) == []
 
 

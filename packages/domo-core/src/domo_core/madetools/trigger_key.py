@@ -17,9 +17,10 @@ What comes of the decision:
   and once given the key is kept; a program's is not set (``not_possible``): it asks in words;
 - nobody can judge it now (no turn: a program run by a trigger or for later) and the code has no
   rule: it is set with no key, and each firing is decided by level 0 alone;
-- it acts in the house without saying on what (``Touched.unread``): no key covers such a gesture
-  (review W1) and nobody judges a firing, so it could never go: not set (``not_possible``), the
-  house's own included, rather than kept and never firing.
+- it acts in the house without saying on what (``Touched.unread``): it is decided now as any
+  such gesture, and its key is kept on its operation (``Touched.operation``), which covers that
+  operation's gesture at each firing (review-3 X3); one that names no operation of a tool of
+  several that acts in the house is not set (``not_possible``): no key could stand for it.
 
 A launch for the house is the assistant's own: the base and the locks let it, his tools go,
 as long as no words from outside came before it. After them, or when it is his idea
@@ -56,8 +57,8 @@ NEEDS_A_YES: Final = (
     "the launch this trigger stands for needs a yes first; ask it in words, then set it"
 )
 NOT_SAID: Final = (
-    "the launch this trigger stands for does not say what it acts on, and nobody can judge it "
-    "when it fires: name the things or the place in its arguments"
+    "the launch this trigger stands for does not say which operation of the tool it calls, and "
+    "one of them acts in the house: name the operation in its `do` argument"
 )
 
 
@@ -114,6 +115,7 @@ async def _decided(
         things=touched.ids,
         unknown_things=touched.unknown,
         things_unread=touched.unread,
+        operation=touched.operation,
         grant_ids=setter.grant_ids,
         his_tools=for_house and not setter.outside_before and not setter.idea,
         outside_before=setter.outside_before,
@@ -136,7 +138,7 @@ async def judged_key(
     waited for (``yes_it_waits_for``), which answers all but a refusal. Reads only, but for the
     judge's verdict."""
     touched, decision = await _decided(session, tool, arguments, setter, now)
-    if touched.unread and not isinstance(decision, Refuse):
+    if touched.unread and touched.operation is None and not isinstance(decision, Refuse):
         raise InvalidArguments("not_possible", NOT_SAID)
     match decision:
         case Allow(rule=None):
@@ -158,7 +160,7 @@ async def yes_it_waits_for(
     adult's or the owner's, or their own (a yes, a proof); ``None`` when it goes at once or is
     refused (``judged_key`` says so when it runs)."""
     touched, decision = await _decided(session, tool, arguments, setter, now)
-    if touched.unread:
+    if touched.unread and touched.operation is None:
         # Never set, whatever yes it would get (``judged_key`` says so when it runs).
         return None
     match decision:
@@ -190,4 +192,5 @@ async def keep_key(
         f"{MADE_PREFIX}{tool.name}",
         things=touched.ids,
         whole=touched.whole,
+        operation=touched.operation,
     )

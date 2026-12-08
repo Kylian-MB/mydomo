@@ -1217,6 +1217,7 @@ class Means:
                 things=touched.ids,
                 unknown_things=touched.unknown,
                 things_unread=touched.unread,
+                operation=touched.operation,
                 outside_before=self._scope.chain.marked(),
                 # Within a trigger's launch, its key is what covers the things (review N1).
                 grant_ids=(

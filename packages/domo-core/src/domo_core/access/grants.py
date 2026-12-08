@@ -291,6 +291,7 @@ async def keep_for_trigger(
     *,
     things: Sequence[UUID] = (),
     whole: bool = True,
+    operation: str | None = None,
 ) -> list[AccessGrant]:
     """The key a trigger keeps, written when it is set (design of step 3, part 3.8): its launch
     for the person it launches for (``person_id``; ``None``: the house, the assistant's), on the
@@ -298,9 +299,13 @@ async def keep_for_trigger(
     (``action_type``, ``made.<name>``) when ``whole`` says a key on the whole tool may stand for
     it, else none (an act on things none of which was read when it was set covers none: review
     N9). The setting was decided as any call (``madetools.trigger_key``); these grants count for
-    that trigger's launches alone (``access.question.rules_of``) and go with it. Flushed."""
+    that trigger's launches alone (``access.question.rules_of``) and go with it. ``operation``:
+    a gesture whose things are not known, keyed on that very operation (``<tool id>:<operation>``,
+    review-3 X3). Flushed."""
     scopes = [("thing", str(one)) for one in dict.fromkeys(things)]
-    if not scopes and whole:
+    if operation is not None:
+        scopes = [("operation", operation)]
+    elif not scopes and whole:
         scopes = [("type", action_type)]
     rows = [
         AccessGrant(

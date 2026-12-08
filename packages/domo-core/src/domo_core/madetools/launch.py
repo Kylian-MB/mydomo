@@ -599,6 +599,7 @@ async def _judged(
         things=touched.ids,
         unknown_things=touched.unknown,
         things_unread=touched.unread,
+        operation=touched.operation,
         outside_before=outside_before,
         # A trigger's launch, and any within its run, goes only by the trigger's key (part 3.8,
         # review N7): his own tools go by themselves when he launches them, not when he set them.

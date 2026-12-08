@@ -152,6 +152,8 @@ class Rule:
     stay_days_at_most: int | None = None
     # When it was set: what a chain's step reads of the locks set since it was asked (review A2).
     set_at: datetime | None = None
+    # A grant a trigger keeps, decided when it was set (design of step 3, part 3.8).
+    kept_by_trigger: bool = False
 
 
 @dataclass(frozen=True)
@@ -520,7 +522,18 @@ def _sensitive(question: Question, thing: ThingFacts | None) -> bool:
 def _granted(question: Question, thing: ThingFacts | None) -> Answer | None:
     if question.things_unread:
         # A gesture that does not say on what may be on a thing locked for them, which no lock
-        # can be read on: no key passes it (review W1).
+        # can be read on: no key passes it (review W1), but the key a trigger keeps on that very
+        # operation, judged when it was set (review-3 X3).
+        for rule in question.rules:
+            if (
+                rule.kind == "grant"
+                and rule.kept_by_trigger
+                and rule.scope_kind == "operation"
+                and not rule.words
+                and _covers(rule, question, None)
+                and _grant_holds(rule, question)
+            ):
+                return Yes("grant", rule.id)
         return None
     words: list[str] = []
     for rule in question.rules:

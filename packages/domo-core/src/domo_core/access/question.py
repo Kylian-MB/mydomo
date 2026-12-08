@@ -466,6 +466,7 @@ def _as_rule(row: AccessGrant | AccessLock, used: int = 0) -> Rule:
             times=row.times,
             used=used,
             on_site=row.on_site,
+            kept_by_trigger=row.trigger_id is not None,
             **common,  # type: ignore[arg-type]
         )
     return Rule(

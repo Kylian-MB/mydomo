@@ -69,6 +69,7 @@ async def program_decision(
     grant_ids: frozenset[UUID] | None = None,
     his_tools: bool = True,
     outside_before: bool = False,
+    operation: str | None = None,
 ) -> Decision:
     """Access's word on ``action`` for ``actor`` (see the module docstring), as a ``Decision``.
     ``grant_ids``: the grants that count, when only some do (a trigger's own). ``things``: what the
@@ -76,7 +77,9 @@ async def program_decision(
     acts in the house without saying on what). ``outside_before``: words from outside came before
     it, in the turn or in what the chain's programs read (I4). Reads only, but for the judge's
     verdict, which it keeps. ``his_tools``: whether a tool of the assistant's launched for the house
-    goes when level 0 has no rule (not one a trigger's run launches)."""
+    goes when level 0 has no rule (not one a trigger's run launches). ``operation``: the
+    operation of a gesture whose things are not known (``Touched.operation``), which the key a
+    trigger keeps on it covers (review-3 X3)."""
     settings = await load_policy_settings(session)
     local = now.astimezone(settings.time_zone) if settings.time_zone else now
     asking = Asking(
@@ -89,6 +92,7 @@ async def program_decision(
         things_unread=things_unread,
         amount_cents=amount_cents,
         grant_ids=grant_ids,
+        operation=operation if things_unread else None,
     )
     question = await gather(session, asking, action, policy, now, local)
     answer = decide(question)

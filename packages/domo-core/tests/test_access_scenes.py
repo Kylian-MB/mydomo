@@ -482,6 +482,22 @@ def test_an_agreement_lets_a_cost_pass_within_its_bounds_and_nothing_else_does()
     assert covering_grant(replace(asked, rules=(agreement, locked))) is None
 
 
+# --- a trigger's key on an operation (review-3 X3) --------------------------------------------
+
+
+def test_a_trigger_s_key_on_an_operation_covers_its_gesture_whose_things_are_not_known() -> None:
+    key = Rule(uuid4(), "grant", "operation", "tool:act", kept_by_trigger=True)
+    fired = _ask(ASSISTANT, things_unread=True, operation="tool:act", rules=(key,))
+    assert decide(fired) == Yes("grant", key.id)
+    # Another operation, or a grant on the operation no trigger keeps (a spending agreement),
+    # covers no such gesture.
+    other = _ask(ASSISTANT, things_unread=True, operation="tool:zap", rules=(key,))
+    assert not isinstance(decide(other), Yes)
+    agreement = Rule(uuid4(), "grant", "operation", "tool:act")
+    agreed = _ask(ASSISTANT, things_unread=True, operation="tool:act", rules=(agreement,))
+    assert not isinstance(decide(agreed), Yes)
+
+
 # --- a lock on a type of programs (review-3 X1) ------------------------------------------------
 
 

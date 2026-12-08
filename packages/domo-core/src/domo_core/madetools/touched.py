@@ -58,6 +58,9 @@ class Touched:
     unknown: bool = False
     unread: bool = False
     targeted: bool = False
+    # A gesture whose things are not known but whose operation is named: that operation
+    # (``<tool id>:<operation>``), on which a trigger keeps its key (review-3 X3).
+    operation: str | None = None
 
     @property
     def whole(self) -> bool:
@@ -126,7 +129,11 @@ async def touched_by(
     called = called_of(operations, arguments)
     argument = None if called is None else operations[called].targets
     if argument is None:
-        return Touched(unread=unread(operations, arguments))
+        not_said = unread(operations, arguments)
+        return Touched(
+            unread=not_said,
+            operation=f"{tool_id}:{called}" if not_said and called is not None else None,
+        )
     named: list[str] = []
     given: object = arguments.get(argument)
     if isinstance(given, str):
