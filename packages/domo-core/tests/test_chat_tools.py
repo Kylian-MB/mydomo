@@ -637,9 +637,16 @@ async def test_every_call_leaves_the_audit_whole_and_without_its_arguments(
     async with factory() as reader:
         assert (await verify_audit_chain(reader)).ok
         entries = await audit_entries(reader)
-    # What the code decided alone is no longer written one by one (only the judge's verdicts
-    # are, design of step 3): none was asked here.
-    assert [e for e in entries if e.action in {"policy.decision", "judge.verdict"}] == []
+    # Each decision of the code is written, one entry each (B9): the rename went, the lock
+    # stopped the list; nothing reached the judge, and what could not be read was decided by
+    # nobody.
+    decided = [e.details for e in entries if e.action == "access.decision"]
+    assert [(d["action_type"], d["decision"]) for d in decided] == [
+        ("profile.rename", "go"),
+        ("household.list", "stop"),
+    ]
+    assert decided[1]["reason"] == "lock"
+    assert [e for e in entries if e.action == "judge.verdict"] == []
     # The arguments are not in the audit log.
     assert "Robin B" not in json.dumps([e.details for e in entries])
 

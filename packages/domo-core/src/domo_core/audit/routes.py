@@ -87,6 +87,8 @@ LINE_FACTS: Final[Mapping[str, Mapping[str, tuple[str, FactKind]]]] = {
     "spending.real_read": {"count": ("days", "count")},
     "spending.limit_set": {"amount": ("amount", "amount")},
     "models.level_set": {"model": ("model", "text")},
+    # A decision of the code (B9): go, ask or stop, never the call's arguments.
+    "access.decision": {"decision": ("decision", "barrier")},
     "judge.verdict": {"decision": ("verdict", "verdict")},
     "confirmation.decided": {"decision": ("outcome", "outcome")},
     "chain.continued": {"count": ("steps", "count")},

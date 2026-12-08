@@ -208,6 +208,27 @@ async def test_each_audit_line_is_said_in_domo_words(
     )
 
 
+async def test_a_decision_of_the_code_reads_as_one_line(client, owner_account, session):
+    # B9: the code's decisions are written again, one entry each, and read in words.
+    await log_in(client)
+    owner = "Owner"
+    entry = await append_audit(
+        session,
+        actor=f"person:{owner_account.person_id}",
+        action="access.decision",
+        details={"action_type": "note.leave", "target": None, "decision": "stop",
+                 "reason": "lock", "rule_id": None},
+    )  # fmt: skip
+    lines = lines_of((await client.get("/audit")).text)
+    assert lines[entry.id] == t(
+        "audit.line.access.decision",
+        "en",
+        who=owner,
+        when=in_words(entry.ts),
+        decision=t("audit.barrier.stop", "en"),
+    )
+
+
 async def test_a_request_out_reads_as_sent_only_when_it_was(client, owner_account, session):
     # A refused request was never sent: its own line, with its code (I3).
     await log_in(client)

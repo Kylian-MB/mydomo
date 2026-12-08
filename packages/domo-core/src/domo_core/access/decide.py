@@ -24,13 +24,16 @@ from datetime import datetime
 from typing import Final, Literal
 from uuid import UUID
 
+from pydantic import JsonValue
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
 from domo_core.access.level0 import AskFirst, No, NoRule, Question, Yes, decide, setter_of
 from domo_core.access.question import Asking, gather
 from domo_core.actions.catalog import PolicyTables
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.subjects import owner_of_now
+from domo_core.audit.log import append_audit
 
 Approver = Literal["self", "adult", "owner"]
 JudgeCase = Literal["act", "emergency"]
@@ -169,7 +172,50 @@ async def decide_now(
     emergency: bool = False,
 ) -> Outcome:
     """Whether the assistant does ``action`` now, asked as ``asking`` says (see the module
-    docstring)."""
+    docstring). What the code decided alone, with no model, is audited (``access.decision``,
+    ``audit_decision``); the judge's verdicts are audited where they are kept."""
+    outcome = await _decided_now(
+        session, asking, action, policy, judge, now, local_now=local_now, emergency=emergency
+    )
+    if outcome.model_calls == 0:
+        await audit_decision(session, asking.actor, action, outcome)
+    return outcome
+
+
+async def audit_decision(
+    session: AsyncSession, actor: Actor, action: DescribedAction, outcome: Outcome
+) -> None:
+    """One audit entry ``access.decision`` for a decision of the code (B9, as the journal kept one
+    for each before): who asked, the type and target of the action, ``go``, ``ask`` or ``stop``,
+    by what, and the rule; never the call's arguments. Not committed."""
+    details: dict[str, JsonValue] = {
+        "action_type": action.action_type,
+        "target": action.target,
+        "rule_id": None if outcome.rule_id is None else str(outcome.rule_id),
+    }
+    match outcome:
+        case Go():
+            details |= {"decision": "go", "by": outcome.by}
+        case Ask():
+            details |= {"decision": "ask", "ask": outcome.ask, "approver": outcome.approver}
+        case Stop():
+            details |= {"decision": "stop", "reason": outcome.reason}
+    label = "domo" if actor.subject == "domo" else f"person:{actor.person_id}"
+    await append_audit(session, actor=label, action="access.decision", details=details)
+
+
+async def _decided_now(
+    session: AsyncSession,
+    asking: Asking,
+    action: DescribedAction,
+    policy: PolicyTables,
+    judge: Judge,
+    now: datetime,
+    *,
+    local_now: datetime | None,
+    emergency: bool,
+) -> Outcome:
+    """``decide_now``, not audited."""
     count = _Count()
     question = await gather(session, asking, action, policy, now, local_now)
     count.step("facts")
