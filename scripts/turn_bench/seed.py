@@ -48,6 +48,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
 import httpx
+from playwright.sync_api import Error as PageError
 from playwright.sync_api import Page, expect
 
 OWNER_NAME: Final = "Alex"
@@ -476,7 +477,20 @@ def first_setup(page: Page, stack: Stack, *, kind: str, key: str, password: str)
     expect(field).to_be_editable(timeout=FORM_TIMEOUT_MS)
     type_the_key(field, key)
     vault.locator("button[type=submit]").click()
-    page.wait_for_url("**/chat", timeout=PAGE_TIMEOUT_MS)
+    landed(page, "**/chat")
+
+
+def landed(page: Page, url: str, tries: int = 3) -> None:
+    """``page`` waited for until it is at ``url``: a navigation the page replaces by another on
+    the way (the vault's form, then the chat) is aborted, and waited past, ``tries`` times."""
+    for _ in range(tries - 1):
+        try:
+            page.wait_for_url(url, timeout=PAGE_TIMEOUT_MS)
+            return
+        except PageError as error:
+            if "ERR_ABORTED" not in str(error):
+                raise
+    page.wait_for_url(url, timeout=PAGE_TIMEOUT_MS)
 
 
 def in_the_core(
