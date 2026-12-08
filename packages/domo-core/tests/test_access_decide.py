@@ -241,21 +241,33 @@ async def test_a_child_asks_an_adult_for_the_house(session, house):
 
 
 async def test_an_unsure_voice_proves_who_it_is_for_the_door(session, house):
+    # The owner's voice, unsure, proves who it is; another adult's never answers for the house's
+    # door with their own proof (review W2): the owner says yes.
     judge = FakeJudge(Verdict("ask", doubt="who"))
+    owner = _actor(house["owner"], standing="unsure")
+    asking = Asking(owner, "voice", house["hall"].id, things=(house["door"].id,))
+    outcome = await _decide(session, asking, judge)
+    assert isinstance(outcome, Ask) and outcome.ask == "proof" and outcome.approver == "self"
     unsure = _actor(house["alex"], standing="unsure")
     asking = Asking(unsure, "voice", house["hall"].id, things=(house["door"].id,))
     outcome = await _decide(session, asking, judge)
-    assert isinstance(outcome, Ask) and outcome.ask == "proof" and outcome.approver == "self"
+    assert isinstance(outcome, Ask) and (outcome.ask, outcome.approver) == ("yes", "owner")
 
 
 async def test_an_unsure_voice_that_invites_proves_who_it_is(session, house):
     # B6 (R15, R77): an invitation opens the house: from a voice the house is not sure of, the
-    # judge's doubt on who speaks asks a proof, never a plain yes of the same voice.
+    # judge's doubt on who speaks asks a proof, never a plain yes of the same voice; taken for
+    # another adult than the owner, the owner's yes (review W2).
     judge = FakeJudge(Verdict("ask", doubt="who"))
     unsure = _actor(house["alex"], standing="unsure")
     invite = DescribedAction("core", "household.invite", "Tom", "write", "household", {})
     outcome = await decide_now(
         session, Asking(unsure, "voice", house["hall"].id), invite, POLICY, judge, NOW
+    )
+    assert isinstance(outcome, Ask) and (outcome.ask, outcome.approver) == ("yes", "owner")
+    owner = _actor(house["owner"], standing="unsure")
+    outcome = await decide_now(
+        session, Asking(owner, "voice", house["hall"].id), invite, POLICY, judge, NOW
     )
     assert isinstance(outcome, Ask) and (outcome.ask, outcome.approver) == ("proof", "self")
 
@@ -325,6 +337,31 @@ async def test_the_owner_away_does_not_act_unread_on_the_house_by_himself(sessio
     away = Asking(_actor(house["owner"]), "written", None, things_unread=True)
     found = await _decide(session, away, FakeJudge(Verdict("ask")))
     assert not isinstance(found, Go) or found.by != "owner", found
+
+
+async def test_a_key_on_the_tool_never_passes_a_lock_on_things_it_does_not_say(session, house):
+    # Review W1: Alex holds a key on the whole house tool; the front door is locked for him. A
+    # gesture whose things are not said may be on the door: the key does not pass it.
+    alex = house["alex"]
+    await grants.give(session, _actor(house["owner"]), On("person", alex.id), "type", "made.home",
+                      "the house")  # fmt: skip
+    await grants.set_lock(session, _actor(house["owner"]), On("person", alex.id), "thing",
+                          str(house["door"].id), "not the door")  # fmt: skip
+    unread = Asking(_actor(alex), "voice", house["living"].id, things_unread=True)
+    found = await _decide(session, unread, FakeJudge(Verdict("ask")))
+    assert not isinstance(found, Go), found
+
+
+async def test_a_doubt_on_who_asks_for_the_house_is_answered_by_the_owner(session, house):
+    # Review W2: an unsure voice taken for an adult who is not the owner, on the front door of
+    # the house: their own proof would answer for the house. The owner says yes, as without the
+    # doubt.
+    alex = house["alex"]
+    door = Asking(_actor(alex, standing="unsure"), "voice", house["living"].id,
+                  things=(house["door"].id,))  # fmt: skip
+    found = await _decide(session, door, FakeJudge(Verdict("ask", "who")))
+    assert isinstance(found, Ask), found
+    assert (found.approver, found.concerned_id) == ("owner", house["owner"].id), found
 
 
 async def test_a_lock_set_by_an_adult_on_a_child_wins(session, house):

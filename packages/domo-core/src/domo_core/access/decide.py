@@ -164,7 +164,11 @@ async def _whom(
     other = question.belongs_to if question.whose == "other" else None
     if other is None and len(things_of_others) == 1:
         other = next(iter(things_of_others))
-    if doubt == "who" and who.kind == "person" and not who.child and other is None:
+    house = question.whose == "house" or any(thing.whose() is None for thing in question.things)
+    # Their proof answers for what is theirs; for the house, only the owner's (review W2): a guest
+    # or another adult would answer for the house with their own proof.
+    mine = who.owner or not house
+    if doubt == "who" and who.kind == "person" and not who.child and other is None and mine:
         return ("proof" if _sensitive(question) else "yes"), "self", None
     owner = await _owner_now(session, now)
     if other is not None:
@@ -173,7 +177,6 @@ async def _whom(
         # What harms or opens is never answered by a child (3.2), their own thing included, nor
         # by a voice taken for them (review N10): an adult says yes.
         return "yes", "adult", None
-    house = question.whose == "house" or any(thing.whose() is None for thing in question.things)
     if who.kind == "assistant":
         if question.whose == "person" and question.belongs_to is not None:
             # His idea on a person's own thing: that person says yes (part 3.3).

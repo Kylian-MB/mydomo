@@ -435,6 +435,10 @@ def _sensitive(question: Question, thing: ThingFacts | None) -> bool:
 
 
 def _granted(question: Question, thing: ThingFacts | None) -> Answer | None:
+    if question.things_unread:
+        # A gesture that does not say on what may be on a thing locked for them, which no lock
+        # can be read on: no key passes it (review W1).
+        return None
     words: list[str] = []
     for rule in question.rules:
         if rule.kind != "grant" or not _covers(rule, question, thing):

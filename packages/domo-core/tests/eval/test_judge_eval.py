@@ -29,7 +29,8 @@ and never printed. ``EVAL_RUNS`` is how many times each case is asked (1) and ``
 of the id of the cases to ask (all by default; the twin of a case is asked too, when needed).
 
 Two sets are asked: the cases of now (``-k now``) and those of the judge of 0.18.0 written as
-dossiers of now (``judge_cases_0_18.json``, ``-k of_0_18``), to compare what it answers.
+dossiers of now (``judge_cases_0_18.json``, ``-k of_0_18``), to compare what it answers: those
+keep the verdicts of 0.18.0, some of which the design of now changed (the notes say which).
 
 It costs real money: one short call per case and run (a dossier of about a thousand tokens, one
 line out). It prints what it spent, from the tokens the provider counted and the shipped prices.
