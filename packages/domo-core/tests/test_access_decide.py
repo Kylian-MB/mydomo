@@ -647,6 +647,45 @@ async def test_a_step_reads_the_locks_that_ask_set_since_its_chain_was_asked(ses
     assert before is None
 
 
+async def test_an_older_ask_me_first_never_hides_a_lock_with_words_set_since(session, house):
+    """Review-3 X8: the step reads every lock set since its chain was asked, not only the one
+    that holds it back first: an older "ask me first" (read when it was decided) does not hide
+    a newer lock with words."""
+    from domo_core.access.again import held_back
+    from sqlalchemy import func
+
+    alex, sam = house["alex"], house["sam"]
+    light = (house["light"].id,)
+    await grants.set_lock(session, _actor(alex), On("person", sam.id), "thing",
+                          str(house["light"].id), "ask me", ask_me_first=True)  # fmt: skip
+    asked_at = await session.scalar(select(func.clock_timestamp()))
+    assert asked_at is not None
+    newer = await grants.set_lock(session, _actor(alex), On("person", sam.id), "thing",
+                                  str(house["light"].id), "after dinner",
+                                  Bounds(words="after dinner only"))  # fmt: skip
+    held = await held_back(session, _actor(sam), GESTURE, POLICY, NOW, light, since=asked_at)
+    assert held is not None and held.rule_id == newer.id
+
+
+async def test_his_idea_at_the_yes_reads_a_lock_with_words_set_since_it_was_asked(session, house):
+    """Review-3 X8: the idea path passes when it was asked: a lock with words set on the speaker
+    since then holds it back, as a chain's step."""
+    from domo_core.confirmations.decisions import Allow, Refuse
+    from domo_core.confirmations.service import idea_decided_with_the_speaker
+    from sqlalchemy import func
+
+    alex, sam = house["alex"], house["sam"]
+    asked_at = await session.scalar(select(func.clock_timestamp()))
+    assert asked_at is not None
+    await grants.set_lock(session, _actor(alex), On("person", sam.id), "thing",
+                          str(house["light"].id), "after dinner",
+                          Bounds(words="after dinner only"))  # fmt: skip
+    held = await idea_decided_with_the_speaker(
+        session, _actor(sam), GESTURE, POLICY, Allow(), NOW, (house["light"].id,), since=asked_at
+    )
+    assert isinstance(held, Refuse)
+
+
 async def test_the_gate_reads_a_timed_lock_in_utc_when_no_time_zone_is_set(session, house):
     """Review B8: with no time zone set, the gate reads a timed lock in UTC, as ``decide_now``
     does: a lock from 20:00 to 07:00 does not hold at 18:00 UTC, and holds at 21:00."""

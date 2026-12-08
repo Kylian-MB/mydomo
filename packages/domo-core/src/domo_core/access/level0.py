@@ -608,6 +608,24 @@ def _one(question: Question, thing: ThingFacts | None) -> Answer:
     return NoRule((why,))
 
 
+def lock_set_since(question: Question, since: datetime, *, his_act: bool = False) -> UUID | None:
+    """The first lock that asks ("ask me first", but the person's own when they ask) or has words
+    set after ``since`` that holds on the act or on one of its things, or ``None``: every one of
+    them, not only the one ``holds_back`` finds first (review-3 X8)."""
+    for rule in question.rules:
+        if rule.kind != "lock" or rule.set_at is None or rule.set_at <= since:
+            continue
+        if rule.ask_first_of is None and not rule.words:
+            continue
+        if rule.ask_first_of == question.who.person_id and rule.ask_first_of and not his_act:
+            continue
+        if not _lock_holds(rule, question):
+            continue
+        if any(_covers(rule, question, thing) for thing in (None, *question.things)):
+            return rule.id
+    return None
+
+
 def unread_under_a_lock(question: Question) -> bool:
     """Whether a gesture that does not say on what it acts may be on a thing a lock in force holds
     back for them (a lock on a thing, a room or a kind): no such lock can be read on it, so

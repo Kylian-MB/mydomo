@@ -28,7 +28,16 @@ from domo_core.access.decide import (
     whom,
 )
 from domo_core.access.judge import fallback
-from domo_core.access.level0 import AskFirst, No, NoRule, Question, Yes, decide, holds_back
+from domo_core.access.level0 import (
+    AskFirst,
+    No,
+    NoRule,
+    Question,
+    Yes,
+    decide,
+    holds_back,
+    lock_set_since,
+)
 from domo_core.access.question import Asking, gather
 from domo_core.actions.catalog import PolicyTables
 from domo_core.actions.described import DescribedAction
@@ -59,20 +68,11 @@ async def held_back(
     held = holds_back(question, his_act=his_act)
     if isinstance(held, No):
         return held
-    if since is not None and held is not None:
-        newer = _set_since(question, held, since)
+    if since is not None:
+        newer = lock_set_since(question, since, his_act=his_act)
         if newer is not None:
             return No("lock", newer)
     return await his_side(session, actor, action, policy, now)
-
-
-def _set_since(question: Question, held: AskFirst | NoRule, since: datetime) -> UUID | None:
-    """The first of the locks ``held`` is about that was set after ``since``, or ``None``."""
-    ids = (held.rule_id,) if isinstance(held, AskFirst) else held.lock_ids
-    for rule in question.rules:
-        if rule.id in ids and rule.set_at is not None and rule.set_at > since:
-            return rule.id
-    return None
 
 
 async def his_side(
