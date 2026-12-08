@@ -288,6 +288,25 @@ async def test_changing_one_s_own_mind_is_no_mistake_of_his(session_factory, mon
     assert await facts(session_factory) == []
 
 
+async def test_a_judged_act_someone_else_undoes_marks_the_verdict_undone(
+    session_factory, monkeypatch
+):
+    # Review C2 (minor): what came of the verdict is kept with it (``AccessVerdict.outcome``):
+    # Alex's invitation, let through by the judge's model, undone by Dana.
+    from access_support import judge_with
+    from domo_core.access.models import AccessVerdict
+
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
+    judge_with(monkeypatch, Verdict("do", reason="they invite friends often"), keeps=True)
+    await _invited_by(session_factory, people["Dana"])
+    record = await _cancelled_by(session_factory, people["Alex"])
+    assert UNDOES in record.model_result
+    async with session_factory() as reader:
+        kept = (await reader.scalars(select(AccessVerdict))).all()
+    assert [(row.verdict, row.outcome) for row in kept] == [("do", "undone")]
+    assert kept[0].outcome_at is not None
+
+
 # --- his invitation: a promotion confirms it, a removal or a cancel undoes it -------------------
 
 

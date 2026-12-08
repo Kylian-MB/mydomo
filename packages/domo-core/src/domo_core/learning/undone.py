@@ -13,10 +13,11 @@ from datetime import UTC, datetime
 from typing import Final
 from uuid import UUID
 
-from sqlalchemy import Exists, String, and_, cast, exists, or_, select
+from sqlalchemy import ScalarSelect, String, and_, cast, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from domo_core.access.models import AccessVerdict
 from domo_core.actions.subjects import UNDOES
 from domo_core.audit.models import AuditEntry
 from domo_core.chat.models import Conversation, Message, MessageAction
@@ -39,12 +40,14 @@ class Undone:
     """An action that a person's action undoes and that says something of the assistant: the row
     (``action``), the person whose conversation it was done in (``about``), whether it was his
     idea (``his_idea``: his own act, or a reason of his) and whether his judge let it through with
-    nothing asked (``let_through``: a verdict ``do`` of the judge's model, tied to it)."""
+    nothing asked (``let_through``: a verdict ``do`` of the judge's model, tied to it, kept as
+    ``verdict_id``)."""
 
     action: MessageAction
     about: UUID
     his_idea: bool
     let_through: bool
+    verdict_id: UUID | None = None
 
     @property
     def kinds(self) -> tuple[Kind, ...]:
@@ -55,17 +58,23 @@ class Undone:
         return ("undone", "wrong_verdict") if self.let_through else ("undone",)
 
 
-def _judge_let_it_through() -> Exists:
-    """Whether the judge's model said ``do`` of the action of the row, as the audit ties it
-    (``judge.verdict`` with its ``action_id``); a fallback is no verdict of his."""
+def _judge_let_it_through() -> ScalarSelect[str | None]:
+    """The kept verdict (``access_verdicts``) by which the judge's model said ``do`` of the action
+    of the row, as the audit ties it (``judge.verdict`` with its ``action_id``), or ``None``; a
+    fallback is no verdict of his."""
     acted = aliased(AuditEntry)
-    return exists().where(
-        AuditEntry.action == "judge.verdict",
-        AuditEntry.details["verdict"].astext == "do",
-        AuditEntry.details["source"].astext == "model",
-        acted.action == "judge.acted",
-        acted.details["action_id"].astext == cast(MessageAction.id, String),
-        acted.details["verdict_id"].astext == AuditEntry.details["verdict_id"].astext,
+    return (
+        select(AuditEntry.details["verdict_id"].astext)
+        .where(
+            AuditEntry.action == "judge.verdict",
+            AuditEntry.details["verdict"].astext == "do",
+            AuditEntry.details["source"].astext == "model",
+            acted.action == "judge.acted",
+            acted.details["action_id"].astext == cast(MessageAction.id, String),
+            acted.details["verdict_id"].astext == AuditEntry.details["verdict_id"].astext,
+        )
+        .limit(1)
+        .scalar_subquery()
     )
 
 
@@ -122,8 +131,9 @@ async def undoes_his(
     if row.action_type not in undone_types:
         return None
     his_idea = row.by_domo or row.idea_reason is not None
-    if his_idea or (judged and about != by):
-        return Undone(row, about, his_idea, bool(judged))
+    verdict_id = None if judged is None else UUID(judged)
+    if his_idea or (judged is not None and about != by):
+        return Undone(row, about, his_idea, judged is not None, verdict_id)
     return None
 
 
@@ -161,6 +171,13 @@ async def note_undoing(
             )
             if undone is None:
                 return None
+            if undone.verdict_id is not None:
+                # What came of the verdict that let it through (``AccessVerdict.outcome``).
+                await session.execute(
+                    update(AccessVerdict)
+                    .where(AccessVerdict.id == undone.verdict_id, AccessVerdict.outcome.is_(None))
+                    .values(outcome="undone", outcome_at=now)
+                )
             for kind in undone.kinds:
                 await note_went_wrong(
                     session,
@@ -245,7 +262,7 @@ async def let_through_for(
                 MessageAction.action_type == action_type,
                 MessageAction.subject_key == subject_key,
                 Conversation.person_id == person_id,
-                _judge_let_it_through(),
+                _judge_let_it_through().is_not(None),
             )
             .order_by(MessageAction.created_at.desc(), MessageAction.id.desc())
             .limit(1)

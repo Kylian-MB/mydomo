@@ -15,8 +15,8 @@
 * ``person_roles``: the roles a person holds, several at once. A role is a named bundle of grants
   and locks (``people.models.MadeRole``, table ``roles``); the three starting ones are marked
   ``starting`` and never removed.
-* ``access_verdicts``: each verdict of the judge and what came of it (undone, corrected,
-  nothing): the examples the reflex (level 1) will learn from at step 4.
+* ``access_verdicts``: each verdict of the judge and what came of it (``undone`` for now; see
+  ``AccessVerdict``): the examples the reflex (level 1) will learn from at step 4.
 
 An author (``set_by``, ``given_by``) is the text ``domo`` or ``person:<uuid>``
 (``access.actor.actor_label``). A grant or a lock is ended by ``ended_at`` (kept, for the
@@ -217,7 +217,10 @@ class PersonRole(Base):
 class AccessVerdict(Base):
     """A verdict of the judge: for whom, on what, which verdict, the doubt, the reason, whether it
     came from the model or the rule when it did not answer (``fallback``), and what came of it
-    (``outcome``: ``undone``, ``corrected``, ``nothing``)."""
+    (``outcome``, with ``outcome_at``). Written now: ``undone``, when someone undid the act his
+    model's ``do`` let through (``learning.undone.note_undoing``). Not written yet, for the
+    reflex of step 4 (review C2 minor): ``corrected``, ``nothing`` and ``confirmation_id`` (the
+    request a verdict ``ask`` led to)."""
 
     __tablename__ = "access_verdicts"
     __table_args__ = (
