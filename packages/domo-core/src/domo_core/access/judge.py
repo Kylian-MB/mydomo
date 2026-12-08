@@ -128,6 +128,9 @@ def fallback(question: Question, why: NoRule, case: Case, *, idea: bool) -> Verd
     """The rule of part 3.4 when the judge is silent (see the module docstring)."""
     if case == "emergency":
         return Verdict("do_not", reason="", fallback=True)
+    if case == "weigh":
+        # Someone else's yes is never run unweighed: silent, the owner is asked.
+        return Verdict("ask", fallback=True)
     # A lock with words holds unless the judge says its exception is met (part 3.2): silent, it
     # holds, and the one who set it is asked (``access.decide.from_verdict``). A grant with words
     # is no key when he is silent: the rest of the rule decides.

@@ -300,6 +300,20 @@ async def test_a_silent_judge_never_lets_a_yes_for_what_opens_the_house_run(sess
         assert (c.status, c.approver_kind) == ("pending", "owner")
 
 
+async def test_a_silent_judge_never_lets_someone_elses_yes_run_unweighed(session_factory):
+    """No model, or one that fails: Dana's yes to Paul's own free note runs nothing either, and
+    the request waits for the owner (someone else's yes is never run unweighed)."""
+    people = await _house(session_factory)
+    for model in (None, FakeChatModel([], weighing=None, fail_after=0)):
+        tool = Recorded()
+        cid = await _paul_asks(session_factory, people["Paul"], tool)
+        outcome, _ = await _answer(session_factory, cid, people["Dana"], tool, model)
+        assert outcome == "approver_changed"
+        assert tool.runs == []
+        c = await _row(session_factory, cid)
+        assert (c.status, c.approver_kind) == ("pending", "owner")
+
+
 async def test_two_yeses_at_once_weigh_once(session_factory):
     people = await _house(session_factory)
     tool = Recorded()

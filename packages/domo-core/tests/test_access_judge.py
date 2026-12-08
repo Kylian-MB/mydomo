@@ -99,6 +99,7 @@ def test_silent_a_doubt_on_who_asks_a_proof_and_an_emergency_holds_the_lock():
     doubted = fallback(_question(LIGHT), NoRule(doubt="who"), "act", idea=False)
     assert (doubted.verdict, doubted.doubt) == ("ask", "who")
     assert fallback(_question(DOOR), WHY, "emergency", idea=False).verdict == "do_not"
+    assert fallback(_question(LIGHT), WHY, "weigh", idea=False).verdict == "ask"
 
 
 def test_silent_a_lock_with_words_holds_and_a_grant_with_words_is_no_key():
