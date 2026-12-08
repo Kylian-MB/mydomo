@@ -1277,6 +1277,29 @@ async def test_setting_a_trigger_reads_the_judge_once(
     assert len(judged.asked) == 1
 
 
+async def test_the_judge_is_told_when_a_trigger_fires(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    # Review-3 X13: he judges a launch at 23:00, not now: the time is among what he reads.
+    judged = _judge(monkeypatch, Verdict("do"))
+    seen: list[Any] = []
+    real = judged.judge
+
+    async def seeing(question: Any, why: Any, action: Any, case: str) -> Verdict:
+        seen.append(dict(action.facts))
+        return await real(question, why, action, case)
+
+    monkeypatch.setattr(judged, "judge", seeing)
+    _, sam, *_ = await household(session_factory)
+    await _home(session_factory)
+    await run(
+        "tool_launch_when", context(sam, session_factory), name="home",
+        when="2030-01-08T23:00:00+00:00", arguments={"do": "act", "ids": ["lock.front"]},
+    )  # fmt: skip
+    [facts] = seen
+    assert facts["fires"] == "at 2030-01-08T23:00:00+00:00"
+
+
 async def test_a_trigger_whose_launch_waits_for_a_yes_is_never_a_step(
     session_factory: SessionFactory,
 ):

@@ -954,11 +954,12 @@ class Means:
             and not why.lock_ids
         )
 
-    async def _setter(self, session: AsyncSession) -> Setter:
+    async def _setter(self, session: AsyncSession, fires: str) -> Setter:
         """How a trigger this launch sets is judged (``trigger_key``, review N2): with this
-        launch's judge, once per kind of gesture as its own gestures are."""
+        launch's judge, once per kind of gesture as its own gestures are, told when it fires
+        (``fires``, review-3 X13)."""
         found = await setter_of(session, self._scope, self._deps.policy_base)
-        return replace(found, judge=self._judge())
+        return replace(found, judge=self._judge(), fires=fires)
 
     async def _judged(self, action: DescribedAction, ask: ProgramAsk) -> JsonObject | None:
         """Access's word on ``action`` for ``scope.actor``, turned into what comes of the request
@@ -1484,7 +1485,7 @@ class Means:
                     repeat=None,
                     for_person_id=None if person is None else person.id,
                     arguments=ask.arguments,
-                    setter=await self._setter(session),
+                    setter=await self._setter(session, f"at {ask.at.isoformat()}"),
                     now=self._deps.clock(),
                 )
             except InvalidArguments as wrong:
@@ -1677,7 +1678,9 @@ class Means:
                     match=ask.match,
                     for_person_id=None if person is None else person.id,
                     arguments=ask.arguments,
-                    setter=await self._setter(session),
+                    setter=await self._setter(
+                        session, f"when {ask.listen_tool} hears an event of {ask.match}"
+                    ),
                     now=self._deps.clock(),
                 )
             except InvalidArguments as wrong:

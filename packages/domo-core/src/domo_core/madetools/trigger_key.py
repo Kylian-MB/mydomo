@@ -52,6 +52,7 @@ from domo_core.tools.context import InvalidArguments, WaitsForAYes
 
 if TYPE_CHECKING:
     from domo_core.actions.catalog import PolicyTables
+    from domo_core.actions.described import DescribedAction
     from domo_core.madetools.means import LaunchScope
 
 # Why a trigger is not set: the launch it stands for is not theirs, or it needs a yes first
@@ -64,6 +65,14 @@ NOT_SAID: Final = (
     "the launch this trigger stands for does not say which operation of the tool it calls, and "
     "one of them acts in the house: name the operation in its `do` argument"
 )
+
+
+# The fact the judge reads of when a trigger's launch will run (review-3 X13).
+FIRES_FACT: Final = "fires"
+
+
+def _fires(action: "DescribedAction", fires: dict[str, str]) -> "DescribedAction":
+    return action if not fires else replace(action, facts={**action.facts, **fires})
 
 
 @dataclass(frozen=True)
@@ -81,6 +90,9 @@ class Setter:
     idea: bool = False
     # The person whose turn sets a trigger for the house (review-3 X2).
     asked_by: Actor | None = None
+    # When it fires (a time, a repetition, an event), told to the judge with the launch: he
+    # judges a launch then, not now (review-3 X13).
+    fires: str | None = None
 
 
 async def setter_of(
@@ -111,11 +123,12 @@ async def _decided(
     touched = await touched_by(session, tool.id, operations_of(tool.operations), arguments)
     for_house = setter.actor.subject == "domo"
     policy = await load_policy(session, setter.policy_base)
+    fires = {} if setter.fires is None else {FIRES_FACT: setter.fires}
     if for_house and setter.asked_by is not None:
         theirs = await program_decision(
             session,
             setter.asked_by,
-            described(tool.name),
+            _fires(described(tool.name), fires),
             policy,
             now,
             judge=setter.judge,
@@ -133,7 +146,7 @@ async def _decided(
     decision = await program_decision(
         session,
         setter.actor,
-        described(tool.name, for_house=for_house),
+        _fires(described(tool.name, for_house=for_house), fires),
         policy,
         now,
         judge=setter.judge,

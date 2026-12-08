@@ -16,6 +16,7 @@ import json
 import re
 import uuid
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Final, Protocol, cast
 
@@ -243,7 +244,11 @@ class LaunchWhen:
                 repeat=timed.repeat,
                 for_person_id=None if person is None else person.id,
                 arguments=timed.arguments,
-                setter=await setter_of(session, scope, deps.policy_base),
+                # Told to the judge: he judges a launch then, not now (review-3 X13).
+                setter=replace(
+                    await setter_of(session, scope, deps.policy_base),
+                    fires=f"repeated: {timed.repeat}" if timed.repeat else f"at {due.isoformat()}",
+                ),
                 now=now,
             )
             told: JsonObject = {"id": str(trigger.id), "when": as_local(due, zone)}

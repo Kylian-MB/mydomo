@@ -1725,6 +1725,18 @@ class _When:
         _no_secret_in(given)
         self.arguments = given
 
+    @property
+    def fires(self) -> str | None:
+        """When the launch runs, as the judge is told (review-3 X13): a time, a repetition, an
+        arrival or a return; ``None`` for a cancel."""
+        if self.cancel is not None:
+            return None
+        if self.on is not None:
+            return f"on the {self.on} of the person it is for"
+        if self.repeat is not None:
+            return f"repeated: {self.repeat}"
+        return None if self.when is None else f"at {self.when.isoformat()}"
+
 
 async def _first_time(repeat: str, now: datetime, zone: ZoneInfo) -> datetime:
     due = await to_thread.run_sync(next_after, repeat, now, zone)
@@ -1850,7 +1862,7 @@ class MadeToolLaunchWhen:
             if given.cancel is not None or ctx.approved_by is not None:
                 return None
             tool = await _reach_to_act(session, given.name, ctx)
-            setter = self._setter(ctx, given.house)
+            setter = self._setter(ctx, given.house, given.fires)
             return await yes_it_waits_for(session, tool, given.arguments, setter, ctx.clock())
 
     async def never_a_step(self, arguments: JsonObject, ctx: ToolContext) -> str | None:
@@ -1865,12 +1877,12 @@ class MadeToolLaunchWhen:
             if given.cancel is not None:
                 return None
             tool = await _reach_to_act(session, given.name, ctx)
-            setter = self._setter(ctx, given.house)
+            setter = self._setter(ctx, given.house, given.fires)
             waits = await yes_it_waits_for(session, tool, given.arguments, setter, ctx.clock())
         return None if waits is None else _WAITS_ON_ITS_OWN
 
     @staticmethod
-    def _setter(ctx: ToolContext, house: bool) -> Setter:
+    def _setter(ctx: ToolContext, house: bool, fires: str | None = None) -> Setter:
         """How the launch a trigger stands for is judged when it is set (``trigger_key``): for
         the person, as if they asked it in this turn, with the turn's judge; for the house, as
         the assistant's, his idea when he acts on his own (review N7). Words from outside in
@@ -1907,6 +1919,7 @@ class MadeToolLaunchWhen:
             policy_base=ctx.policy,
             idea=idea,
             asked_by=asked_by,
+            fires=fires,
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
@@ -1941,7 +1954,7 @@ class MadeToolLaunchWhen:
             # The right is judged now, when it is set (design of step 3, part 3.8, review C2):
             # this launch, these things, for this person, as if it were asked now. Its key
             # then holds those things alone.
-            setter = self._setter(ctx, given.house)
+            setter = self._setter(ctx, given.house, given.fires)
             approved = ctx.approved_by is not None
             if approved:
                 # Run after the yes it waited for (``waits_for``): the judge was heard then.
