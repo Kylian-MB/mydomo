@@ -61,7 +61,6 @@ from playwright.sync_api import Browser, Page, expect
 from tests.fakes.fake_llm.app import (
     BY_HAND_COMMAND,
     BY_HAND_PREFIX,
-    DECIDED_PREFIX,
     FIGURES_SEPARATOR,
     MADE_RESULT_SEPARATOR,
     SUBMIT_MARKER,
@@ -554,7 +553,7 @@ def test_done_by_hand_at_once_then_the_tool_is_built_from_it_and_used_next_time(
 # --- a tool that costs waits for Dana's yes ------------------------------------------------------
 
 
-def test_a_tool_that_costs_stops_for_a_yes_shown_as_waiting_and_her_oui_runs_it_once(
+def test_a_tool_that_costs_stops_for_her_yes_which_the_judge_weighs_and_runs_it_once(
     household: Household,
 ):
     stack = household.stack
@@ -564,16 +563,17 @@ def test_a_tool_that_costs_stops_for_a_yes_shown_as_waiting_and_her_oui_runs_it_
     wait_for(stack, build_of(ORDER), "ready", seconds=BUILT_S)
 
     # A tool that costs is not hers by natural access: the judge lets the launch go (it is what
-    # she asked). The launch stops at its begin all the same, before it spends anything: a cost
-    # waits for her own yes, whatever the judge said. In the same turn Domo calls the tool again
-    # with yes_for (the fake does, as the core tells him: that call is the ask, R20), and the
-    # request waits for her yes, shown with its card.
+    # she asked). The launch stops at its begin all the same, before it spends anything. In the
+    # same turn Domo calls the tool again with yes_for (the fake does, as the core tells him: that
+    # call is the ask, R20): her own plain yes for her own cost goes to the judge with the cost
+    # (spec part 12, since the review of step 3), whose do runs it now, once, and Domo tells her
+    # after what was spent. No card waits.
     before = assistant_replies(dana).count()
     order = judged("do", tool_message(f"t_{ORDER}", {"count": 2}))
-    asked = send_and_wait(dana, "Order two pizzas for tonight.\n" + order)
-    expect(reply_text(asked)).to_have_text(TOOL_RESULT_PREFIX + "waiting_for_confirmation")
-    card = confirmation_card(asked)
-    expect(card).to_have_attribute("data-confirmation-status", "pending", timeout=T)
+    ran = send_and_wait(dana, "Order two pizzas for tonight.\n" + order)
+    done = re.compile("^" + re.escape(TOOL_RESULT_PREFIX + "done"))
+    expect(reply_text(ran)).to_have_text(done)
+    expect(confirmation_card(ran)).to_have_count(0)
     stop = database_text(
         stack,
         "SELECT s.amount_cents FROM launch_stops s JOIN made_tools t ON t.id = s.tool_id "
@@ -581,26 +581,12 @@ def test_a_tool_that_costs_stops_for_a_yes_shown_as_waiting_and_her_oui_runs_it_
     )
     assert stop == "1200", stop
     corner = corner_of(stack, DANA)
-    assert tools_base_text(stack, f"SELECT to_regclass('{corner}.orders')::text") == ""
-    # The stop was told in the turn that waited for it: no wake follows it (R14), no reply more,
-    # and nothing kept to wake her with.
-    no_new_reply(dana, before + 1)
-    kept = (
-        "SELECT count(*) FROM made_tool_runs r JOIN made_tools t ON t.id = r.tool_id "
-        f"WHERE t.name = '{ORDER}'"
-    )
-    assert database_text(stack, kept) == "0"
-
-    # Her "oui" runs it, once.
-    yes = send_and_wait(dana, "oui")
-    expect(reply_text(yes)).to_have_text(DECIDED_PREFIX + "executed")
-    expect(confirmation_card(yes)).to_have_attribute(
-        "data-confirmation-status", "executed", timeout=T
-    )
     assert tools_base_text(stack, f"SELECT string_agg(pizzas::text, ',') FROM {corner}.orders") == (
         "2"
     )
     assert launches_of(stack, ORDER).count("done") == 1
+    # It was told in the turn that ran it: no wake follows it (R14), no reply more.
+    no_new_reply(dana, before + 1)
 
 
 # --- the bounds are his settings -----------------------------------------------------------------

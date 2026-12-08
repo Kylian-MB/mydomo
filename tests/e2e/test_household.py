@@ -953,8 +953,9 @@ def test_the_owner_asks_for_his_yes_before_removing_anyone(household: Household)
     """Scenarios 4 and 16 of the spec, since step 3: "ask me before removing anyone" is a lock of
     the owner's on himself, with his words, which only the judge may say is met (design of step
     3, part 3.2): what the owner asks goes at once, but not past a lock with words he set on
-    himself. A silent judge keeps it: the removal is refused. The judge who asks has the owner's
-    "oui" do it. Alex comes back, and the owner lifts the lock."""
+    himself. A silent judge keeps it, and the one who set it is asked (the judge's fallback since
+    the review of step 3): his "non" leaves Alex. The judge who asks has the owner's "oui" do it.
+    Alex comes back, and the owner lifts the lock."""
     owner, alex, stack = household.owner, household.page_of(ALEX), household.stack
     lock = {
         "person": OWNER_DISPLAY_NAME,
@@ -973,14 +974,16 @@ def test_the_owner_asks_for_his_yes_before_removing_anyone(household: Household)
     )
     assert str(uuid.UUID(lock_id)) == lock_id
 
-    # A judge with no verdict (a word that is none): the lock holds, the removal is refused.
+    # A judge with no verdict (a word that is none): the lock holds, its setter is asked; his
+    # "non" refuses the removal.
     removing = tool_message("household_remove", {"person": ALEX.display_name})
     silent = send_and_wait(owner, judged("allow", removing))
-    expect(reply_text(silent)).to_have_text("Fake tool result: refused")
-    expect(silent.locator(".action-card")).to_have_attribute(
-        "data-action-status", "refused", timeout=T
+    expect(reply_text(silent)).to_have_text("Fake tool result: waiting_for_confirmation")
+    expect(confirmation_card(silent)).to_have_attribute(
+        "data-confirmation-status", "pending", timeout=T
     )
-    expect(confirmation_card(silent)).to_have_count(0)
+    declined = send_and_wait(owner, "non")
+    expect(reply_text(declined)).to_have_text("Fake decided: refused")
     alex.goto(stack.base_url + "/chat")
     expect(alex).to_have_url(re.compile(r"/chat$"))  # still in the household
 

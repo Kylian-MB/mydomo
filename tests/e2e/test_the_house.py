@@ -753,6 +753,12 @@ def test_domo_builds_his_own_connection_from_the_project_s_means(household: Hous
         f"FROM listens l JOIN made_tools t ON t.id = l.tool_id WHERE t.name = '{OWN}'"
     )
     wait_for(stack, listen, f"open sync {OWN_ACCOUNT['name']}", HEARD_S)
+    # Once its first opening is said, the listen catches up once: a second sync (cd029ef).
+    syncs = (
+        "SELECT count(*) FROM audit_log WHERE action = 'madetool.out_done' "
+        f"AND details->>'tool' = '{OWN}' AND details->>'operation' = 'sync'"
+    )
+    wait_for(stack, syncs, "2", HEARD_S)
     kitchen = "switch.kitchen"
     assert database_text(stack, own_state_of(kitchen)) == "on"
 
@@ -764,7 +770,7 @@ def test_domo_builds_his_own_connection_from_the_project_s_means(household: Hous
     expect(reply_text(dark)).to_have_text(
         made({"things": [{"id": kitchen, "wanted": "off", "got": "off"}]}), timeout=T
     )
-    assert own_requests(stack) == ["sync POST 200", "act POST 200"]
+    assert own_requests(stack) == ["sync POST 200", "sync POST 200", "act POST 200"]
     assert kitchen not in switches_on(stack)
     wait_for(stack, own_state_of(kitchen), "off", HEARD_S)
     calls_before = quiet_turns(stack)
@@ -776,5 +782,10 @@ def test_domo_builds_his_own_connection_from_the_project_s_means(household: Hous
     restarted = stack.compose("restart", "device")
     assert restarted.returncode == 0, restarted.stderr
     wait_for(stack, own_state_of(kitchen), "on", WOKEN_S)
-    assert own_requests(stack)[:3] == ["sync POST 200", "act POST 200", "sync POST 200"]
+    assert own_requests(stack)[:4] == [
+        "sync POST 200",
+        "sync POST 200",
+        "act POST 200",
+        "sync POST 200",
+    ]
     assert turns(stack) == calls_before
