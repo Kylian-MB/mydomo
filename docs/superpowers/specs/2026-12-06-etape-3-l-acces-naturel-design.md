@@ -82,6 +82,16 @@ Une fonction pure, testée seule, qui répond **oui**, **non** ou **pas de règl
    l'ouvre » (la clé de la maison → la porte d'entrée, le code → l'alarme) est une clé comme une autre,
    marquée **sur place** : elle vaut quand la personne est à la maison ou devant, pas à distance (3.6).
    « Ne me demande plus pour ça » est une clé aussi.
+   **Ce qui ouvre la maison suit ce qui se passe dans la maison elle-même** (ta réponse du
+   2026-12-08 : « peut-être qu'il y a toujours une clé sur le mur dans la maison, alors on part
+   du principe qu'il y a accès, si non alors il doit posséder la clé du garage pour ne pas être
+   jugé »). Quand la clé pend au mur, ou qu'un bouton à l'intérieur ouvre pour n'importe qui,
+   les adultes de la maison y ont accès dès qu'ils sont là : c'est une clé « sur place » sur
+   cette chose, tenue par le rôle adulte. Sinon, seul celui qui tient la clé de cette chose
+   ouvre sans être jugé. Domo ne le devine pas : tu le lui dis, ou il te le demande la première
+   fois que la question se pose, une fois par chose, et il le retient. Rien n'est donné
+   d'office au départ. Pour un enfant ou un invité, cela ne change rien : le juge, qui lit que
+   la clé est au mur.
 5. Sinon : **pas de règle**, et c'est le jugement qui répond (3.4).
 
 Ce qui coûte, ne se défait pas ou touche la chose d'un autre n'est jamais « naturel » : il faut une clé,
@@ -293,7 +303,10 @@ lui, ou appareil par appareil par des outils que Domo construit (décision 0033)
   monde ne connaît pas n'a pas d'accès naturel. Cela vaut quel que soit le chemin : un appel direct,
   un geste d'un programme, un outil qu'un programme lance, un déclencheur. Un lancement porte les
   choses que ses arguments nomment ; un geste de la maison dont on ne connaît pas les choses n'est
-  jamais naturel. À la 0.18.0, un geste sur plusieurs choses est jugé
+  jamais naturel. Un geste sur une pièce ou sur toute la maison porte les choses auxquelles ce
+  geste s'applique, pas tout ce qui s'y trouve : « allume le salon » ne porte ni la serrure ni
+  le chauffe-eau qui s'y trouvent. Et pour toi, ce qui ne peut ni blesser ni ouvrir part sans
+  présence et sans juge, tapé ou dit : la présence sûre ne te manque que pour le reste. À la 0.18.0, un geste sur plusieurs choses est jugé
   pour l'outil, et ce que la maison a appris sur chacune est lu quand même (`ruled_things`) : c'est
   l'attente que cette étape remplace.
 - **La liste de ce qui peut blesser est à Domo** (ta demande du 2026-12-08 : « il y a énormément de
@@ -344,7 +357,7 @@ lui, ou appareil par appareil par des outils que Domo construit (décision 0033)
 |---|---|
 | **Les suites d'actions** (décision 0008 ; `confirmations/chain.py`, `steps.py`, `replan.py`, `arrivals.py`, `tools/chain.py`, `confirmation_steps`, `ChainBasis`) | Gardées. Chaque geste passe par `access/` à son tour, avec les faits du moment où tu as demandé : qui, où tu étais, tes clés (`ChainBasis` garde cela au lieu du rôle). Si un geste au moins est « pas de règle », le juge voit la suite entière une seule fois : une demande, un oui. Un verrou posé entre-temps gagne |
 | **Un programme en cours** (`policy/program.py`, `madetools/means.py`) | Chaque geste : le niveau 0. « Pas de règle » dans le tour d'une personne → le juge, une fois par programme et par genre de geste. « Demande » → le lancement s'arrête comme aujourd'hui (`launch_stops`) : Domo demande avec ses mots, le oui relance une fois |
-| **Un déclencheur, `domo.later`** (personne n'est là ; `madetools/triggers.py`, `launch.py`) | Le droit se juge **quand on pose le déclencheur**, dans le tour de celui qui le pose ou sur l'idée de Domo. Le déclencheur garde alors une clé à lui : cette opération, ces choses, pour cette personne. À chaque départ : le niveau 0 seul, aucun modèle (la promesse de l'étape 2 tient). Un verrou posé depuis gagne. Si la clé ne couvre plus, rien ne part et Domo est réveillé une fois, comme aujourd'hui. Cela vaut pour le déclencheur `event` de l'étape 2 : un lancement né d'un événement peut aujourd'hui commencer n'importe quelle opération de son outil, un geste compris, au nom de la maison ; ici, chaque opération qu'il commence passe par le niveau 0 avec la clé du déclencheur, et celle que la clé ne couvre pas ne part pas |
+| **Un déclencheur, `domo.later`** (personne n'est là ; `madetools/triggers.py`, `launch.py`) | Le droit se juge **quand on pose le déclencheur**, dans le tour de celui qui le pose ou sur l'idée de Domo. Un lancement qui ne dit pas sur quoi il agit : si l'outil tient des choses dans le monde, aucune clé ne peut le couvrir (un verrou sur une chose ne serait pas lu), il n'est pas posé et Domo sait pourquoi, et mieux, un tel outil n'est pas construit ; si l'outil ne tient aucune chose (il commande son propre appareil, un arrosage), rien n'est caché : il est jugé quand on le pose, comme un geste sans règle, et garde une clé sur cette opération. Un déclencheur posé qui ne pourra jamais partir est dit au moment où on le pose. Le déclencheur garde alors une clé à lui : cette opération, ces choses, pour cette personne. À chaque départ : le niveau 0 seul, aucun modèle (la promesse de l'étape 2 tient). Un verrou posé depuis gagne. Si la clé ne couvre plus, rien ne part et Domo est réveillé une fois, comme aujourd'hui. Cela vaut pour le déclencheur `event` de l'étape 2 : un lancement né d'un événement peut aujourd'hui commencer n'importe quelle opération de son outil, un geste compris, au nom de la maison ; ici, chaque opération qu'il commence passe par le niveau 0 avec la clé du déclencheur, et celle que la clé ne couvre pas ne part pas |
 | **Les accords permanents** (`standing_agreements`, `madetools/yes.py`) | Des clés avec un montant, un nombre de fois, des jours |
 | **Les droits de Domo** (`for_domo`, `CLOSED_TO_DOMO`, `DOMO_NOT_BY_DEFAULT`, `NOT_ON_HIS_OWN`) | 3.3 |
 | **Une voix inconnue** (`policy/barrier.py` règle 1, `channels/voice/stranger.py`, `prompts/stranger.md`) | Personne que la maison connaît. Le chemin de l'inconnu reste : rien sur la maison, aucun nom, un mot laissé à la personne de la page. Il gagne un seul outil : un geste de la maison, décidé comme « quelqu'un, dans telle pièce » (3.2). Naturel pour ce qui se commande à la main dans cette pièce ; ce qui ouvre la maison : non, par le code (socle) ; tout autre geste (ce qui peut blesser, coûte, ne se défait pas, la chose de quelqu'un) : pas de règle, le juge. Rien d'autre ne lui est proposé : ni lire, ni acheter, ni régler. Un micro sans pièce : aucun geste, comme aujourd'hui |
@@ -535,6 +548,15 @@ Mes choix, à contredire :
     seul, une chose ou un genre, sans oui ni juge. Mes choix autour : en retirer donne un droit et
     reste jugé ; un genre de la liste de départ ne se retire que chose par chose ; un outil ne pose
     aucune marque (3.7).
+19. Ce qui ouvre la maison suit la maison (ta réponse du 2026-12-08) : une clé au mur ou un bouton
+    à l'intérieur donne l'accès aux adultes qui sont là ; sinon il faut tenir la clé. Mes choix
+    autour : Domo l'apprend chose par chose, de toi ou en te le demandant une fois ; rien n'est
+    donné d'office ; pour un enfant ou un invité, le juge (3.2).
+20. Un geste sur une pièce ne porte que les choses auxquelles il s'applique ; pour toi, ce qui ne
+    peut ni blesser ni ouvrir part sans présence et sans juge (3.7).
+21. Un déclencheur dont le lancement ne dit pas sur quoi il agit : jugé quand on le pose et tenu
+    par une clé sur l'opération si l'outil ne tient aucune chose ; refusé avec sa raison sinon
+    (3.8).
 
 ## 7. Ce qui prouve que c'est fini
 
@@ -586,6 +608,9 @@ Mes choix, à contredire :
   enfant passe par le juge, qui lit pourquoi. Un genre que Domo a marqué vaut pour une chose rangée
   après. Retirer une marque dans un tour qui porte des mots de dehors passe par le juge, et rien
   n'est écrit s'il se tait.
+- « Allume le salon » tapé par toi, dans un salon qui tient aussi une serrure : aucun appel au
+  juge. « La télécommande du garage est accrochée dans l'entrée » : un adulte de la maison,
+  sûrement là, ouvre ensuite le garage sans juge ; le même, loin, est jugé ; un enfant est jugé.
 - Une action traverse cinq étapes au plus, avec un appel de modèle au plus pour décider.
 - La taille, comptée avec `wc -l` : ce qui décide (`access/` : le niveau 0, les clés, les verrous, les
   rôles, le juge et son dossier) fait moins de 3 000 lignes, contre 10 500 aujourd'hui (`policy/` sans
