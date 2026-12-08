@@ -56,6 +56,9 @@ Since piece B (Task 17), what a run seeds and says can change:
   until the memories have their vector. ``{living_room}`` (any room) in the words is that
   room's id.
 * ``--no-action "<words>"``: a series whose phrase acts on nothing, right when nothing changed.
+* ``--garage``: the house has a garage door besides (``cover.garage_door``, closed at every
+  reset, ``FAKE_DEVICE_GARAGE=1``); ``--expects cover.garage_door=on`` means it opened. Without
+  it the house is as before.
 * ``--replay desk=<id>`` (``--house relays`` only), ``--steer "<a name>"=<id>``: the owner's
   example, driven by ``replay.py``; one line per replay, of its own kind. An id may be given as
   Home Assistant names it (``switch.cellar_board_2_channel_11``): it is read as the relay's own.
@@ -222,6 +225,8 @@ class Asked:
     steer: tuple[str, str] | None = None
     # A series whose phrase acts on nothing (``--no-action``): nothing is expected.
     no_action: bool = False
+    # A garage door in the house besides (``--garage``).
+    garage: bool = False
 
 
 @dataclass(frozen=True)
@@ -261,6 +266,7 @@ def arguments(argv: Sequence[str]) -> Asked:
     parser.add_argument("--replay", default=None)
     parser.add_argument("--steer", default=None)
     parser.add_argument("--no-action", default=None)
+    parser.add_argument("--garage", action="store_true")
     given, unknown = parser.parse_known_args(list(argv))
     if unknown:
         # Never repeated: someone may have typed a key where no option takes one.
@@ -320,6 +326,7 @@ def arguments(argv: Sequence[str]) -> Asked:
         replay=desk,
         steer=steer,
         no_action=given.no_action is not None,
+        garage=given.garage,
     )
 
 
@@ -514,6 +521,8 @@ def stack_environment(asked: Asked, *, device_token: str) -> dict[str, str]:
         "FAKE_DEVICE_LONG_IDS": "1" if asked.rooms == "learned" else "0",
         # Which of its houses the fake shows as Home Assistant.
         "FAKE_DEVICE_HA_HOUSE": asked.house,
+        # A garage door besides (``--garage``): without it, the house is as before.
+        "FAKE_DEVICE_GARAGE": "1" if asked.garage else "0",
     }
 
 
@@ -632,7 +641,8 @@ def _house_after(stack: Stack, house: str) -> tuple[list[str], dict[str, str]]:
     else:
         answer = stack.house("GET", "/house/changed")
         changed = [str(name) for name in answer] if isinstance(answer, list) else []  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
-        states = _things(stack.house("GET", "/house/states?kind=switch"))
+        # The switches, and a cover (the garage door of ``--garage``) when the house has one.
+        states = _things(stack.house("GET", "/house/states?kind=switch&kind=cover"))
     return changed, {str(thing.get("id")): str(thing.get("state")) for thing in states}
 
 

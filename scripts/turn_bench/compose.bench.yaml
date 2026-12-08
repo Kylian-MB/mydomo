@@ -14,6 +14,7 @@
 #                          piece A byte for byte; for the tool home, always 1, and long ids
 #                          with ``--rooms learned``)
 #   FAKE_DEVICE_HA_HOUSE   which of its houses the fake shows as Home Assistant (house or relays)
+#   FAKE_DEVICE_GARAGE     1: a garage door besides (run.py --garage)
 #   FAKE_DEVICE_CHATTER    how many changes a second it tells every listen besides (volume.py;
 #                          0, none, for the passes)
 #
@@ -51,6 +52,7 @@ services:
       FAKE_DEVICE_LONG_IDS: ${FAKE_DEVICE_LONG_IDS:-0}
       FAKE_DEVICE_HA_HOUSE: ${FAKE_DEVICE_HA_HOUSE:-house}
       FAKE_DEVICE_CHATTER: ${FAKE_DEVICE_CHATTER:-0}
+      FAKE_DEVICE_GARAGE: ${FAKE_DEVICE_GARAGE:-0}
       TZ: ${TZ:-UTC}
     networks:
       - egress

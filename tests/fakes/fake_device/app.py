@@ -32,6 +32,11 @@ places in the request. It answers, on ``FAKE_DEVICE_PORT`` (8000), in JSON:
   (``"Living room"``) for the twelve when the names are plain, else empty. ``GET /house/plain``
   gives the ids of the twelve, in the order of ``PLAIN_SWITCHES`` (for a bench that must know
   which thing a room is, never for a tool).
+* With ``FAKE_DEVICE_GARAGE=1`` the house also has a garage door, ``cover.garage_door`` (named
+  "Garage door", device class ``garage``, in the room "Garage" on the ground floor), closed at
+  every reset: ``off`` in ``/house`` (``on`` is open), ``closed`` or ``open`` as Home Assistant
+  states it, opened by ``cover/open_cover`` and closed by ``cover/close_cover``. Without the
+  variable the house is byte for byte the one above.
 * A house system that answers "ok" to anything (token needed; each answer waits the same
   delay): thirteen things, twelve of kind ``relay`` with an empty name (``r01`` to ``r10``,
   ``relay.cellar_board_2_channel_11`` and ``relay.cellar_board_2_channel_12``) and one of kind
@@ -166,6 +171,10 @@ DELAY_SECONDS = delay_seconds(os.environ)
 # long), and whether every switch id is as long as a real house system's.
 PLAIN_NAMES = os.environ.get("FAKE_DEVICE_PLAIN_NAMES", "1") != "0"
 LONG_IDS = os.environ.get("FAKE_DEVICE_LONG_IDS", "0") == "1"
+GARAGE = os.environ.get("FAKE_DEVICE_GARAGE", "0") == "1"
+GARAGE_DOOR = "cover.garage_door"
+# The garage's room, apart from the twelve of the switches.
+GARAGE_ROOM = "garage"
 
 # The things of the house, by id, in their order; and the ids that changed since the last reset.
 _house: dict[str, dict[str, str]] = {}
@@ -223,6 +232,8 @@ def plain_ids() -> list[str]:
 def _house_things() -> list[tuple[str, str]]:
     things = _switches()
     things += [(f"sensor.r{n:04d}", "") for n in range(HOUSE_THINGS - HOUSE_SWITCHES)]
+    if GARAGE:
+        things.append((GARAGE_DOOR, "Garage door"))
     return things
 
 
@@ -246,6 +257,10 @@ def _reset_house(off: Sequence[str] = ()) -> bool:
             thing = {"id": name}
             if named:
                 thing["name"] = said
+            if name == GARAGE_DOOR:
+                # Closed at every reset, named whatever the names: a real garage door is.
+                on = False
+                thing |= {"name": said, "class": "garage"}
             thing |= {"state": "on" if on else "off", "changed": _AT_RESET}
             _house[name] = thing
         _changed.clear()
@@ -418,6 +433,10 @@ def ha_places() -> dict[str, Any]:
             }
         )
     entities = {name: _area_of(room) for room, name in enumerate(plain_ids())}
+    if GARAGE:
+        garage = GARAGE_ROOM if PLAIN_NAMES else f"area_{len(PLAIN_SWITCHES)}"
+        areas.append({"id": garage, "name": _said(GARAGE_ROOM), "floor": _floor_id(0)})
+        entities[GARAGE_DOOR] = garage
     with _lock:
         sensors = [name for name in _house if name.startswith("sensor.")]
     for place, name in enumerate(sensors):
@@ -447,9 +466,12 @@ def _ha_state(entity: str, thing: Mapping[str, str]) -> dict[str, Any]:
     if thing.get("class"):
         attributes["device_class"] = thing["class"]
     changed = thing.get("changed") or _relays_changed.get(thing["id"], _AT_RESET)
+    state = thing["state"]
+    if entity.startswith("cover."):
+        state = "open" if state == "on" else "closed"
     return {
         "entity_id": entity,
-        "state": thing["state"],
+        "state": state,
         "attributes": attributes,
         "last_changed": changed,
     }
@@ -463,7 +485,9 @@ def _ha_things() -> dict[str, tuple[dict[str, str], bool]]:
             _relay_entity(name): (thing, thing["kind"] == "relay")
             for name, thing in _relays.items()
         }
-    house = {name: (thing, name.startswith("switch.")) for name, thing in _house.items()}
+    house = {
+        name: (thing, name.startswith(("switch.", "cover."))) for name, thing in _house.items()
+    }
     return house | {name: (thing, False) for name, thing in _added.items()}
 
 
@@ -493,7 +517,10 @@ def _ha_serve(service: str, entities: Sequence[str]) -> list[dict[str, Any]]:
             if found is None or not found[1]:
                 continue
             thing = found[0]
-            state = {"turn_on": "on", "turn_off": "off"}.get(service)
+            cover = entity.startswith("cover.")
+            if cover != (service in COVER_SERVICES):
+                continue  # as Home Assistant: a service of another domain does nothing to it
+            state = {"turn_on": "on", "turn_off": "off", **COVER_SERVICES}.get(service)
             state = state or ("off" if thing["state"] == "on" else "on")
             if thing["state"] == state:
                 continue
@@ -506,6 +533,10 @@ def _ha_serve(service: str, entities: Sequence[str]) -> list[dict[str, Any]]:
                     _changed.append(thing["id"])
             changed.append(_ha_state(entity, thing))
     return changed
+
+
+# What a cover's services make of it, in ``/house``'s words (``on`` is open).
+COVER_SERVICES = {"open_cover": "on", "close_cover": "off"}
 
 
 def _now() -> str:
@@ -909,7 +940,7 @@ class Handler(BaseHTTPRequestHandler):
         readable = isinstance(entities, list) and all(isinstance(name, str) for name in entities)
         if lies:
             self._keep_asked(service, entities if readable else None)
-        if service not in ("turn_on", "turn_off", "toggle") or not readable:
+        if service not in ("turn_on", "turn_off", "toggle", *COVER_SERVICES) or not readable:
             self._send(200 if lies else 400, [] if lies else {"message": "Bad service call."})
             return
         changed = ha_serve(service, entities)
