@@ -1201,13 +1201,13 @@ class AccountRemove:
     definition = ToolDefinition(
         name="account_remove",
         description=(
-            "Remove an account when whoever gave it wants it gone (the owner only, for an account "
-            "someone else gave): nothing uses it any more, at once, and its secret stays in the "
-            "vault, where nothing can use it; to be sure, they change it at the service. It "
-            "cannot be undone: an account given again is another. When it was the owner only who "
-            "removed it, that is weighed whenever it is asked again. On your own, you may remove "
-            "one that no longer "
-            "serves (for: house, or person with of), when you judge it right."
+            "Remove an account when whoever gave it wants it gone (an account someone else "
+            "gave, or the house's, is weighed first): nothing uses it any more, at once, and its "
+            "secret stays in the vault, where nothing can use it; to be sure, they change it at "
+            "the service. It cannot be undone: an account given again is another. A removal "
+            "made by the owner only is weighed whenever it is asked again. On your own, you may "
+            "remove one that no longer serves (for: house, or person with of), when you judge it "
+            "right."
         ),
         parameters={
             "type": "object",

@@ -595,8 +595,10 @@ days of the week, a number of times or an amount, or hold only on site.
 don't get the console after 8 pm", "nobody in my room", "never touch the
 heating by yourself" (a lock on the assistant). A lock is on a person, a role,
 everyone, a voice nobody knows, or the assistant; on a thing, a room, a kind,
-an action, or everything; with an end, hours or days if you say so. A lock
-wins over any access.
+an action, or everything; with an end, hours, days, a number of times or an
+amount if you say so. A number of times counts every act it lets through, the
+assistant's own, a voice nobody knows and each step of a chain included. A
+lock wins over any access.
 
 - **Who sets one:** you, on anyone; an adult, on a child; anyone, on what is
   theirs; the assistant, when he judges it needed. Each one lifts their own
@@ -678,7 +680,9 @@ What is asked is a **yes** (in your own words or with the button), or a
 - the person the thing belongs to;
 - for a thing of the house: the owner; when a child asks, any adult or the
   owner;
-- whoever set an "ask me first";
+- when a child asks for what harms or opens, even in their own room: an adult;
+- whoever set an "ask me first", or a lock with words the judge does not see
+  met; for such a lock the assistant set, the owner;
 - for an idea of the assistant's: the person the thing belongs to, or the
   owner for what is the house's.
 
@@ -1056,7 +1060,10 @@ room puts the request in that room, whoever says it: what anyone there could do
 by hand goes at once, with no model asked. Who speaks counts for what is
 personal (your messages, your things) and for what needs an access. A
 microphone nobody placed has no room: a voice nobody knows can do nothing of
-the house there, and anyone else counts where a fresh presence puts them.
+the house there, and anyone else counts where a fresh presence puts them. A
+microphone is known by a secret the core gave that device's page and keeps: a
+secret the core never gave, however well formed, opens no voice, and the page
+is given a new one.
 
 **Cards, codes, secrets.** A card is said in words, and you answer in words
 ("yes", "no", "yes, but at eight"). What is shown only once (an invitation's
@@ -1506,7 +1513,18 @@ particular. They make him grow, and they serve anyone in the household.
 - **For whom it runs.** Each launch is for someone: the person the assistant is
   talking with, with their access of the moment, or the house, with the assistant's
   own access, when he acts on his own (or when you, the owner, have it timed
-  for the house). A launch for someone who left the household is refused; their
+  for the house).
+- **A launch set for later is judged when it is set.** A launch at a time, a
+  repetition, an arrival or a heard event is decided when it is set, as if it
+  were asked then, for whom it runs; set for the house in someone's turn, it is
+  decided for that person first, with their locks. The judge is told when it
+  will run. It keeps a key on the things it names, or on the things of the room
+  or the house that take its gesture; for a device the house system does not
+  list, on the operation it calls. Each time it runs, it goes by that key
+  alone. One that acts in the house without saying on what and names no
+  operation of its tool is not set: the assistant is told to name the operation
+  (`do`). Each decision, at the launch and when it is set, is written in the
+  audit log. A launch for someone who left the household is refused; their
   timed launches wait until they come back. If you close one of his tools to
   someone (a lock), it is not launched for them, and in their conversation it
   is not changed, removed or timed either.
