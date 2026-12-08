@@ -576,6 +576,7 @@ async def _judged(
     trigger_id: uuid.UUID | None = None,
     touched: Touched = NOTHING,
     outside_before: bool = False,
+    audited: bool = True,
 ) -> Launched | None:
     """Access's word on launching the tool ``name`` for ``who`` (``access_of.program_decision``),
     thing by thing: the things its arguments name (``touched``, ``madetools.touched``), as a
@@ -607,8 +608,11 @@ async def _judged(
         # review N7): his own tools go by themselves when he launches them, not when he set them.
         his_tools=trigger_id is None,
     )
-    # One entry for the launch's decision, committed with it (ruling 2 of the third check).
-    await audit_program_decision(session, who, action, decision, tool=name, when="launch")
+    # One entry for the launch's decision, committed with it (ruling 2 of the third check); not
+    # for what a listen heard or a catch-up, which its ``listen.heard`` line counts once a
+    # minute: hundreds a minute would bury the journal (R103).
+    if audited:
+        await audit_program_decision(session, who, action, decision, tool=name, when="launch")
     if isinstance(decision, Allow) and decision.rule is None:
         return None
     # Nobody can be asked here: a doubt on who asks needs someone's word, as an agreement does.
@@ -728,6 +732,7 @@ async def _judged_and_counted(
                     session, tool.id, operations_of(tool.operations), arguments
                 ),
                 outside_before=outside_before,
+                audited=not heard and not catching_up,
             )
             if refused is not None:
                 return refused
