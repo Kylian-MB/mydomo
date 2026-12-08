@@ -60,7 +60,7 @@ from domo_common.sandbox_api import JsonObject
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.access.actor import Actor
+from domo_core.access.actor import Actor, domo_actor
 from domo_core.access.decide import Approver
 from domo_core.access.models import AccessGrant
 from domo_core.accounts.actors import actor_of
@@ -355,8 +355,13 @@ class MadeToolOffer:
             judged_as_domo=ctx.on_his_own and for_person is None,
             # How sure the code was of who asked it goes with it, to what it launches in turn.
             asked_by=ctx.actor,
-            # The judge of a person's turn, for a gesture the code has no rule for.
-            judge=None if ctx.on_his_own else program_judge(ctx, ctx.actor),
+            # The judge of the turn, for a gesture the code has no rule for: on his own, his
+            # idea's, read by what its program launches or sets in turn (review-4 F5).
+            judge=(
+                program_judge(ctx, domo_actor(), idea="his own idea")
+                if ctx.on_his_own
+                else program_judge(ctx, ctx.actor)
+            ),
             # Words from outside in the turn mark the program's gestures too (I4).
             outside=lambda: ctx.outside_text,
             # The judge of the turn let this very launch go, on the things it reads and with the

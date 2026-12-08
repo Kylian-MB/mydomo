@@ -971,8 +971,9 @@ class Means:
         launch's judge, told when it fires (``fires``, review-3 X13), once per trigger: what it
         sets and when it fires are part of what he answers (review-4 F4)."""
         found = await setter_of(session, self._scope, self._deps.policy_base)
-        # The turn's judge itself: what ``_judge`` keeps is by kind of gesture, not by setting.
-        judge = None if self._for_domo else self._scope.chain.judge
+        # The turn's judge itself (``setter_of``: his idea's in a turn of his own, review-4 F5):
+        # what ``_judge`` keeps is by kind of gesture, not by setting.
+        judge = found.judge
         if judge is None:
             return replace(found, judge=None, fires=fires)
         sets = json.dumps(arguments, sort_keys=True, default=str)

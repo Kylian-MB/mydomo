@@ -4,6 +4,7 @@ program sets with a key on the whole tool, a launch that names no operation, a t
 house that nobody judges at its fire, a key that falls back to the whole tool when no thing was
 read, and the judge's answer kept for a kind of gesture whatever it is on."""
 
+import contextlib
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -581,3 +582,63 @@ async def test_two_laters_of_one_program_are_each_judged(session_factory, live_c
     )  # fmt: skip
     assert came.status == "done", came
     assert len(fired) == 2, fired
+
+
+async def test_a_house_run_in_his_own_turn_reads_his_judge_for_what_it_sets(
+    session_factory, live_clock
+):
+    # Review-4 F5: on his own, a house run sets « later, unlock the front door »: his idea's
+    # judge reads it (his no sets nothing), as a direct call would.
+    _, tool = await _house(session_factory, TARGETED)
+    lock = await _thing(session_factory, "lock.front")
+    asked: list[object] = []
+
+    async def judge(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
+        things = tuple(thing.id for thing in question.things)
+        asked.append(things)
+        return Verdict("do") if things != (lock,) else Verdict("do_not", reason="not on my own")
+
+    async def program(request: Any, ask: FakeAsk) -> None:
+        await ask({"do": "begin", "operation": "act"})
+        at = (live_clock() + timedelta(hours=3)).isoformat()
+        with contextlib.suppress(Exception):
+            await ask({"do": "later", "at": at, "arguments": LOCK})
+
+    deps = deps_of(session_factory, live_clock, by_program(home=program), [])
+    await launch(
+        deps, tool.id, arguments=LAMP, for_whom=ForWhom(HOUSE.person), cause="turn",
+        chain=Chain(turn_waits=True, judge=judge),
+    )  # fmt: skip
+    assert (lock,) in asked
+    async with session_factory() as reader:
+        assert list(await reader.scalars(select(MadeToolTrigger))) == []
+
+
+async def test_on_his_own_an_offered_launch_carries_his_idea_s_judge(
+    chat_server, tool_context, monkeypatch
+):
+    # Review-4 F5: a tool he calls on his own launches with his idea's judge, read by what its
+    # program launches or sets in turn; never none.
+    from dataclasses import replace
+
+    import domo_core.madetools.offered as offered
+
+    judges: list[object] = []
+    real = offered.launch_in_a_turn
+
+    async def spying(*args: Any, **kwargs: Any) -> Any:
+        judges.append(kwargs.get("judge"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(offered, "launch_in_a_turn", spying)
+    sessions = chat_server.session_factory
+    await add_tool(sessions, "note", {"note": {"says": "Notes a word.", "risks": []}})
+
+    async def program(request: Any, ask: FakeAsk) -> None:
+        await ask({"do": "begin", "operation": "note"})
+
+    deps = deps_of(sessions, chat_server.clock, by_program(note=program), [])
+    offer = await offered.offer_named(sessions, deps, "t_note")
+    assert offer is not None
+    await offer.execute({}, replace(tool_context, on_his_own=True))
+    assert len(judges) == 1 and judges[0] is not None
