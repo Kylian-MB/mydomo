@@ -545,12 +545,17 @@ decide. Two requests alike are judged alike.
 - What opens the house (the front door, the garage, the alarm) is never
   natural: it takes an access. Such an access is usually given "on site": it
   holds only while the person is surely at home.
-- What can harm (the oven, the heating) is natural only for someone the
+- What can harm (the oven, a space heater) is natural only for someone the
   assistant is sure of, heard by a microphone placed in that very room, and
   never for a child. For a child, nothing is locked in advance: the assistant
   judges, and his judge is told their age, who else is at home and where, and
   the hour. A parent can set a lock, or give an access, so that he no longer
   judges.
+- The list of what can harm is his to extend: told that a cabinet holds the
+  knives, he marks it at once, with a few words of why that his judge reads,
+  and he can mark a whole kind. Taking a mark away gives a right, so it is
+  decided as one; a kind the house starts with (the oven, a lock) is loosened
+  thing by thing only.
 - You, the owner, hold everything that is the house's. Away from home, or
   without a sure presence, what harms or opens still goes to the judge.
 

@@ -594,12 +594,17 @@ pourrait faire à la main.
 - Ce qui ouvre la maison (la porte d'entrée, le garage, l'alarme) n'est jamais
   naturel : il faut un accès. Un tel accès est le plus souvent donné « sur
   place » : il ne vaut que tant que la personne est sûrement à la maison.
-- Ce qui peut blesser (le four, le chauffage) n'est naturel que pour quelqu'un
+- Ce qui peut blesser (le four, un radiateur d'appoint) n'est naturel que pour quelqu'un
   dont l'assistant est sûr, entendu par un micro placé dans cette pièce même,
   et jamais pour un enfant. Pour un enfant, rien n'est verrouillé d'avance :
   l'assistant juge, et son juge sait son âge, qui d'autre est à la maison et
   où, et l'heure. Un parent peut poser un verrou, ou donner un accès, pour
   qu'il ne juge plus.
+- La liste de ce qui peut blesser est à l'assistant : quand on lui dit qu'une
+  armoire garde les couteaux, il la marque tout de suite, avec quelques mots de
+  pourquoi que son juge lit, et il peut marquer tout un genre. Retirer une
+  marque donne un droit, et se décide comme tel ; un genre de départ (le four,
+  une serrure) ne se relâche que chose par chose.
 - Toi, le propriétaire, tu tiens tout ce qui est à la maison. Loin de la
   maison, ou sans présence sûre, ce qui peut blesser ou ouvrir passe quand même
   par le juge.

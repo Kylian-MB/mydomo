@@ -6,9 +6,13 @@ a kind, an identifier, without telling accents or capitals apart) and filters. I
 when the house has things: a miss gives the things with no known room, marked ``widened``. A thing
 is named ``<tool>:<id>``, the reference Domo acts on it with, through that tool.
 
-``world_set`` corrects one target per call: a thing (its name, other names, room, whose it is), a
-place (its name, other names, the place that holds it), a microphone of a voice turn (``"this"``:
-its room), a kind of thing (the words of the house's language for it), or who is where. What it
+``world_set`` corrects one target per call: a thing (its name, other names, room, whose it is,
+its two marks), a place (its name, other names, the place that holds it), a microphone of a voice
+turn (``"this"``: its room), a kind of thing (the words of the house's language for it, and its
+mark for the whole kind), or who is where. The list of what can harm or open is his to extend
+(design of step 3, part 3.7): a mark that makes a thing or a kind more careful, with a few words
+of why, opens no right and is written at once; one that loosens it gives a right, decided as such
+(``_loosening``); a kind of the code's starting list is loosened thing by thing only. What it
 sets on a thing or a place is kept over a new sync (``pinned``). A call that names no target,
 several, or something that does not exist answers a plain reason the model reads, never an
 exception: Domo judges what to do with it. Only the form of the arguments is the model's mistake
@@ -23,18 +27,29 @@ import uuid
 from dataclasses import asdict
 from typing import Final, Literal, cast
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
-from domo_core.access.marks import DANGERS, Danger
+from domo_core.access.marks import DANGERS, WHY_MOST, Danger, kind_danger, loosens
+from domo_core.access.marks import by_hand as by_hand_of
+from domo_core.access.marks import danger as danger_of
 from domo_core.access.question import OPENS_RIGHTS
 from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.household.service import resolve_person
 from domo_core.llm.types import JsonObject, ToolDefinition
+from domo_core.madetools.models import MadeTool
 from domo_core.tools.context import InvalidArguments, OutsideSource, ToolContext, ToolOutcome
 from domo_core.world import service
-from domo_core.world.service import NoSuchPlace, NoSuchThing, ThingSeen, place_named_by
+from domo_core.world.models import Thing, WorldKind
+from domo_core.world.service import (
+    NoSuchPlace,
+    NoSuchThing,
+    StartNotLoosened,
+    ThingSeen,
+    place_named_by,
+)
 
 WORLD_LOOK_ACTION_TYPE: Final = "world.look"
 WORLD_SET_ACTION_TYPE: Final = "world.set"
@@ -56,15 +71,19 @@ _LOOK_ARGUMENTS: Final = ("words", "place", "kind", "state", "can")
 _TARGETS: Final = ("thing", "place_name", "microphone", "kind", "here")
 # What each target may change besides itself.
 _CHANGES: Final[dict[str, frozenset[str]]] = {
-    "thing": frozenset({"name", "names", "drop_names", "place", "owner", "by_hand", "danger"}),
+    "thing": frozenset(
+        {"name", "names", "drop_names", "place", "owner", "by_hand", "danger", "why"}
+    ),
     "place_name": frozenset({"name", "names", "drop_names", "place", "owner"}),
     "microphone": frozenset({"place"}),
-    "kind": frozenset({"kind_names", "drop_names"}),
+    "kind": frozenset({"kind_names", "drop_names", "danger", "why"}),
     "here": frozenset[str](),
 }
 _SET_ARGUMENTS: Final[frozenset[str]] = frozenset(_TARGETS).union(*_CHANGES.values())
-# What a correction changes that opens rights, and what renames.
-_OPENING: Final = ("place", "owner", "by_hand", "danger", "here", "microphone")
+# What a correction changes that opens rights (the marks only when they loosen: ``_loosening``),
+# and what renames.
+_OPENING: Final = ("place", "owner", "here", "microphone")
+_MARKS: Final = ("by_hand", "danger")
 _RENAMING: Final = ("name", "names", "drop_names")
 # A thing's two marks (``access.marks``), as the model says them: "kind" puts back its kind's.
 _BY_HAND: Final[dict[str, bool | Literal["kind"]]] = {"yes": True, "no": False, "kind": "kind"}
@@ -232,8 +251,11 @@ def _form(arguments: JsonObject) -> None:
     """Checks the form of a call (the model's mistake otherwise): known arguments of their types."""
     if set(arguments) - _SET_ARGUMENTS:
         raise InvalidArguments("invalid", f"world_set takes {', '.join(sorted(_SET_ARGUMENTS))}")
-    for name in ("thing", "place_name", "microphone", "name", "place", "owner", "kind"):
+    for name in ("thing", "place_name", "microphone", "name", "place", "owner", "kind", "why"):
         _text(arguments, name)
+    why = arguments.get("why")
+    if isinstance(why, str) and len(why.strip()) > WHY_MOST:
+        raise InvalidArguments("too_long", f"why holds at most {WHY_MOST} characters")
     for name in ("names", "kind_names", "drop_names"):
         _names(arguments, name)
     if arguments.get("by_hand") is not None and arguments["by_hand"] not in _BY_HAND:
@@ -267,6 +289,48 @@ def _target(arguments: JsonObject) -> Literal["thing", "place_name", "microphone
     return cast(Literal["thing", "place_name", "microphone", "kind", "here"], target)
 
 
+async def _loosening(arguments: JsonObject, ctx: ToolContext) -> bool:
+    """Whether the marks a call gives make a thing or a kind less careful than it is now: a
+    smaller danger, or commanded by hand where it was not (design of step 3, part 3.7). Adding to
+    what can harm is free; a thing that cannot be read is taken as loosened (nothing is written
+    then anyway)."""
+    hand, danger = arguments.get("by_hand"), arguments.get("danger")
+    if hand is None and danger is None:
+        return False
+    async with ctx.session_factory() as session:
+        if arguments.get("kind") is not None:
+            kind = cast(str, _text(arguments, "kind"))
+            if danger is None:
+                return False
+            row = await session.get(WorldKind, kind)
+            given = None if row is None else row.harms_or_opens
+            after = None if danger == "kind" else cast(str, danger)
+            return loosens(kind_danger(kind, given), kind_danger(kind, after))
+        tool_name, _, source_id = cast(str, _text(arguments, "thing")).partition(":")
+        found = (
+            await session.execute(
+                select(Thing, WorldKind.harms_or_opens)
+                .join(MadeTool, MadeTool.id == Thing.tool_id)
+                .outerjoin(WorldKind, WorldKind.kind == Thing.kind)
+                .where(MadeTool.name == tool_name, Thing.source_id == source_id)
+            )
+        ).first()
+    if found is None:
+        return True
+    thing, kind_mark = found
+    if danger is not None:
+        own = None if danger == "kind" else cast(str, danger)
+        before = danger_of(thing.kind, thing.harms_or_opens, kind_mark)
+        if loosens(before, danger_of(thing.kind, own, kind_mark)):
+            return True
+    if hand is not None:
+        own_hand = _BY_HAND[cast(str, hand)]
+        after_hand = by_hand_of(thing.kind, None if own_hand == "kind" else own_hand)
+        if after_hand and not by_hand_of(thing.kind, thing.by_hand):
+            return True
+    return False
+
+
 class WorldSet:
     """Correct the world: a thing, a place, a microphone, a kind, who is where."""
 
@@ -296,8 +360,13 @@ class WorldSet:
                 "danger": {
                     "type": "string",
                     "enum": list(_DANGERS),
-                    "description": "Whether it can harm (heats) or opens the house",
+                    "description": (
+                        "Done for the wrong person or at the wrong moment, can it hurt someone "
+                        "(harms), or give access to the house or to what hurts (opens)? Mark it "
+                        "yourself when you learn it; a whole kind too"
+                    ),
                 },
+                "why": _text_property("A few words of why it harms or opens"),
                 "kind": _text_property(),
                 "kind_names": _names_property(),
                 "here": {
@@ -321,10 +390,19 @@ class WorldSet:
     ) -> DescribedAction:
         _form(arguments)
         # What it corrects opens rights (part 3.7): where a thing, a microphone or someone is,
-        # whose a thing or a room is, a thing's marks; a name too after words from outside (a
-        # name a tool wrote may read as an order). The house's words for a kind never do.
-        opens = any(arguments.get(name) is not None for name in _OPENING) or (
-            ctx.outside_text and any(arguments.get(name) is not None for name in _RENAMING)
+        # whose a thing or a room is, a mark that loosens; a name too after words from outside (a
+        # name a tool wrote may read as an order), and words of why that come with no mark. The
+        # house's words for a kind never do, nor a mark that makes it more careful.
+        alone = arguments.get("why") is not None and not any(
+            arguments.get(name) is not None for name in _MARKS
+        )
+        opens = (
+            any(arguments.get(name) is not None for name in _OPENING)
+            or (
+                ctx.outside_text
+                and (alone or any(arguments.get(name) is not None for name in _RENAMING))
+            )
+            or await _loosening(arguments, ctx)
         )
         return DescribedAction(
             connector="core",
@@ -400,6 +478,7 @@ class WorldSet:
                         owner=owner, by=by, now=now,
                         by_hand=None if hand is None else _BY_HAND[cast(str, hand)],
                         danger=cast("Danger | Literal['kind'] | None", danger),
+                        why=_text(arguments, "why"),
                     )  # fmt: skip
                 except NoSuchThing:
                     raise _NotDone(
@@ -434,10 +513,25 @@ class WorldSet:
                 kind = cast(str, _text(arguments, "kind"))
                 names = _names(arguments, "kind_names")
                 dropped = _names(arguments, "drop_names")
-                if names is None and dropped is None:
-                    raise _NotDone("nothing was set: give kind_names, the house's words for it")
-                kept = await service.set_kind(session, kind, names, now, dropped)
-                return {"kind": kept.kind, "names": list(kept.names)}
+                danger = cast("Danger | Literal['kind'] | None", arguments.get("danger"))
+                why = _text(arguments, "why")
+                if names is None and dropped is None and danger is None and why is None:
+                    raise _NotDone(
+                        "nothing was set: give kind_names (the house's words for it) or danger"
+                    )
+                try:
+                    kept = await service.set_kind(
+                        session, kind, names, now, dropped, danger=danger, why=why
+                    )
+                except StartNotLoosened:
+                    raise _NotDone(
+                        "nothing was set: this kind can harm or open from the start; say which "
+                        "thing of it does not, thing by thing"
+                    ) from None
+                told: JsonObject = {"kind": kept.kind, "names": list(kept.names)}
+                if kept.harms_or_opens is not None:
+                    told["danger"] = kept.harms_or_opens
+                return told
             case _:
                 told = cast(JsonObject, arguments["here"])
                 who = _text(told, "person") if told.get("person") is not None else None

@@ -62,7 +62,7 @@ from domo_core.madetools.models import DeclaredSpending, Listen
 from domo_core.memory.models import Memory
 from domo_core.people.directives import refusal_for
 from domo_core.people.models import MadeRole
-from domo_core.world.models import Place, Presence, Thing
+from domo_core.world.models import Place, Presence, Thing, WorldKind
 
 # How old a presence a thing perceived may be and still give natural access (ledger R7).
 FRESH: Final = timedelta(minutes=15)
@@ -336,8 +336,9 @@ async def things_of(session: AsyncSession, ids: Sequence[UUID]) -> tuple[ThingFa
         return ()
     rows = (
         await session.execute(
-            select(Thing, Place.owner_person_id)
+            select(Thing, Place.owner_person_id, WorldKind.harms_or_opens)
             .outerjoin(Place, Place.id == Thing.place_id)
+            .outerjoin(WorldKind, WorldKind.kind == Thing.kind)
             .where(Thing.id.in_(ids), Thing.gone_at.is_(None))
         )
     ).all()
@@ -347,11 +348,12 @@ async def things_of(session: AsyncSession, ids: Sequence[UUID]) -> tuple[ThingFa
             kind=thing.kind,
             place_id=thing.place_id,
             by_hand=by_hand(thing.kind, thing.by_hand),
-            danger=danger(thing.kind, thing.harms_or_opens),
+            # Its own mark, else the household's on its kind, else the code's (design 3.7).
+            danger=danger(thing.kind, thing.harms_or_opens, kind_mark),
             owner=thing.owner_person_id,
             place_owner=place_owner,
         )
-        for thing, place_owner in rows
+        for thing, place_owner, kind_mark in rows
     )
 
 

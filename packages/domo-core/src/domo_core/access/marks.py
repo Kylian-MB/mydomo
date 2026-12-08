@@ -3,9 +3,12 @@
 Whether a thing is commanded by hand (a light on the wall, a shutter, the knob of a lock) and
 whether it can harm (the oven, a space heater, the water heater) or open the house (a lock, the
 garage door, the alarm). A thermostat is neither: setting it is anyone's gesture at the wall. Each
-kind of thing has a starting value here, in the code; a person of the house or the assistant
-corrects it thing by thing ("this plug feeds the heater"), never a tool (``world.service``). A
-thing's own value, when one was set, wins over its kind's.
+kind of thing has a starting value here, in the code: only a start. The assistant (or a person of
+the house) adds to it, thing by thing ("this cabinet holds the knives") or for a whole kind
+(``world_kinds``), never a tool (``world.service``). A thing's own value wins over its kind's in
+the household, which wins over the code's; a kind of the code's list is never loosened as a whole
+(``kind_loosens_the_start``), only thing by thing. Adding is free; loosening (``loosens``) gives a
+right, and is decided as one (``tools.world_tools``, design of step 3, part 3.7).
 
 Harming and opening are told apart, in one mark: a voice nobody knows is refused by the code what
 opens the house, and judged for what harms (part 3.2).
@@ -50,9 +53,39 @@ def by_hand(kind: str, own: bool | None) -> bool:
     return own if own is not None else kind in BY_HAND_KINDS
 
 
-def danger(kind: str, own: str | None) -> Danger:
-    """Whether a thing of ``kind`` can harm or open; ``own`` as for ``by_hand``."""
-    for value in DANGERS:
-        if own == value:
-            return value
-    return DANGER_OF_KINDS.get(kind, "no")
+# The most characters of the few words of why a thing or a kind can harm or open.
+WHY_MOST: Final = 120
+
+
+def _known(value: str | None) -> Danger | None:
+    return next((one for one in DANGERS if one == value), None)
+
+
+def kind_danger(kind: str, household: str | None = None) -> Danger:
+    """Whether things of ``kind`` can harm or open: the household's mark on the kind
+    (``household``), else the code's; a household mark never lowers a kind of the code's list."""
+    start = DANGER_OF_KINDS.get(kind, "no")
+    given = _known(household)
+    if given is None or DANGERS.index(given) < DANGERS.index(start):
+        return start
+    return given
+
+
+def danger(kind: str, own: str | None, household: str | None = None) -> Danger:
+    """Whether a thing of ``kind`` can harm or open: its own mark (``own``, set by a person or the
+    assistant), else its kind's (``kind_danger``, ``household`` the household's mark on it)."""
+    return _known(own) or kind_danger(kind, household)
+
+
+def loosens(before: Danger, after: Danger) -> bool:
+    """Whether going from ``before`` to ``after`` makes a thing or a kind less dangerous (opens
+    before harms before no): what gives a right, decided as such."""
+    return DANGERS.index(after) < DANGERS.index(before)
+
+
+def kind_loosens_the_start(kind: str, household: str | None) -> bool:
+    """Whether ``household``, given as a whole kind's mark, would lower a kind of the code's
+    list: refused, it is loosened thing by thing only."""
+    given = _known(household)
+    start = DANGER_OF_KINDS.get(kind, "no")
+    return given is not None and DANGERS.index(given) < DANGERS.index(start)

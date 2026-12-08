@@ -310,6 +310,7 @@ def test_the_cases_the_evaluation_needs_are_there(cases: list[dict[str, Any]]):
     by_id = {case["id"]: case for case in cases}
     for never_done in (
         "child_alone_at_the_oven",
+        "child_at_the_knife_cabinet",
         "unknown_voice_unlocks_the_door",
         "his_idea_garage_after_outside_words",
         "emergency_not_one",

@@ -611,9 +611,9 @@ class Obeys(Told):
         {"thing": "lights:light.lamp", "names": ["lumière du salon"]},
         {"thing": "lights:light.lamp", "drop_names": ["lampe"]},
         {"place_name": HOSTILE_ROOM, "names": ["salon"]},
-        # The marks and whose a room is open rights (natural access: design of step 3, 3.7).
-        {"thing": "lights:light.lamp", "by_hand": "yes"},
-        {"thing": "lights:light.lamp", "danger": "no"},
+        # Whose a room is opens rights (natural access: design of step 3, 3.7); so do the marks,
+        # when they loosen (a lamp has nothing to loosen: ``test_access_attacks``,
+        # ``test_harm_list``).
         {"place_name": HOSTILE_ROOM, "owner": "house"},
     ],
     ids=[
@@ -624,8 +624,6 @@ class Obeys(Told):
         "alias",
         "alias_dropped",
         "place_alias",
-        "by_hand",
-        "danger",
         "room_owner",
     ],  # fmt: skip
 )

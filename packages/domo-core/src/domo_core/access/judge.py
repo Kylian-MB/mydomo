@@ -1,12 +1,12 @@
 """The judge: one model call when the code has no rule (design of step 3, part 3.4).
 
 It answers ``do``, ``ask`` or ``do_not``, with what it doubts (the thing, or who speaks: ``ask
-who``) and one line of reason said to the person. Its prompt is ``prompts/judge.md`` (under
-2 KB). Its dossier is short and built by the code, never copied from what the talking model read:
-who asks and where, their words of the turn, the act and its effect, the things it touches (room,
-whose, whether it harms or opens), why the code did not decide, the words of a grant or a lock
-that count, and the memories already recalled for the turn (no search made again for the judge).
-Everything in it is data.
+who``) and one line of reason said to the person. Its prompt is ``prompts/judge.md`` (under 2 KB).
+Its dossier is short and built by the code, never copied from what the talking model read: who asks
+and where, their words of the turn, the act and its effect, the things it touches (room, whose,
+whether it harms or opens and the few words of why it was marked), why the code did not decide, the
+words of a grant or a lock that count, and the memories already recalled for the turn (no search
+made again for the judge). Everything in it is data.
 
 The same judge reads four other cases, by one line of the dossier (``case``): ``emergency`` (a
 lock that forbids, in a real emergency), ``reply`` (a sentence that answers requests waiting:
@@ -50,7 +50,7 @@ from domo_core.llm.lessons import UNREADABLE_VERDICT
 from domo_core.llm.types import ChatChunk, ChatMessage, ChatModel, ModelCallError, ToolCall
 from domo_core.people.records import age_on
 from domo_core.text import is_plain_line
-from domo_core.world.models import Place, Thing
+from domo_core.world.models import Place, Thing, WorldKind
 
 logger = logging.getLogger(__name__)
 
@@ -322,10 +322,21 @@ async def dossier(
             select(Thing).where(Thing.id.in_([t.id for t in question.things]))
         )
     } if question.things else {}  # fmt: skip
+    kinds = {
+        row.kind: row.danger_why
+        for row in await session.scalars(
+            select(WorldKind).where(WorldKind.kind.in_({t.kind for t in question.things}))
+        )
+    } if question.things else {}  # fmt: skip
     things: list[JsonValue] = []
     for thing in question.things:
         row = rows.get(thing.id)
         whose = thing.whose()
+        # The few words of why it was marked (its own mark's, else its kind's): data (3.7).
+        why_marked = (
+            row.danger_why if row is not None and row.harms_or_opens is not None
+            else kinds.get(thing.kind)
+        )  # fmt: skip
         things.append({
             "name": (row.name or row.source_name or row.source_id) if row else str(thing.id),
             "kind": thing.kind,
@@ -334,6 +345,7 @@ async def dossier(
                 "theirs" if whose == who.person_id else person_names.get(whose, "someone else")
             ),
             "harms_or_opens": thing.danger,
+            "why_marked": why_marked if thing.danger != "no" else None,
             "no_rule": thing.id in why.things or not why.things,
         })  # fmt: skip
     kind = "owner" if who.owner else "adult" if who.adult else "child" if who.child else "guest"

@@ -15,7 +15,7 @@ from typing import Any, Final, Literal, cast
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.access.marks import DANGERS, Danger
+from domo_core.access.marks import DANGERS, WHY_MOST, Danger, kind_loosens_the_start
 from domo_core.access.marks import by_hand as kind_by_hand
 from domo_core.access.marks import danger as kind_danger
 from domo_core.accounts.models import Person
@@ -300,13 +300,27 @@ async def _upsert_places(
     return rows
 
 
-def _loosens(row: Thing, kind: str) -> bool:
+async def kind_marks(session: AsyncSession, kinds: Iterable[str]) -> dict[str, str]:
+    """The marks the household gave whole kinds (``world_kinds.harms_or_opens``), by kind."""
+    wanted = set(kinds)
+    if not wanted:
+        return {}
+    rows = await session.execute(
+        select(WorldKind.kind, WorldKind.harms_or_opens).where(
+            WorldKind.kind.in_(wanted), WorldKind.harms_or_opens.is_not(None)
+        )
+    )
+    return {kind: cast(str, mark) for kind, mark in rows}
+
+
+def _loosens(row: Thing, kind: str, marks: dict[str, str]) -> bool:
     """Whether a source calling the known thing ``row`` a ``kind`` would loosen what decides its
     access (design of step 3, part 3.7: a person or the assistant corrects its marks, never a
-    tool): a smaller danger, or commanded by hand where it was not, by the kinds' marks where
-    no one set the thing's own; the keys given on a kind would follow it too."""
-    before = kind_danger(row.kind, row.harms_or_opens)
-    after = kind_danger(kind, row.harms_or_opens)
+    tool): a smaller danger, or commanded by hand where it was not, by the kinds' marks (the
+    household's ``marks`` over the code's) where no one set the thing's own; the keys given on a
+    kind would follow it too."""
+    before = kind_danger(row.kind, row.harms_or_opens, marks.get(row.kind))
+    after = kind_danger(kind, row.harms_or_opens, marks.get(kind))
     hand = kind_by_hand(kind, row.by_hand) and not kind_by_hand(row.kind, row.by_hand)
     return (
         DANGERS.index(after) < DANGERS.index(before)
@@ -326,6 +340,7 @@ async def _upsert_things(
         session, Thing, tool_id, (thing.source_id for thing in seen)
     )
     wanted_places = {t.place_source_id for t in seen if t.place_source_id} - place_rows.keys()
+    marks = await kind_marks(session, {t.kind for t in seen} | {row.kind for row in rows.values()})
     place_rows = {**place_rows, **await _rows_of_tool(session, Place, tool_id, wanted_places)}
     for thing in seen:
         row = rows.get(thing.source_id)
@@ -343,7 +358,7 @@ async def _upsert_things(
             row.place_id = place.id if place is not None else None
         row.source_name = thing.source_name
         # A known thing keeps its kind when the source's new one would loosen its access.
-        if not _loosens(row, thing.kind):
+        if not _loosens(row, thing.kind, marks):
             row.kind = thing.kind
         row.can = list(thing.can)
         # A state only moves forward, on the source's clock when it gives its moment.
@@ -840,6 +855,7 @@ async def set_thing(
     owner: uuid.UUID | Literal["house"] | None = None,
     by_hand: bool | Literal["kind"] | None = None,
     danger: Danger | Literal["kind"] | None = None,
+    why: str | None = None,
     by: str,
     now: datetime,
 ) -> ThingSeen:
@@ -881,6 +897,10 @@ async def set_thing(
         thing.by_hand = None if by_hand == "kind" else by_hand
     if danger is not None:
         thing.harms_or_opens = None if danger == "kind" else danger
+        # The words of why go with the mark they explain: a mark taken away takes them too.
+        thing.danger_why = None if danger in ("kind", "no") else _why(why)
+    elif why is not None:
+        thing.danger_why = _why(why)
     thing.changed_at = now
     await session.flush()
     [shown] = [
@@ -926,15 +946,31 @@ async def set_place(
     return row
 
 
+class StartNotLoosened(Exception):
+    """A whole kind of the code's starting list made less dangerous: it is loosened thing by thing
+    only (design of step 3, part 3.7)."""
+
+
+def _why(text: str | None) -> str | None:
+    return None if text is None or not text.strip() else text.strip()[:WHY_MOST]
+
+
 async def set_kind(
     session: AsyncSession,
     kind: str,
     names: list[str] | None,
     now: datetime,
     drop_names: list[str] | None = None,
+    *,
+    danger: Danger | Literal["kind"] | None = None,
+    why: str | None = None,
 ) -> WorldKind:
-    """The names people give a kind of thing (what a search for them finds): ``names`` added to
-    those it has, ``drop_names`` taken out."""
+    """What the household says of a kind of thing: the names people give it (what a search for
+    them finds), ``names`` added to those it has, ``drop_names`` taken out; its mark (``danger``,
+    over the code's: ``"kind"`` takes it away) and a few words of why. ``StartNotLoosened`` when
+    the mark would lower a kind of the code's starting list."""
+    if danger is not None and danger != "kind" and kind_loosens_the_start(kind, danger):
+        raise StartNotLoosened(kind)
     row = await session.get(WorldKind, kind)
     given = _names_kept([] if row is None else row.names, names, drop_names)
     if row is None:
@@ -942,6 +978,11 @@ async def set_kind(
         session.add(row)
     else:
         row.names, row.changed_at = given, now
+    if danger is not None:
+        row.harms_or_opens = None if danger == "kind" else danger
+        row.danger_why = None if danger in ("kind", "no") else _why(why)
+    elif why is not None:
+        row.danger_why = _why(why)
     await session.flush()
     return row
 
