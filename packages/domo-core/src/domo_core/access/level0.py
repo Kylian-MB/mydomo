@@ -293,10 +293,10 @@ def _grant_holds(rule: Rule, question: Question) -> bool:
         return False
     if rule.times is not None and rule.used >= rule.times:
         return False
-    return not (
-        rule.amount_cents_at_most is not None
-        and (question.amount_cents or 0) > rule.amount_cents_at_most
-    )
+    if rule.amount_cents_at_most is None:
+        return True
+    # An amount nobody knows is never under a cap (B3a).
+    return question.amount_cents is not None and question.amount_cents <= rule.amount_cents_at_most
 
 
 # --- one decision -----------------------------------------------------------------------------

@@ -447,6 +447,8 @@ def test_an_agreement_lets_a_cost_pass_within_its_bounds_and_nothing_else_does()
     )
     assert covering_grant(asked) == agreement.id
     assert covering_grant(replace(asked, amount_cents=4500)) is None
+    # An amount nobody knows is never under the cap (B3a).
+    assert covering_grant(replace(asked, amount_cents=None)) is None
     used = replace(agreement, used=1)
     assert covering_grant(replace(asked, rules=(on_the_tool, used))) is None
     assert covering_grant(replace(asked, operation=order.replace("order", "tip"))) is None
