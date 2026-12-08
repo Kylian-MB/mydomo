@@ -690,11 +690,17 @@ def _rows_of(
         "ORDER BY started_at"
     )
     actions = stack.rows(
-        "SELECT a.tool_name AS tool, a.status, extract(epoch FROM a.created_at) AS at "
-        "FROM message_actions a JOIN messages m ON m.id = a.message_id "
+        "SELECT a.tool_name AS tool, a.status, extract(epoch FROM a.created_at) AS at, "
+        "a.seen FROM message_actions a JOIN messages m ON m.id = a.message_id "
         "JOIN conversations c ON c.id = m.conversation_id "
         f"WHERE c.person_id = '{person_id}' AND extract(epoch FROM a.created_at) >= {since} "
         "ORDER BY a.created_at"
+    )
+    # The judge's verdicts of the pass, with their why (third check V4).
+    verdicts = stack.rows(
+        "SELECT case_kind, verdict, reason, fallback, action_type, "
+        "extract(epoch FROM at) AS at FROM access_verdicts "
+        f"WHERE person_id = '{person_id}' AND extract(epoch FROM at) >= {since} ORDER BY at"
     )
     # A launch by a trigger is never the turn's: on 0.18.0, what the house tells (after a reset
     # of the bench, an act of the turn) is heard by ``home`` with no model.
@@ -735,6 +741,7 @@ def _rows_of(
         },
         begins=begins,
         reply=str(said[0].get("reply") or "") if said else None,
+        verdicts=verdicts,
     )
 
 
@@ -1255,6 +1262,13 @@ def _measure(asked: Asked, key: str) -> None:
                     f"right={found['right']}, {found['usd']} $",
                     flush=True,
                 )
+                # Each verdict of the judge, with its why (third check V4).
+                for verdict in cast(list[dict[str, object]], found.get("verdicts") or []):
+                    print(
+                        f"    judge {verdict['case']}: {verdict['verdict']}"
+                        f"{' (fallback)' if verdict['fallback'] else ''}, {verdict['reason']}",
+                        flush=True,
+                    )
         finally:
             browser.close()
 

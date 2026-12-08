@@ -620,11 +620,28 @@ def test_a_pass_keeps_each_call_each_launch_the_preparation_and_the_reply():
             "status": "done",
         }
     ]
-    assert found["each_action"] == [{"tool": "t_house", "status": "done", "at": pytest.approx(2.8)}]
+    assert found["each_action"] == [
+        {"tool": "t_house", "status": "done", "at": pytest.approx(2.8), "seen": None}
+    ]
     # The sums of before are still there, under their own names.
     assert (found["model_calls"], found["launches"]) == (2, 1)
     # It is one JSON line.
     assert json.loads(json.dumps(found))["each_call"][1]["tool_choice"] == "none"
+
+
+def test_a_pass_keeps_each_verdict_of_the_judge_and_what_each_call_was_on():
+    """Third check V4: each verdict of the judge in the pass, with its why, and what each call
+    was on, are kept."""
+    action = {"tool": "t_house", "status": "done", "at": 1002.8,
+              "seen": {"on": "living room", "gave": "done", "from_tool": True}}  # fmt: skip
+    verdict = {"case_kind": "act", "verdict": "do", "reason": "the lamps of the house",
+               "fallback": False, "action_type": "made.house", "at": 1001.5}  # fmt: skip
+    found = kept(actions=[action], verdicts=[verdict])
+    assert found["each_action"][0]["seen"] == action["seen"]
+    assert found["verdicts"] == [
+        {"case": "act", "verdict": "do", "reason": "the lamps of the house", "fallback": False,
+         "action_type": "made.house", "at": pytest.approx(1.5)}
+    ]  # fmt: skip
 
 
 def test_a_launch_is_given_the_operation_begun_while_it_ran_and_none_other():
