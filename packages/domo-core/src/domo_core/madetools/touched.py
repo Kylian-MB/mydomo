@@ -130,9 +130,24 @@ async def touched_by(
     argument = None if called is None else operations[called].targets
     if argument is None:
         not_said = unread(operations, arguments)
+        # A key on that very operation only for a tool holding no thing in the world (design of
+        # step 3, part 3.8; review-4 F3): one that does is keyed on its things or not at all.
+        holds = (
+            not_said
+            and (
+                await session.scalar(
+                    select(Thing.id)
+                    .where(Thing.tool_id == tool_id, Thing.gone_at.is_(None))
+                    .limit(1)
+                )
+            )
+            is not None
+        )
         return Touched(
             unread=not_said,
-            operation=f"{tool_id}:{called}" if not_said and called is not None else None,
+            operation=(
+                f"{tool_id}:{called}" if not_said and called is not None and not holds else None
+            ),
         )
     named: list[str] = []
     given: object = arguments.get(argument)

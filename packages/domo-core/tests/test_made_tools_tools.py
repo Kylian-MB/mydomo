@@ -1108,6 +1108,9 @@ async def test_a_trigger_for_a_device_the_world_does_not_hold_keeps_its_key_on_t
         tool = await writer.get(MadeTool, tool_id)
         assert tool is not None
         tool.operations = {"act": {"says": "acts on the house", "risks": ["physical"]}}
+        # The device is not in the world: the tool holds no thing there.
+        for thing in (await writer.scalars(select(Thing).where(Thing.tool_id == tool_id))).all():
+            await writer.delete(thing)
         await writer.commit()
     await run(
         "tool_launch_when", context(alex, session_factory), name="home",
@@ -1124,6 +1127,28 @@ async def test_a_trigger_for_a_device_the_world_does_not_hold_keeps_its_key_on_t
         ).all()
     assert [tuple(key) for key in keys] == [("operation", f"{tool_id}:act")]
     assert len(judged.asked) == 1
+
+
+async def test_a_tool_with_things_in_the_world_keeps_no_key_on_an_operation(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    # Review-4 F3: the key on an operation is for a tool holding no thing in the world (design
+    # 3.8). One that holds the hall's lock and an operation that does not say on what: nothing
+    # is set, even with the judge's do.
+    _judge(monkeypatch, Verdict("do"))
+    alex, *_ = await household(session_factory)
+    tool_id = await _home(session_factory)
+    async with session_factory() as writer:
+        tool = await writer.get(MadeTool, tool_id)
+        assert tool is not None
+        tool.operations = {"act": {"says": "acts on the house", "risks": ["physical"]}}
+        await writer.commit()
+    refused = await refusal(
+        "tool_launch_when", context(alex, session_factory), name="home",
+        when="2030-01-08T23:00:00+00:00", arguments={"do": "act"}, **{"for": "house"},
+    )  # fmt: skip
+    assert refused.code == "not_possible"
+    assert await trigger_rows(session_factory) == []
 
 
 async def test_a_trigger_s_key_when_set_is_audited_once(

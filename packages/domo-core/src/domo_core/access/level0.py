@@ -523,7 +523,10 @@ def _granted(question: Question, thing: ThingFacts | None) -> Answer | None:
     if question.things_unread:
         # A gesture that does not say on what may be on a thing locked for them, which no lock
         # can be read on: no key passes it (review W1), but the key a trigger keeps on that very
-        # operation, judged when it was set (review-3 X3).
+        # operation, judged when it was set (review-3 X3), and never under a lock in force on a
+        # thing, a room or a kind (review-4 F3).
+        if unread_under_a_lock(question):
+            return None
         for rule in question.rules:
             if (
                 rule.kind == "grant"

@@ -498,6 +498,15 @@ def test_a_trigger_s_key_on_an_operation_covers_its_gesture_whose_things_are_not
     assert not isinstance(decide(agreed), Yes)
 
 
+def test_a_trigger_s_key_on_an_operation_never_passes_a_lock_on_a_thing_a_room_or_a_kind() -> None:
+    # Review-4 F3: a lock set on the garage after the trigger was set is read at each firing; a
+    # gesture whose things are not known may be on it, so the key does not pass.
+    key = Rule(uuid4(), "grant", "operation", "tool:act", kept_by_trigger=True)
+    for lock in (_lock("thing", "garage"), _lock("place", "hall"), _lock("kind", "cover")):
+        fired = _ask(ASSISTANT, things_unread=True, operation="tool:act", rules=(key, lock))
+        assert not isinstance(decide(fired), Yes), lock
+
+
 # --- a lock on a type of programs (review-3 X1) ------------------------------------------------
 
 
