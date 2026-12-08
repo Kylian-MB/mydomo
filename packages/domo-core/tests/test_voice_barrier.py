@@ -219,10 +219,18 @@ async def test_what_a_launch_may_reach_is_read_from_the_tool(session_factory: An
 async def test_an_account_the_operation_does_not_declare_is_not_used_for_a_doubted_run(
     session_factory: Any, standing: Standing
 ) -> None:
-    # `lights` declares `physical` alone and no account (ordinary at the launch); the hub's house
-    # address is open and a house account exists. Its program writes through that account.
+    # `lights` declares `physical` alone, on the things it names, and no account (ordinary at the
+    # launch: one that does not say on what is never natural, review N3); the hub's house address
+    # is open and a house account exists. Its program writes through that account.
     alex, _, _, _ = await _household(session_factory)
-    on = {"on": {"says": "Turns the light on.", "risks": ["physical"], "harmless": True}}
+    on = {
+        "on": {
+            "says": "Turns the light on.",
+            "risks": ["physical"],
+            "harmless": True,
+            "targets": "ids",
+        }
+    }
     tool = await add_handover_tool(session_factory, "lights", on)
     await opened(session_factory, "lights")
     hub = await account(session_factory, "hub", None, alex)

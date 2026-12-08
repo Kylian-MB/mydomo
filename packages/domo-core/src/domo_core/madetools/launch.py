@@ -432,8 +432,9 @@ async def launch(
     the tool's ``launches_per_day`` (a device speaks as often as it likes), and neither its
     barrier's allow nor its run is audited when it goes as it should (the listen's
     ``listen.heard`` line counts them, once a minute at most). ``catching_up``: a listen's
-    catch-up (``madetools.listening``): done, it does not end the tool's failures in a row, so
-    that a ``heard`` that keeps failing, each time caught up, still sets its tool aside.
+    catch-up (``madetools.listening``): not counted in ``launches_per_day`` either (bounded by the
+    hour); done, it does not end the tool's failures in a row, so that a ``heard`` that keeps
+    failing, each time caught up, still sets its tool aside.
 
     It raises only what the database raises: a launch that fails otherwise is a ``Launched``.
 
@@ -794,7 +795,10 @@ async def _judged_and_counted(
             return Launched("failed", {"reason": "invalid", "detail": problem})
         zone = (await load_policy_settings(session)).time_zone
         most = values["launches_per_day"]
-        if not heard and not await count_launch(session, tool, now, zone, most):
+        # A catch-up is bounded by the hour (``listening.CATCH_UPS_PER_HOUR``), not by the day's
+        # launches: the house's listen asks it, nobody's request (review W9).
+        counted = not heard and not catching_up
+        if counted and not await count_launch(session, tool, now, zone, most):
             why = f"it was launched more than {most} times today; {told('launches_per_day', most)}"
             await set_aside_audited(session, tool, now, why, actor)
             await session.commit()
@@ -814,7 +818,7 @@ async def _judged_and_counted(
             actor=actor,
             person=person,
             cause=cause,
-            counted_on=None if heard else tool.launches_day,
+            counted_on=tool.launches_day if counted else None,
             operations=operations_of(tool.operations),
             arguments=arguments,
             heard=heard,

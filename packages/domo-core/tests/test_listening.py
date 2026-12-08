@@ -1032,9 +1032,9 @@ async def test_event_launches_do_not_use_up_the_day_s_launches(session_factory, 
         row = await reader.get(MadeTool, tool.id)
         assert row is not None
     assert len(ran_with(sandbox, "heard")) == 6
-    # Only the launch that listened and its catch-up once the listen opened (R36) were counted;
-    # the tool is still ready.
-    assert (row.state, row.launches_today) == ("ready", 2)
+    # Only the launch that listened was counted, never its catch-up once the listen opened (R36,
+    # review W9); the tool is still ready.
+    assert (row.state, row.launches_today) == ("ready", 1)
 
 
 async def heard_lines(session_factory) -> list[AuditEntry]:

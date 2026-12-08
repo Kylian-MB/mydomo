@@ -213,10 +213,18 @@ async def account(
 
 
 async def launched(
-    deps: LaunchDeps, tool: MadeTool, person: Person | None, cause: str = "trigger"
+    deps: LaunchDeps,
+    tool: MadeTool,
+    person: Person | None,
+    cause: str = "trigger",
+    *,
+    do: str = "read_state",
 ) -> Launched:
+    """``tool`` launched for ``person`` (the house: ``None``), naming the operation its program
+    begins (``do``): a launch that names none, of a tool one of whose operations acts in the
+    house, is a gesture whose things are not known (review N3)."""
     for_whom = HOUSE if person is None else ForWhom(person)
-    return await launch(deps, tool.id, arguments={}, for_whom=for_whom, cause=cause)  # type: ignore[arg-type]
+    return await launch(deps, tool.id, arguments={"do": do}, for_whom=for_whom, cause=cause)  # type: ignore[arg-type]
 
 
 async def own_settings(session_factory, tool: MadeTool, **values: int) -> None:
@@ -875,7 +883,9 @@ async def test_the_audit_lines_hold_no_path_query_header_nor_body(
     deps = going_out(
         session_factory, live_clock, {"lights": sending(ask, operation="switch")}, gatekeeper
     )
-    assert (await launched(deps, tool, dana)).result[0]["status"] == 200  # type: ignore[index]
+    # For the house: a person's switch on things it does not say waits for a yes (review N3).
+    came = await launched(deps, tool, None, do="switch")
+    assert came.result[0]["status"] == 200  # type: ignore[index]
     [done] = await audit_of(session_factory, OUT_DONE)
     assert (done.details["method"], done.details["bytes_out"]) == ("PUT", len("BODYTEXT"))
     audited = json.dumps([entry.details for entry in await all_audit(session_factory)])
@@ -925,7 +935,9 @@ async def test_an_out_in_a_costing_operation_waits_for_the_yes_and_is_sent_once(
 
     deps = going_out(session_factory, live_clock, {"pizza": program}, gatekeeper)
     for_dana = ForWhom(dana)
-    arguments: JsonObject = {"n": 2}
+    # The launch names its operation: one that does not, of a tool that acts in the house, is a
+    # gesture whose things are not known (review N3).
+    arguments: JsonObject = {"n": 2, "do": "order"}
     came = await launch(deps, tool.id, arguments=arguments, for_whom=for_dana, cause="trigger")
     # The run stopped at its begin: nothing was sent.
     assert came.status == "stopped" and gatekeeper.asked == []
@@ -971,10 +983,11 @@ async def test_a_request_refused_once_it_may_have_left_may_have_acted(
     have been carried out by the house; one refused before it left reached nothing."""
     tool = await add_tool(session_factory, "lights", OPERATIONS)
     switch: JsonObject = {"do": "out", "method": "POST", "url": STATES, "body": "{}"}
+    # For the house: a person's switch on things it does not say waits for a yes (review N3).
     programs = {"lights": sending(switch, operation="switch")}
     # Not open yet: refused before the gatekeeper is called.
     deps = going_out(session_factory, live_clock, programs, FakeOut())
-    came = await launched(deps, tool, dana)
+    came = await launched(deps, tool, None, do="switch")
     assert (came.status, came.result, came.reached) == (
         "done",
         [{"refused": "closed_address"}],
@@ -983,17 +996,17 @@ async def test_a_request_refused_once_it_may_have_left_may_have_acted(
     await opened(session_factory, "lights")
     for code in ("too_slow", "too_big", "unreachable", "bad_redirect"):
         deps = going_out(session_factory, live_clock, programs, FakeOut(refuse=code))
-        came = await launched(deps, tool, dana)
+        came = await launched(deps, tool, None, do="switch")
         assert came.status == "done", code
         assert came.result[0]["refused"] == code, code  # type: ignore[index]
         assert came.reached, code
     # Refused by the gatekeeper before anything was sent: nothing reached.
     deps = going_out(session_factory, live_clock, programs, FakeOut(refuse="closed_address"))
-    came = await launched(deps, tool, dana)
+    came = await launched(deps, tool, None, do="switch")
     assert (came.result, came.reached) == ([{"refused": "closed_address"}], False)
     # The core's own time ran out once the request was handed: it may have been carried out.
     deps = going_out(session_factory, live_clock, programs, _SlowAfterSending())
-    came = await launched(deps, tool, dana)
+    came = await launched(deps, tool, None, do="switch")
     assert came.result[0]["refused"] == "too_slow"  # type: ignore[index]
     assert came.reached
 
@@ -1009,6 +1022,7 @@ async def test_a_post_under_an_operation_that_declares_no_risk_reaches_nothing(
     for operation, reached in (("read_state", False), ("switch", True)):
         programs = {"lights": sending(ask, operation=operation)}
         deps = going_out(session_factory, live_clock, programs, FakeOut())
-        came = await launched(deps, tool, dana)
+        # For the house: a person's switch on things it does not say waits for a yes (N3).
+        came = await launched(deps, tool, None, do=operation)
         assert came.result[0]["status"] == 200, operation  # type: ignore[index]
         assert came.reached is reached, operation
