@@ -60,6 +60,9 @@ _FACTS_SECONDS: Final = 5.0
 # bounded on its own (``access.judge``): past it nothing runs, though the judge's own bounds
 # let his fallback decide first (B1e).
 _DECIDING_SECONDS: Final = _FACTS_SECONDS + 2 * JUDGE_SECONDS
+# What the judge leaves of it for his fallback to decide and be kept (review B1e): slow facts
+# and a slow judge together still end in his fallback, never in nothing decided.
+_FALLBACK_SECONDS: Final = 1.0
 # The memories already recalled in the turn the judge reads, at most.
 _MEMORIES: Final = 8
 
@@ -275,6 +278,7 @@ async def decided(
 
     things: tuple[UUID, ...] = ()
     unknown = unread = False
+    deadline = anyio.current_time() + _DECIDING_SECONDS - _FALLBACK_SECONDS
     with anyio.move_on_after(_DECIDING_SECONDS):
         try:
             if isinstance(tool, TouchesThings):
@@ -300,7 +304,9 @@ async def decided(
                     says=describe_for_people(action, arguments, REFERENCE),
                     extra={} if danger is None else {"danger": danger},
                 )
-                judge = AccessJudge(session, None, context, local, lesson=_lesson(ctx))
+                judge = AccessJudge(
+                    session, None, context, local, lesson=_lesson(ctx), deadline=deadline
+                )
                 # The judge's model is found only if the code leaves the call to him.
                 judge.pick = None if models is None else lambda: models.model_for("judge")
                 outcome = await decide_now(

@@ -384,13 +384,18 @@ async def dossier(
     return case_json
 
 
-async def ask_model(model: ChatModel | None, case_json: Mapping[str, JsonValue]) -> str | None:
-    """One call: the dossier under the judge's prompt, no tool, ``JUDGE_SECONDS`` at most; the
-    text it said, or ``None`` (no model, an error, too long, a tool called)."""
-    if model is None:
+async def ask_model(
+    model: ChatModel | None,
+    case_json: Mapping[str, JsonValue],
+    seconds: float = JUDGE_SECONDS,
+) -> str | None:
+    """One call: the dossier under the judge's prompt, no tool, ``seconds`` at most
+    (``JUDGE_SECONDS`` unless less is left); the text it said, or ``None`` (no model, an error,
+    too long, a tool called)."""
+    if model is None or seconds <= 0:
         return None
     pieces: list[str] = []
-    with anyio.move_on_after(JUDGE_SECONDS):
+    with anyio.move_on_after(seconds):
         try:
             stream = model.stream(
                 system=judge_prompt(),
@@ -469,6 +474,15 @@ class AccessJudge:
     # A lesson about the judge's model (``llm.lessons``) when it answered and its verdict could
     # not be read: it may be too weak for the task, and the picker learns it.
     lesson: Callable[[str], Awaitable[None]] | None = None
+    # When the decision he is part of must be over (``anyio.current_time``), his fallback's
+    # time kept: finding his model and his call stop by then, and he is silent (review B1e).
+    deadline: float | None = None
+
+    def _left(self) -> float:
+        """How long finding the model or the call may take now: ``JUDGE_SECONDS``, or less."""
+        if self.deadline is None:
+            return JUDGE_SECONDS
+        return min(JUDGE_SECONDS, self.deadline - anyio.current_time())
 
     async def __call__(
         self, question: Question, why: NoRule, action: DescribedAction, case: Case
@@ -477,13 +491,13 @@ class AccessJudge:
         if self.model is None and self.pick is not None:
             pick, self.pick = self.pick, None
             try:
-                with anyio.fail_after(JUDGE_SECONDS):
+                with anyio.fail_after(max(self._left(), 0.0)):
                     self.model = await pick()
             except Exception as error:
                 # No model found in time: he is silent, and his fallback decides (B1e).
                 logger.error("The judge's model could not be found (%s)", type(error).__name__)
         case_json = await dossier(self.session, question, why, action, case, self.context, self.now)
-        said = await ask_model(self.model, case_json)
+        said = await ask_model(self.model, case_json, self._left())
         read = None if said is None else read_verdict(said)
         if read is None:
             if said is not None and self.lesson is not None:

@@ -212,3 +212,30 @@ async def test_a_lock_holds_when_the_judge_sees_no_real_danger(session_factory, 
     # The danger was for that action only: the next one is not an emergency.
     record = await handle_tool_call(take_back(alex), ctx=ctx, reply_id=reply_id)
     assert record.status == "refused" and len(judged.asked) == 1
+
+
+class _HangingPicker:
+    """A picker of the judge's model that never answers."""
+
+    async def model_for(self, task: str) -> Any:
+        import anyio
+
+        await anyio.sleep_forever()
+
+
+async def test_a_picker_that_hangs_leaves_the_judge_s_fallback_to_decide_in_time(
+    session_factory, monkeypatch
+):
+    """Review B1e: the judge's model is never found, and the facts left less than his own
+    bounds: his fallback still decides, before the decision's time is up, never nothing."""
+    from domo_core.access import judge as judge_module
+
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "adult"))
+    # The time left once the facts are read is shorter than the judge's own bounds.
+    monkeypatch.setattr(access_step, "_DECIDING_SECONDS", 2.0)
+    monkeypatch.setattr(access_step, "_FALLBACK_SECONDS", 1.0, raising=False)
+    assert judge_module.JUDGE_SECONDS > 1.0
+    ctx, reply_id, _ = await _turn(session_factory, people["Dana"], judge_models=_HangingPicker())
+    record = await handle_tool_call(take_back(people["Paul"]), ctx=ctx, reply_id=reply_id)
+    assert record.model_result.get("reason") != "took_too_long", record.model_result
+    assert record.status in ("done", "waiting", "refused"), record.model_result
