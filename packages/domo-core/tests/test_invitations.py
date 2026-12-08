@@ -393,7 +393,7 @@ async def test_someone_domo_judged_the_owner_should_agree_to_waits_for_the_owner
 
 
 async def test_a_self_approved_invitation_shows_its_link_at_once_as_before(
-    owner_chat, adult_chat, session_factory
+    owner_chat, adult_chat, session_factory, give_access
 ):
     card = done_card(
         await owner_chat.say_with_tool(
@@ -403,14 +403,13 @@ async def test_a_self_approved_invitation_shows_its_link_at_once_as_before(
     assert card.invitation_token and "/invitations/" not in card.html
     assert (await only_invitation(session_factory)).token_hash == hash_token(card.invitation_token)
 
-    # Whoever asks and says yes themselves is shown the link at once, owner or not: the judge
-    # doubts who speaks and asks Alex, who says yes with the button.
-    card = await adult_chat.confirm_last(
-        await adult_chat.say_with_tool(
-            "household_invite", {"display_name": "Eli", "role": "child"}, judge=WHO
-        )
+    # Whoever invites is shown the link at once, owner or not. Inviting is the house's: an adult
+    # answers for it only with a key the owner gave (review W2: their own yes no longer does), and
+    # with it the invitation goes at once.
+    await give_access("household.invite", person=adult_chat.person)
+    card = done_card(
+        await adult_chat.say_with_tool("household_invite", {"display_name": "Eli", "role": "child"})
     )
-    assert card.status == "executed"
     assert card.invitation_token and "/invitations/" not in card.html
 
 

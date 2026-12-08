@@ -210,6 +210,8 @@ WHAT_FORGETTING_DOES: Final[Mapping[str, Fate]] = {
     "access_locks.person_id": "kept",
     "access_locks.present_person_id": "emptied",
     "access_locks.ask_first_of": "deleted",
+    # What a lock with a number of times counted for them goes with them (review W8).
+    "access_lock_uses.person_id": "deleted",
     "person_roles.person_id": "deleted",
     "access_verdicts.person_id": "deleted",
 }

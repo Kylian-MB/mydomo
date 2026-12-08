@@ -117,6 +117,7 @@ def test_every_table_is_declared_on_the_shared_base():
         "request_ways",
         "access_grants",
         "access_locks",
+        "access_lock_uses",
         "person_roles",
         "access_verdicts",
     }

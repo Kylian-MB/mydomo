@@ -336,7 +336,7 @@ async def test_a_decision_that_takes_too_long_says_nothing_was_done_and_leaves_a
 
 
 async def test_a_confirmed_request_that_fails_leaves_one_fact(adult_chat, chat_server, monkeypatch):
-    async def fails(tool: Any, tool_name: str, action_type: str, *_: Any) -> Any:
+    async def fails(tool: Any, tool_name: str, action_type: str, *_: Any, **__: Any) -> Any:
         return failed_record(tool_name, action_type)
 
     monkeypatch.setattr(service_module, "execute_allowed", fails)

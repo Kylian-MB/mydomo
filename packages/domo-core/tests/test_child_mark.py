@@ -101,7 +101,9 @@ async def test_whose_thing_it_is_follows_the_child_mark(session, add_person, add
     paul = await add_person("Paul", "adult", is_child=True)
     await add_account(paul, "paul")
     thing = Subject("thing:1", paul.id)
-    assert await concerned_of(session, thing, _leave(), NOW) == alex.id
+    # No fixed rule puts an adult in a child's place (review W6): who has an account answers for
+    # what is theirs, child mark or not; the owner only for one who cannot answer.
+    assert await concerned_of(session, thing, _leave(), NOW) == paul.id
     assert isinstance(alex.id, UUID)
 
 

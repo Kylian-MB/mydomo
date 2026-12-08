@@ -1237,9 +1237,9 @@ async def test_two_launches_of_one_answer_are_each_judged_as_their_own_actor_and
     ran: list[tuple[str, ToolContext, Actor | None, Actor | None]] = []
     real = execution.execute_allowed
 
-    async def noted(tool, tool_name, action_type, arguments, ctx):
+    async def noted(tool, tool_name, action_type, arguments, ctx, **given):
         before = ctx.judged_as
-        record = await real(tool, tool_name, action_type, arguments, ctx)
+        record = await real(tool, tool_name, action_type, arguments, ctx, **given)
         ran.append((tool_name, ctx, before, ctx.judged_as))
         return record
 
