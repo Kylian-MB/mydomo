@@ -305,7 +305,7 @@ async def test_every_link_a_chain_makes_waits_behind_its_own_button_for_the_one_
         TOOL,
         chain(
             ("household_bring_back", {"person": "Alex", "role": "adult"}),
-            ("household_invite", {"display_name": "Léa", "role": "adult"}),
+            ("household_invite", {"display_name": "Paul", "role": "adult"}),
         ),
         judge=ASK,
     )
@@ -343,7 +343,7 @@ async def test_the_buttons_of_a_chain_decided_in_words_are_on_one_card_of_the_pa
         TOOL,
         chain(
             ("household_bring_back", {"person": "Alex", "role": "adult"}),
-            ("household_invite", {"display_name": "Léa", "role": "adult"}),
+            ("household_invite", {"display_name": "Paul", "role": "adult"}),
         ),
         judge=ASK,
     )

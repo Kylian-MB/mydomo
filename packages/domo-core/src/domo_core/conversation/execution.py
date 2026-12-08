@@ -1402,7 +1402,7 @@ async def _through_access(
     asked_first: AccessAsk | None = None
     if actor.subject == "domo" and not ctx.on_his_own and ctx.actor.subject == "person":
         # His act or his idea in a person's turn: what holds them back (the base, a lock on
-        # them) holds it back too, audited under them, and no judge is asked (ruling R26). What
+        # them) holds it back too, audited under them, and no judge is asked. What
         # binds them with a condition (an "ask me first" of someone else, a lock with words)
         # binds it too: decided as them, it asks that person, or the judge reads the words (A3).
         held = await access_step.held_for(ctx, tool, arguments, action, ctx.actor)

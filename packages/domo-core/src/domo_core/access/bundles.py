@@ -2,7 +2,7 @@
 
 The three starting roles (adult, child, guest) are bundles of grants in the table ``roles``, no
 longer lists in the code; the assistant holds his own grants the same way. Their first content is
-what each could do in 0.18.0 without the judge weighing it (ledger R12): the types the role was
+what each could do in 0.18.0 without the judge weighing it: the types the role was
 allowed (``catalog.ALLOWED_ACTIONS``, the assistant's ``DOMO_ACTIONS``) that the judge never
 weighed (``catalog.needs_the_judge`` false), less what a role never carries (the owner's own
 types and the base, ``grants.NEVER_IN_A_ROLE``). What the judge weighed in 0.18.0 stays with

@@ -855,7 +855,7 @@ class NoteKeep:
             "removed). With it, the note stays until the end of that day: a guest who is back "
             "before is told it, and if they are not back by then it is erased that "
             'day. Use it when that is what the person you are talking with wants ("keep my '
-            'notes for Léa, she is back in a month"). Decide from their words which note, or '
+            'notes for Dana, she is back in a month"). Decide from their words which note, or '
             "notes, and until when: find the notes with note_list_sent, and ask the person when "
             "it is unclear (the day, which notes) rather "
             "than guess. Give the day as YYYY-MM-DD. You can only keep a note the person left "

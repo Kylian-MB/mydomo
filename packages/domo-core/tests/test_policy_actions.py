@@ -575,12 +575,12 @@ async def _described(tool: str, arguments: dict[str, Any], who: Person, scene: S
 _CALLS: dict[str, Any] = {
     "household.invite": (
         "household_invite",
-        {"display_name": "Léa", "role": "guest"},
+        {"display_name": "Paul", "role": "guest"},
         lambda s: {
             "role": "guest",
             "days": GUEST_DAYS_DEFAULT,
             "no_end": False,
-            "display_name": "Léa",
+            "display_name": "Paul",
             "owner_first": False,
             "exception_of": None,
             "serves_the_speaker": False,
@@ -1014,9 +1014,9 @@ async def test_a_guest_stays_the_days_the_call_says_or_the_default(scene):
 
 async def test_a_name_in_a_call_is_the_invited_name_without_the_spaces_around_it(scene):
     action = await _described(
-        "household_invite", {"display_name": "  Mia  ", "role": "child"}, scene.owner, scene
+        "household_invite", {"display_name": "  Dana  ", "role": "child"}, scene.owner, scene
     )
-    assert action.facts["display_name"] == "Mia"
+    assert action.facts["display_name"] == "Dana"
 
 
 async def test_a_note_is_described_by_its_length_never_its_text(scene):

@@ -568,13 +568,13 @@ async def test_chain_continue_with_changed_steps_asks_the_person_again(
     reply = await owner_chat.say_with_tool(
         TOOL,
         chain(
-            ("household_invite", {"display_name": "Léa", "role": "adult"}),
+            ("household_invite", {"display_name": "Paul", "role": "adult"}),
             ("note_leave", {"recipient": "Alex", "text": "x"}),
         ),
         judge=ASK,
     )
     cid = reply.pending_confirmation_id
-    await invite_for_test("Léa", "adult")  # the name is taken meanwhile
+    await invite_for_test("Paul", "adult")  # the name is taken meanwhile
     assert (await owner_chat.confirm_last(reply)).status == "failed"
     rows = await steps_rows(cid)
     assert rows[0].result is not None and rows[0].result["reason"] == "no_longer_possible"
@@ -584,7 +584,7 @@ async def test_chain_continue_with_changed_steps_asks_the_person_again(
         {
             "request_id": str(cid),
             "steps": [
-                call("household_invite", display_name="Léa B", role="adult"),
+                call("household_invite", display_name="Paul B", role="adult"),
                 call("note_leave", recipient="Alex", text="x"),
             ],
         },
@@ -617,7 +617,7 @@ async def test_chain_continue_with_changed_steps_asks_the_person_again(
             select(Invitation.display_name).where(Invitation.cancelled_at.is_(None))
         )
         names = sorted(found.scalars())
-    assert names == ["Léa", "Léa B"]
+    assert names == ["Paul", "Paul B"]
     assert [note.text for note in await stored_notes()] == ["x"]
 
 

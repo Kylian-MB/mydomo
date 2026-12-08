@@ -291,7 +291,7 @@ async def test_only_the_requests_of_the_one_who_asked_that_wait_for_someone_else
     session, add_person, add_conversation, clock
 ):
     child = await add_person("Sam", "child")
-    other = await add_person("Lea", "child")
+    other = await add_person("Dana", "child")
     conversation = await add_conversation(child)
 
     async def request(
