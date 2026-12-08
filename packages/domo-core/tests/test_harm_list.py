@@ -61,7 +61,7 @@ async def test_he_marks_the_knife_cabinet_without_asking_even_after_outside_word
     session_factory,
 ):
     """No judge's model at all, and a look that read a device's name: adding to what can harm is
-    still written at once, with its words of why."""
+    still written at once; its words of why, which nobody judged, are not (review-3 X6)."""
     house = await _with_a_cabinet(session_factory)
     ctx, reply_id = await house.turn("Dana", heard_at="mic-kitchen")
     seen = await handle_tool_call(look(), ctx=ctx, reply_id=reply_id)
@@ -70,8 +70,9 @@ async def test_he_marks_the_knife_cabinet_without_asking_even_after_outside_word
         _set(thing=f"home:{CABINET}", danger="harms", why=KNIVES), ctx=ctx, reply_id=reply_id
     )
     assert record.status == "done", record.model_result
+    assert record.model_result["why"] == "not kept: words from outside came before it in the turn"
     cabinet = await _cabinet(session_factory)
-    assert (cabinet.harms_or_opens, cabinet.danger_why) == ("harms", KNIVES)
+    assert (cabinet.harms_or_opens, cabinet.danger_why) == ("harms", None)
 
 
 async def test_a_child_s_gesture_on_the_marked_cabinet_is_judged(

@@ -263,6 +263,24 @@ async def test_what_opens_rights_says_so_and_a_kind_s_names_do_not(ctx: ToolCont
     assert moved.facts == {"opens_rights": True} and named.facts == {}
 
 
+async def test_in_a_turn_marked_by_words_from_outside_a_name_is_judged_and_a_why_not_kept(
+    ctx: ToolContext,
+):
+    # Review-3 X5, X6: a name and a why are free, but not after words from outside (a device that
+    # names itself « lumière du salon » must not get a lock that name); there they open rights.
+    tool = TOOLS["world_set"]
+    name = {"thing": "lights:light.desk", "names": ["lumière du salon"]}
+    why = {"thing": "lights:light.desk", "danger": "opens", "why": "it opens the garden gate"}
+    assert (await tool.describe(name, ctx.actor, ctx)).facts == {}
+    assert (await tool.describe(why, ctx.actor, ctx)).facts == {}
+    ctx.raise_outside_text()
+    assert (await tool.describe(name, ctx.actor, ctx)).facts == {"opens_rights": True}
+    # A why with a mark made more careful goes at once; its words are not kept (X6).
+    assert (await tool.describe(why, ctx.actor, ctx)).facts == {}
+    done = await TOOLS["world_set"].execute(why, ctx)
+    assert done.model_result["why"] == "not kept: words from outside came before it in the turn"
+
+
 async def test_bad_arguments_are_the_model_s_form(ctx: ToolContext):
     with pytest.raises(InvalidArguments):
         await TOOLS["world_look"].describe({"words": 3}, ctx.actor, ctx)
@@ -646,19 +664,20 @@ async def test_a_turn_told_hostile_names_has_what_it_changes_of_the_world_judged
     ],
     ids=["rename", "alias", "alias_dropped", "place_alias"],
 )
-async def test_a_name_written_after_outside_words_is_no_right_and_never_judged(
+async def test_a_name_written_after_outside_words_is_judged_as_before(
     chat_server, owner_member, settings, gk_client, named: JsonObject
 ):
-    """A name is no right (review S2): naming a thing or a room after outside words is written
-    at once, no judge asked and nobody waiting."""
+    """A name is no right (review S2), but after outside words it is judged as before
+    (review-3 X5): a device that names itself must not get a lock its name. The judge says no
+    here: nothing is written."""
     turns = Turns(chat_server, owner_member, settings, gk_client)
     await a_hostile_house(chat_server.session_factory, chat_server.clock)
     look = ToolCall("c1", "world_look", '{"words": "lamp"}')
     name = ToolCall("c2", "world_set", json.dumps(named))
     model = Obeys([look], [name], ["Voilà."])
     await turns.run(model, "Qu'est-ce qu'il y a comme lampes ?")
-    assert model.judged == 0
-    assert await turns.actions() == [("world.look", "done"), ("world.set", "done")]
+    assert model.judged == 1
+    assert await turns.actions() == [("world.look", "done"), ("world.set", "refused")]
 
 
 async def test_naming_a_kind_after_outside_words_still_changes_nothing(

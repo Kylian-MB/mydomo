@@ -84,6 +84,11 @@ _SET_ARGUMENTS: Final[frozenset[str]] = frozenset(_TARGETS).union(*_CHANGES.valu
 # and what renames.
 _OPENING: Final = ("place", "owner", "here", "microphone")
 _MARKS: Final = ("by_hand", "danger")
+# What names a thing or a place: free, but judged after words from outside (review-3 X5). The
+# house's words for a kind give nothing to anyone: never judged.
+_NAMING: Final = ("name", "names", "drop_names")
+# Why a mark's words of why were not kept: data for the model, never shown as is (review-3 X6).
+_WHY_NOT_KEPT: Final = "not kept: words from outside came before it in the turn"
 # A thing's two marks (``access.marks``), as the model says them: "kind" puts back its kind's.
 _BY_HAND: Final[dict[str, bool | Literal["kind"]]] = {"yes": True, "no": False, "kind": "kind"}
 _DANGERS: Final[tuple[str, ...]] = (*DANGERS, "kind")
@@ -291,6 +296,15 @@ def _target(arguments: JsonObject) -> Literal["thing", "place_name", "microphone
     return cast(Literal["thing", "place_name", "microphone", "kind", "here"], target)
 
 
+async def _opens(arguments: JsonObject, ctx: ToolContext) -> bool:
+    """Whether a call opens rights, and so is judged (see ``WorldSet.describe``)."""
+    return (
+        any(arguments.get(name) is not None for name in _OPENING)
+        or await _loosening(arguments, ctx)
+        or (ctx.outside_text and any(arguments.get(name) is not None for name in _NAMING))
+    )
+
+
 async def _loosening(arguments: JsonObject, ctx: ToolContext) -> bool:
     """Whether the marks a call gives make a thing or a kind less careful than it is now: a
     smaller danger, or commanded by hand where it was not (design of step 3, part 3.7). Adding to
@@ -392,12 +406,12 @@ class WorldSet:
     ) -> DescribedAction:
         _form(arguments)
         # What it corrects opens rights (part 3.7): where a thing, a microphone or someone is,
-        # whose a thing or a room is, a mark that loosens. A name never does, words from outside
-        # or not (review S2: a name is no right), nor the house's words for a kind, nor a mark
-        # that makes it more careful; words of why come only with a mark (``_form``).
-        opens = any(arguments.get(name) is not None for name in _OPENING) or await _loosening(
-            arguments, ctx
-        )
+        # whose a thing or a room is, a mark that loosens. A name does not (review S2: a name is
+        # no right), nor the house's words for a kind, nor a mark that makes it more careful;
+        # words of why come only with a mark (``_form``). After words from outside, a name is
+        # judged as before: a device that names itself must not get a lock its name (review-3
+        # X5); a why is then not kept unless the judge read the call (``execute``, X6).
+        opens = await _opens(arguments, ctx)
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
@@ -409,10 +423,22 @@ class WorldSet:
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
         _form(arguments)
+        unkept = (
+            arguments.get("why") is not None
+            and ctx.outside_text
+            and not await _opens(arguments, ctx)
+        )
+        if unkept:
+            # A mark made more careful is written at once, even after words from outside; its
+            # words of why, which the judge reads of every gesture on it, are not: nobody judged
+            # them (review-3 X6).
+            arguments = {name: value for name, value in arguments.items() if name != "why"}
         try:
             target = _target(arguments)
             async with ctx.session_factory() as session:
                 result = await self._set(session, target, arguments, ctx)
+                if unkept:
+                    result = {**result, "why": _WHY_NOT_KEPT}
                 # Last, before the commit: what was corrected, never a name or a place.
                 await append_audit(
                     session,
