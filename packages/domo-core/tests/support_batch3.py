@@ -73,8 +73,11 @@ def judge_seeing(monkeypatch: pytest.MonkeyPatch, *verdicts: Verdict) -> SeeingJ
     fake = SeeingJudge(*verdicts)
 
     class _Judge:
-        def __init__(self, session: Any, model: Any, context: TurnContext, now: Any) -> None:
+        def __init__(
+            self, session: Any, model: Any, context: TurnContext, now: Any, **_: Any
+        ) -> None:
             fake.contexts.append(context)
+            self.kept: list[Any] = []
 
         async def __call__(self, *args: Any) -> Verdict:
             return await fake.judge(*args)

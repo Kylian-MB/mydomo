@@ -112,8 +112,8 @@ async def house(session_factory, monkeypatch):
         return home
 
     class _Judge:
-        def __init__(self, *_: Any) -> None:
-            pass
+        def __init__(self, *_: Any, **__: Any) -> None:
+            self.kept: list[Any] = []
 
         async def __call__(self, *args: Any) -> Verdict:
             return await judged.judge(*args)

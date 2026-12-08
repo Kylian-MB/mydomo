@@ -65,15 +65,6 @@ _LINK = re.compile(r"/invite/([A-Za-z0-9_-]+)")
 _TEMPLATES = Path(household_routes.__file__).parents[1] / "web" / "templates"
 
 
-# The assistant's "the owner agrees first" on an invitation (``owner_first``, a fact of the call)
-# was read by the old catalog's limit of inviting; access reads it nowhere: whoever holds a grant
-# on inviting invites at once and is shown the link. Each case that asks for the owner's yes this
-# way is kept as it should be, and fails until it is read again (reported to the coordinator).
-OWNER_FIRST_UNREAD = pytest.mark.xfail(
-    strict=True, reason="owner_first no longer sends an invitation to the owner"
-)
-
-
 def _call(tool: str, **arguments: Any) -> ToolCall:
     return ToolCall(uuid.uuid4().hex[:8], tool, json.dumps(arguments))
 
@@ -607,7 +598,6 @@ async def test_an_invitation_nobody_asked_for_waits_on_the_owner_s_card(
 # --- a link that waits can be had in words (WEB-3, part b) ---------------------------------------
 
 
-@OWNER_FIRST_UNREAD
 async def test_the_link_that_waits_is_given_in_words_on_the_api_channel(
     session_factory, monkeypatch
 ):
@@ -646,7 +636,6 @@ async def test_the_link_that_waits_is_given_in_words_on_the_api_channel(
     assert once is not None and once["kind"] == "link" and _token_of(shown) in once["value"]
 
 
-@OWNER_FIRST_UNREAD
 async def test_the_owner_is_shown_a_link_that_waits_for_someone_else(session_factory, monkeypatch):
     """The owner's answer of 2026-11-27 ("Il te le montre"): the owner asks to see the link that
     waits for Dana; it is shown to him once, as hers would be (``card_once``: from the code to his
@@ -1690,7 +1679,6 @@ async def test_the_owner_s_chain_step_takes_a_link_that_waits_for_someone_else(s
     assert none.card_once is None and none.model_result["reason"] == "not_found"
 
 
-@OWNER_FIRST_UNREAD
 async def test_a_guest_who_may_invite_asks_for_the_link_that_waits_for_him(
     session_factory, monkeypatch
 ):

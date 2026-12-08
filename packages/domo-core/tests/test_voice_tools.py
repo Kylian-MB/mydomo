@@ -195,8 +195,9 @@ def silent_judge(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Question, NoRule
     real = access_step.AccessJudge
 
     class _Silent:
-        def __init__(self, session: Any, model: Any, context: Any, now: Any) -> None:
+        def __init__(self, session: Any, model: Any, context: Any, now: Any, **_: Any) -> None:
             self.judge = real(session, None, context, now)
+            self.kept = self.judge.kept
 
         async def __call__(
             self, question: Question, why: NoRule, action: DescribedAction, case: Any

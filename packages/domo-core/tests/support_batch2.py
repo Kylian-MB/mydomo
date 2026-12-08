@@ -405,8 +405,8 @@ def judge_seeing(monkeypatch: Any, *verdicts: Any, before: Any = None) -> Seeing
     fake = SeeingJudge(*verdicts, before=before)
 
     class _Judge:
-        def __init__(self, *_: Any) -> None:
-            pass
+        def __init__(self, *_: Any, **__: Any) -> None:
+            self.kept: list[Any] = []
 
         async def __call__(self, *args: Any) -> Any:
             return await fake.judge(*args)

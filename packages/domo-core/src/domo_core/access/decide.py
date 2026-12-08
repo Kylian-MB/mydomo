@@ -21,7 +21,7 @@ Five steps at most and one model call at most (part 7): each answer counts them.
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Literal
+from typing import Final, Literal
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -91,6 +91,12 @@ class Ask:
     rule_id: UUID | None = None
     steps: int = 0
     model_calls: int = 0
+
+
+# The fact by which the assistant says the owner should agree first (``actions.catalog``), and
+# why it is asked.
+OWNER_FIRST: Final = "owner_first"
+OWNER_FIRST_WHY: Final = "the assistant asks the owner to agree first"
 
 
 @dataclass(frozen=True)
@@ -188,6 +194,17 @@ async def decide_now(
     outcome = await _decided_now(
         session, asking, action, policy, judge, now, local_now=local_now, emergency=emergency
     )
+    if (
+        isinstance(outcome, Go)
+        and outcome.by not in ("owner", "emergency")
+        and action.facts.get(OWNER_FIRST) is True
+    ):
+        # The assistant judged that the owner should agree first (an invitation's
+        # ``owner_first``, ledger R66): what would go waits for the owner's yes.
+        outcome = Ask(
+            "yes", "owner", why=(OWNER_FIRST_WHY,), steps=outcome.steps,
+            model_calls=outcome.model_calls,
+        )  # fmt: skip
     if outcome.model_calls == 0:
         await audit_decision(session, asking.actor, action, outcome)
     return outcome

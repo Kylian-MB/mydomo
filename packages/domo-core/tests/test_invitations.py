@@ -362,9 +362,8 @@ async def test_an_adult_invites_after_the_judge_or_by_the_owner_s_grant(adult_ch
     assert child.actions == [{"tool": "household_invite", "status": "done"}]
 
 
-# The assistant's "the owner agrees first" on an invitation (``owner_first``) was read by the old
-# catalog's limit of inviting; access reads it nowhere (ledger R66): kept as it should be.
-@pytest.mark.xfail(strict=True, reason="owner_first no longer sends an invitation to the owner")
+# The assistant's "the owner agrees first" on an invitation (``owner_first``) is read by access
+# again (ledger R66): what would go waits for the owner's yes.
 async def test_someone_domo_judged_the_owner_should_agree_to_waits_for_the_owners_yes(
     owner_chat, adult_chat, live_owner_client, session_factory, give_access
 ):

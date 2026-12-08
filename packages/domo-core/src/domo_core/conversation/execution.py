@@ -117,7 +117,7 @@ from sqlalchemy import select
 
 from domo_core.access.actor import Actor, actor_label, domo_actor
 from domo_core.access.chain import ChainBasis
-from domo_core.access.decide import Approver, Go
+from domo_core.access.decide import OWNER_FIRST_WHY, Approver, Go
 from domo_core.access.decide import Ask as AccessAsk
 from domo_core.access.decide import Stop as AccessStop
 from domo_core.access.level0 import AskFirst, NoRule
@@ -1487,6 +1487,8 @@ async def _through_access(
         )
         ask = most_demanding(outcome.ask, raised_ask) or outcome.ask
         by: AskedBy = "rule" if outcome.rule_id is not None else "judge"
+        if outcome.why == (OWNER_FIRST_WHY,):
+            by = "domo"
         why = outcome.said or None
         if ask != outcome.ask:
             by, why = "domo", raised_why

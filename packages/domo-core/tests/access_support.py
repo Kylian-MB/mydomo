@@ -72,7 +72,9 @@ def judge_with(
     fake = FakeJudge(*verdicts)
 
     class _Judge:
-        def __init__(self, session: Any, model: Any, context: TurnContext, now: Any) -> None:
+        def __init__(
+            self, session: Any, model: Any, context: TurnContext, now: Any, **_: Any
+        ) -> None:
             fake.contexts.append(context)
             self.session = session
             self.kept: list[uuid.UUID] = []
