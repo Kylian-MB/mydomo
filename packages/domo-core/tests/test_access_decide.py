@@ -686,6 +686,52 @@ async def test_his_idea_at_the_yes_reads_a_lock_with_words_set_since_it_was_aske
     assert isinstance(held, Refuse)
 
 
+# --- Ruling 5 of the third check: the real paths ``support_batch1.judged_for`` stands for -----
+
+
+async def test_an_act_with_no_rule_reaches_the_judge_with_no_lock(session, house):
+    # No rule on the front door for an adult: the judge is asked with no lock behind it, and his
+    # do lets it go.
+    judge = FakeJudge(Verdict("do"))
+    asking = Asking(_actor(house["alex"]), "voice", house["hall"].id, things=(house["door"].id,))
+    outcome = await _decide(session, asking, judge)
+    assert isinstance(outcome, Go) and outcome.by == "judge" and outcome.rule_id is None
+    [(_, why, _)] = judge.asked
+    assert why.lock_ids == () and why.words == ()
+
+
+async def test_a_lock_with_words_someone_else_set_asks_that_setter(session, house):
+    # Alex set a lock with words on Sam's lamp: the judge's ask goes to Alex, never to Sam.
+    alex, sam = house["alex"], house["sam"]
+    lock = await grants.set_lock(session, _actor(alex), On("person", sam.id), "thing",
+                                 str(house["light"].id), "not after nine",
+                                 Bounds(words="not after nine unless homework done"))  # fmt: skip
+    judge = FakeJudge(Verdict("ask"))
+    asking = Asking(_actor(sam), "voice", house["living"].id, things=(house["light"].id,))
+    found = await _decide(session, asking, judge)
+    assert isinstance(found, Ask) and found.rule_id == lock.id
+    assert found.concerned_id == alex.id
+    [(_, why, _)] = judge.asked
+    assert why.lock_ids == (lock.id,)
+
+
+async def test_the_judge_reads_a_lock_with_words_again_at_the_yes(session, house):
+    # At the yes, a lock with words on the request's thing is read by the judge again: his
+    # do_not stops it, whoever said yes.
+    alex, sam = house["alex"], house["sam"]
+    lock = await grants.set_lock(session, _actor(alex), On("person", sam.id), "thing",
+                                 str(house["light"].id), "not after nine",
+                                 Bounds(words="not after nine unless homework done"))  # fmt: skip
+    judge = FakeJudge(Verdict("do_not", reason="it is ten"))
+    found = await at_the_yes(
+        session, _actor(sam), GESTURE, POLICY, judge, NOW, (house["light"].id,),
+        answered=frozenset({house["owner"].id}),
+    )  # fmt: skip
+    assert isinstance(found, Stop) and found.reason == "judge"
+    [(_, why, _)] = judge.asked
+    assert why.lock_ids == (lock.id,)
+
+
 async def test_the_gate_reads_a_timed_lock_in_utc_when_no_time_zone_is_set(session, house):
     """Review B8: with no time zone set, the gate reads a timed lock in UTC, as ``decide_now``
     does: a lock from 20:00 to 07:00 does not hold at 18:00 UTC, and holds at 21:00."""
