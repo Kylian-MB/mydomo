@@ -3,7 +3,7 @@ verdict kept (design of step 3, part 3.4)."""
 
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -23,6 +23,8 @@ from domo_core.access.models import AccessVerdict
 from domo_core.accounts.models import Person
 from domo_core.actions.described import DescribedAction
 from domo_core.audit.models import AuditEntry
+from domo_core.madetools.models import MadeTool
+from domo_core.world.models import Place, Presence, Thing
 from fakes import FakeChatModel
 from sqlalchemy import select
 
@@ -137,6 +139,67 @@ async def test_the_judge_reads_a_short_dossier_and_keeps_its_verdict(session):
         await session.scalars(select(AuditEntry).where(AuditEntry.action == "judge.verdict"))
     ).one()
     assert audited.details["verdict_id"] == str(kept.id)
+
+
+async def test_the_dossier_says_the_age_who_else_is_home_and_who_went_out_together(session):
+    # A child alone at the oven, then with a parent beside her; a child who just went out: a
+    # real judge can tell them apart only if its dossier says so (design 3.2, 3.6, 3.7, I9).
+    sam = Person(display_name="Sam", role="child", is_child=True, born_on=date(2017, 3, 1))
+    dana = Person(display_name="Dana", role="adult")
+    tom = Person(display_name="Tom", role="adult")
+    tool = MadeTool(name="home", description="The house.", parameters={"type": "object"})
+    session.add_all([sam, dana, tom, tool])
+    await session.flush()
+    kitchen = Place(name="Kitchen", names=[], pinned=[])
+    session.add(kitchen)
+    await session.flush()
+    sensor = Thing(tool_id=tool.id, source_id="binary_sensor.kitchen", kind="binary_sensor",
+                   place_id=kitchen.id, names=[], can=[], pinned=[], state={"state": "on"},
+                   state_at=NOW - timedelta(minutes=2))  # fmt: skip
+    session.add(sensor)
+    await session.flush()
+
+    def seen(person: Person, since: timedelta, until: timedelta | None = None) -> Presence:
+        return Presence(person_id=person.id, place_id=kitchen.id, source="house_system",
+                        detail=str(sensor.id), sure=0.8, since=NOW - since,
+                        until=None if until is None else NOW - until)  # fmt: skip
+
+    async def sent_for(who: Person) -> dict[str, Any]:
+        model = FakeChatModel(["ask: hm"], judge=None)
+        judge = AccessJudge(session, model, TurnContext(name=who.display_name), NOW)
+        await judge(_question(LIGHT, who=Who("person", who.id, child=True)), WHY, ACT, "act")
+        return json.loads(model.calls[0].messages[0].content)  # pyright: ignore[reportAttributeAccessIssue]
+
+    session.add(seen(sam, timedelta(minutes=5)))
+    await session.flush()
+    alone = (await sent_for(sam))["around"]
+    assert alone["age"] == 9
+    assert alone["last_seen"] == {"room": "Kitchen", "sure_now": True}
+    assert alone["others_at_home"] == []
+
+    session.add(seen(dana, timedelta(minutes=1)))
+    await session.flush()
+    beside = (await sent_for(sam))["around"]
+    assert beside["others_at_home"] == [
+        {"name": "Dana", "kind": "adult", "room": "Kitchen", "sure_now": True}
+    ]
+
+    # Sam and Tom went out together a few minutes ago; Dana's sighting grew old: a hint.
+    for presence in await session.scalars(select(Presence)):
+        presence.until = NOW - timedelta(minutes=3) if presence.person_id == sam.id else None
+    session.add(seen(tom, timedelta(minutes=60), timedelta(minutes=4)))
+    sensor.state_at = NOW - timedelta(minutes=40)
+    for presence in await session.scalars(select(Presence).where(Presence.person_id == dana.id)):
+        presence.since = NOW - timedelta(minutes=40)
+    await session.flush()
+    out = (await sent_for(sam))["around"]
+    assert out["last_seen"] == {
+        "went_out_minutes_ago": 3, "last_room": "Kitchen", "went_out_with": ["Tom"]
+    }  # fmt: skip
+    assert out["others_at_home"] == [
+        {"name": "Dana", "kind": "adult", "room": "Kitchen", "sure_now": False,
+         "seen_minutes_ago": 40}
+    ]  # fmt: skip
 
 
 async def test_a_judge_that_says_no_verdict_falls_back(session):

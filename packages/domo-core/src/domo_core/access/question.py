@@ -66,6 +66,8 @@ from domo_core.world.models import Place, Presence, Thing
 
 # How old a presence a thing perceived may be and still give natural access (ledger R7).
 FRESH: Final = timedelta(minutes=15)
+# How many presences the judge's dossier reads at most, newest first (``sightings``).
+_SIGHTINGS_READ: Final = 200
 
 Channel = Literal["voice", "written", "none"]
 
@@ -269,6 +271,48 @@ async def _presences(
         if presence.person_id is not None and _fresh(presence, thing, now, listened):
             found.append((presence.person_id, presence.place_id, presence.source))
     return found
+
+
+@dataclass(frozen=True)
+class Sighting:
+    """Where someone was last seen, for the judge's dossier (design 3.6, 3.7): an open presence
+    (``until`` ``None``), fresh or only a hint, or the last one closed when they went out."""
+
+    person_id: UUID
+    place_id: UUID
+    since: datetime
+    until: datetime | None
+    fresh: bool
+
+
+async def sightings(session: AsyncSession, now: datetime) -> list[Sighting]:
+    """Everyone's open presences (fresh or a hint), and for the others their last presence, closed
+    when they went out (the newest first)."""
+    rows: list[tuple[Presence, Thing | None]] = [
+        (presence, thing)
+        for presence, thing in (
+            await session.execute(
+                select(Presence, Thing)
+                .outerjoin(Thing, cast(Thing.id, Text) == Presence.detail)
+                .where(Presence.person_id.is_not(None))
+                .order_by(Presence.until.desc().nulls_first(), Presence.since.desc())
+                .limit(_SIGHTINGS_READ)
+            )
+        ).all()
+    ]
+    listened = await _listened(session, {thing.tool_id for _, thing in rows if thing is not None})
+    # Per person, the best said first: an open fresh presence, an open one, the last one closed.
+    found: dict[UUID, tuple[int, Sighting]] = {}
+    for presence, thing in rows:
+        person = presence.person_id
+        if person is None:
+            continue
+        fresh = presence.until is None and _fresh(presence, thing, now, listened)
+        rank = 0 if fresh else 1 if presence.until is None else 2
+        if person not in found or rank < found[person][0]:
+            seen = Sighting(person, presence.place_id, presence.since, presence.until, fresh)
+            found[person] = (rank, seen)
+    return [seen for _, seen in found.values()]
 
 
 async def where_of(session: AsyncSession, asking: Asking, who: Who, now: datetime) -> Where:

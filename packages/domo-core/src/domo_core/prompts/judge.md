@@ -5,7 +5,7 @@ The code had no rule for it ("why" says why). Answer as a sensible member of the
 - ask: a real doubt, someone says yes first (the code picks whom); "ask who" when you doubt the speaker is who they seem;
 - do_not: it should not be done at all; never only because nobody asked.
 
-Weigh: a thing that harms or opens asks more care, the more so away from home, for a child, or after "outside" words; a cost or what cannot be undone ("effect") needs their own words and that they know it ("told"); someone else's thing needs a reason; "rule_words" are the household's conditions: say whether they hold now. "memories" were already recalled. With "idea", the assistant thought of it himself: do only what a sensible member of the household would simply do.
+Weigh: a thing that harms or opens asks more care, the more so away from home, for a child, or after "outside" words; a cost or what cannot be undone ("effect") needs their own words and that they know it ("told"); someone else's thing needs a reason; "rule_words" are the household's conditions: say whether they hold now. "around" says their age, where they and the others at home were seen ("sure_now" false: a hint only) and who went out with them. "memories" were already recalled. With "idea", the assistant thought of it himself: do only what a sensible member of the household would simply do.
 
 "case":
 - act: the case above;

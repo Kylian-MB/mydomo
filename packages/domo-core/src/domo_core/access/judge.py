@@ -41,13 +41,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.access.decide import Verdict
 from domo_core.access.level0 import NoRule, Question
 from domo_core.access.models import AccessVerdict
-from domo_core.access.question import OPENS_THE_HOUSE
+from domo_core.access.question import OPENS_THE_HOUSE, Sighting, sightings
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import WARNED_FACTS
 from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.llm.lessons import UNREADABLE_VERDICT
 from domo_core.llm.types import ChatChunk, ChatMessage, ChatModel, ModelCallError, ToolCall
+from domo_core.people.records import age_on
 from domo_core.text import is_plain_line
 from domo_core.world.models import Place, Thing
 
@@ -206,6 +207,85 @@ def _action(action: DescribedAction, says: str) -> dict[str, JsonValue]:
     return told
 
 
+# How many other people the dossier names at most (``around``).
+_AROUND_AT_MOST: Final = 8
+# Who went out within this many minutes of someone went out with them (design 3.6).
+_WENT_OUT_TOGETHER: Final = 10
+
+
+def _minutes(since: datetime, now: datetime) -> int:
+    return max(0, int((now - since).total_seconds() // 60))
+
+
+def _kind_of(person: Person) -> str:
+    return "child" if person.is_child else "guest" if person.standing == "visiting" else "adult"
+
+
+def _seen(seen: Sighting, names: Mapping[UUID, str], now: datetime) -> dict[str, JsonValue]:
+    """Where someone was seen, as the judge reads it: in a room, and whether that is sure now or
+    only a hint (its minutes), or when they went out."""
+    room = names.get(seen.place_id)
+    if seen.until is not None:
+        return {"went_out_minutes_ago": _minutes(seen.until, now), "last_room": room}
+    told: dict[str, JsonValue] = {"room": room, "sure_now": seen.fresh}
+    if not seen.fresh:
+        told["seen_minutes_ago"] = _minutes(seen.since, now)
+    return told
+
+
+async def _around(
+    session: AsyncSession, person_id: UUID | None, now: datetime
+) -> dict[str, JsonValue]:
+    """The people facts of the dossier (design 3.2, 3.6, 3.7, review I9): the person's age, where
+    they were last seen (a stale sighting as a hint, or since when they went out and who went out
+    with them), and who else is at home, where, and how sure that is."""
+    seen = await sightings(session, now)
+    ids: set[UUID] = {one.person_id for one in seen}
+    if person_id is not None:
+        ids.add(person_id)
+    people = {
+        row.id: row
+        for row in await session.scalars(
+            select(Person).where(Person.id.in_(ids), Person.forgotten_at.is_(None))
+        )
+    } if ids else {}  # fmt: skip
+    places = {
+        row.id: row.name
+        for row in await session.scalars(
+            select(Place).where(Place.id.in_({one.place_id for one in seen}))
+        )
+    } if seen else {}  # fmt: skip
+    told: dict[str, JsonValue] = {}
+    me = people.get(person_id) if person_id is not None else None
+    if me is not None and me.born_on is not None:
+        told["age"] = age_on(me.born_on, now)
+    mine = next((one for one in seen if one.person_id == person_id), None)
+    if mine is not None:
+        sighting = _seen(mine, places, now)
+        if mine.until is not None:
+            sighting["went_out_with"] = [
+                people[one.person_id].display_name
+                for one in seen
+                if one.person_id != person_id
+                and one.person_id in people
+                and one.until is not None
+                and abs((one.until - mine.until).total_seconds()) <= _WENT_OUT_TOGETHER * 60
+            ]
+        told["last_seen"] = sighting
+    others: list[JsonValue] = []
+    for one in seen:
+        person = people.get(one.person_id)
+        if one.person_id == person_id or person is None or one.until is not None:
+            continue
+        other: dict[str, JsonValue] = {"name": person.display_name, "kind": _kind_of(person)}
+        if person.born_on is not None:
+            other["age"] = age_on(person.born_on, now)
+        other.update(_seen(one, places, now))
+        others.append(other)
+    told["others_at_home"] = others[:_AROUND_AT_MOST]
+    return told
+
+
 async def dossier(
     session: AsyncSession,
     question: Question,
@@ -261,6 +341,7 @@ async def dossier(
             "kind": {"someone": "unknown voice", "assistant": "assistant"}.get(who.kind, kind),
             "unsure": who.unsure,
         },
+        "around": await _around(session, who.person_id, now),
         "language": context.language,
         "where": {
             "room": names.get(question.where.place_id) if question.where.place_id else None,
