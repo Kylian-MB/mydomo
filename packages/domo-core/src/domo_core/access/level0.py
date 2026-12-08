@@ -36,7 +36,7 @@ is ``Yes`` does it go.
 """
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Final, Literal
 from uuid import UUID
@@ -452,6 +452,17 @@ def _granted(question: Question, thing: ThingFacts | None) -> Answer | None:
     if words:
         return NoRule(("a grant with a condition in words",), tuple(words))
     return None
+
+
+def covered_by_a_key(question: Question) -> bool:
+    """Whether a key of theirs covers the act, on each of its things, the doubt on who speaks set
+    aside: once they prove who they are, the one who gave it answered for the house (review W2).
+    Where the voice was heard is then where they are (a key on site holds)."""
+    if question.where.place_id is not None:
+        question = replace(question, where=replace(question.where, sure=True))
+    if not question.things:
+        return isinstance(_granted(question, None), Yes)
+    return all(isinstance(_granted(question, thing), Yes) for thing in question.things)
 
 
 def _one(question: Question, thing: ThingFacts | None) -> Answer:

@@ -1,7 +1,7 @@
 """Helpers of the sixth batch of the rewritten tests of access (step 3): proofs, voices, wakes.
 
 Under access, the judge asks a proof only when it doubts who speaks and the act is sensitive
-(design of step 3, part 3.4: ``access.decide._whom``), and a person's own rename is natural
+(design of step 3, part 3.4: ``access.decide.whom``), and a person's own rename is natural
 access: it goes at once, asking nothing. A test that needs a request waiting for the person's
 proof has the assistant ask it himself (``ask_before_acting`` with ``ask: proof``), as
 ``test_voice_whose_turn`` does.

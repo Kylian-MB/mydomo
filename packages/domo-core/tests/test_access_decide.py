@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from domo_core.access import grants
 from domo_core.access.actor import Actor, domo_actor
+from domo_core.access.again import at_the_yes
 from domo_core.access.decide import Ask, Go, Stop, Verdict, decide_now
 from domo_core.access.grants import Bounds, NotAllowed, On
 from domo_core.access.level0 import NoRule, Question
@@ -572,3 +573,21 @@ async def test_a_lock_on_someone_binds_an_unsure_voice(session, house):
     assert isinstance(outcome, Stop) and outcome.reason == "lock"
     sure = Asking(_actor(house["alex"]), "voice", house["living"].id, things=things)
     assert isinstance(await _decide(session, sure, FakeJudge(Verdict("do"))), Go)
+
+
+async def test_a_requesters_own_yes_is_read_as_who_they_are_now(session, house):
+    # Review W8: Sam's own yes to his request to turn the oven on is read as who he is now, a
+    # child: an adult says yes, never his own yes alone.
+    sam = house["sam"]
+    found = await at_the_yes(
+        session, _actor(sam), GESTURE, POLICY, FakeJudge(Verdict("do")), NOW,
+        (house["oven"].id,), answered=frozenset({sam.id}),
+    )  # fmt: skip
+    assert isinstance(found, Ask) and found.approver == "adult", found
+    # An adult's own yes to a gesture of their own: theirs is enough.
+    alex = house["alex"]
+    found = await at_the_yes(
+        session, _actor(alex), THEIR_GESTURE, POLICY, FakeJudge(Verdict("ask")), NOW,
+        answered=frozenset({alex.id}),
+    )  # fmt: skip
+    assert isinstance(found, Go), found

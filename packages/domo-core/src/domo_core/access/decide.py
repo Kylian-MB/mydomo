@@ -36,6 +36,7 @@ from domo_core.access.level0 import (
     NoRule,
     Question,
     Yes,
+    covered_by_a_key,
     decide,
     holds_back,
     setter_of,
@@ -149,7 +150,7 @@ async def _owner_now(session: AsyncSession, now: datetime) -> UUID | None:
         return None
 
 
-async def _whom(
+async def whom(
     session: AsyncSession, question: Question, doubt: Literal["thing", "who"], now: datetime
 ) -> tuple[Literal["yes", "proof"], Approver, UUID | None]:
     """Whom to ask, and what (part 3.4). A doubt on who speaks asks them a proof only where
@@ -165,9 +166,10 @@ async def _whom(
     if other is None and len(things_of_others) == 1:
         other = next(iter(things_of_others))
     house = question.whose == "house" or any(thing.whose() is None for thing in question.things)
-    # Their proof answers for what is theirs; for the house, only the owner's (review W2): a guest
-    # or another adult would answer for the house with their own proof.
-    mine = who.owner or not house
+    # Their proof answers for what is theirs, or what a key of theirs covers; for the house,
+    # otherwise only the owner's (review W2): a guest or another adult would answer for the house
+    # with their own proof.
+    mine = who.owner or not house or covered_by_a_key(question)
     if doubt == "who" and who.kind == "person" and not who.child and other is None and mine:
         return ("proof" if _sensitive(question) else "yes"), "self", None
     owner = await _owner_now(session, now)
@@ -386,5 +388,5 @@ async def from_verdict(
         # never the one it holds back (review I1).
         owner = await _owner_now(session, now)
         return Ask("yes", "owner", owner, why.why, verdict.reason, rule_id=his)
-    ask, approver, concerned = await _whom(session, question, verdict.doubt, now)
+    ask, approver, concerned = await whom(session, question, verdict.doubt, now)
     return Ask(ask, approver, concerned, why.why, verdict.reason)

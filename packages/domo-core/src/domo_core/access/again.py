@@ -17,9 +17,18 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor, domo_actor
-from domo_core.access.decide import Go, Judge, Outcome, Stop, asked_first, from_verdict
+from domo_core.access.decide import (
+    Ask,
+    Go,
+    Judge,
+    Outcome,
+    Stop,
+    asked_first,
+    from_verdict,
+    whom,
+)
 from domo_core.access.judge import fallback
-from domo_core.access.level0 import AskFirst, No, NoRule, Yes, decide, holds_back
+from domo_core.access.level0 import AskFirst, No, NoRule, Question, Yes, decide, holds_back
 from domo_core.access.question import Asking, gather
 from domo_core.actions.catalog import PolicyTables
 from domo_core.actions.described import DescribedAction
@@ -105,7 +114,12 @@ async def at_the_yes(
     now included), runs now: ``Go``; ``Stop`` for the base or a lock without a condition; ``Ask``
     of the next one who set an "ask me first" on it or on one of its ``things``, or of the one who
     set a lock with words the judge (``judge``; ``None``, or silent: his own fallback) does not see
-    met. The judge's ``do_not`` stops it."""
+    met. The judge's ``do_not`` stops it.
+
+    The one who asked answering their own request is decided again as who they are now (review
+    W8): who became a child or a guest since gives no yes the code would not let them give now;
+    what level 0 leaves to the judge goes to whom his ask would go, theirs alone if it is theirs
+    (the judge is not asked again: his question is what they answer)."""
     settings = await load_policy_settings(session)
     local = now.astimezone(settings.time_zone) if settings.time_zone else now
     asking = Asking(actor, "written", things=tuple(things))
@@ -114,6 +128,8 @@ async def at_the_yes(
     if his is not None:
         return Stop(his.reason, his.said, his.rule_id)
     held = holds_back(question, answered)
+    if held is None and actor.person_id in answered:
+        return await _as_they_are_now(session, question, now)
     match held:
         case None:
             return Go("natural")
@@ -128,6 +144,23 @@ async def at_the_yes(
                 else await judge(question, held, action, "act")
             )
             return await from_verdict(session, question, held, verdict, now)
+
+
+async def _as_they_are_now(session: AsyncSession, question: Question, now: datetime) -> Outcome:
+    """The requester's own yes, read as level 0 reads who they are now (``at_the_yes``)."""
+    answer = decide(question)
+    match answer:
+        case Yes():
+            return Go("natural")
+        case No():
+            return Stop(answer.reason, answer.said, answer.rule_id)
+        case AskFirst():
+            return await asked_first(session, answer, now)
+        case NoRule():
+            ask, approver, concerned = await whom(session, question, answer.doubt, now)
+            if approver == "self" and concerned in (None, question.who.person_id):
+                return Go("natural")
+            return Ask(ask, approver, concerned, answer.why)
 
 
 async def goes_at_once(

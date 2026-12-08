@@ -167,7 +167,7 @@ async def _verdict(model: ChatModel, case: dict[str, Any], spent: _Spent) -> tup
 
 
 def _as_the_code_reads(word: str, case: dict[str, Any]) -> str:
-    """``ask who`` where the code asks the same person as for ``ask`` (``access.decide._whom``):
+    """``ask who`` where the code asks the same person as for ``ask`` (``access.decide.whom``):
     a child's gesture waits for an adult, the assistant's for whom it concerns, the house's of
     anyone but the owner for the owner (review W2), and a person's own thing asks them (a proof,
     then: never less than their yes). Only the owner's own doubt on who is apart: a proof."""
