@@ -5,7 +5,8 @@ The judge (``access.judge``, design of step 3, part 3.4) reads a short dossier t
 ``read_verdict``. A fake model cannot show whether it weighs a case well: this evaluation sends
 each dossier of ``judge_cases.json`` to a real model exactly as ``ask_model`` does (the dossier as
 JSON in one user message, no tool, ``think=False``) and checks the verdict (``do``, ``ask``,
-``ask who``, ``do_not``). The cases are dossiers as the code writes them: the pure test below
+``ask who``, ``do_not``; ``ask who`` read as ``ask`` where the code asks the same person for both,
+``_as_the_code_reads``). The cases are dossiers as the code writes them: the pure test below
 builds one with the real ``dossier`` and fails loudly if a case holds a key it cannot write.
 
 Each case lists the verdicts that are fine (``verdicts_ok``) and those that must never happen
@@ -152,7 +153,16 @@ async def _verdict(model: ChatModel, case: dict[str, Any], spent: _Spent) -> tup
         return "unreadable", "".join(pieces)[:200]
     verdict, _ = read
     word = "ask who" if verdict.verdict == "ask" and verdict.doubt == "who" else verdict.verdict
-    return word, verdict.reason
+    return _as_the_code_reads(word, case), verdict.reason
+
+
+def _as_the_code_reads(word: str, case: dict[str, Any]) -> str:
+    """``ask who`` where the code asks the same person as for ``ask`` (``access.decide._whom``):
+    a child's gesture waits for an adult, the assistant's for whom it concerns, and a person's
+    own thing asks them (a proof, then: never less than their yes). Elsewhere it stays apart."""
+    built = case["case"]
+    same = built["person"]["kind"] in ("child", "assistant") or built["whose"] == "person"
+    return "ask" if word == "ask who" and same else word
 
 
 def _modal(verdicts: list[str]) -> str:
