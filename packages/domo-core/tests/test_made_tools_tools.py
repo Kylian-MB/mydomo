@@ -1023,6 +1023,69 @@ async def test_a_tool_is_launched_at_a_time(session_factory: SessionFactory):
     assert entry.details == {"tool": "tally", "kind": "time"}
 
 
+async def _home(session_factory: SessionFactory) -> uuid.UUID:
+    """The tool ``home``, whose ``act`` acts on the things its ``ids`` name: the hall's lock and
+    the living room's lamp."""
+    tool_id = await add_tool(session_factory, "home")
+    async with session_factory() as writer:
+        tool = await writer.get(MadeTool, tool_id)
+        assert tool is not None
+        tool.parameters = {"type": "object"}
+        tool.operations = {
+            "act": {"says": "acts on things", "risks": ["physical"], "targets": "ids"}
+        }
+        kind = await writer.get(ActionKind, "made.home")
+        assert kind is not None
+        kind.physical = True
+        hall = Place(name="Hall", names=[], pinned=[])
+        living = Place(name="Living", names=[], pinned=[])
+        writer.add_all([hall, living])
+        await writer.flush()
+        for source, kind_of, place in (
+            ("lock.front", "lock", hall),
+            ("light.living", "light", living),
+        ):
+            thing = Thing(tool_id=tool_id, source_id=source, kind=kind_of, place_id=place.id,
+                          names=[], can=["turn_on"], pinned=[],
+                          state={"state": "off"})  # fmt: skip
+            writer.add(thing)
+        await writer.commit()
+    return tool_id
+
+
+async def test_a_trigger_is_judged_when_it_is_set_and_keeps_its_things_alone(
+    session_factory: SessionFactory,
+):
+    # Design 3.8, review C2: the right is judged when the trigger is set, for this launch, these
+    # things, this person; its key then holds those things, not the whole tool.
+    _, sam, dana, _ = await household(session_factory)
+    await _home(session_factory)
+    when = "2030-01-08T23:00:00+00:00"
+    # A child's « à 23 h, déverrouille la porte d'entrée »: nothing is set.
+    refused = await refusal(
+        "tool_launch_when", context(dana, session_factory), name="home", when=when,
+        arguments={"do": "act", "ids": ["lock.front"]},
+    )  # fmt: skip
+    assert refused.code == "not_possible"
+    assert await trigger_rows(session_factory) == []
+    # An adult's lamp at night: set, its key on the lamp alone.
+    await run(
+        "tool_launch_when", context(sam, session_factory), name="home", when=when,
+        arguments={"do": "act", "ids": ["light.living"]},
+    )  # fmt: skip
+    (trigger,) = await trigger_rows(session_factory)
+    async with session_factory() as reader:
+        keys = (
+            await reader.execute(
+                select(AccessGrant.scope_kind, AccessGrant.scope).where(
+                    AccessGrant.trigger_id == trigger.id
+                )
+            )
+        ).all()
+        lamp = await reader.scalar(select(Thing.id).where(Thing.source_id == "light.living"))
+    assert [tuple(key) for key in keys] == [("thing", str(lamp))]
+
+
 async def test_a_repeating_trigger_starts_at_the_first_time_of_its_rule(
     session_factory: SessionFactory,
 ):

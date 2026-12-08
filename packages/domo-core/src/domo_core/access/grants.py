@@ -22,7 +22,7 @@ turn of a person who has the right, or on an idea of the assistant's the judge l
 callers, ``tools.access_tools``).
 """
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, Literal
@@ -282,25 +282,32 @@ async def keep_for_trigger(
     trigger_id: UUID,
     person_id: UUID | None,
     action_type: str,
-) -> AccessGrant:
-    """The grant a trigger keeps, written when it is set (design of step 3, part 3.8): its launch
-    (``action_type``, ``made.<name>``) for the person it launches for (``person_id``; ``None``:
-    the house, the assistant's). The setting was decided as any call (``by``'s turn, or the
-    gesture of a program); this grant counts for that trigger's launches alone
-    (``access.question.rules_of``) and goes with it. Flushed."""
-    row = AccessGrant(
-        subject_kind="assistant" if person_id is None else "person",
-        person_id=person_id,
-        scope_kind="type",
-        scope=action_type,
-        reason="kept by its trigger",
-        set_by=actor_label(by),
-        trigger_id=trigger_id,
-        **_bounds(NO_BOUNDS),
-    )
-    session.add(row)
+    *,
+    things: Sequence[UUID] = (),
+) -> list[AccessGrant]:
+    """The key a trigger keeps, written when it is set (design of step 3, part 3.8): its launch
+    for the person it launches for (``person_id``; ``None``: the house, the assistant's), on the
+    things its arguments name (``things``: a grant on each, review C2), else on its launch
+    (``action_type``, ``made.<name>``). The setting was decided as any call (``by``'s turn, or
+    the gesture of a program); these grants count for that trigger's launches alone
+    (``access.question.rules_of``) and go with it. Flushed."""
+    scopes = [("thing", str(one)) for one in dict.fromkeys(things)] or [("type", action_type)]
+    rows = [
+        AccessGrant(
+            subject_kind="assistant" if person_id is None else "person",
+            person_id=person_id,
+            scope_kind=kind,
+            scope=scope,
+            reason="kept by its trigger",
+            set_by=actor_label(by),
+            trigger_id=trigger_id,
+            **_bounds(NO_BOUNDS),
+        )
+        for kind, scope in scopes
+    ]
+    session.add_all(rows)
     await session.flush()
-    return row
+    return rows
 
 
 async def trigger_grant_ids(session: AsyncSession, trigger_id: UUID) -> frozenset[UUID]:

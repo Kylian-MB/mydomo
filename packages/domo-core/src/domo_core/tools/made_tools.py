@@ -105,11 +105,13 @@ from domo_core.actions.described import DescribedAction
 from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.log import append_audit
 from domo_core.confirmations.asks import Asked
+from domo_core.confirmations.decisions import Allow, Refuse
 from domo_core.household.service import resolve_person
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools import settings
+from domo_core.madetools.access_of import program_decision
 from domo_core.madetools.checks import RULES, CheckDeps, dry_runs, refusal_of
-from domo_core.madetools.launch import SANDBOX_DOWN
+from domo_core.madetools.launch import SANDBOX_DOWN, described
 from domo_core.madetools.launches import figures, latest, versions_of
 from domo_core.madetools.models import (
     NAME_PATTERN,
@@ -139,6 +141,7 @@ from domo_core.madetools.service import (
     rewrite_build,
     tool_named,
 )
+from domo_core.madetools.touched import Touched, touched_by
 from domo_core.memory.service import (
     refuses_secret_shapes,
     refuses_secrets_beside_thing_ids,
@@ -1727,6 +1730,14 @@ async def _first_time(repeat: str, now: datetime, zone: ZoneInfo) -> datetime:
     return due
 
 
+# Why a trigger for the person is not set: the launch it stands for is not theirs, or it needs a
+# yes first (review C2). Data for the model, never shown as is.
+_NOT_THEIRS_TO_SET: Final = "the launch this trigger stands for is not theirs to make"
+_NEEDS_A_YES_TO_SET: Final = (
+    "the launch this trigger stands for needs a yes first; ask it in words, then set it"
+)
+
+
 class MadeToolLaunchWhen:
     """Give a tool a time or an event to launch at, or cancel such a trigger."""
 
@@ -1848,6 +1859,37 @@ class MadeToolLaunchWhen:
             needs = await self._needs_the_owner(session, ctx, given)
         return _HOUSE_NEEDS_THE_OWNER if needs else None
 
+    @staticmethod
+    async def _judged_now(
+        session: AsyncSession, ctx: ToolContext, name: str, touched: Touched, now: datetime
+    ) -> None:
+        """The launch a trigger for the person stands for, decided now as if they asked it in
+        this turn (``access_of.program_decision``, the turn's judge for what the code has no
+        rule for); ``InvalidArguments`` when it may not go, or needs a yes first (nothing is
+        set: the person may ask it again once they have it)."""
+        # Imported here: the turn's judge reads the conversation, which reads the tools.
+        from domo_core.conversation.access_step import program_judge
+
+        policy = await load_policy(session, ctx.policy)
+        decision = await program_decision(
+            session,
+            ctx.actor,
+            described(name),
+            policy,
+            now,
+            judge=program_judge(ctx, ctx.actor),
+            things=touched.ids,
+            unknown_things=touched.unknown,
+            things_unread=touched.unread,
+        )
+        match decision:
+            case Allow(rule=None):
+                return
+            case Refuse():
+                raise InvalidArguments("not_possible", _NOT_THEIRS_TO_SET)
+            case _:
+                raise InvalidArguments("not_possible", _NEEDS_A_YES_TO_SET)
+
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
         given = self._given(arguments, ctx)
         now = ctx.clock()
@@ -1877,6 +1919,14 @@ class MadeToolLaunchWhen:
                     f"{_TOO_MANY}; {settings.told('triggers_per_tool', most)}",
                     setting=("triggers_per_tool", most),
                 )
+            # The right is judged now, when it is set (design of step 3, part 3.8, review C2):
+            # this launch, these things, for this person, as if it were asked now. Its key
+            # then holds those things alone.
+            touched = await touched_by(
+                session, tool.id, operations_of(tool.operations), given.arguments
+            )
+            if not given.house:
+                await self._judged_now(session, ctx, tool.name, touched, now)
             zone = await household_zone(session)
             # Set now: an arrival trigger fires for the people who join from then on. It
             # launches its tool for the person of the turn, or for the house.
@@ -1911,7 +1961,12 @@ class MadeToolLaunchWhen:
             await session.flush()
             # Judged now, with this call: each time it fires, level 0 alone reads this grant.
             await keep_for_trigger(
-                session, ctx.actor, trigger.id, trigger.for_person_id, f"{MADE_PREFIX}{tool.name}"
+                session,
+                ctx.actor,
+                trigger.id,
+                trigger.for_person_id,
+                f"{MADE_PREFIX}{tool.name}",
+                things=touched.ids,
             )
             result: JsonObject = {
                 "id": str(trigger.id),
