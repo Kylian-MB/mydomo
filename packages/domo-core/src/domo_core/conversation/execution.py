@@ -1415,6 +1415,16 @@ async def _through_access(
             return await _recorded(
                 ctx, reply_id, record, action=action, actor=ctx.actor, idea_reason=idea_reason
             )
+    his = await access_step.his_side_of(ctx, action)
+    if isinstance(his, str):
+        record = undecided_record(tool_name, action.action_type, his)
+        return await _recorded(ctx, reply_id, record, idea_reason=idea_reason)
+    if his is not None:
+        # His own word in their turn: a lock on him stops it, whatever they may (B17, R29).
+        record = _refused(tool_name, action.action_type, _ACCESS_REFUSALS[his.reason], side="domo")
+        return await _recorded(
+            ctx, reply_id, record, action=action, actor=domo_actor(), idea_reason=idea_reason
+        )
     outcome = asked_first or await access_step.decided(
         ctx,
         tool,

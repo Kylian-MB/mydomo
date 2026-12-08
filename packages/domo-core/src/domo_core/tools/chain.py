@@ -127,7 +127,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Final, cast
+from typing import Final, Protocol, cast, runtime_checkable
 
 import anyio
 from sqlalchemy import select
@@ -631,15 +631,28 @@ def _shown_to(actor: Actor, ctx: ToolContext) -> frozenset[str]:
     return frozenset(definition.name for definition in tools_for(actor, ctx.registry, ctx.policy))
 
 
-def _checked_later(step: _Step) -> DescribedAction:
+@runtime_checkable
+class _MaybeHis(Protocol):
+    """A tool whose call may be the assistant's own word in a person's turn (``tools.notes``)."""
+
+    def as_domo(self, arguments: JsonObject) -> bool: ...
+
+
+def _checked_later(step: _Step, ctx: ToolContext) -> DescribedAction:
     """What level 0 reads of a step checked in its turn, whose target is not known yet: its type
-    alone (part 3.8: the base and the locks read it again when it runs)."""
+    alone (part 3.8: the base and the locks read it again when it runs), and whether it is the
+    assistant's own word too, so that what holds him back refuses it now (B17)."""
     return DescribedAction(
         connector="core",
         action_type=step.tool.action_type,
         target=None,
         effect="message",
         destination="household",
+        also_domo=(
+            isinstance(step.tool, _MaybeHis)
+            and step.tool.as_domo(step.arguments)
+            and not ctx.on_his_own
+        ),
     )
 
 
@@ -831,7 +844,7 @@ class DoInOrder:
                 )
                 async with ctx.session_factory() as session:
                     asked, answer = await step_answer(
-                        session, step_asking, _checked_later(step), ctx.policy, now,
+                        session, step_asking, _checked_later(step, ctx), ctx.policy, now,
                         local_now=local,
                     )  # fmt: skip
                 answers.append(answer)

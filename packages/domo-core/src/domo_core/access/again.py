@@ -43,6 +43,24 @@ async def held_back(
     through when the exception the assistant named is one the owner's words allow
     (``people.directives.refusal_for``: only he names one). Reads only."""
     held = await binding(session, actor, action, policy, now, things, his_act=his_act)
+    if isinstance(held, No):
+        return held
+    return await his_side(session, actor, action, policy, now)
+
+
+async def his_side(
+    session: AsyncSession,
+    actor: Actor,
+    action: DescribedAction,
+    policy: PolicyTables,
+    now: datetime,
+) -> No | None:
+    """For an act of a person's that is the assistant's own too (``DescribedAction.also_domo``: a
+    note in his name, ruling R29), what holds him back on it (the base, a lock on him without a
+    condition): the stricter of the two stands (B17). ``None`` for any other act. Reads only."""
+    if not action.also_domo or actor.subject != "person":
+        return None
+    held = await binding(session, domo_actor(), action, policy, now)
     return held if isinstance(held, No) else None
 
 
@@ -92,6 +110,9 @@ async def at_the_yes(
     local = now.astimezone(settings.time_zone) if settings.time_zone else now
     asking = Asking(actor, "written", things=tuple(things))
     question = await gather(session, asking, action, policy, now, local_now=local)
+    his = await his_side(session, actor, action, policy, now)
+    if his is not None:
+        return Stop(his.reason, his.said, his.rule_id)
     held = holds_back(question, answered)
     match held:
         case None:

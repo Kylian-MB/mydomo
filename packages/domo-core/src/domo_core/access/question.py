@@ -29,7 +29,7 @@ from uuid import UUID
 from sqlalchemy import Text, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.access.actor import DOMO_SUBJECT_ID, Actor
+from domo_core.access.actor import DOMO_SUBJECT_ID, Actor, domo_actor
 from domo_core.access.level0 import (
     NOWHERE,
     READS,
@@ -492,6 +492,10 @@ async def gather(
     # the assistant never gives back what the owner withdrew); a voice nobody knows is refused
     # by the base already.
     directive = None if who.kind == "someone" else await refusal_for(session, actor, action, now)
+    if directive is None and action.also_domo and who.kind == "person":
+        # A person's act that is the assistant's own too: a directive that refuses him holds
+        # it, whoever asked, the owner included (B17, ruling R29).
+        directive = await refusal_for(session, domo_actor(), action, now)
     return Question(
         who=who,
         action_type=action.action_type,

@@ -29,6 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor, Role, as_role, asked_as
+from domo_core.access.again import his_side
 from domo_core.access.decide import Judge, Outcome, from_verdict
 from domo_core.access.level0 import (
     Answer,
@@ -158,7 +159,9 @@ async def step_answer(
     """Level 0 alone on a step of a chain, asked as ``asking`` says (``in_chain`` for a step
     decided with the facts of the ask): the facts, and the answer. Reads only."""
     question = await gather(session, asking, action, policy, now, local_now)
-    return question, decide(question)
+    # A step that is the assistant's own act too is refused by what holds him back (B17).
+    his = await his_side(session, asking.actor, action, policy, now)
+    return question, decide(question) if his is None else his
 
 
 @dataclass(frozen=True)

@@ -161,11 +161,6 @@ async def test_from_me_as_a_step_of_a_person_s_chain_is_judged_both_ways_and_lef
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ledger B17: nothing reads DescribedAction.also_domo any more, so a note 'from me' in "
-    "a person's turn is never judged on the assistant's side (a lock on him does not hold)",
-)
 async def test_from_me_in_a_chain_refused_on_his_side_stops_the_chain_before_any_step(
     owner_chat: ChatPilot, adult_chat: ChatPilot, session_factory, lock_access, count_notes
 ):
@@ -181,11 +176,6 @@ async def test_from_me_in_a_chain_refused_on_his_side_stops_the_chain_before_any
     assert [row for row in decided if row.status == "done"] == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ledger B17: nothing reads DescribedAction.also_domo any more, so a note 'from me' in "
-    "a person's turn is never judged on the assistant's side (a lock on him does not hold)",
-)
 async def test_from_me_after_a_wait_is_judged_on_his_side_when_the_chain_is_planned(
     owner_chat: ChatPilot, session_factory, lock_access, count_notes
 ):
@@ -407,11 +397,6 @@ async def test_a_lock_on_him_stops_his_notes_on_his_own_and_no_person_s(
     assert await count_notes() == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ledger B17: nothing reads DescribedAction.also_domo any more, so a note 'from me' in "
-    "a person's turn is never judged on the assistant's side (a lock on him does not hold)",
-)
 async def test_a_lock_on_him_stops_his_word_in_a_person_s_turn(
     owner_chat: ChatPilot, adult_chat: ChatPilot, lock_access, count_notes
 ):

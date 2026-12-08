@@ -737,11 +737,6 @@ async def test_the_assistants_own_act_asked_by_an_adult_is_refused(session, add_
     assert _directive_refusal(await _decide(session, actor_of(dana), action))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ledger B17: nothing reads also_domo, so the owner's request of the assistant's own "
-    "act is decided as the owner's alone, whom no directive refuses",
-)
 async def test_the_assistants_own_act_asked_by_the_owner_is_refused_on_his_side(
     session, add_person
 ):

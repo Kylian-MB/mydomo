@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
-from domo_core.access.again import binding
+from domo_core.access.again import binding, his_side
 from domo_core.access.chain import judge_chain
 from domo_core.access.decide import (
     Approver,
@@ -194,6 +194,24 @@ async def held_for(
             logger.error("What holds a person back could not be read (%s)", type(error).__name__)
             return "not_read"
     logger.error("Reading what holds a person back took too long")
+    return "took_too_long"
+
+
+async def his_side_of(ctx: ToolContext, action: DescribedAction) -> No | Undecided | None:
+    """What holds the assistant back on a person's act that is his own too (``also_domo``,
+    ``access.again.his_side``, B17); ``None``: nothing does, or it is not his."""
+    if not action.also_domo or ctx.actor.subject != "person":
+        return None
+    with anyio.move_on_after(_FACTS_SECONDS):
+        try:
+            async with ctx.session_factory() as session:
+                return await his_side(session, ctx.actor, action, ctx.policy, ctx.clock())
+        except Exception as error:
+            logger.error(
+                "What holds the assistant back could not be read (%s)", type(error).__name__
+            )
+            return "not_read"
+    logger.error("Reading what holds the assistant back took too long")
     return "took_too_long"
 
 
