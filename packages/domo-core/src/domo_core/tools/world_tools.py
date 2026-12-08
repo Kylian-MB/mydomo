@@ -23,6 +23,7 @@ Both are Domo's own knowledge, in anyone's turn, like his memory: never judged n
 own in a turn he acts in on his own.
 """
 
+import re
 import uuid
 from dataclasses import asdict
 from typing import Final, Literal, cast
@@ -301,7 +302,37 @@ async def _opens(arguments: JsonObject, ctx: ToolContext) -> bool:
     return (
         any(arguments.get(name) is not None for name in _OPENING)
         or await _loosening(arguments, ctx)
-        or (ctx.outside_text and any(arguments.get(name) is not None for name in _NAMING))
+        or (
+            ctx.outside_text
+            and any(arguments.get(name) is not None for name in _NAMING)
+            and not _their_own_room_names(arguments, ctx)
+        )
+    )
+
+
+def _their_own_room_names(arguments: JsonObject, ctx: ToolContext) -> bool:
+    """Whether a call only adds to a room other names the person said in this turn (« allume
+    le salon », and « salon » given to the Living room): their words, not the outside's, so not
+    judged after outside words (third check V3: the judge read it as opening rights, and the
+    name the next person would reuse was never written). A rename, a name taken away, a thing's
+    name, or a name they did not say stays judged (review-3 X5)."""
+    names = arguments.get("names")
+    if (
+        arguments.get("place_name") is None
+        or not isinstance(names, list)
+        or not names
+        or any(arguments.get(name) is not None for name in ("name", "drop_names"))
+    ):
+        return False
+    said = [message.casefold() for message in ctx.said_messages]
+    return all(
+        isinstance(name, str)
+        and name.strip()
+        and any(
+            re.search(rf"(?<!\w){re.escape(name.strip().casefold())}(?!\w)", message)
+            for message in said
+        )
+        for name in cast(list[object], names)
     )
 
 

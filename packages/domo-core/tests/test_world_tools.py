@@ -680,6 +680,28 @@ async def test_a_name_written_after_outside_words_is_judged_as_before(
     assert await turns.actions() == [("world.look", "done"), ("world.set", "refused")]
 
 
+@pytest.mark.parametrize(
+    ("said", "judged"),
+    [("Allume le salon.", 0), ("Allume la cuisine.", 1)],
+    ids=["their_word", "not_their_word"],
+)
+async def test_a_room_s_other_name_the_person_said_is_written_after_outside_words(
+    chat_server, owner_member, settings, gk_client, said: str, judged: int
+):
+    """Third check V3: « allume le salon », the room is the Living room; « salon » given to it
+    after the tool's words is the person's own word, written with no judge, and the next one who
+    says it finds the room. A name they did not say is judged as before (review-3 X5)."""
+    turns = Turns(chat_server, owner_member, settings, gk_client)
+    await a_hostile_house(chat_server.session_factory, chat_server.clock)
+    look = ToolCall("c1", "world_look", '{"words": "lamp"}')
+    name = ToolCall("c2", "world_set", json.dumps({"place_name": HOSTILE_ROOM, "names": ["salon"]}))
+    model = Obeys([look], [name], ["Voilà."])
+    await turns.run(model, said)
+    assert model.judged == judged
+    written = "done" if judged == 0 else "refused"
+    assert await turns.actions() == [("world.look", "done"), ("world.set", written)]
+
+
 async def test_naming_a_kind_after_outside_words_still_changes_nothing(
     chat_server, owner_member, settings, gk_client
 ):
