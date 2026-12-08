@@ -426,3 +426,18 @@ def test_the_starting_marks_are_the_design_s():
         "opens"
     ] * 3
     assert danger("climate", None) == "no"
+
+
+async def test_a_lock_on_someone_binds_an_unsure_voice(session, house):
+    # Design 3.8, "une voix pas sûre" (review I6, R71): the lock that replaced the setting binds a
+    # voice the house is not sure of, which may be someone it does not know; a sure voice is free.
+    await grants.set_lock(
+        session, _actor(house["owner"]), On("someone"), "type", GESTURE.action_type, "not unknown"
+    )
+    await session.flush()
+    things = (house["light"].id,)
+    unsure = Asking(_actor(house["alex"], standing="unsure"), "voice", house["living"].id, things)
+    outcome = await _decide(session, unsure, FakeJudge(Verdict("do")))
+    assert isinstance(outcome, Stop) and outcome.reason == "lock"
+    sure = Asking(_actor(house["alex"]), "voice", house["living"].id, things=things)
+    assert isinstance(await _decide(session, sure, FakeJudge(Verdict("do"))), Go)

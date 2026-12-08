@@ -433,7 +433,8 @@ async def rules_of(
     not_counting: UUID | None = None,
 ) -> tuple[Rule, ...]:
     """The grants and locks in force on who asks: on them, their roles and everyone (a person);
-    on "someone" and everyone (a voice nobody knows); on the assistant, and everyone's locks
+    on "someone" and everyone (a voice nobody knows; a person the house is not sure of is bound by
+    the locks on "someone" too); on the assistant, and everyone's locks
     ("nobody touches the heating" binds his ideas too). Nobody locks the owner: only the locks he
     set himself bind him. ``grant_ids``: the grants given to them themselves that count (a
     chain's, at its ask; a trigger's, at its launch); one of theirs not among them is left out. A
@@ -453,6 +454,10 @@ async def rules_of(
                 table.role_id.in_(who.roles),
                 table.subject_kind == "everyone",
             )
+            if who.unsure and table is AccessLock:
+                # A voice the house is not sure of may be someone it does not know: a lock on
+                # "someone" binds it too (design 3.8, "une voix pas sûre"; review I6, R71).
+                on = or_(on, table.subject_kind == "someone")
         query = select(table).where(on, table.ended_at.is_(None))
         if who.owner and table is AccessLock:
             query = query.where(table.set_by == f"person:{who.person_id}")
