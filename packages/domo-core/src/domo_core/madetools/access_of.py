@@ -26,7 +26,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
 from domo_core.access.decide import Ask, Go, Stop, Verdict, asked_first, from_verdict
-from domo_core.access.level0 import AskFirst, No, NoRule, Question, Yes, covering_grant, decide
+from domo_core.access.level0 import (
+    AskFirst,
+    No,
+    NoRule,
+    Question,
+    Yes,
+    covering_grant,
+    decide,
+    unread_under_a_lock,
+)
 from domo_core.access.question import Asking, gather
 from domo_core.actions.catalog import PROGRAM_BEGIN, PolicyTables, is_made
 from domo_core.actions.described import DescribedAction
@@ -110,6 +119,7 @@ async def program_decision(
                 and mine
                 and his_tools
                 and not (judge is not None and question.risky)
+                and not unread_under_a_lock(question)
             ):
                 # The assistant's own tools are his: launched for the house, a tool of his goes
                 # once the base and the locks let it, as his rights opened every

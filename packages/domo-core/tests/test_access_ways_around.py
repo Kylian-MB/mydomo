@@ -14,7 +14,7 @@ from domo_core.access.actor import domo_actor
 from domo_core.access.decide import Verdict
 from domo_core.access.grants import keep_for_trigger
 from domo_core.access.level0 import NoRule, Question
-from domo_core.access.models import AccessGrant
+from domo_core.access.models import AccessGrant, AccessLock
 from domo_core.accounts.actors import actor_of
 from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.actions.described import DescribedAction
@@ -382,6 +382,30 @@ async def test_his_idea_in_a_program_on_what_opens_reads_his_judge_as_a_direct_c
     assert light == Allow()
     assert unjudged == Allow()
     assert len(asked) == 1
+
+
+async def test_his_own_unread_gesture_for_the_house_does_not_pass_a_lock_on_a_thing(
+    session_factory,
+):
+    # Review-3 X7: outside a turn, his tool for the house that does not say on what it acts goes
+    # by itself, unless a lock on a thing holds him back: it may be on that thing.
+    _, _tool = await _house(session_factory, TARGETED)
+    lock = await _thing(session_factory, "lock.front")
+    async with session_factory() as session:
+        policy = await load_policy(session, DEFAULT_POLICY)
+        free = await program_decision(
+            session, domo_actor(), _beginning(), policy, NOW, judge=None, things_unread=True
+        )
+        session.add(
+            AccessLock(subject_kind="assistant", scope_kind="thing", scope=str(lock),
+                       reason="not the door", set_by="domo")
+        )  # fmt: skip
+        await session.flush()
+        held = await program_decision(
+            session, domo_actor(), _beginning(), policy, NOW, judge=None, things_unread=True
+        )
+    assert free == Allow()
+    assert held != Allow()
 
 
 # --- I4: the judge's answer is kept for what it read ----------------------------------------------

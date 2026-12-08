@@ -519,3 +519,18 @@ def test_a_lock_on_beginning_holds_on_a_gesture_whose_things_are_not_known() -> 
         rules=(_lock("type", "program.begin"),),
     ))  # fmt: skip
     assert isinstance(answer, No) and answer.reason == "lock"
+
+
+# --- a gesture whose things are not known reads no lock (review-3 X7) -------------------------
+
+
+def test_the_owner_surely_present_does_not_pass_an_unread_gesture_he_locked_a_thing_against() -> (
+    None
+):
+    # The owner locked the front door against himself: a gesture that does not say on what it
+    # acts may be on it, which no lock can be read on. It does not go by itself.
+    mine = Rule(uuid4(), "lock", "thing", str(FRONT_DOOR.id))
+    free = _ask(OWNER, where=_in(HALL), things_unread=True)
+    assert decide(free) == Yes("owner")
+    locked = _ask(OWNER, where=_in(HALL), things_unread=True, rules=(mine,))
+    assert not isinstance(decide(locked), Yes)

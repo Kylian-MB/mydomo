@@ -587,7 +587,12 @@ def _one(question: Question, thing: ThingFacts | None) -> Answer:
         return NoRule(("the house is not sure who speaks",), doubt="who")
     theirs = None if thing is None else thing.whose()
     someone_elses = question.whose == "other" or (theirs is not None and theirs != who.person_id)
-    if who.owner and not someone_elses and (not question.risky or question.where.sure):
+    if (
+        who.owner
+        and not someone_elses
+        and (not question.risky or question.where.sure)
+        and not unread_under_a_lock(question)
+    ):
         # Away, or without a sure presence, what harms or opens goes to the judge (3.6, 3.7).
         return Yes("owner")
     if question.effect.opens_rights:
@@ -601,6 +606,19 @@ def _one(question: Question, thing: ThingFacts | None) -> Answer:
     if thing is not None and question.where == NOWHERE:
         why = "where they are is not known"
     return NoRule((why,))
+
+
+def unread_under_a_lock(question: Question) -> bool:
+    """Whether a gesture that does not say on what it acts may be on a thing a lock in force holds
+    back for them (a lock on a thing, a room or a kind): no such lock can be read on it, so
+    nothing lets it go by itself, the owner surely present or his own tools neither (review-3
+    X7)."""
+    return question.things_unread and any(
+        rule.kind == "lock"
+        and rule.scope_kind in ("thing", "place", "kind")
+        and _lock_holds(rule, question)
+        for rule in question.rules
+    )
 
 
 def _together(answers: Iterable[tuple[ThingFacts | None, Answer]]) -> Answer:
