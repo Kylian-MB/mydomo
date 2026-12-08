@@ -78,6 +78,11 @@ def test_the_replies_are_one_line_per_request():
     assert read_replies("1: do\n2: change tomorrow\n3: maybe", 3) == {1: "do", 2: "change"}
     assert read_replies("1: do\n1: do_not", 1) == {}
     assert read_replies("4: do", 3) == {}
+    # The live evaluation (review C1): a word followed by its reason is still read.
+    assert read_replies("1: do: they said yes\n2: do_not, they said no", 2) == {
+        1: "do",
+        2: "do_not",
+    }
 
 
 def test_silent_what_is_undone_free_and_nobodys_else_goes():

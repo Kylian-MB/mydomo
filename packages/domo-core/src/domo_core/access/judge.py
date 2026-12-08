@@ -24,6 +24,7 @@ examples, part 3.4).
 
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
@@ -103,6 +104,9 @@ def read_verdict(text: str) -> tuple[Verdict, str] | None:
     return max(found, key=lambda one: (order.index(one[0].verdict), one[0].doubt == "who"))
 
 
+_REPLY_WORD: Final = re.compile(r"[a-z_]+")
+
+
 def read_replies(text: str, count: int) -> dict[int, Reply]:
     """The ``reply`` case: one line per request, ``<n>: do|ask|do_not|change``; a request with
     no line, or a line read twice, is left out (the code then asks again)."""
@@ -113,7 +117,9 @@ def read_replies(text: str, count: int) -> dict[int, Reply]:
         if not colon or not number.strip().isdigit():
             continue
         n = int(number.strip())
-        said = word.strip().casefold().split(" ")[0] if word.strip() else ""
+        # The word, whatever follows it ("1: do: they said yes", "1: do_not, no").
+        found = _REPLY_WORD.match(word.strip().casefold())
+        said = found.group(0) if found else ""
         if not 1 <= n <= count or said not in ("do", "ask", "do_not", "change"):
             continue
         if n in seen:
