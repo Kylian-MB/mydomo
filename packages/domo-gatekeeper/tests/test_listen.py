@@ -219,7 +219,11 @@ async def test_the_opening_is_sent_with_the_secret_put_in_and_events_come_projec
     assert far.received[1]["type"] == "subscribe_events"
     # Only the kept paths, under the names the core gave them.
     assert events == [{"entity": "light.kitchen", "state": "on"}]
-    assert batches[-1].state in ("open", "opened") and batches[-1].dropped == 0
+    # The first opening is said once (R36), in the batch that brings the event or before it;
+    # every other batch is open (review W9: no state but these two, and never twice opened).
+    states = [batch.state for batch in batches]
+    assert states.count("opened") == 1 and set(states) <= {"open", "opened"}
+    assert batches[-1].dropped == 0
 
 
 async def test_the_first_opening_is_said_once_the_subscription_holds(vault):
