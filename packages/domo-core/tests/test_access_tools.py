@@ -239,3 +239,25 @@ async def test_an_empty_window_is_refused_and_an_end_is_the_households_time(
     assert record.status == "done", record.model_result
     [given] = [g for g in await _rows(session_factory, AccessGrant) if g.scope == "note.keep"]
     assert (given.hours_from, given.hours_to) == (9 * 60, 17 * 60)
+
+
+async def test_access_give_keeps_hours_in_minutes_and_refuses_an_empty_window(
+    session_factory, judged: FakeJudge
+):
+    """Review B8: ``access_give`` with hours keeps them in minutes of the day, past midnight
+    too; from and to the same hour is no window and is refused, with what to do instead."""
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    record = await handle_tool_call(
+        _call("access_give", person="Dana", action="note.leave", hours=[22, 6], reason="nights"),
+        ctx=ctx, reply_id=reply_id,
+    )  # fmt: skip
+    assert record.status == "done", record.model_result
+    [grant] = await _rows(session_factory, AccessGrant)
+    assert (grant.hours_from, grant.hours_to) == (22 * 60, 6 * 60)
+    empty = await handle_tool_call(
+        _call("access_give", person="Dana", action="note.leave", hours=[8, 8], reason="x"),
+        ctx=ctx, reply_id=reply_id,
+    )  # fmt: skip
+    assert empty.status == "invalid" and "all day" in json.dumps(empty.model_result)
+    assert len(await _rows(session_factory, AccessGrant)) == 1

@@ -636,3 +636,39 @@ async def test_a_step_reads_the_locks_that_ask_set_since_its_chain_was_asked(ses
         session, _actor(sam), GESTURE, POLICY, NOW, light, since=asked_at + timedelta(days=1)
     )
     assert before is None
+
+
+async def test_the_gate_reads_a_timed_lock_in_utc_when_no_time_zone_is_set(session, house):
+    """Review B8: with no time zone set, the gate reads a timed lock in UTC, as ``decide_now``
+    does: a lock from 20:00 to 07:00 does not hold at 18:00 UTC, and holds at 21:00."""
+    from domo_core.access.gate import gate_of
+
+    sam = house["sam"]
+    await grants.set_lock(session, _actor(house["alex"]), On("person", sam.id), "type", HOME,
+                          "bedtime", Bounds(hours=(20 * 60, 7 * 60)))  # fmt: skip
+    day = await gate_of(session, _actor(sam), POLICY, NOW)
+    assert day.open(HOME)
+    night = await gate_of(session, _actor(sam), POLICY, NOW + timedelta(hours=3))
+    assert not night.open(HOME)
+
+
+async def test_a_timed_lock_follows_the_household_s_summer_time(session, house):
+    """Review B8: the household's time zone with its summer time. In Brussels a lock from 20:00
+    to 07:00 holds at 18:30 UTC in July (20:30 there) and not in January (19:30 there)."""
+    sam = house["sam"]
+    await update_policy_setting(
+        session, key="household.time_zone", value="Europe/Brussels", by=house["owner"].id,
+        now=NOW,
+    )  # fmt: skip
+    lock = await grants.set_lock(session, _actor(house["alex"]), On("person", sam.id), "thing",
+                                 str(house["light"].id), "bedtime",
+                                 Bounds(hours=(20 * 60, 7 * 60)))  # fmt: skip
+    asking = Asking(_actor(sam), "voice", house["living"].id, things=(house["light"].id,))
+
+    async def held_at(at: datetime) -> bool:
+        outcome = await decide_now(session, asking, GESTURE, POLICY, FakeJudge(Verdict("do")), at)
+        return isinstance(outcome, Stop) and outcome.rule_id == lock.id
+
+    # 18:30 UTC is 20:30 in summer (UTC+2) and 19:30 in winter (UTC+1).
+    assert await held_at(datetime(2026, 7, 1, 18, 30, tzinfo=UTC))
+    assert not await held_at(datetime(2026, 1, 15, 18, 30, tzinfo=UTC))

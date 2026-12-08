@@ -102,15 +102,16 @@ async def gate_of(
     in_their_turn: bool = True,
 ) -> Gate:
     """The gate of ``actor`` now: their roles, the grants and locks on them, in the household's
-    time (unknown: a timed lock holds and a timed grant does not). ``in_their_turn``: the person
-    asks in their own turn (a turn the assistant acts in on his own is not theirs). Reads only."""
+    time (with no time zone set, UTC, as ``access.decide`` reads it: review B8).
+    ``in_their_turn``: the person asks in their own turn (a turn the assistant acts in on his own
+    is not theirs). Reads only."""
     settings = await load_policy_settings(session)
-    local = now.astimezone(settings.time_zone) if settings.time_zone else None
+    local = now.astimezone(settings.time_zone) if settings.time_zone else now
     roles: frozenset[UUID] = frozenset()
     if actor.subject == "person":
         roles = await roles_of(session, actor.person_id)
     who = who_of(actor, roles)
-    rules = await rules_of(session, who, local_now=local or now)
+    rules = await rules_of(session, who, local_now=local)
     return Gate(who, rules, policy, local, in_their_turn)
 
 
