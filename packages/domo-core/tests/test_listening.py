@@ -479,6 +479,7 @@ async def test_events_the_gatekeeper_dropped_are_caught_up_once(session_factory,
     await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
+    gatekeeper.says_opened = False  # the drop's catch-up alone, not the first opening's
     sandbox = by_program(house=by_do(sync=answered(SYNC_BEGIN, LISTEN)))
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with supervising(deps, gatekeeper):

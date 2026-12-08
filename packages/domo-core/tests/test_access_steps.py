@@ -105,9 +105,12 @@ def _within(counted: Counted, model_calls: int) -> None:
     """One action decided: five steps at most, ``model_calls`` model calls, as measured and as
     the answer says."""
     [outcome] = counted.outcomes
-    # The facts, level 0, the judge, and whom to ask when it asks.
-    crossed = counted.facts + counted.level0 + counted.judged + isinstance(outcome, Ask)
-    assert (counted.facts, counted.level0) == (1, 1)
+    # The facts, level 0, the judge, and whom to ask when it asks. After the judge's "do", what
+    # holds the person back is read again (B18): a second reading of the facts, inside the
+    # judge's step, and a step of its own only when it stops the act.
+    again = isinstance(outcome, Go) and outcome.by == "judge"
+    crossed = counted.facts - again + counted.level0 + counted.judged + isinstance(outcome, Ask)
+    assert (counted.facts, counted.level0) == (1 + again, 1)
     assert counted.judged == counted.model_calls == model_calls <= MOST_MODEL_CALLS
     assert crossed <= MOST_STEPS and outcome.steps <= MOST_STEPS
     assert outcome.model_calls == model_calls
