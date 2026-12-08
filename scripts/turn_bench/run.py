@@ -105,6 +105,7 @@ import secrets
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -586,6 +587,18 @@ class Stack:
     def down(self) -> None:
         self.compose("down", "--volumes", "--remove-orphans", timeout=300.0)
 
+    def new_conversation(self, person_id: str) -> None:
+        """A new conversation for ``person_id``, as the product makes one when a person has
+        none: their next message goes to it, with nothing said before (third check V4: a new
+        conversation per pass for the owner too). The bench's own person, nobody real."""
+        done = self.exec(
+            "db",
+            ["psql", "--username=domo", "--dbname=domo", "--no-psqlrc", "--command",
+             f"INSERT INTO conversations (person_id) VALUES ('{uuid.UUID(person_id)}')"],
+        )  # fmt: skip
+        if done.returncode != 0:
+            raise RuntimeError("a new conversation of the measure could not be made")
+
     def rows(self, query: str) -> list[dict[str, object]]:
         """What ``query`` selects, each row a JSON object (read only)."""
         whole = f"SELECT coalesce(json_agg(t), '[]'::json) FROM ({query}) t"
@@ -831,6 +844,8 @@ def _one_pass(
     stack.house("POST", start)
     if asked.by == "owner":
         person_id, username, password = owner_of(stack), seed.OWNER_USERNAME, owner_password
+        # A new conversation per pass, his messages before it in another (third check V4).
+        stack.new_conversation(person_id)
     else:
         password = secrets.token_urlsafe(18)
         person_id, username = seed.new_person(stack, one.index, password)
