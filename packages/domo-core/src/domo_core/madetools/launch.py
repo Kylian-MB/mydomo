@@ -105,10 +105,8 @@ from domo_core.accounts.sessions import is_active
 from domo_core.actions.catalog import (
     MADE_FACTS_WITHOUT_A_YES,
     MADE_PREFIX,
-    NO_RISK,
     THINGS_FACT,
     PolicyTables,
-    Risks,
 )
 from domo_core.actions.described import DescribedAction, FactValue
 from domo_core.actions.open_catalog import load_policy
@@ -133,8 +131,6 @@ from domo_core.madetools.schema import schema_problem, unsupported
 from domo_core.madetools.service import count_launch, set_aside
 from domo_core.madetools.settings import all_values, hit, told
 from domo_core.madetools.touched import NOTHING, Touched, touched_by
-from domo_core.outward.literal import is_an_address, literal_zone
-from domo_core.outward.service import open_for
 from domo_core.people.sealed import SealedLinks
 from domo_core.prompts import ToolWake
 from domo_core.sandbox_client import Sandbox, SandboxBusy, SandboxNotHere, SandboxUnavailable
@@ -553,36 +549,6 @@ async def _launched(
     if steps is not None:
         steps.done("woken")
     return launched
-
-
-def _in_the_house(host: str) -> bool:
-    """Whether ``host`` is, as written, an address of the house: a name's zone is found only when
-    it is sent (the gatekeeper's), so it is not known at a launch."""
-    return is_an_address(host) and literal_zone(host) == "house"
-
-
-async def reach_of(session: AsyncSession, tool: MadeTool) -> Risks | None:
-    """Every risk a launch of ``tool`` may reach by its own means, read at the launch (ruling T22,
-    round 2): the risks its operations declare, all of them, when nothing it holds can go beyond
-    them; ``None`` (the barrier then reads it as sensitive, ``barrier.may_act_weakly``) when
-    something can, or cannot be known now: it declares no operation, an operation names an
-    account (a request through one may write: it cannot be undone), an address that is not the
-    house's by its literal, or an address is open for it that is not (on the host machine
-    aside). A tool it launches in turn is decided on its own, with the same doubt (``ForWhom``),
-    and what it would launch later is refused it (``means``: ruling T22, round 3)."""
-    operations = operations_of(tool.operations)
-    if not operations:
-        return None
-    for operation in operations.values():
-        if operation.accounts or not all(_in_the_house(host) for host, _ in operation.addresses):
-            return None
-    opened = await open_for(session, tool.name)
-    if any(not (address.on_host or _in_the_house(address.host)) for address in opened):
-        return None
-    reached = NO_RISK
-    for operation in operations.values():
-        reached |= operation.risks
-    return reached
 
 
 async def _person_now(session: AsyncSession, person: Person, now: datetime) -> Person | None:

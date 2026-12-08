@@ -1544,72 +1544,8 @@ ROLE_MAY_DENY: Final[frozenset[str]] = frozenset({"household.leave", "people.for
 # not have by default (``DOMO_NOT_BY_DEFAULT``). Every open kind joins it (``load_policy``).
 DOMO_ACTIONS: Final[frozenset[str]] = KNOWN_ACTIONS - OWNER_ONLY_ACTIONS - DOMO_NOT_BY_DEFAULT
 
-# What is sensitive (spec 6.12, the seam of the voice): what a speaker the code is not sure of
-# never gets on a weak clue alone (``barrier.may_act_weakly``, which ``barrier.decide`` reads).
-# The owner's rule it serves: ordinary things from an unsure speaker are done; for these the
-# assistant judges first, and asks a proof only on a real doubt. Derived from the catalog's own
-# sets, so that a type added to one of them is sensitive at once:
-NOT_WEAKLY: Final[frozenset[str]] = (
-    # the owner's own (rules, rights, succession, the level of models, a house account shared,
-    # his directives) and who may do what (the household, devices entrusted, keys, limits);
-    OWNER_ONLY_ACTIONS
-    | PERMISSION_TYPES
-    # the people, their roles, accesses and directives, and reading them;
-    | PEOPLE_GESTURES
-    | PEOPLE_READ_ACTIONS
-    | OWNER_DIRECTIVE_ACTIONS
-    | {"people.forget_me", "household.show_link", "household.leave"}
-    # the rights to read: who agrees for a child, what is set for the whole house;
-    | {CHILD_AGREE, HOUSE_SET}
-    # keys, accounts and their secrets; opening an address, a port of the machine included;
-    | SECRET_TYPES
-    | OUTWARD_ACTIONS
-    | {NET_OPEN_HOST}
-    # spending, and whatever costs, leaves the house or cannot be undone; what is said in
-    # someone's name;
-    | {"spending.limit", "spending.show"}
-    | {
-        action_type
-        for action_type, risks in CODE_RISKS.items()
-        if risks.costs or risks.outward or risks.irreversible
-    }
-    | {"note.leave", "note.withdraw", "note.keep"}
-    # the person's devices;
-    | _OWN_DEVICE_ACTIONS
-    # memory deleted, rewritten or searched, what is private to the person, what weighs on how
-    # others are trusted, and another person's things;
-    | {"memory.forget", "memory.change", "memory.search"}
-    # what was kept aside of a result: it may hold anything a program gave the person;
-    | {"shelf.look"}
-    | TRUST_ACTIONS
-    | DELIVERY_ACTIONS
-    | _RECEIVED_NOTE_ACTIONS
-    | {"note.list_sent", "texts.find"}
-    | _NOBODYS_ACTIONS
-    # a yes, an agreement that lasts, and what carries other actions (the assistant's own mark,
-    # ``confirmation.own_idea``, is not a yes);
-    | (
-        {action_type for action_type in _KNOWN if action_type.startswith("confirmation.")}
-        - {"confirmation.own_idea", "confirmation.emergency"}
-    )
-    | AGREEMENT_ACTIONS
-    | {"chain.run", "chain.continue"}
-    # a plan: making one too, since it runs later as the person, sure (the voice's choice, kept
-    # at the merge: the stricter of the two); changing or dropping one;
-    | {"plan.set", "plan.change", "plan.cancel"}
-    # writing, changing, removing or timing a tool of the assistant's, and a program run by hand
-    # (launching one follows the risks of its operation: ``barrier.may_act_weakly``).
-    | TOOL_ACTIONS
-    | PROGRAM_ACTIONS
-    | {PROGRAM_RUN}
-    # the spoken phrase (a proof) and what was learnt of a voice; the version of a text in
-    # another language (the voice's choices, kept at the merge).
-    | {"proof.phrase_agree", "proof.phrase_change", "proof.phrase_remove", "voice.unlearn"}
-    | {"texts.language_version"}
-)
-# The ordinary things an unsure speaker may have done, written out so that a test compares them
-# with what the catalog leaves (``KNOWN_ACTIONS - NOT_WEAKLY - PROGRAM_REQUESTS``: what a running
-# program asks follows its risks). The person's own texts and writing, their name and the names
+# The ordinary things an unsure speaker may have done (``conversation.turn``). The person's own
+# texts and writing, their name and the names
 # they use, the assistant's choices of models, a memory kept, a plan or a reminder of their own,
 # a complaint and its question, and the assistant's own mark.
 WEAKLY_FINE: Final[frozenset[str]] = frozenset(

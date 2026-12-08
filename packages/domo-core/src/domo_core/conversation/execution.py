@@ -109,7 +109,7 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Final, Literal, Protocol, cast, runtime_checkable
+from typing import TYPE_CHECKING, Final, Literal, cast
 
 import anyio
 from domo_common.timing import Steps, timing_logger
@@ -132,7 +132,6 @@ from domo_core.actions.catalog import (
     PROGRAM_RUN,
     SILENT_YET_HIS_IDEA,
     WARNED_FACTS,
-    Risks,
     is_made,
     is_silent,
 )
@@ -194,31 +193,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 # The times of the steps (``domo_common.timing``): ids, names of steps and milliseconds.
 _timing = timing_logger("domo_core")
-
-
-@runtime_checkable
-class DeclaresRisks(Protocol):
-    """A tool whose launch says every risk it may reach (a tool Domo made,
-    ``madetools.offered``, ``launch.reach_of``): the barrier reads them to tell whether its launch
-    is ordinary when the code is not sure of who asks (``barrier.may_act_weakly``). ``None`` when
-    it may go beyond what it declares, or that cannot be known."""
-
-    async def reach(self) -> Risks | None: ...
-
-
-@runtime_checkable
-class TellsRiskyActs(Protocol):
-    """A tool some of whose operations act in the house without being declared harmless (a tool
-    Domo made, ``madetools.offered``): what each says (his own words when he built it) is told to
-    the judge who weighs a call of it asked by someone the code is not sure of."""
-
-    def risky_acts(self) -> tuple[str, ...]: ...
-
-
-# How the judge is told what a launch may do in the house that was not declared harmless.
-RISKY_ACTS_TOLD: Final = (
-    "It acts in the house in a way not declared harmless (its own words, data): "
-)
 
 
 # How long a tool may take to describe a call, and then to run it (see ``execute_allowed``).

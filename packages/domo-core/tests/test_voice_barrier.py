@@ -21,11 +21,8 @@ from domo_core.channels.voice.speaker import voice_speaker
 from domo_core.chat.models import Conversation, Message
 from domo_core.conversation.speaker import Clue, Speaker, actor_of
 from domo_core.llm.speech.client import Print
-from domo_core.madetools.launch import ForWhom, launch, reach_of
-from domo_core.madetools.models import MadeTool
-from domo_core.madetools.settings import set_for_tool
+from domo_core.madetools.launch import ForWhom, launch
 from test_madetools_handover import add_tool as add_handover_tool
-from test_madetools_in_turn import add_tool
 from test_madetools_out import GET as OUT_GET
 from test_madetools_out import FakeOut, account, going_out, opened, sending
 
@@ -151,68 +148,9 @@ async def _household(session_factory: Any) -> tuple[Person, Person, Conversation
 LIGHT_ON: dict[str, Any] = {
     "on": {"says": "Turns the light on.", "risks": ["physical"], "harmless": True}
 }
-WITH_MAIL: dict[str, Any] = {
-    "on": {"says": "Turns the light on.", "risks": ["physical"], "harmless": True},
-    "mail": {
-        "says": "Writes to the house mail.",
-        "risks": ["physical"],
-        "harmless": True,
-        "accounts": ["mail"],
-    },
-}
 # Physical, not declared harmless: a lock (or any tool made before the declaration existed).
 DOOR: dict[str, Any] = {"open": {"says": "Unlocks the front door.", "risks": ["physical"]}}
 LIGHT_AND_DOOR: dict[str, Any] = {**LIGHT_ON, **DOOR}
-
-
-async def _lights(session_factory: Any, operations: dict[str, Any], *, alone: bool) -> MadeTool:
-    """A ready tool ``lights`` with ``operations``; ``alone``: its bounds keep it from launching
-    another tool (``chain_depth`` 1)."""
-    tool_id = await add_tool(session_factory, "lights", parameters={"type": "object"})
-    async with session_factory() as writer:
-        tool = await writer.get(MadeTool, tool_id)
-        assert tool is not None
-        tool.operations = operations
-        if alone:
-            await set_for_tool(writer, tool, {"chain_depth": 1})
-        await writer.commit()
-    async with session_factory() as reader:
-        found = await reader.get(MadeTool, tool_id)
-        assert found is not None
-        return found
-
-
-async def test_what_a_launch_may_reach_is_read_from_the_tool(session_factory: Any) -> None:
-    alone = await _lights(session_factory, LIGHT_ON, alone=True)
-    async with session_factory() as session:
-        assert await reach_of(session, alone) == HARMLESS
-        alone.operations = DOOR
-        assert await reach_of(session, alone) == Risks(physical=True)
-        alone.operations = LIGHT_AND_DOOR
-        # One risky act makes the whole launch risky.
-        assert await reach_of(session, alone) == Risks(physical=True)
-        alone.operations = WITH_MAIL
-        assert await reach_of(session, alone) is None
-        alone.operations = {}
-        assert await reach_of(session, alone) is None
-        house: dict[str, Any] = {
-            "on": {
-                "says": "x",
-                "risks": ["physical"],
-                "addresses": [{"host": "192.168.1.9", "port": 80}],
-            }
-        }
-        alone.operations = house
-        assert await reach_of(session, alone) == Risks(physical=True)
-        named: dict[str, Any] = {
-            "on": {
-                "says": "x",
-                "risks": ["physical"],
-                "addresses": [{"host": "lamp.example.com", "port": 80}],
-            }
-        }
-        alone.operations = named
-        assert await reach_of(session, alone) is None
 
 
 @pytest.mark.parametrize("standing", ["unsure", "sure"])
