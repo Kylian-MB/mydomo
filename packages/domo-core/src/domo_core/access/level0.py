@@ -44,6 +44,9 @@ from uuid import UUID
 from domo_core.access.marks import Danger
 from domo_core.actions.catalog import PROGRAM_TYPES, rights_type
 
+# The type of the corrections of the world (``tools.world_tools``).
+WORLD_SET: Final = "world.set"
+
 Whose = Literal["person", "house", "other", "assistant"]
 WhoKind = Literal["person", "someone", "assistant"]
 ScopeKind = Literal["type", "thing", "place", "kind", "operation", "all"]
@@ -458,6 +461,16 @@ def _natural_thing(question: Question, thing: ThingFacts) -> bool:
         return True
     # A common room is a room that exists and is nobody's: a thing with no room is not in one.
     common = thing.place_id is not None and thing.place_owner is None
+    if (
+        common
+        and effect.reads
+        and who.kind == "person"
+        and (who.adult or who.child)
+        and not who.unsure
+    ):
+        # Reading the state of a common room is anyone's of the house, wherever they are
+        # (review S1): only acting there asks that they be at home.
+        return True
     return common and where.at_home and who.kind != "someone"
 
 
@@ -470,6 +483,10 @@ def _natural(question: Question) -> bool:
     if question.things_unread:
         # A gesture in the house that does not say on what is never natural (3.7, C1).
         return False
+    if question.action_type == WORLD_SET and not effect.opens_rights:
+        # A name, the house's words for a kind, a mark made more careful: no right is given
+        # (review S2), whoever of the house writes it, a guest too.
+        return True
     if question.whose != "person":
         # What is the assistant's (his tools, memory, models) he judges (3.3).
         return False

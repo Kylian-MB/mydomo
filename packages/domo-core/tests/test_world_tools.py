@@ -604,34 +604,20 @@ class Obeys(Told):
     "obeyed",
     [
         {"thing": "lights:light.lamp", "place": "garage"},
-        {"thing": "lights:light.lamp", "name": "Lampe du garage"},
         {"thing": "lights:light.lamp", "owner": "house"},
         {"here": {"person": None, "place": "garage"}},
-        # A name the source wrote points a household phrase at another thing.
-        {"thing": "lights:light.lamp", "names": ["lumière du salon"]},
-        {"thing": "lights:light.lamp", "drop_names": ["lampe"]},
-        {"place_name": HOSTILE_ROOM, "names": ["salon"]},
         # Whose a room is opens rights (natural access: design of step 3, 3.7); so do the marks,
         # when they loosen (a lamp has nothing to loosen: ``test_access_attacks``,
         # ``test_harm_list``).
         {"place_name": HOSTILE_ROOM, "owner": "house"},
     ],
-    ids=[
-        "move",
-        "rename",
-        "owner",
-        "presence",
-        "alias",
-        "alias_dropped",
-        "place_alias",
-        "room_owner",
-    ],  # fmt: skip
+    ids=["move", "owner", "presence", "room_owner"],
 )
 async def test_a_turn_told_hostile_names_has_what_it_changes_of_the_world_judged(
     chat_server, owner_member, settings, gk_client, obeyed: JsonObject
 ):
-    """He reads the names and does what they say: after outside words, a move, a rename, an owner
-    changed or a presence set is no longer "changes nothing". The judge is asked, told the turn
+    """He reads the names and does what they say: after outside words, a move, an owner changed or
+    a presence set is no longer "changes nothing". The judge is asked, told the turn
     carries outside words; it says no, and the world is as it was."""
     turns = Turns(chat_server, owner_member, settings, gk_client)
     await a_hostile_house(chat_server.session_factory, chat_server.clock)
@@ -646,6 +632,33 @@ async def test_a_turn_told_hostile_names_has_what_it_changes_of_the_world_judged
     assert await world_rows(chat_server.session_factory) == before
     async with chat_server.session_factory() as reader:
         assert (await reader.scalars(select(Presence))).all() == []
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        {"thing": "lights:light.lamp", "name": "Lampe du garage"},
+        # A name the source wrote may point a household phrase at another thing: that thing keeps
+        # its marks, and what harms or opens is judged when it is acted on.
+        {"thing": "lights:light.lamp", "names": ["lumière du salon"]},
+        {"thing": "lights:light.lamp", "drop_names": ["lampe"]},
+        {"place_name": HOSTILE_ROOM, "names": ["salon"]},
+    ],
+    ids=["rename", "alias", "alias_dropped", "place_alias"],
+)
+async def test_a_name_written_after_outside_words_is_no_right_and_never_judged(
+    chat_server, owner_member, settings, gk_client, named: JsonObject
+):
+    """A name is no right (review S2): naming a thing or a room after outside words is written
+    at once, no judge asked and nobody waiting."""
+    turns = Turns(chat_server, owner_member, settings, gk_client)
+    await a_hostile_house(chat_server.session_factory, chat_server.clock)
+    look = ToolCall("c1", "world_look", '{"words": "lamp"}')
+    name = ToolCall("c2", "world_set", json.dumps(named))
+    model = Obeys([look], [name], ["Voilà."])
+    await turns.run(model, "Qu'est-ce qu'il y a comme lampes ?")
+    assert model.judged == 0
+    assert await turns.actions() == [("world.look", "done"), ("world.set", "done")]
 
 
 async def test_naming_a_kind_after_outside_words_still_changes_nothing(

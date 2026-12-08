@@ -327,7 +327,8 @@ def test_a_correction_that_opens_rights_is_the_owner_s_or_the_judge_s() -> None:
     # Only the owner writes them; anyone else's goes to the judge, grant or not (3.7).
     assert isinstance(decide(_ask(ALEX, effect=opens, **facts)), NoRule)
     assert decide(_ask(OWNER, effect=opens, **facts)) == Yes("owner")
-    assert decide(_ask(ALEX, outside_before=True, **facts)) == Yes("grant", grant.id)
+    # One that opens none (a name) is anyone's of the house, no grant needed (review S2).
+    assert decide(_ask(ALEX, outside_before=True, **facts)) == Yes("natural")
 
 
 def test_words_from_outside_leave_natural_access_alone() -> None:

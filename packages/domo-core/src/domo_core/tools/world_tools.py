@@ -84,7 +84,6 @@ _SET_ARGUMENTS: Final[frozenset[str]] = frozenset(_TARGETS).union(*_CHANGES.valu
 # and what renames.
 _OPENING: Final = ("place", "owner", "here", "microphone")
 _MARKS: Final = ("by_hand", "danger")
-_RENAMING: Final = ("name", "names", "drop_names")
 # A thing's two marks (``access.marks``), as the model says them: "kind" puts back its kind's.
 _BY_HAND: Final[dict[str, bool | Literal["kind"]]] = {"yes": True, "no": False, "kind": "kind"}
 _DANGERS: Final[tuple[str, ...]] = (*DANGERS, "kind")
@@ -393,13 +392,11 @@ class WorldSet:
     ) -> DescribedAction:
         _form(arguments)
         # What it corrects opens rights (part 3.7): where a thing, a microphone or someone is,
-        # whose a thing or a room is, a mark that loosens; a name too after words from outside (a
-        # name a tool wrote may read as an order). The house's words for a kind never do, nor a
-        # mark that makes it more careful; words of why come only with a mark (``_form``).
-        opens = (
-            any(arguments.get(name) is not None for name in _OPENING)
-            or (ctx.outside_text and any(arguments.get(name) is not None for name in _RENAMING))
-            or await _loosening(arguments, ctx)
+        # whose a thing or a room is, a mark that loosens. A name never does, words from outside
+        # or not (review S2: a name is no right), nor the house's words for a kind, nor a mark
+        # that makes it more careful; words of why come only with a mark (``_form``).
+        opens = any(arguments.get(name) is not None for name in _OPENING) or await _loosening(
+            arguments, ctx
         )
         return DescribedAction(
             connector="core",
