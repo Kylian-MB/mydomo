@@ -1181,6 +1181,55 @@ async def test_a_house_trigger_set_in_a_person_s_turn_reads_their_own_locks(
     assert await trigger_rows(session_factory) == []
 
 
+async def _trigger_keys(session_factory: SessionFactory) -> list[tuple[str, str]]:
+    (trigger,) = await trigger_rows(session_factory)
+    async with session_factory() as reader:
+        rows = await reader.execute(
+            select(AccessGrant.scope_kind, AccessGrant.scope).where(
+                AccessGrant.trigger_id == trigger.id
+            )
+        )
+        return sorted((kind, scope) for kind, scope in rows.all())
+
+
+async def _source(session_factory: SessionFactory, source: str) -> str:
+    async with session_factory() as reader:
+        return str(await reader.scalar(select(Thing.id).where(Thing.source_id == source)))
+
+
+async def test_a_trigger_set_by_place_keeps_its_key_on_the_room_s_things_of_that_gesture(
+    session_factory: SessionFactory,
+):
+    # Review-3 X11: « allume le salon à 23 h » by Sam, an adult: its key is on the living room's
+    # things that take the gesture (V1), never on the whole tool.
+    _, sam, *_ = await household(session_factory)
+    await _home(session_factory)
+    await run(
+        "tool_launch_when", context(sam, session_factory), name="home",
+        when="2030-01-08T23:00:00+00:00",
+        arguments={"do": "act", "place": "Living", "state": "on"},
+    )  # fmt: skip
+    lamp = await _source(session_factory, "light.living")
+    assert await _trigger_keys(session_factory) == [("thing", lamp)]
+
+
+async def test_a_trigger_on_the_whole_house_keeps_a_key_on_each_thing_never_the_tool(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    # Review-3 X11: ``home.act`` naming neither ids nor place is an act on the whole house: never
+    # natural (N3/N5), judged when set (the owner typing, X2), its key on each thing it acts on.
+    _judge(monkeypatch, Verdict("do"))
+    alex, *_ = await household(session_factory)
+    await _home(session_factory)
+    await run(
+        "tool_launch_when", context(alex, session_factory), name="home",
+        when="2030-01-08T23:00:00+00:00", arguments={"do": "act", "state": "on"},
+        **{"for": "house"},
+    )  # fmt: skip
+    things = [await _source(session_factory, s) for s in ("light.living", "lock.front")]
+    assert await _trigger_keys(session_factory) == sorted(("thing", one) for one in things)
+
+
 async def test_a_trigger_whose_launch_needs_a_yes_waits_for_it(session_factory: SessionFactory):
     # Review W5: a child's « à 23 h, déverrouille la porte d'entrée » is not refused with "ask
     # first": it waits for an adult's yes, as the act itself would; once given, it is set with its

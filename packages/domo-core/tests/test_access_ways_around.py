@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
+import pytest
 from access_support import people_of
 from domo_common.sandbox_api import JsonObject
 from domo_core.access.actor import domo_actor
@@ -23,7 +24,7 @@ from domo_core.confirmations.decisions import Allow
 from domo_core.madetools.access_of import program_decision
 from domo_core.madetools.launch import HOUSE, ForWhom, launch
 from domo_core.madetools.means import Chain, LaunchScope, Means
-from domo_core.madetools.models import MadeTool, MadeToolTrigger
+from domo_core.madetools.models import Listen, MadeTool, MadeToolTrigger
 from domo_core.madetools.program_actions import time_trigger
 from domo_core.madetools.trigger_key import Setter
 from domo_core.world.models import Place, Thing
@@ -447,3 +448,62 @@ async def test_a_do_on_the_lamp_never_answers_for_the_door(session_factory, live
     await once(on_lamp, why, action)
     await once(on_door, why, action)
     assert len(asked) == 2
+
+
+# --- review-3 X11: a program's triggers are judged for whom its launch is -------------------------
+
+
+def _timing(how: str, at: str) -> JsonObject:
+    """What a program asks to time the home tool on the front door, by each of the three ways."""
+    match how:
+        case "later":
+            return {"do": "later", "at": at, "arguments": LOCK}
+        case "when":
+            return {"do": "when", "listen_tool": "home", "match": {"id": "lock.front"},
+                    "arguments": LOCK}  # fmt: skip
+        case _:
+            return {"do": "act", "action": "tool.launch_when",
+                    "arguments": {"tool": "home", "when": at, "arguments": LOCK}}  # fmt: skip
+
+
+@pytest.mark.parametrize("how", ["later", "when", "launch_when"])
+async def test_a_trigger_a_child_s_launch_sets_is_judged_for_the_child(
+    session_factory, live_clock, how: str
+):
+    # Through ``Means._later``, ``Means._when`` and ``LaunchWhen.run``: the setter is the scope's
+    # actor, Sam, a child; in his turn the judge reads the door for him, and his no sets nothing.
+    people, tool = await _house(session_factory, TARGETED)
+    async with session_factory() as writer:
+        writer.add(
+            Listen(tool_id=tool.id, url="ws://device/events", opening=[], keep={"id": "id"},
+                   when={}, account=None, operation="act", catch_up=None, opened_at=NOW)
+        )  # fmt: skip
+        await writer.commit()
+    asked: list[object] = []
+
+    lamp = await _thing(session_factory, "light.living")
+    lock = await _thing(session_factory, "lock.front")
+
+    async def judge(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
+        things = tuple(thing.id for thing in question.things)
+        asked.append((question.who.person_id, things))
+        return Verdict("do") if things == (lamp,) else Verdict("do_not", reason="not the door")
+
+    came: list[object] = []
+
+    async def program(request: Any, ask: FakeAsk) -> None:
+        at = (live_clock() + timedelta(hours=1)).isoformat()
+        await ask({"do": "begin", "operation": "act"})
+        try:
+            came.append(await ask(_timing(how, at)))
+        except Exception as refused:
+            came.append(getattr(refused, "reason", type(refused).__name__))
+
+    deps = deps_of(session_factory, live_clock, by_program(home=program), [])
+    await launch(
+        deps, tool.id, arguments=LAMP, for_whom=ForWhom(people["Sam"]),
+        cause="turn", chain=Chain(turn_waits=True, judge=judge),
+    )  # fmt: skip
+    assert (people["Sam"].id, (lock,)) in asked, (came, asked)
+    async with session_factory() as reader:
+        assert list(await reader.scalars(select(MadeToolTrigger))) == [], came
