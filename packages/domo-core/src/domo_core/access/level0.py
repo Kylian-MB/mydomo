@@ -183,6 +183,8 @@ class Question:
     # The operation of a tool of the assistant's a program begins (``<tool id>:<operation>``),
     # which a grant on that operation covers (a standing agreement: ``covering_grant``).
     operation: str | None = None
+    # A person's act that is the assistant's own word too (a note in his name, ruling R29).
+    in_his_name: bool = False
 
 
 @dataclass(frozen=True)
@@ -471,6 +473,9 @@ def _one(question: Question, thing: ThingFacts | None) -> Answer:
     if locked is not None:
         return locked
     who = question.who
+    if question.in_his_name and who.kind == "person" and not (who.owner or who.adult or who.child):
+        # His word, asked in a guest's turn: no natural access of theirs gives it (review W8).
+        return NoRule(("in the assistant's name, asked by a guest",))
     if thing is not None and _natural_thing(question, thing):
         return Yes("natural")
     if thing is None and _natural(question):

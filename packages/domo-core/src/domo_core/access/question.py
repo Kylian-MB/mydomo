@@ -620,5 +620,6 @@ async def gather(
         now=local_now,
         unknown_things=unknown,
         things_unread=asking.things_unread,
+        in_his_name=action.also_domo and who.kind == "person",
         operation=asking.operation,
     )
