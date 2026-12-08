@@ -105,12 +105,19 @@ async def program_decision(
             return _stop_for(await asked_first(session, answer, now))
         case NoRule():
             mine = is_made(action.action_type) or action.action_type == PROGRAM_BEGIN
-            if actor.subject == "domo" and mine and his_tools:
+            if (
+                actor.subject == "domo"
+                and mine
+                and his_tools
+                and not (judge is not None and question.risky)
+            ):
                 # The assistant's own tools are his: launched for the house, a tool of his goes
                 # once the base and the locks let it, as his rights opened every
                 # tool of his to him before, and so does each operation its program begins (a
                 # grant on beginning covers no thing: review N1). Not within a trigger's run:
-                # what its key does not cover does not go (design of step 3, part 3.8).
+                # what its key does not cover does not go (design of step 3, part 3.8). With a
+                # judge at hand (his idea in a turn), a gesture on what harms or opens, or on
+                # things not known, reads him, as the direct call does (review-3 T4).
                 return Allow()
             if judge is None:
                 return Allow(rule="yes")

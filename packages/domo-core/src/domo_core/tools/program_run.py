@@ -380,8 +380,13 @@ class ProgramRun:
             yes=yes,
             # How sure the code was of who asked it goes with it, to what it launches in turn.
             asked_by=ctx.actor,
-            # The judge of a person's turn, for a gesture the code has no rule for.
-            judge=None if ctx.on_his_own else program_judge(ctx, ctx.actor),
+            # The judge of the turn, for a gesture the code has no rule for: on his own, his
+            # idea's, as a direct call reads it (review-3 T4).
+            judge=(
+                program_judge(ctx, domo_actor(), idea="his own idea")
+                if ctx.on_his_own
+                else program_judge(ctx, ctx.actor)
+            ),
             # Words from outside in the turn mark the program's gestures too (I4).
             outside=lambda: ctx.outside_text,
         )

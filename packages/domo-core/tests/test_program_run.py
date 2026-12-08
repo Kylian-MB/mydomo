@@ -349,6 +349,28 @@ async def test_in_a_turn_on_his_own_the_run_is_for_the_house(
     assert ran.actor == "domo"
 
 
+async def test_on_his_own_the_run_carries_his_idea_s_judge(
+    chat_server: ChatServer, tool_context: ToolContext, monkeypatch: pytest.MonkeyPatch
+):
+    # Review-3 T4: the gestures of a program he runs on his own read the judge of his idea, as
+    # a direct call on his own does (``access.decide``), never none.
+    import domo_core.tools.program_run as program_run
+
+    judges: list[object] = []
+    real = program_run.launch_in_a_turn
+
+    async def spying(*args: Any, **kwargs: Any) -> Any:
+        judges.append(kwargs.get("judge"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(program_run, "launch_in_a_turn", spying)
+    sandbox = FakeSandbox(program=doubles)
+    deps = deps_of(chat_server.session_factory, chat_server.clock, sandbox, [])
+    ctx = context_of(tool_context, tool_context.person, deps, on_his_own=True)
+    await ran_by_hand(ctx, by_hand())
+    assert len(judges) == 1 and judges[0] is not None
+
+
 async def test_the_audit_of_a_run_holds_no_code_argument_or_result(
     chat_server: ChatServer, tool_context: ToolContext, dana: Person
 ):

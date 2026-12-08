@@ -349,6 +349,41 @@ async def test_his_idea_of_a_house_trigger_after_words_from_outside_is_judged_wh
     assert asked == [True]
 
 
+# --- review-3 T4: his idea in a program reads his judge -----------------------------------------
+
+
+async def test_his_idea_in_a_program_on_what_opens_reads_his_judge_as_a_direct_call(
+    session_factory,
+):
+    # On his own, a program he wrote begins an act on the front door: with his idea's judge at
+    # hand, the gesture on what opens reads him (his "no" stops it); the lamp goes by itself.
+    _, _tool = await _house(session_factory, TARGETED)
+    lamp = await _thing(session_factory, "light.living")
+    lock = await _thing(session_factory, "lock.front")
+    asked: list[object] = []
+
+    async def judge(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
+        asked.append(question.things)
+        return Verdict("do_not", reason="not on my own")
+
+    async with session_factory() as session:
+        policy = await load_policy(session, DEFAULT_POLICY)
+        door = await program_decision(
+            session, domo_actor(), _beginning(), policy, NOW, judge=judge, things=[lock]
+        )
+        light = await program_decision(
+            session, domo_actor(), _beginning(), policy, NOW, judge=judge, things=[lamp]
+        )
+        # Outside a turn (no judge), his tools go as before.
+        unjudged = await program_decision(
+            session, domo_actor(), _beginning(), policy, NOW, judge=None, things=[lock]
+        )
+    assert door != Allow()
+    assert light == Allow()
+    assert unjudged == Allow()
+    assert len(asked) == 1
+
+
 # --- I4: the judge's answer is kept for what it read ----------------------------------------------
 
 

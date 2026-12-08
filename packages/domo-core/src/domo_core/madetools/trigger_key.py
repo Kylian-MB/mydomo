@@ -30,7 +30,7 @@ alone decides each firing (review-3 T3). Set in a person's turn (``asked_by``), 
 first decided for that person, as if they asked it now: their locks, their natural access, the
 turn's judge (review-3 X2); then for the house."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Final
 from uuid import UUID
@@ -87,12 +87,12 @@ async def setter_of(
     session: AsyncSession, scope: "LaunchScope", policy_base: "PolicyTables"
 ) -> Setter:
     """How a trigger a program sets is judged (review N2): for whom its launch is, with the
-    turn's judge when it runs in a person's turn (none for the house's), the words from outside
-    its chain read, and within a trigger's launch that trigger's key alone."""
-    for_house = scope.actor.subject == "domo"
+    turn's judge when it runs in a turn (for the house, his idea's in a turn of his own: what
+    harms or opens reads it, review-3 T4), the words from outside its chain read, and within a
+    trigger's launch that trigger's key alone."""
     return Setter(
         actor=scope.actor,
-        judge=None if for_house else scope.chain.judge,
+        judge=scope.chain.judge,
         outside_before=scope.chain.marked(),
         policy_base=policy_base,
         grant_ids=(
@@ -127,6 +127,9 @@ async def _decided(
         )
         if not (isinstance(theirs, Allow) and theirs.rule is None):
             return touched, theirs
+        # Theirs, judged with the words from outside: the house's base and locks then, no judge
+        # again (one judgement for one setting).
+        setter = replace(setter, judge=None, outside_before=False)
     decision = await program_decision(
         session,
         setter.actor,
