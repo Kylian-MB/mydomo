@@ -155,6 +155,24 @@ async def test_the_judge_reads_a_short_dossier_and_keeps_its_verdict(session):
     assert audited.details["verdict_id"] == str(kept.id)
 
 
+async def test_things_alike_are_told_once_with_how_many(session):
+    # Third check V2: « éteins tout » touches hundreds of switches; the dossier tells the things
+    # alike in all but their name once, with their count and a few names, and each apart that
+    # differs in what the judge weighs.
+    alex = Person(display_name="Alex", role="adult")
+    session.add(alex)
+    await session.flush()
+    model = FakeChatModel(["do: fine"], judge=None)
+    judge = AccessJudge(session, model, TurnContext(name="Alex", words=["éteins tout"]), NOW)
+    lights = [ThingFacts(uuid4(), "light", None, by_hand=True, danger="no") for _ in range(40)]
+    question = _question(*lights, DOOR, who=Who("person", alex.id, adult=True), where=Where())
+    await judge(question, WHY, ACT, "act")
+    sent = json.loads(model.calls[0].messages[0].content)  # pyright: ignore[reportAttributeAccessIssue]
+    alike, door = sent["things"]
+    assert alike["count"] == 40 and len(alike["names"]) == 3 and alike["kind"] == "light"
+    assert "count" not in door and door["harms_or_opens"] == "opens"
+
+
 async def test_the_dossier_says_the_age_who_else_is_home_and_who_went_out_together(session):
     # A child alone at the oven, then with a parent beside her; a child who just went out: a
     # real judge can tell them apart only if its dossier says so (design 3.2, 3.6, 3.7, I9).

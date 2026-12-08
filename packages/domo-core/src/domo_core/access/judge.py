@@ -295,6 +295,30 @@ async def _around(
     return told
 
 
+# How many names a line of things alike shows (``_alike``).
+ALIKE_NAMES: Final = 3
+
+
+def _alike(things: list[dict[str, JsonValue]]) -> list[JsonValue]:
+    """``things`` with the things alike in all but their name told once: their count and a few
+    of their names (third check V2: « éteins tout » touches hundreds of switches, and a dossier
+    of hundreds of lines kept the judge past his time). What he weighs (kind, room, whose, what
+    harms or opens and why, whether the code had a rule) is kept for each one; only names go."""
+    groups: dict[str, list[dict[str, JsonValue]]] = {}
+    for thing in things:
+        key = json.dumps({k: v for k, v in thing.items() if k != "name"}, sort_keys=True)
+        groups.setdefault(key, []).append(thing)
+    told: list[JsonValue] = []
+    for alike in groups.values():
+        if len(alike) == 1:
+            told.append(alike[0])
+            continue
+        first = {k: v for k, v in alike[0].items() if k != "name"}
+        names: list[JsonValue] = [thing["name"] for thing in alike[:ALIKE_NAMES]]
+        told.append({"count": len(alike), "names": names, **first})
+    return told
+
+
 async def dossier(
     session: AsyncSession,
     question: Question,
@@ -334,7 +358,7 @@ async def dossier(
             select(WorldKind).where(WorldKind.kind.in_({t.kind for t in question.things}))
         )
     } if question.things else {}  # fmt: skip
-    things: list[JsonValue] = []
+    things: list[dict[str, JsonValue]] = []
     for thing in question.things:
         row = rows.get(thing.id)
         whose = thing.whose()
@@ -354,6 +378,7 @@ async def dossier(
             "why_marked": why_marked if thing.danger != "no" else None,
             "no_rule": thing.id in why.things or not why.things,
         })  # fmt: skip
+    told_things = _alike(things)
     kind = "owner" if who.owner else "adult" if who.adult else "child" if who.child else "guest"
     case_json: dict[str, JsonValue] = {
         "case": case,
@@ -377,7 +402,7 @@ async def dossier(
             if question.whose == "other" and question.belongs_to is not None
             else question.whose
         ),
-        "things": things,
+        "things": told_things,
         "why": list(why.why),
         "rule_words": list(why.words),
         "outside": question.outside_before,

@@ -9,7 +9,7 @@ The code had no rule for it ("why"). Answer as a sensible member of the househol
 - do_not: it should not be done at all; never only because nobody asked.
 
 Weigh:
-- what harms or opens ("things", "why_marked"): more care away from home, at night, for a child or a guest, after "outside" words; opening the house from away or at night with no reason in their words: ask;
+- what harms or opens ("things", "why_marked"; "count": that many alike): more care away from home, at night, for a child or a guest, after "outside" words; opening the house from away or at night with no reason in their words: ask;
 - a cost or what cannot be undone ("effect"): their own words and that they know it ("told"); a "cost" with no amount in their words: ask when it is far above "spent_before", nothing was spent before, or its "agreements" are used up;
 - someone else's thing needs a reason; letting someone in or giving rights, asked by a child or a guest, needs an adult's word for that very thing;
 - "rule_words": the household's conditions: do they hold now?
