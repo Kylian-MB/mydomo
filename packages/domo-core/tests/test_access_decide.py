@@ -18,6 +18,7 @@ from domo_core.accounts.models import Person
 from domo_core.actions.catalog import DEFAULT_POLICY, OpenKind
 from domo_core.actions.described import DescribedAction
 from domo_core.household.settings import update_policy_setting
+from domo_core.madetools.held import held_now
 from domo_core.madetools.models import Listen, MadeTool
 from domo_core.world.models import Place, Presence, Thing
 from sqlalchemy import select
@@ -159,13 +160,17 @@ async def test_an_old_presence_of_the_house_gives_nothing(session, house):
     assert judge.asked[0][1].why == ("where they are is not known",)
 
 
-def _listen(house, *, state: str, last_event_at=None) -> Listen:
-    """A listen of the house's tool (the tool of every thing of ``house``)."""
-    return Listen(
-        tool_id=house["sensor"].tool_id, url="wss://home.example/api/websocket", opening=[],
-        keep={}, when={}, operation="watch", state=state, opened_at=NOW - timedelta(hours=3),
-        last_event_at=last_event_at,
+def _listen(house, *, state: str, last_event_at=None, held: bool = True) -> Listen:
+    """A listen of the house's tool (the tool of every thing of ``house``); ``held``: the
+    gatekeeper holds it now (``madetools.held``), when it is open."""
+    listen = Listen(
+        id=uuid4(), tool_id=house["sensor"].tool_id, url="wss://home.example/api/websocket",
+        opening=[], keep={}, when={}, operation="watch", state=state,
+        opened_at=NOW - timedelta(hours=3), last_event_at=last_event_at,
     )  # fmt: skip
+    if state == "open" and held:
+        held_now(listen.id)
+    return listen
 
 
 async def test_a_presence_that_does_not_change_is_read_while_its_tool_listens(session, house):
@@ -180,6 +185,19 @@ async def test_a_presence_that_does_not_change_is_read_while_its_tool_listens(se
     asking = Asking(_actor(alex), "written", things=(house["light"].id,))
     outcome = await _decide(session, asking, judge)
     assert isinstance(outcome, Go) and outcome.by == "natural" and judge.asked == []
+
+
+async def test_a_listen_open_but_not_connected_keeps_no_presence_fresh(session, house):
+    # Review W4: "open" is the row's wish; only a listen the gatekeeper holds now reads the thing
+    # now. Open and never connected, a sensor that saw Alex two hours ago is not read.
+    alex = house["alex"]
+    house["sensor"].state_at = NOW - timedelta(hours=2)
+    session.add(_perceived(alex, house, NOW - timedelta(hours=2)))
+    session.add(_listen(house, state="open", held=False))
+    await session.flush()
+    asking = Asking(_actor(alex), "written", things=(house["light"].id,))
+    outcome = await _decide(session, asking, FakeJudge(Verdict("ask")))
+    assert not (isinstance(outcome, Go) and outcome.by == "natural"), outcome
 
 
 async def test_a_presence_is_fresh_a_quarter_of_an_hour_after_its_listen_stops(session, house):
@@ -547,7 +565,9 @@ async def test_a_lock_on_someone_binds_an_unsure_voice(session, house):
     )
     await session.flush()
     things = (house["light"].id,)
-    unsure = Asking(_actor(house["alex"], standing="unsure"), "voice", house["living"].id, things)
+    unsure = Asking(
+        _actor(house["alex"], standing="unsure"), "voice", house["living"].id, things=things
+    )
     outcome = await _decide(session, unsure, FakeJudge(Verdict("do")))
     assert isinstance(outcome, Stop) and outcome.reason == "lock"
     sure = Asking(_actor(house["alex"]), "voice", house["living"].id, things=things)

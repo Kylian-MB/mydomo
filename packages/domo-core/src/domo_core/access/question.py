@@ -59,6 +59,7 @@ from domo_core.actions.catalog import (
 )
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.subjects import HOUSE, NO_SUBJECT, SUBJECT_RULES, subject_of
+from domo_core.madetools.held import is_held
 from domo_core.madetools.models import DeclaredSpending, Listen
 from domo_core.memory.models import Memory
 from domo_core.people.directives import refusal_for
@@ -233,18 +234,19 @@ def _fresh(
 
 
 async def _listened(session: AsyncSession, tool_ids: set[UUID]) -> dict[UUID, datetime | None]:
-    """For each of ``tool_ids`` with a listen: ``None`` while one is open, else the last time one
-    of its listens heard something (or opened)."""
+    """For each of ``tool_ids`` with a listen: ``None`` while one is held (open and connected
+    now, ``madetools.held``: review W4), else the last time one of its listens heard something
+    (or opened)."""
     if not tool_ids:
         return {}
     found: dict[UUID, datetime | None] = {}
     rows = await session.execute(
-        select(Listen.tool_id, Listen.state, Listen.opened_at, Listen.last_event_at).where(
-            Listen.tool_id.in_(tool_ids)
-        )
+        select(
+            Listen.id, Listen.tool_id, Listen.state, Listen.opened_at, Listen.last_event_at
+        ).where(Listen.tool_id.in_(tool_ids))
     )
-    for tool_id, state, opened_at, last_event_at in rows:
-        if state == "open":
+    for listen_id, tool_id, state, opened_at, last_event_at in rows:
+        if state == "open" and is_held(listen_id):
             found[tool_id] = None
         elif tool_id not in found or found[tool_id] is not None:
             last = last_event_at or opened_at

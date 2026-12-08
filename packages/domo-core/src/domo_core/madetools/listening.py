@@ -79,6 +79,7 @@ from domo_core.actions.catalog import MADE_PREFIX
 from domo_core.audit.log import append_audit
 from domo_core.gatekeeper_client import GatekeeperError, ListenLost, OutRefused
 from domo_core.madetools.asks import ListenAsk, out_address
+from domo_core.madetools.held import held_now, let_go
 from domo_core.madetools.launch import HOUSE, ForWhom, LaunchDeps, launch
 from domo_core.madetools.models import Listen, MadeTool, MadeToolTrigger
 from domo_core.madetools.program_actions import trigger_arguments
@@ -454,23 +455,29 @@ class _Follower:
             # made before the subscription held would be missed (ledger R36).
             if not await self._opened():
                 return
+            held_now(self.held.id)
             after = 0
             wait = FIRST_RETRY_SECONDS
             while True:
                 try:
                     batch = await self.way.listen_next(str(self.held.id), after)
                 except ListenLost:
+                    let_go(self.held.id)
                     logger.info("A listen of the tool %s was lost: held again", self.held.tool_name)
                     if not await self._opened():
                         return
+                    held_now(self.held.id)
                     after = 0
                     continue
                 except GatekeeperError:
-                    # Out of reach: asked again, waiting longer each time.
+                    # Out of reach: asked again, waiting longer each time; nothing is heard
+                    # meanwhile (review W4).
+                    let_go(self.held.id)
                     await asyncio.sleep(wait)
                     wait = min(wait * 2, LONGEST_RETRY_SECONDS)
                     continue
                 wait = FIRST_RETRY_SECONDS
+                held_now(self.held.id)
                 after = batch.last
                 try:
                     await self._take(batch)
@@ -490,6 +497,8 @@ class _Follower:
         except Exception as error:
             # Its kind alone; the supervisor follows it again, later each time, and catches it up.
             logger.error("A listen could not be followed (%s)", type(error).__name__)
+        finally:
+            let_go(self.held.id)
 
     async def _opened(self) -> bool:
         """The listen held by the gatekeeper: ``True`` once it is, ``False`` when it is closed

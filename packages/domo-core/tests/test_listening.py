@@ -28,6 +28,7 @@ from domo_common.sandbox_api import JsonObject, RunRequest
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
 from domo_core.gatekeeper_client import ListenLost
+from domo_core.madetools.held import is_held
 from domo_core.madetools.launch import HOUSE, ForWhom, LaunchDeps, launch
 from domo_core.madetools.listening import listen_supervisor, restart_wait
 from domo_core.madetools.models import Listen, MadeTool, MadeToolTrigger
@@ -658,6 +659,23 @@ async def test_a_listen_lost_by_the_gatekeeper_is_opened_again_and_sync_runs(
         await until(lambda: asyncio.sleep(0, ran_with(sandbox, "heard")))
     assert [one.id for one in gatekeeper.opened] == [listen_id, listen_id]
     assert ran_with(sandbox, "sync") == [{"do": "sync"}, {"do": "sync"}]
+
+
+async def test_a_listen_is_held_only_while_the_gatekeeper_holds_it(
+    session_factory, live_clock, alex
+):
+    # Review W4: access reads a thing as now only while its listen is held, not while its row
+    # merely says open.
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    sandbox = by_program(house=by_do(sync=answered(SYNC_BEGIN, LISTEN)))
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        listen_id = await listened(deps, tool)
+        await until(lambda: asyncio.sleep(0, is_held(uuid.UUID(str(listen_id)))))
+    assert not is_held(uuid.UUID(str(listen_id)))
 
 
 async def tool_state(session_factory, tool: MadeTool, state: str) -> None:
