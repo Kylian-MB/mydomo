@@ -54,8 +54,8 @@ shows Domo writing, then the reply. Then:
 8. the owner's invitation of Paul is done at once, with no card, and the reply shows the link;
    Domo asks a yes first for Dana's: a card, "oui", done. Then he asks a proof for Nico's: a
    wrong password does nothing, the right one runs it. And the judge does not let Alex invite
-   Mia: Domo says why; Alex explains, Domo asks again, and the judge sees the new words and lets
-   it through;
+   his sister: Domo says why; Alex explains, Domo asks again, and the judge sees the new
+   words and lets it through;
 9. Alex leaves the owner a note, asks Domo what he left, and takes it back (it cannot be undone:
    the judge lets it through): the owner's Domo can no longer show it, and it cannot be taken
    back twice;
@@ -90,8 +90,8 @@ shows Domo writing, then the reply. Then:
     invitation is cancelled before she joins: the chain stops at the wait, and Domo is told;
 19. a chain's first step fails because Joy's name was taken meanwhile: Domo takes it up again
     with "Joy B" (``chain_continue`` with the steps changed), a new card, and both steps run;
-20. one chain makes two links (Sam brought back as a child, Léa invited): each waits behind its
-    own button on the card, none is stored anywhere; Sam comes back with his;
+20. one chain makes two links (Sam brought back as a child, a cousin of Dana invited): each waits
+    behind its own button on the card, none is stored anywhere; Sam comes back with his;
 21. Alex asks to be asked first before Sam invites anyone (an "ask me first" lock of an adult on
     a child); Sam invites Tom for 7 days, Alex has Domo show the request in his own chat and says
     "yes, but 3 days, not more": the invitation is made for 3 days at once, the note is kept for
@@ -209,7 +209,7 @@ DOMO_ASKS_A_FIRM_YES = asked_first_head("explicit_yes", BIG_STEP)
 # Who owns the household, as the database says.
 OWNERS = "SELECT display_name FROM persons WHERE role = 'owner'"
 # The guest the judge does not let Alex invite at first (scenario 8), then does once he explained.
-MIA = {"display_name": "Mia", "role": "guest", "guest_days": 2}
+SISTER = {"display_name": "Sister of Alex", "role": "guest", "guest_days": 2}
 # The note of scenario 9: it has words of its own, so that the database tells it from the notes
 # of the earlier scenarios.
 NOTE_TO_TAKE_BACK = "Un mot à retirer"
@@ -231,7 +231,7 @@ NOTE_TO_ONESELF = "appeler le plombier"
 KEPT_NOTE = "Un mot gardé"
 ERASED_NOTE = "Un mot effacé"
 # Someone invited in the same chain as a person who comes back.
-LEA = "Léa"
+COUSIN = "Cousin of Dana"
 # What the adult says with his change, for the child (scenario 21).
 FIRM_NOTE = "3 jours, pas plus"
 # What the owner asks the fake model to answer slowly: eighteen pieces, half a second each.
@@ -741,13 +741,13 @@ def test_domo_asks_for_a_proof_and_a_wrong_password_does_nothing(household: Hous
 
 
 def test_domo_says_why_it_will_not_and_asks_again_once_convinced(household: Household):
-    """Scenario 6 of the spec: the judge does not let Alex invite Mia (an invitation is the
+    """Scenario 6 of the spec: the judge does not let Alex invite his sister (an invitation is the
     house's, in no bundle of an adult: the judge reads it), and Domo is told why (the card says it
     too). Alex explains; Domo, convinced, asks again, and the judge, who sees the new words, lets
     it through."""
     alex, stack = household.page_of(ALEX), household.stack
     refused = send_and_wait(
-        alex, judged("do_not: nobody here knows her", tool_message("household_invite", MIA))
+        alex, judged("do_not: nobody here knows her", tool_message("household_invite", SISTER))
     )
     expect(reply_text(refused)).to_have_text("Fake tool result: refused")
     card = refused.locator(".action-card")
@@ -756,13 +756,13 @@ def test_domo_says_why_it_will_not_and_asks_again_once_convinced(household: Hous
         t("action.card.refused.judge", "en", reason="nobody here knows her")
     )
     expect(confirmation_card(refused)).to_have_count(0)
-    assert open_invitations(stack, "Mia", "guest") == "0"
+    assert open_invitations(stack, "Sister of Alex", "guest") == "0"
 
-    explained = judged("do: his sister, for a weekend", tool_message("household_invite", MIA))
+    explained = judged("do: his sister, for a weekend", tool_message("household_invite", SISTER))
     done = send_and_wait(alex, explained)
     expect(reply_text(done)).to_have_text("Fake tool result: done")
     expect(done.locator(".action-card")).to_have_attribute("data-action-status", "done", timeout=T)
-    assert open_invitations(stack, "Mia", "guest") == "1"
+    assert open_invitations(stack, "Sister of Alex", "guest") == "1"
 
 
 def test_alex_takes_back_a_note_the_owner_was_not_told(household: Household):
@@ -1463,11 +1463,11 @@ def test_a_chain_with_two_links_leaves_each_behind_its_own_button(household: Hou
     removed = send_and_wait(owner, tool_message("household_remove", {"person": SAM.display_name}))
     expect(reply_text(removed)).to_have_text("Fake tool result: done")
 
-    # "Bring Sam back as a child and invite Léa": one card (Domo asks a yes first), one yes, two
-    # links.
+    # "Bring Sam back as a child and invite a cousin of Dana": one card (Domo asks a yes first),
+    # one yes, two links.
     both = [
         step("household_bring_back", {"person": SAM.display_name, "role": "child"}),
-        step("household_invite", {"display_name": LEA, "role": "adult"}),
+        step("household_invite", {"display_name": COUSIN, "role": "adult"}),
     ]
     chain = confirmation_card(send_and_wait(owner, asking_first("do_in_order", {"steps": both})))
     expect(chain).to_have_attribute("data-confirmation-status", "pending", timeout=T)
@@ -1480,8 +1480,8 @@ def test_a_chain_with_two_links_leaves_each_behind_its_own_button(household: Hou
     expect(chain.locator('[data-step="1"] [data-action="show-link"]')).to_have_count(1)
     expect(chain.locator('[data-step="2"] [data-action="show-link"]')).to_have_count(1)
     sam_link = show_link(chain, 1, stack)
-    lea_link = show_link(chain, 2, stack)
-    assert sam_link != lea_link
+    cousin_link = show_link(chain, 2, stack)
+    assert sam_link != cousin_link
 
     # Neither link is stored anywhere: no model ever had one.
     for table in (
