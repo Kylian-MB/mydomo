@@ -287,10 +287,14 @@ def _covers(rule: Rule, question: Question, thing: ThingFacts | None) -> bool:
         case "all":
             return True
         case "type":
-            if (thing is not None or question.things_unread) and rule.scope in PROGRAM_TYPES:
+            if (
+                rule.kind == "grant"
+                and (thing is not None or question.things_unread)
+                and rule.scope in PROGRAM_TYPES
+            ):
                 # A grant on a gesture of programs (every bundle holds ``program.begin``) says
                 # that programs may make it, never on what: the things are read as any call's
-                # (review N1).
+                # (review N1). A lock there still holds, whatever the gesture names (X1).
                 return False
             # A type that follows another's rules (``actions.catalog.RIGHTS_OF``: giving an
             # invitation's link again follows inviting) is covered by a rule on that other type.

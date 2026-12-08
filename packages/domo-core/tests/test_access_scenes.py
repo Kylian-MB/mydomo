@@ -480,3 +480,26 @@ def test_an_agreement_lets_a_cost_pass_within_its_bounds_and_nothing_else_does()
     assert covering_grant(replace(asked, operation=order.replace("order", "tip"))) is None
     locked = Rule(uuid4(), "lock", "type", "made.order")
     assert covering_grant(replace(asked, rules=(agreement, locked))) is None
+
+
+# --- a lock on a type of programs (review-3 X1) ------------------------------------------------
+
+
+def test_a_lock_on_beginning_holds_on_a_gesture_that_says_its_things() -> None:
+    # The owner locks ``program.begin`` for Sam: a grant there says nothing of the things, but a
+    # lock still holds when the gesture names them, here the lamp of the room Sam stands in.
+    asked = _ask(SAM, LIVING_LIGHT, action_type="program.begin", where=_in(LIVING))
+    assert decide(asked) == Yes("natural")
+    answer = decide(_ask(
+        SAM, LIVING_LIGHT, action_type="program.begin", where=_in(LIVING),
+        rules=(_lock("type", "program.begin"),),
+    ))  # fmt: skip
+    assert isinstance(answer, No) and answer.reason == "lock"
+
+
+def test_a_lock_on_beginning_holds_on_a_gesture_whose_things_are_not_known() -> None:
+    answer = decide(_ask(
+        SAM, action_type="program.begin", where=_in(LIVING), things_unread=True,
+        rules=(_lock("type", "program.begin"),),
+    ))  # fmt: skip
+    assert isinstance(answer, No) and answer.reason == "lock"
