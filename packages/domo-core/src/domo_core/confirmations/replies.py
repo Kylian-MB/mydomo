@@ -278,13 +278,13 @@ async def _ask_the_reader(
     *,
     speaker: JsonObject | None,
     before: Sequence[str],
-) -> dict[int, Classification]:
+) -> dict[int, Classification] | None:
     """One call of the isolated reader about ``requests``: its word for each, as its lines say
     (``_lines``). The call holds one user message, a JSON object (data, whatever it says), with
     no tool, no thinking (a few tokens per line: a model that thinks first would spend them on
     it) and ``_TOKENS_PER_REQUEST`` tokens a request, ``_MAX_OUTPUT_TOKENS`` at most, within
     ``JUDGE_SECONDS`` (B7). A call that fails, that answers with a tool call or that takes longer
-    gives no word."""
+    is silent: ``None`` (an answer with no line for a request gives it no word: ``{}``)."""
     given = {
         "case": "reply",
         "speaker": speaker,
@@ -307,14 +307,14 @@ async def _ask_the_reader(
             async with aclosing(stream) as items:
                 async for item in items:
                     if isinstance(item, ToolCall):
-                        return {}
+                        return None
                     if isinstance(item, ChatChunk):
                         pieces.append(item.text)
     except (ModelCallError, TimeoutError):
-        return {}
+        return None
     except Exception as error:
         logger.error("The reader of a reply failed (%s)", type(error).__name__)
-        return {}
+        return None
     read = read_judge_replies("".join(pieces), max(request.number for request in requests))
     asked = {request.number for request in requests}
     return {n: _JUDGE_WORDS[word] for n, word in read.items() if n in asked}
@@ -364,18 +364,24 @@ async def read_replies(
     if model is None or len(text) > MAX_CLASSIFIED_LENGTH:
         return tuple(_NOT_ENOUGH if phrase is not None else _UNCLEAR for _ in shown)
     words: dict[int, Classification] = {}
+    left = list(shown)
     for reader in (model, in_context):
-        if reader is None:
+        if reader is None or not left:
             continue
-        # What the first reader left without a word (it was silent) the turn's own model reads
-        # (``in_context``, B7): the person is never made to say it again for want of a reader.
-        left = [request for request in shown if request.number not in words]
+        # What the first reader was silent on (it failed, it took longer) the turn's own model
+        # reads (``in_context``, B7): the person is never made to say it again for want of a
+        # reader. An answer that gives a request no word is an answer: it stays unclear.
+        silent: list[ShownRequest] = []
         together = [request for request in left if not _read_alone(request)]
-        if together:
-            words |= await _ask_the_reader(reader, text, together, speaker=speaker, before=before)
-        for request in left:
-            if _read_alone(request):
-                words |= await _ask_the_reader(reader, text, [request], speaker=speaker, before=())
+        calls = [(together, before)] if together else []
+        calls += [([request], ()) for request in left if _read_alone(request)]
+        for requests, seen in calls:
+            read = await _ask_the_reader(reader, text, requests, speaker=speaker, before=seen)
+            if read is None:
+                silent += requests
+            else:
+                words |= read
+        left = silent
     if phrase is not None:
         # A plain yes to an explicit yes: firm, or not enough.
         firm = words.get(shown[0].number) == "firm"

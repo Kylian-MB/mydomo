@@ -87,3 +87,12 @@ async def test_an_unclear_word_is_a_word_and_both_silent_leave_it_unclear():
     assert reading.verdict == "unclear" and turn.calls == 0
     [silent] = await _read(_Breaks(), _Breaks())
     assert silent.verdict == "unclear"
+
+
+async def test_an_answer_with_no_line_is_an_answer_and_nobody_else_is_asked():
+    # Only a silent reader (it fails, it takes longer) hands the reply on: one that answered,
+    # but gave the request no line, leaves it unclear at the cost of one call.
+    reader, turn = _Says("I am not sure what they mean."), _Says("1: do")
+    [reading] = await _read(reader, turn)
+    assert reading.verdict == "unclear"
+    assert (reader.calls, turn.calls) == (1, 0)
