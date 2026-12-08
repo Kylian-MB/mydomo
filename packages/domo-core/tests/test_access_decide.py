@@ -338,6 +338,18 @@ async def test_a_grant_from_the_owner_opens_the_door_on_site(session, house):
     assert isinstance(await _decide(session, away, FakeJudge(Verdict("ask"))), Ask)
 
 
+async def test_a_grant_given_a_number_of_times_runs_out(session, house):
+    # A grant with times and no period is counted in all: each act it lets through uses one,
+    # and once used up it lets nothing through (it never counted before: review of the wave).
+    alex = house["alex"]
+    await grants.give(session, _actor(house["owner"]), On("person", alex.id), "thing",
+                      str(house["door"].id), "twice", Bounds(times=2))  # fmt: skip
+    asking = Asking(_actor(alex), "voice", house["hall"].id, things=(house["door"].id,))
+    assert [isinstance(await _decide(session, asking), Go) for _ in range(2)] == [True, True]
+    third = await _decide(session, asking, FakeJudge(Verdict("ask")))
+    assert not isinstance(third, Go)
+
+
 async def test_a_role_grant_reaches_whoever_holds_it(session, house):
     alex = house["alex"]
     await grants.give(session, domo_actor(), On("role", role_id=STARTING_ROLES["adult"]), "thing",

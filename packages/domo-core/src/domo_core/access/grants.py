@@ -310,6 +310,20 @@ async def keep_for_trigger(
     return rows
 
 
+async def use_grant(session: AsyncSession, grant_id: UUID) -> None:
+    """Count one use of the grant ``grant_id``, when it is given a number of times in all (no
+    period: those count what was declared under them, ``access.question.times_used``)."""
+    await session.execute(
+        update(AccessGrant)
+        .where(
+            AccessGrant.id == grant_id,
+            AccessGrant.times.is_not(None),
+            AccessGrant.per.is_(None),
+        )
+        .values(used=AccessGrant.used + 1)
+    )
+
+
 async def trigger_grant_ids(session: AsyncSession, trigger_id: UUID) -> frozenset[UUID]:
     """The grants in force the trigger keeps (``keep_for_trigger``). Reads only."""
     found = await session.scalars(

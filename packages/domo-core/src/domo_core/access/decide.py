@@ -29,6 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor, as_role
+from domo_core.access.grants import use_grant
 from domo_core.access.level0 import (
     AskFirst,
     No,
@@ -205,6 +206,9 @@ async def decide_now(
             "yes", "owner", why=(OWNER_FIRST_WHY,), steps=outcome.steps,
             model_calls=outcome.model_calls,
         )  # fmt: skip
+    if isinstance(outcome, Go) and outcome.by == "grant" and outcome.rule_id is not None:
+        # A grant given a number of times uses one each time it lets an act through.
+        await use_grant(session, outcome.rule_id)
     if outcome.model_calls == 0:
         await audit_decision(session, asking.actor, action, outcome)
     return outcome
