@@ -12,8 +12,9 @@ each firing, level 0 reads that key with the locks of then, and nothing else
 
 What comes of the decision:
 - it goes: the key is kept;
-- it is refused, or it needs someone's yes the turn has not given: nothing is set
-  (``InvalidArguments`` ``not_possible``, said to whoever set it);
+- it is refused: nothing is set (``InvalidArguments`` ``not_possible``, said to whoever set it);
+- it needs a yes: a person's call waits for it as any act does (``yes_it_waits_for``, review W5),
+  and once given the key is kept; a program's is not set (``not_possible``): it asks in words;
 - nobody can judge it now (no turn: a program run by a trigger or for later) and the code has no
   rule: it is set with no key, and each firing is decided by level 0 alone.
 
@@ -33,12 +34,13 @@ from domo_core.access.actor import Actor
 from domo_core.access.grants import keep_for_trigger, trigger_grant_ids
 from domo_core.actions.catalog import MADE_PREFIX
 from domo_core.actions.open_catalog import load_policy
-from domo_core.confirmations.decisions import Allow, Refuse
+from domo_core.confirmations.asks import Asked
+from domo_core.confirmations.decisions import Allow, Decision, NeedsApproval, Refuse
 from domo_core.madetools.access_of import ProgramJudge, program_decision
 from domo_core.madetools.models import MadeTool
 from domo_core.madetools.risks import operations_of
 from domo_core.madetools.touched import Touched, touched_by
-from domo_core.tools.context import InvalidArguments
+from domo_core.tools.context import InvalidArguments, WaitsForAYes
 
 if TYPE_CHECKING:
     from domo_core.actions.catalog import PolicyTables
@@ -85,12 +87,10 @@ async def setter_of(
     )
 
 
-async def judged_key(
+async def _decided(
     session: AsyncSession, tool: MadeTool, arguments: JsonObject, setter: Setter, now: datetime
-) -> Touched | None:
-    """The launch of ``tool`` with ``arguments`` that a trigger stands for, decided now (see the
-    module docstring): what it touches when a key is to be kept, ``None`` when it is set with no
-    key; ``InvalidArguments`` when it may not be set. Reads only, but for the judge's verdict."""
+) -> tuple[Touched, Decision]:
+    """What the launch touches, and its decision now."""
     # Imported here: the launch reads the triggers this module keeps keys for.
     from domo_core.madetools.launch import described
 
@@ -111,15 +111,51 @@ async def judged_key(
         his_tools=for_house and not setter.outside_before and not setter.idea,
         outside_before=setter.outside_before,
     )
+    return touched, decision
+
+
+async def judged_key(
+    session: AsyncSession,
+    tool: MadeTool,
+    arguments: JsonObject,
+    setter: Setter,
+    now: datetime,
+    *,
+    approved: bool = False,
+) -> Touched | None:
+    """The launch of ``tool`` with ``arguments`` that a trigger stands for, decided now (see the
+    module docstring): what it touches when a key is to be kept, ``None`` when it is set with no
+    key; ``InvalidArguments`` when it may not be set. ``approved``: the call ran after the yes it
+    waited for (``yes_it_waits_for``), which answers all but a refusal. Reads only, but for the
+    judge's verdict."""
+    touched, decision = await _decided(session, tool, arguments, setter, now)
     match decision:
         case Allow(rule=None):
             return touched
         case Refuse():
             raise InvalidArguments("not_possible", NOT_THEIRS)
+        case _ if approved:
+            return touched
         case _ if setter.judge is None:
             return None
         case _:
             raise InvalidArguments("not_possible", NEEDS_A_YES)
+
+
+async def yes_it_waits_for(
+    session: AsyncSession, tool: MadeTool, arguments: JsonObject, setter: Setter, now: datetime
+) -> WaitsForAYes | None:
+    """The yes a person's call setting a trigger waits for, as any act would (review W5): an
+    adult's or the owner's, or their own (a yes, a proof); ``None`` when it goes at once or is
+    refused (``judged_key`` says so when it runs)."""
+    _, decision = await _decided(session, tool, arguments, setter, now)
+    match decision:
+        case NeedsApproval(approver=approver):
+            return WaitsForAYes(approver=approver, asked=Asked("yes", "judge"))
+        case Allow(rule="yes" | "proof" as ask):
+            return WaitsForAYes(approver="self", asked=Asked(ask, "judge"))
+        case _:
+            return None
 
 
 async def keep_key(

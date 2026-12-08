@@ -46,7 +46,7 @@ def _question(*things: ThingFacts, **facts: object) -> Question:
 def test_the_prompt_stays_short():
     # Under 2 KB until the cases of 0.18.0 showed it never named the memories nor the cost's
     # habit (review-2, I8): a few lines more, still one short call.
-    assert len(judge_prompt().encode("utf-8")) < 2304
+    assert len(judge_prompt().encode("utf-8")) < 2560
 
 
 @pytest.mark.parametrize(

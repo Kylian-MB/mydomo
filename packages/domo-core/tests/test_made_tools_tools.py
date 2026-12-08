@@ -63,7 +63,13 @@ from domo_core.madetools.settings import set_for_tool, set_house
 from domo_core.outward.service import close_address, open_address
 from domo_core.plans.models import Plan
 from domo_core.texts.view import CatalogTexts
-from domo_core.tools.context import ActsAsDomo, InvalidArguments, NamesPeople, ToolContext
+from domo_core.tools.context import (
+    ActsAsDomo,
+    AsksItsYes,
+    InvalidArguments,
+    NamesPeople,
+    ToolContext,
+)
 from domo_core.tools.made_tools import _IN_PROGRESS_HOW
 from domo_core.tools.registry import TOOLS
 from domo_core.world import service as world_service
@@ -1085,6 +1091,34 @@ async def test_a_trigger_is_judged_when_it_is_set_and_keeps_its_things_alone(
         ).all()
         lamp = await reader.scalar(select(Thing.id).where(Thing.source_id == "light.living"))
     assert [tuple(key) for key in keys] == [("thing", str(lamp))]
+
+
+async def test_a_trigger_whose_launch_needs_a_yes_waits_for_it(session_factory: SessionFactory):
+    # Review W5: a child's « à 23 h, déverrouille la porte d'entrée » is not refused with "ask
+    # first": it waits for an adult's yes, as the act itself would; once given, it is set with its
+    # key on the door alone.
+    alex, _, dana, _ = await household(session_factory)
+    await _home(session_factory)
+    arguments = {"name": "home", "when": "2030-01-08T23:00:00+00:00",
+                 "arguments": {"do": "act", "ids": ["lock.front"]}}  # fmt: skip
+    tool = TOOLS["tool_launch_when"]
+    assert isinstance(tool, AsksItsYes)
+    waits = await tool.waits_for(arguments, context(dana, session_factory))
+    assert waits is not None and waits.approver in ("adult", "owner"), waits
+    assert await trigger_rows(session_factory) == []
+    approved = replace(context(dana, session_factory), approved_by=alex.id)
+    await run("tool_launch_when", approved, **arguments)
+    (trigger,) = await trigger_rows(session_factory)
+    async with session_factory() as reader:
+        keys = (
+            await reader.execute(
+                select(AccessGrant.scope_kind, AccessGrant.scope).where(
+                    AccessGrant.trigger_id == trigger.id
+                )
+            )
+        ).all()
+        door = await reader.scalar(select(Thing.id).where(Thing.source_id == "lock.front"))
+    assert [tuple(key) for key in keys] == [("thing", str(door))]
 
 
 async def test_a_trigger_set_after_words_from_outside_reads_them(session_factory: SessionFactory):

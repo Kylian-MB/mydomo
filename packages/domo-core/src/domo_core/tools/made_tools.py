@@ -138,7 +138,7 @@ from domo_core.madetools.service import (
     rewrite_build,
     tool_named,
 )
-from domo_core.madetools.trigger_key import Setter, judged_key, keep_key
+from domo_core.madetools.trigger_key import Setter, judged_key, keep_key, yes_it_waits_for
 from domo_core.memory.service import (
     refuses_secret_shapes,
     refuses_secrets_beside_thing_ids,
@@ -1833,12 +1833,19 @@ class MadeToolLaunchWhen:
 
     async def waits_for(self, arguments: JsonObject, ctx: ToolContext) -> WaitsForAYes | None:
         """A trigger for the house asked by someone who may not set it: Domo's request waiting
-        for the owner's yes (ruling R17), never refused. Any other call: ``None``."""
+        for the owner's yes (ruling R17), never refused. A trigger whose launch needs a yes now:
+        that yes, as for the act itself (review W5). Any other call: ``None``."""
         given = self._given(arguments, ctx)
         async with ctx.session_factory() as session:
-            if not await self._needs_the_owner(session, ctx, given):
+            if await self._needs_the_owner(session, ctx, given):
+                return WaitsForAYes(
+                    approver="owner", asked=Asked("yes", "approver", None), domo_asks=True
+                )
+            if given.cancel is not None or ctx.approved_by is not None:
                 return None
-        return WaitsForAYes(approver="owner", asked=Asked("yes", "approver", None), domo_asks=True)
+            tool = await _reach_to_act(session, given.name, ctx)
+            setter = self._setter(ctx, given.house)
+            return await yes_it_waits_for(session, tool, given.arguments, setter, ctx.clock())
 
     async def never_a_step(self, arguments: JsonObject, ctx: ToolContext) -> str | None:
         """A trigger for the house that waits for the owner's yes is never a step of a chain
@@ -1900,7 +1907,13 @@ class MadeToolLaunchWhen:
             # this launch, these things, for this person, as if it were asked now. Its key
             # then holds those things alone.
             setter = self._setter(ctx, given.house)
-            touched = await judged_key(session, tool, given.arguments, setter, now)
+            approved = ctx.approved_by is not None
+            if approved:
+                # Run after the yes it waited for (``waits_for``): the judge was heard then.
+                setter = replace(setter, judge=None)
+            touched = await judged_key(
+                session, tool, given.arguments, setter, now, approved=approved
+            )
             zone = await household_zone(session)
             # Set now: an arrival trigger fires for the people who join from then on. It
             # launches its tool for the person of the turn, or for the house.
