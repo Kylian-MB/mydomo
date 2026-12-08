@@ -21,7 +21,7 @@ On an instance of this module's own, in the order of the file:
    program by hand that lists what the device has;
 2. Domo builds himself a tool that sets a thing's state (it declares its account and its
    address), opens the address for it, and the owner has the lamp switched on with it; timed for
-   the house, it runs by itself, with no turn, on the house account, and the lamp is off again;
+   the house, it is not set: it does not say what it acts on, and no key covers that;
 3. the same device on a port of the machine that hosts Domo, which Domo has not the right to
    open: in the owner's turn the judge weighs his words. Asking a yes, it stays closed until the
    owner gives it with the card's button, and the program then reaches it; letting it through, it
@@ -441,7 +441,7 @@ def test_told_where_the_device_is_domo_opens_it_asks_a_token_and_lists_it_by_han
 LAMP_ON = judged("do", tool_message(f"t_{SET}", {"thing": "lamp", "state": "on"}))
 
 
-def test_domo_builds_his_tool_and_it_serves_the_owner_and_the_house_without_a_turn(
+def test_domo_builds_his_tool_it_serves_the_owner_and_an_unread_house_timer_is_refused(
     household: Household,
 ):
     owner, stack = household.owner, household.stack
@@ -465,7 +465,9 @@ def test_domo_builds_his_tool_and_it_serves_the_owner_and_the_house_without_a_tu
     )
     expect(reply_text(on)).to_have_text(made({"thing": "lamp", "state": "on"}), timeout=T)
 
-    # Timed for the house: it runs by itself, with no turn, on the house account.
+    # Timed for the house: its operation does not say what it acts on, no key covers such a
+    # gesture (review W1) and nobody judges a firing, so it is not set rather than kept and never
+    # firing: the model is told to name what it acts on.
     timed = {
         "name": SET,
         "when": in_a_while(),
@@ -473,22 +475,20 @@ def test_domo_builds_his_tool_and_it_serves_the_owner_and_the_house_without_a_tu
         "arguments": {"thing": "lamp", "state": "off"},
     }
     set_at = send_and_wait(owner, tool_message("tool_launch_when", timed))
-    expect(reply_text(set_at)).to_have_text(TOOL_RESULT_PREFIX + "done", timeout=T)
-    assert wait_for_launches(stack, SET, 2) == [
-        "turn person true done",
-        "trigger house false done",
-    ]
+    expect(reply_text(set_at)).to_have_text(TOOL_RESULT_PREFIX + "invalid", timeout=T)
+    assert database_text(stack, "SELECT count(*) FROM made_tool_triggers") == "0"
+    assert wait_for_launches(stack, SET, 1) == ["turn person true done"]
     owner_id = person_id(stack, OWNER)
-    assert outs_of(stack, SET) == [f"{owner_id} POST 200", "house POST 200"]
+    assert outs_of(stack, SET) == [f"{owner_id} POST 200"]
 
-    # The lamp is off again, as the device says to a program run by hand.
-    state = send_and_wait(owner, "Is the lamp off?\n" + run_by_hand(f"{DEVICE_URL}/state/lamp"))
+    # The lamp is still on, as the device says to a program run by hand.
+    state = send_and_wait(owner, "Is the lamp on?\n" + run_by_hand(f"{DEVICE_URL}/state/lamp"))
     expect(reply_text(state)).to_have_text(
-        made({"status": 200, "body": {"thing": "lamp", "state": "off"}}), timeout=T
+        made({"status": 200, "body": {"thing": "lamp", "state": "on"}}), timeout=T
     )
     looked = send_and_wait(owner, tool_message("tool_look", {"name": SET, "figures": True}))
     expect(reply_text(looked)).to_have_text(
-        f"{TOOL_RESULT_PREFIX}done{FIGURES_SEPARATOR}v1: 2 launched, 0 failed, 1 without a turn",
+        f"{TOOL_RESULT_PREFIX}done{FIGURES_SEPARATOR}v1: 1 launched, 0 failed, 0 without a turn",
         timeout=T,
     )
     never_shown(household, owner, start)

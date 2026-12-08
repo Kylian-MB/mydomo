@@ -1093,6 +1093,27 @@ async def test_a_trigger_is_judged_when_it_is_set_and_keeps_its_things_alone(
     assert [tuple(key) for key in keys] == [("thing", str(lamp))]
 
 
+async def test_a_trigger_whose_launch_does_not_say_on_what_is_not_set(
+    session_factory: SessionFactory,
+):
+    # No key covers a gesture that does not say on what it acts (review W1), and nobody judges a
+    # trigger's firing: such a trigger would never go. It is refused when it is set, with why, the
+    # house's own included, instead of being kept and never firing.
+    alex, *_ = await household(session_factory)
+    tool_id = await _home(session_factory)
+    async with session_factory() as writer:
+        tool = await writer.get(MadeTool, tool_id)
+        assert tool is not None
+        tool.operations = {"act": {"says": "acts on the house", "risks": ["physical"]}}
+        await writer.commit()
+    refused = await refusal(
+        "tool_launch_when", context(alex, session_factory), name="home",
+        when="2030-01-08T23:00:00+00:00", arguments={"do": "act"}, **{"for": "house"},
+    )  # fmt: skip
+    assert refused.code == "not_possible"
+    assert await trigger_rows(session_factory) == []
+
+
 async def test_a_trigger_whose_launch_needs_a_yes_waits_for_it(session_factory: SessionFactory):
     # Review W5: a child's « à 23 h, déverrouille la porte d'entrée » is not refused with "ask
     # first": it waits for an adult's yes, as the act itself would; once given, it is set with its

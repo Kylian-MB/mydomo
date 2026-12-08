@@ -16,7 +16,10 @@ What comes of the decision:
 - it needs a yes: a person's call waits for it as any act does (``yes_it_waits_for``, review W5),
   and once given the key is kept; a program's is not set (``not_possible``): it asks in words;
 - nobody can judge it now (no turn: a program run by a trigger or for later) and the code has no
-  rule: it is set with no key, and each firing is decided by level 0 alone.
+  rule: it is set with no key, and each firing is decided by level 0 alone;
+- it acts in the house without saying on what (``Touched.unread``): no key covers such a gesture
+  (review W1) and nobody judges a firing, so it could never go: not set (``not_possible``), the
+  house's own included, rather than kept and never firing.
 
 A launch for the house is the assistant's own: the base and the locks let it, his tools go,
 as long as no words from outside came before it. After them, or when it is his idea
@@ -51,6 +54,10 @@ if TYPE_CHECKING:
 NOT_THEIRS: Final = "the launch this trigger stands for is not theirs to make"
 NEEDS_A_YES: Final = (
     "the launch this trigger stands for needs a yes first; ask it in words, then set it"
+)
+NOT_SAID: Final = (
+    "the launch this trigger stands for does not say what it acts on, and nobody can judge it "
+    "when it fires: name the things or the place in its arguments"
 )
 
 
@@ -129,6 +136,8 @@ async def judged_key(
     waited for (``yes_it_waits_for``), which answers all but a refusal. Reads only, but for the
     judge's verdict."""
     touched, decision = await _decided(session, tool, arguments, setter, now)
+    if touched.unread and not isinstance(decision, Refuse):
+        raise InvalidArguments("not_possible", NOT_SAID)
     match decision:
         case Allow(rule=None):
             return touched
@@ -148,7 +157,10 @@ async def yes_it_waits_for(
     """The yes a person's call setting a trigger waits for, as any act would (review W5): an
     adult's or the owner's, or their own (a yes, a proof); ``None`` when it goes at once or is
     refused (``judged_key`` says so when it runs)."""
-    _, decision = await _decided(session, tool, arguments, setter, now)
+    touched, decision = await _decided(session, tool, arguments, setter, now)
+    if touched.unread:
+        # Never set, whatever yes it would get (``judged_key`` says so when it runs).
+        return None
     match decision:
         case NeedsApproval(approver=approver):
             return WaitsForAYes(approver=approver, asked=Asked("yes", "judge"))
