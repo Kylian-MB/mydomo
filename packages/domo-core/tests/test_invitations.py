@@ -392,9 +392,12 @@ async def test_someone_domo_judged_the_owner_should_agree_to_waits_for_the_owner
     assert f'hx-post="/invitations/{sam.id}/link"' in (await adult_chat.get("/chat")).text
 
 
-async def test_a_self_approved_invitation_shows_its_link_at_once_as_before(
+async def test_an_invitation_that_goes_at_once_shows_its_link_at_once(
     owner_chat, adult_chat, session_factory, give_access
 ):
+    # Review-3 X11: nobody says yes to their own invitation any more (W2: an adult's own yes no
+    # longer answers for the house, and the owner's typed invitation goes at once): what is left
+    # of "as before" is that the one who invites sees the link at once, on the card of the act.
     card = done_card(
         await owner_chat.say_with_tool(
             "household_invite", {"display_name": "Dana", "role": "adult"}
@@ -411,10 +414,6 @@ async def test_a_self_approved_invitation_shows_its_link_at_once_as_before(
         await adult_chat.say_with_tool("household_invite", {"display_name": "Eli", "role": "child"})
     )
     assert card.invitation_token and "/invitations/" not in card.html
-
-
-# The judge doubts who speaks: the one who asks says yes (design of step 3, part 3.4).
-WHO = "ask who: is it really Alex?"
 
 
 def tool_context(person: Person, session_factory, *, approved_by=None) -> ToolContext:

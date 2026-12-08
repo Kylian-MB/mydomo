@@ -1057,6 +1057,36 @@ async def test_an_account_removed_again_the_same_day_is_not_taken_as_weighed(
     assert len(await _live_accounts(session_factory)) == 1
 
 
+@pytest.mark.parametrize(
+    ("who", "removing"),
+    [
+        ("Dana", {"name": "lights", "for": "house"}),
+        ("Paul", {"name": "lights", "for": "house"}),
+        ("Dana", {"name": "lights", "for": "person", "of": "Alex"}),
+        ("Paul", {"name": "lights", "for": "person", "of": "Alex"}),
+    ],
+    ids=["adult-house", "child-house", "adult-alex", "child-alex"],
+)
+async def test_removing_the_house_s_or_someone_else_s_account_goes_to_the_judge(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch, who: str, removing: Any
+):
+    # Review-3 X11 (W6): no role refuses an adult's or a child's removal of the house's account
+    # or of Alex's own, but it does not simply go: it is someone else's thing, the judge reads
+    # it, and his no keeps the account.
+    people = await _house(session_factory)
+    alex = people["Alex"]
+    gatekeeper = FakeGatekeeper()
+    owners, _ = await _in_turn(session_factory, alex, gatekeeper)
+    await run("account_ask", owners, **ACCOUNT)
+    await run("account_ask", owners, **{**ACCOUNT, "for": "me"})
+    judged = judge_seeing(monkeypatch, Verdict("do_not", reason="not theirs"))
+    ctx, reply_id = await _in_turn(session_factory, people[who], gatekeeper)
+    record = await handle_tool_call(_call("account_remove", removing), ctx=ctx, reply_id=reply_id)
+    assert record.status != "done", record.model_result
+    assert [action.action_type for action in judged.actions] == ["account.remove"]
+    assert len(await _live_accounts(session_factory)) == 2
+
+
 # --- the owner's decision D8: he removes on his own an account that no longer serves ---------
 
 
