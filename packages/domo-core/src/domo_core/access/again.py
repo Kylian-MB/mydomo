@@ -45,16 +45,34 @@ async def held_back(
     things: Sequence[UUID] = (),
     *,
     his_act: bool = False,
+    since: datetime | None = None,
 ) -> No | None:
     """Why ``action``, asked by ``actor`` and said yes to, may not run now (``level0.holds_back``:
     the base and the locks without a condition), or ``None``: it runs. ``his_act``: it is the
     assistant's act in ``actor``'s turn; an owner's directive that holds ``actor`` back lets it
     through when the exception the assistant named is one the owner's words allow
-    (``people.directives.refusal_for``: only he names one). Reads only."""
-    held = await binding(session, actor, action, policy, now, things, his_act=his_act)
+    (``people.directives.refusal_for``: only he names one). ``since``: when it was decided (a
+    chain's step, review A2): an "ask me first" or a lock with words set since then holds it back
+    too, as nobody can be asked nor the judge read while it runs; those set before were read when
+    it was decided. Reads only."""
+    question = await _question(session, actor, action, policy, now, things, his_act=his_act)
+    held = holds_back(question, his_act=his_act)
     if isinstance(held, No):
         return held
+    if since is not None and held is not None:
+        newer = _set_since(question, held, since)
+        if newer is not None:
+            return No("lock", newer)
     return await his_side(session, actor, action, policy, now)
+
+
+def _set_since(question: Question, held: AskFirst | NoRule, since: datetime) -> UUID | None:
+    """The first of the locks ``held`` is about that was set after ``since``, or ``None``."""
+    ids = (held.rule_id,) if isinstance(held, AskFirst) else held.lock_ids
+    for rule in question.rules:
+        if rule.id in ids and rule.set_at is not None and rule.set_at > since:
+            return rule.id
+    return None
 
 
 async def his_side(
@@ -86,6 +104,22 @@ async def binding(
     """Every lock that binds ``actor`` on ``action`` and its ``things`` (``level0.holds_back``),
     as ``held_back`` reads the base: a lock without a condition, an "ask me first" of someone
     else, a lock with words. Reads only."""
+    question = await _question(session, actor, action, policy, now, things, his_act=his_act)
+    return holds_back(question, his_act=his_act)
+
+
+async def _question(
+    session: AsyncSession,
+    actor: Actor,
+    action: DescribedAction,
+    policy: PolicyTables,
+    now: datetime,
+    things: Sequence[UUID],
+    *,
+    his_act: bool,
+) -> Question:
+    """The facts ``binding`` reads: a directive the assistant's named exception lets through is
+    not read as refusing his act."""
     settings = await load_policy_settings(session)
     local = now.astimezone(settings.time_zone) if settings.time_zone else now
     asking = Asking(actor, "written", things=tuple(things))
@@ -96,7 +130,7 @@ async def binding(
         and await refusal_for(session, domo_actor(), action, now) is None
     ):
         question = replace(question, directive_refused=False)
-    return holds_back(question, his_act=his_act)
+    return question
 
 
 async def at_the_yes(

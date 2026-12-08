@@ -594,3 +594,45 @@ async def test_a_requesters_own_yes_is_read_as_who_they_are_now(session, house):
         answered=frozenset({alex.id}),
     )  # fmt: skip
     assert isinstance(found, Go), found
+
+
+async def test_his_idea_at_the_yes_reads_the_speaker_s_locks_on_its_things(session, house):
+    """Review A2: the yes to an idea of his made in someone's turn reads the locks set for them
+    on the things it touches, not only those on the act."""
+    from domo_core.confirmations.decisions import Allow, Refuse
+    from domo_core.confirmations.service import idea_decided_with_the_speaker
+
+    alex, sam = house["alex"], house["sam"]
+    await grants.set_lock(session, _actor(alex), On("person", sam.id), "thing",
+                          str(house["light"].id), "bedtime")  # fmt: skip
+    light = (house["light"].id,)
+    held = await idea_decided_with_the_speaker(
+        session, _actor(sam), GESTURE, POLICY, Allow(), NOW, light
+    )
+    assert isinstance(held, Refuse)
+    elsewhere = await idea_decided_with_the_speaker(
+        session, _actor(sam), GESTURE, POLICY, Allow(), NOW, (house["door"].id,)
+    )
+    assert isinstance(elsewhere, Allow)
+
+
+async def test_a_step_reads_the_locks_that_ask_set_since_its_chain_was_asked(session, house):
+    """Review A2: a chain's step stops on a lock with words or an "ask me first" set since the
+    chain was asked (nobody can be asked while it runs); one set before was read then."""
+    from domo_core.access.again import held_back
+
+    alex, sam = house["alex"], house["sam"]
+    from sqlalchemy import func
+
+    asked_at = await session.scalar(select(func.clock_timestamp()))
+    assert asked_at is not None
+    lock = await grants.set_lock(session, _actor(alex), On("person", sam.id), "thing",
+                                 str(house["light"].id), "after dinner",
+                                 Bounds(words="after dinner only"))  # fmt: skip
+    light = (house["light"].id,)
+    since = await held_back(session, _actor(sam), GESTURE, POLICY, NOW, light, since=asked_at)
+    assert since is not None and since.rule_id == lock.id
+    before = await held_back(
+        session, _actor(sam), GESTURE, POLICY, NOW, light, since=asked_at + timedelta(days=1)
+    )
+    assert before is None

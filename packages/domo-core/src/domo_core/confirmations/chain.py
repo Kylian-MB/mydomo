@@ -102,7 +102,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Final, Literal
 
 import anyio
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
@@ -501,6 +501,10 @@ class _Runner:
     # Whether a person said yes to the request (``False`` for a chain the judge let through:
     # ``decided_via`` ``judge``).
     said_yes: bool = True
+    # When the chain was asked and judged, by the database's clock (its request's
+    # ``asked_in_the_base_at``, or now for a chain that runs at once): a lock that asks or has
+    # words set since stops a step (review A2).
+    since: datetime | None = None
     earlier: int = 0
     # The actions of the steps done, earlier runs included, in order (the rule of the chain).
     done_actions: list[DescribedAction] = field(default_factory=lambda: [])
@@ -777,7 +781,9 @@ class _Runner:
         with anyio.move_on_after(_CHECK_SECONDS):
             try:
                 async with ctx.session_factory() as session:
-                    held = await held_back(session, judged, action, ctx.policy, ctx.clock(), things)
+                    held = await held_back(
+                        session, judged, action, ctx.policy, ctx.clock(), things, since=self.since
+                    )
             except Exception as error:
                 logger.error(
                     "The facts could not be read for a step of a chain (%s)", type(error).__name__
@@ -1084,16 +1090,22 @@ async def run_steps(
     run. ``ValueError`` when a request comes without these, or with steps that are not its own."""
     states = ["planned"] * len(steps)
     runner = _Runner(ctx, steps, basis, request_id, decider, states)
-    if request_id is not None:
+    if request_id is None:
+        # Asked and judged now: the locks set while it runs (by the database's clock).
+        async with ctx.session_factory() as session:
+            runner.since = await session.scalar(select(func.clock_timestamp()))
+    else:
         if basis is None or decider is None:
             raise ValueError("a request's chain runs with its basis and the one who said yes")
         async with ctx.session_factory() as session:
             found = await session.execute(
-                select(Confirmation.approver_kind, Confirmation.decided_via).where(
-                    Confirmation.id == request_id
-                )
+                select(
+                    Confirmation.approver_kind,
+                    Confirmation.decided_via,
+                    Confirmation.asked_in_the_base_at,
+                ).where(Confirmation.id == request_id)
             )
-            runner.given, decided_via = found.one()
+            runner.given, decided_via, runner.since = found.one()
             runner.said_yes = decided_via != "judge"
             rows = await steps_of(session, request_id)
         if [row.tool_name for row in rows] != [step.tool_name for step in steps]:

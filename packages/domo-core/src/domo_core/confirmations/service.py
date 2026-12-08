@@ -1342,13 +1342,15 @@ async def idea_decided_with_the_speaker(
     policy: PolicyTables,
     domo: Decision,
     now: datetime,
+    things: tuple[uuid.UUID, ...] = (),
 ) -> Decision:
     """The decision on an idea of Domo's made in ``speaker``'s turn, at its yes: his own
-    (``domo``), unless the base or a lock on the speaker holds it back (``access.again``): what
-    the owner or an adult locked for them still holds."""
+    (``domo``), unless the base or a lock on the speaker holds it back (``access.again``), on it
+    or on one of the ``things`` it touches (review A2): what the owner or an adult locked for
+    them still holds."""
     if isinstance(domo, Refuse):
         return domo
-    held = await held_back(session, speaker, action, policy, now, his_act=True)
+    held = await held_back(session, speaker, action, policy, now, things, his_act=True)
     if held is None:
         return domo
     reason = "owner_directive" if held.reason == "directive" else "not_allowed"
@@ -1808,7 +1810,7 @@ async def _decide(
             decision = again
         if idea_speaker is not None:
             decision = await idea_decided_with_the_speaker(
-                session, idea_speaker, now_action, policy, decision, now
+                session, idea_speaker, now_action, policy, decision, now, things
             )
         replay = (actor, now_action, decision)
         if isinstance(decision, Refuse):
@@ -2808,9 +2810,11 @@ async def _amend_his_own(
             raise InvalidArguments("invalid", "a change keeps the same kind of action")
         decision = await decided_again(session, actor, action, run_ctx.policy, now)
         if in_a_turn:
-            # Born of his mark in a person's turn: their socle holds, as at first.
+            # Born of his mark in a person's turn: their socle holds, as at first, on the things
+            # the changed call touches too (review A2).
+            touched, _ = await stored_things(run_ctx, c.tool_name, arguments)
             decision = await idea_decided_with_the_speaker(
-                session, run_ctx.actor, action, run_ctx.policy, decision, now
+                session, run_ctx.actor, action, run_ctx.policy, decision, now, touched
             )
         if isinstance(decision, Refuse):
             return await _change_refused(session, c, requester, actor, action, decision)

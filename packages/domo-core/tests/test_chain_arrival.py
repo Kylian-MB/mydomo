@@ -31,6 +31,7 @@ import domo_core.confirmations.arrivals as arrivals
 import pytest
 from chat_support import MEMBER_PASSWORD, WAIT_SECONDS, confirmation_cards, status_of
 from domo_common.i18n import t
+from domo_core.access.grants import NO_BOUNDS, Bounds
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import ACTION_FACTS
 from domo_core.config import CoreSettings
@@ -501,6 +502,45 @@ async def test_the_steps_after_the_arrival_are_held_back_by_a_lock_set_meanwhile
     assert await count_invitations() == 1
     stopped = await last_audit_entry("chain.stopped")
     assert stopped.details == {"confirmation_id": str(cid), "step": 2, "reason": "not_allowed"}
+
+
+@pytest.mark.parametrize("asks", ["words", "ask_me_first"])
+async def test_a_lock_that_asks_set_while_the_chain_waits_stops_its_next_step(
+    asks,
+    adult_chat,
+    owner_member,
+    give_access,
+    lock_access,
+    join_with_invitation,
+    upkeep_pass,
+    steps_rows,
+    confirmation_status,
+    count_invitations,
+    session_factory,
+):  # review A2: a step reads every lock set since the chain was asked, not only the plain ones
+    await give_access("household.invite", person=adult_chat.person)
+    cid = await paused_chain(
+        adult_chat,
+        ("household_invite", {"display_name": "Paul", "role": "guest"}),
+        ("household_invite", {"display_name": "Kim", "role": "guest"}, "Paul"),
+    )
+    assert await confirmation_status(cid) == "waiting_arrival"
+    # While it waits, the owner sets a lock nobody can answer while it runs: with words the
+    # judge would read, or one that asks him first.
+    await lock_access(
+        "household.invite",
+        person=adult_chat.person,
+        bounds=Bounds(words="only when I am there") if asks == "words" else NO_BOUNDS,
+        ask_me_first=asks == "ask_me_first",
+    )
+    paul = await invitation_named(session_factory, "Paul")
+    await join_with_invitation(paul.id, "paul")
+    await upkeep_pass()
+    assert await confirmation_status(cid) == "failed"
+    rows = await steps_rows(cid)
+    assert [row.status for row in rows] == ["done", "failed"]
+    assert rows[1].result is not None and rows[1].result["reason"] == "not_allowed"
+    assert await count_invitations() == 1
 
 
 async def test_a_new_link_of_the_requester_takes_a_chain_up_again_after_its_link_expired(

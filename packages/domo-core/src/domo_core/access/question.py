@@ -476,6 +476,7 @@ def _as_rule(row: AccessGrant | AccessLock, used: int = 0) -> Rule:
         used=used,
         amount_cents_at_most=row.amount_cents_at_most,
         stay_days_at_most=row.stay_days_at_most,
+        set_at=row.created_at,
         **common,  # type: ignore[arg-type]
     )
 

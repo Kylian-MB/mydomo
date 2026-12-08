@@ -150,6 +150,8 @@ class Rule:
     set_by: UUID | None = None
     # A lock's caps (review W8): it holds only past them (``_lock_holds``).
     stay_days_at_most: int | None = None
+    # When it was set: what a chain's step reads of the locks set since it was asked (review A2).
+    set_at: datetime | None = None
 
 
 @dataclass(frozen=True)

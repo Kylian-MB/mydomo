@@ -144,6 +144,9 @@ class Confirmation(Base):
     action: Mapped[dict[str, object]] = mapped_column(JSONB)
     status: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
+    # When it was asked by the database's clock, the one a lock's ``created_at`` is written by:
+    # a chain's step stops on a lock that asks or has words set since (review A2).
+    asked_in_the_base_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
     reminder_count: Mapped[int] = mapped_column(server_default=text("0"))
     last_reminded_at: Mapped[datetime | None]
     # What the request asks for, who asked it and why (``None`` for a chain let through).
