@@ -46,15 +46,6 @@ from support_batch1 import (
     writes_after,
 )
 
-# The judge's weighing of a person's own plain yes for a cost (``WaitsForAYes.judge_first``) went
-# with the old barrier (``conversation.execution._their_cost_weighed``, removed when chains,
-# programs and triggers were given to access): the offer still asks for it and its text still
-# promises it, but nothing weighs it, so such a yes always waits. Each case that reads the weighing
-# is kept as it should be, and fails until it comes back (reported to the coordinator).
-COST_NOT_WEIGHED = pytest.mark.xfail(
-    strict=True, reason="a person's own cost is no longer weighed by the judge"
-)
-
 # What the operation that costs says, in the tool's own words.
 SAYS = ORDER["order"]["says"]
 
@@ -104,7 +95,6 @@ async def a_stop_for(chat: ChatPilot, chat_server: ChatServer, shop: Shop) -> La
     return stop
 
 
-@COST_NOT_WEIGHED
 async def test_a_usual_cost_they_just_asked_for_runs_and_is_told_after(
     adult_chat: ChatPilot, chat_server: ChatServer, add_member
 ):
@@ -147,7 +137,6 @@ async def test_a_usual_cost_they_just_asked_for_runs_and_is_told_after(
     assert SAYS in json.dumps(case)
 
 
-@COST_NOT_WEIGHED
 async def test_a_first_cost_waits_for_their_yes(adult_chat: ChatPilot, chat_server: ChatServer):
     dana = adult_chat.person
     shop = Shop(price=2000)
@@ -178,7 +167,6 @@ async def test_a_first_cost_waits_for_their_yes(adult_chat: ChatPilot, chat_serv
     assert (agreement["operation"], agreement["amount_cents_at_most"]) == ("order", 1000)
 
 
-@COST_NOT_WEIGHED
 async def test_a_silent_judge_asks_them_and_a_refusal_runs_nothing(
     adult_chat: ChatPilot, chat_server: ChatServer
 ):
@@ -233,7 +221,6 @@ async def test_an_owner_s_rule_on_spending_is_not_judged(
     assert judge_cases(chat_server) == []
 
 
-@COST_NOT_WEIGHED
 async def test_a_hand_run_s_cost_is_judged_the_same(adult_chat: ChatPilot, chat_server: ChatServer):
     dana = adult_chat.person
     clock = chat_server.clock
@@ -258,7 +245,6 @@ async def test_a_hand_run_s_cost_is_judged_the_same(adult_chat: ChatPilot, chat_
     assert cost["spent_before"] == []
 
 
-@COST_NOT_WEIGHED
 async def test_a_run_that_failed_is_never_told_as_spent(
     adult_chat: ChatPilot, chat_server: ChatServer
 ):
@@ -335,7 +321,6 @@ async def _reply_in(session_factory, person: Person) -> tuple[uuid.UUID, uuid.UU
         return conversation.id, reply.id
 
 
-@COST_NOT_WEIGHED
 async def test_in_a_turn_he_started_a_silent_judge_asks_them(
     adult_chat: ChatPilot,
     chat_server: ChatServer,

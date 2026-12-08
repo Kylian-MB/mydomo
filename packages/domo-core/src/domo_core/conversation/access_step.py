@@ -279,10 +279,12 @@ async def judged_once(
     doubt: Literal["thing", "who"] = "thing",
     extra: dict[str, JsonValue] | None = None,
     call: tuple[str, JsonObject] | None = None,
+    idea: str | None = None,
 ) -> Verdict | Undecided:
     """The judge's verdict on ``action`` asked by ``actor``, read once with the turn's words
     (``says``: what it does, in plain words; ``extra``: what the case adds; ``call``: the stored
-    call's tool and arguments, whose things the judge reads, ``stored_things``), kept and committed
+    call's tool and arguments, whose things the judge reads, ``stored_things``; ``idea``: why it is
+    the assistant's own idea, when it is), kept and committed
     (``access.judge``). When the model does not answer in time, its own fallback decides
     (``access.judge.fallback``); ``not_read`` or ``took_too_long`` when the facts themselves could
     not be read."""
@@ -302,6 +304,7 @@ async def judged_once(
                     name=_named(ctx, actor, settings),
                     words=_words(ctx),
                     memories=await _memories(session, sorted(ctx.memories_found)),
+                    idea=idea,
                     says=says,
                     extra={} if extra is None else extra,
                 )

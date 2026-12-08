@@ -115,7 +115,7 @@ import anyio
 from domo_common.timing import Steps, timing_logger
 from sqlalchemy import select
 
-from domo_core.access.actor import Actor
+from domo_core.access.actor import Actor, domo_actor
 from domo_core.access.chain import ChainBasis
 from domo_core.access.decide import Approver, Go
 from domo_core.access.decide import Ask as AccessAsk
@@ -1493,6 +1493,18 @@ async def _through_access(
             # never as a turn of his own for the house (``store.replayed_on_his_own``).
             in_their_turn=actor.subject == "domo",
         )
+    if (
+        waiting_for is not None
+        and waiting_for.judge_first
+        and raised_ask is None
+        and outcome.by != "emergency"
+    ):
+        # Their own plain yes for a cost, let through with nothing of the owner's: the judge
+        # weighs it (spec part 12).
+        return await _their_cost_weighed(
+            ctx, reply_id, tool, tool_name, arguments, action, waiting_for,
+            actor=actor, idea=idea, idea_reason=idea_reason, marked=taken is not None,
+        )  # fmt: skip
     if waiting_for is not None or (
         raised_ask is not None and action.action_type not in JUDGED_WITHIN
     ):
@@ -1557,6 +1569,95 @@ async def _through_access(
             record.status,
         )
     return stored
+
+
+def _told_after(record: ActionRecord, cost: JsonObject | None) -> ActionRecord:
+    """A run the judge let through without the person's yes for its cost: what the assistant
+    reads says he tells them what was spent (``told_after``, with the amount), never left to a
+    log. Nothing for a call that did not run or failed: what it spent is not known, and a
+    spending that never happened is never announced (its result tells the failure)."""
+    if record.status != "done":
+        return record
+    amount = None if cost is None else cost.get("amount_cents")
+    told: JsonObject = {**record.model_result, "told_after": True, "amount_cents": amount}
+    return replace(record, model_result=told)
+
+
+async def _their_cost_weighed(
+    ctx: ToolContext,
+    reply_id: uuid.UUID | None,
+    tool: InternalTool,
+    tool_name: str,
+    arguments: JsonObject,
+    action: DescribedAction,
+    waiting_for: WaitsForAYes,
+    *,
+    actor: Actor,
+    idea: OwnIdea | None,
+    idea_reason: str | None,
+    marked: bool,
+) -> ActionRecord:
+    """A call that carries the person's own yes for a cost (``WaitsForAYes.judge_first``), let
+    through by access with nothing of the owner's (spec part 12): their spending limit and any
+    rule of his were applied before the stop existed, so only that plain yes is weighed. The judge
+    reads the cost (``extra``: ``cost``) once: ``do`` runs it now, what binds the one it acts for
+    read again first (the judge may take a while), and the result says the assistant tells them
+    what was spent (``_told_after``); ``do_not`` refuses it; any other verdict, and a judge that
+    did not answer (whatever its fallback), waits for their yes as the stop asks."""
+    says = waiting_for.asked.why or action.target or action.action_type
+    # His idea is weighed as his (a turn he began, his mark): nobody just asked for it.
+    weighed_as = actor if idea is None else domo_actor()
+    verdict = await access_step.judged_once(
+        ctx, weighed_as, action, says=says, extra={"cost": waiting_for.cost},
+        call=(tool_name, arguments), idea=None if idea is None else idea.reason or "his own idea",
+    )  # fmt: skip
+    if isinstance(verdict, str):
+        record = undecided_record(tool_name, action.action_type, verdict)
+        return await _recorded(ctx, reply_id, record, idea_reason=idea_reason)
+    weighed = not verdict.fallback
+    if weighed and verdict.verdict == "do_not":
+        record = refused_by_the_judge(tool_name, action.action_type, verdict.reason)
+        return await _recorded(
+            ctx, reply_id, record, action=action, actor=actor, idea_reason=idea_reason,
+            noted=_Noted("judge_refused", "domo", idea is not None, verdict.reason or None),
+        )  # fmt: skip
+    if weighed and verdict.verdict == "do":
+        held = await access_step.held_for(ctx, tool, arguments, action, actor)
+        if isinstance(held, str):
+            record = undecided_record(tool_name, action.action_type, held)
+            return await _recorded(ctx, reply_id, record, idea_reason=idea_reason)
+        if held is None:
+            run_ctx = replace(ctx, judged_as=actor) if is_made(action.action_type) else ctx
+            ran = await execute_allowed(tool, tool_name, action.action_type, arguments, run_ctx)
+            record = _told_after(ran, waiting_for.cost)
+            stored = await _recorded(
+                ctx, reply_id, record, action=action, actor=actor, idea_reason=idea_reason
+            )
+            if stored.action_id is None and reply_id is not None:
+                logger.error(
+                    "The tool %s was let through for a cost (it ended %s) but the action could "
+                    "not be recorded nor audited: check what it did",
+                    tool_name,
+                    record.status,
+                )
+            return stored
+        # Something now binds them more than their plain yes: it waits, as the stop asks.
+    return await _waits(
+        ctx,
+        reply_id,
+        tool_name,
+        arguments,
+        action,
+        Allow(),
+        waiting_for.asked,
+        None,
+        approver_at_least=waiting_for.approver,
+        actor=actor,
+        domo_asks=waiting_for.domo_asks,
+        idea_reason=idea_reason,
+        idea=idea,
+        marked=marked,
+    )
 
 
 async def _lock_yielded(ctx: ToolContext, actor: Actor, danger: str) -> None:
