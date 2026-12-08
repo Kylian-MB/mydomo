@@ -1396,14 +1396,14 @@ async def _through_access(
         if isinstance(held, str):
             record = undecided_record(tool_name, action.action_type, held)
             return await _recorded(ctx, reply_id, record, idea_reason=idea_reason)
-        if isinstance(held, AskFirst):
+        if isinstance(held, AskFirst) and danger is None:
             # Their "ask me first", or someone else's on them: whoever set it says yes first.
             asked = await access_step.asked_for(ctx, held)
             if isinstance(asked, str):
                 record = undecided_record(tool_name, action.action_type, asked)
                 return await _recorded(ctx, reply_id, record, idea_reason=idea_reason)
             asked_first = asked
-        elif isinstance(held, NoRule) or (
+        elif isinstance(held, AskFirst | NoRule) or (
             held is not None and held.reason == "lock" and danger is not None
         ):
             # Or a lock on them, in a real emergency: decided as them, the judge reading the

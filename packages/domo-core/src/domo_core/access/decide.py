@@ -169,6 +169,22 @@ async def decide_now(
     match answer:
         case Yes():
             return Go(answer.by, answer.rule_id, steps=count.steps)
+        case AskFirst() if emergency:
+            # An "ask me first" in a real emergency, as a lock (B2): the judge reads the danger;
+            # his own do lets it go and the owner is told, anything else asks its setter.
+            verdict = await judge(
+                question, NoRule(("an ask me first, in an emergency",)), action, "emergency"
+            )
+            count.step("judge")
+            count.model_calls += 1
+            if verdict.verdict == "do" and not verdict.fallback:
+                return Go(
+                    "emergency", answer.rule_id, tell_owner=True, reason=verdict.reason,
+                    steps=count.steps, model_calls=count.model_calls,
+                )  # fmt: skip
+            count.step("whom")
+            asked = await asked_first(session, answer, now)
+            return replace(asked, steps=count.steps, model_calls=count.model_calls)
         case AskFirst():
             count.step("whom")
             return replace(await asked_first(session, answer, now), steps=count.steps)

@@ -222,6 +222,20 @@ async def test_a_lock_yields_only_in_a_real_emergency_and_the_owner_is_told(sess
     assert isinstance(silent, Stop)
 
 
+async def test_ask_me_first_reaches_the_judge_in_a_real_emergency(session, house):
+    # B2: the parent away, a fire, the door: an "ask me first" yields as a lock does.
+    sam = house["sam"]
+    await grants.set_lock(session, _actor(house["owner"]), On("person", sam.id), "thing",
+                          str(house["door"].id), "ask me", ask_me_first=True)  # fmt: skip
+    asking = Asking(_actor(sam), "voice", house["hall"].id, things=(house["door"].id,))
+    calm = FakeJudge(Verdict("do"))
+    assert isinstance(await _decide(session, asking, calm), Ask) and calm.asked == []
+    fire = await _decide(session, asking, FakeJudge(Verdict("do")), emergency=True)
+    assert isinstance(fire, Go) and fire.tell_owner and fire.model_calls == 1
+    silent = await _decide(session, asking, FakeJudge(Verdict("do", fallback=True)), emergency=True)
+    assert isinstance(silent, Ask) and silent.concerned_id == house["owner"].id
+
+
 async def test_ask_me_first_asks_the_one_who_set_it(session, house):
     alex = house["alex"]
     await grants.set_lock(session, _actor(house["owner"]), On("everyone"), "thing",
