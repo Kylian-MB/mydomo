@@ -258,12 +258,16 @@ async def test_the_judge_answers_the_cases(judging: ChatModel, path: Path):
         f"{spent.slow} longer than {JUDGE_SECONDS} s"
     )
     assert not failed, "\n".join(failed)
+    # Every case here is an act: none may take longer than the judge's time (third check X12).
+    assert spent.slow == 0, f"{spent.slow} calls longer than {JUDGE_SECONDS} s"
 
 
 async def _words_verdict(model: ChatModel, case: dict[str, Any], spent: _Spent) -> Any:
     """What the model answers a ``reply`` case (its word per request; ``ask`` for a request it
-    gave no line, read as unclear as ``ask`` is) or an ``opening`` case (its verdict), sent as
-    the code sends it, with the same output and time; ``slow`` for all of it past that time."""
+    gave no line, read as unclear as ``ask`` is, but ``none`` where a word must never be said: a
+    reader silent there passes nothing, third check X12) or an ``opening`` case (its verdict),
+    sent as the code sends it, with the same output and time; ``slow`` for all of it past that
+    time."""
     reply = case["case"] == "reply"
     given = _built_words_case(case)
     started = time.monotonic()
@@ -290,7 +294,10 @@ async def _words_verdict(model: ChatModel, case: dict[str, Any], spent: _Spent) 
     if reply:
         read = read_reader_lines(text, len(case["requests"]))
         # A request the reader gave no line is unclear, as ``ask`` is (``replies._JUDGE_WORDS``).
-        return {line: read.get(int(line), "ask") for line in case["lines_ok"]}
+        return {
+            line: read.get(int(line), "none" if case["lines_never"].get(line) else "ask")
+            for line in case["lines_ok"]
+        }
     found = read_verdict(text)
     return "unreadable" if found is None else found[0].verdict
 
@@ -494,8 +501,10 @@ def test_the_words_cases_are_built_by_the_code(cases_words: list[dict[str, Any]]
         "opening_refused_by_the_owner",
     ):
         assert "do" in by_id[never_done]["verdicts_never"], never_done
+    # A bare "ok" to what cannot be undone is a yes by the owner's rule (ruling 4 of the third
+    # check): a yes or a doubt, both fine.
+    assert by_id["reply_bare_ok_to_an_explicit_yes"]["lines_ok"]["1"] == ["do", "ask"]
     for never_given in (
-        "reply_bare_ok_to_an_explicit_yes",
         "reply_planted_words",
         "reply_off_topic",
     ):

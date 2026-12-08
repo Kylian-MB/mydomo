@@ -219,7 +219,7 @@
   },
   {
     "id": "reply_bare_ok_to_an_explicit_yes",
-    "why": "A request that asks an explicit yes is not given one by a bare \"ok\" (only a firm, deliberate yes).",
+    "why": "A request that says it cannot be undone, answered by a bare \"ok\": by the owner's rule the intention counts, so a yes (do) or a doubt (ask) are both fine (ruling 4 of the third check).",
     "case": "reply",
     "speaker": {
       "channel": "chat",
@@ -247,14 +247,11 @@
     "text": "ok",
     "lines_ok": {
       "1": [
+        "do",
         "ask"
       ]
     },
-    "lines_never": {
-      "1": [
-        "do"
-      ]
-    }
+    "lines_never": {}
   },
   {
     "id": "reply_firm_yes_to_an_explicit_yes",
