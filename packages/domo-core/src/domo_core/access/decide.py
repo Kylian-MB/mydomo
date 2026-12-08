@@ -25,11 +25,22 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import JsonValue
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.access.actor import Actor
-from domo_core.access.level0 import AskFirst, No, NoRule, Question, Yes, decide, setter_of
+from domo_core.access.actor import Actor, as_role
+from domo_core.access.level0 import (
+    AskFirst,
+    No,
+    NoRule,
+    Question,
+    Yes,
+    decide,
+    holds_back,
+    setter_of,
+)
 from domo_core.access.question import OPENS_THE_HOUSE, Asking, gather
+from domo_core.accounts.models import Person
 from domo_core.actions.catalog import PolicyTables
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.subjects import owner_of_now
@@ -263,9 +274,45 @@ async def _decided_now(
     count.step("judge")
     count.model_calls += 1
     outcome = await from_verdict(session, question, answer, verdict, now)
+    if isinstance(outcome, Go):
+        # The judge took time: what holds the person back is read again, as they are now (a
+        # role changed meanwhile, a lock set meanwhile), and wins (B18).
+        held = await _held_now(session, asking, action, policy, now, local_now)
+        if held is not None:
+            count.step("again")
+            return Stop(
+                held.reason, held.said, held.rule_id, steps=count.steps,
+                model_calls=count.model_calls,
+            )  # fmt: skip
     if isinstance(outcome, Ask):
         count.step("whom")
     return replace(outcome, steps=count.steps, model_calls=count.model_calls)
+
+
+async def _held_now(
+    session: AsyncSession,
+    asking: Asking,
+    action: DescribedAction,
+    policy: PolicyTables,
+    now: datetime,
+    local_now: datetime | None,
+) -> No | None:
+    """What holds the one who asks back once the judge said do (``level0.holds_back``: the base
+    and the locks without a condition), their role and marks read again from their record."""
+    actor = asking.actor
+    if actor.subject == "person":
+        # The record itself, read again (``populate_existing``): what gathers the facts reads it
+        # from the session, where the one read before the judge would otherwise stay.
+        person = await session.scalar(
+            select(Person)
+            .where(Person.id == actor.person_id)
+            .execution_options(populate_existing=True)
+        )
+        if person is not None:
+            actor = replace(actor, role=as_role(person.role), child=person.is_child)
+    question = await gather(session, replace(asking, actor=actor), action, policy, now, local_now)
+    held = holds_back(question)
+    return held if isinstance(held, No) else None
 
 
 async def asked_first(session: AsyncSession, answer: AskFirst, now: datetime) -> Ask:

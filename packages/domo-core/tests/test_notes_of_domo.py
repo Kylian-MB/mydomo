@@ -33,6 +33,7 @@ from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel, FakeSandbox, is_judge_call
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
+from support_batch1 import judged_for
 from support_batch2 import without_starting_grant
 from test_madetools_in_turn import (
     add_tool,
@@ -488,17 +489,14 @@ class ChangesWhileJudging(FakeChatModel):
             yield item
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ledger B18: what holds the person back is not read again once the judge answered, so "
-    "a role changed meanwhile is not the one the call is decided on",
-)
 async def test_a_role_changed_while_the_judge_answers_is_the_one_judged(
     owner_chat: ChatPilot, adult_chat: ChatPilot, session_factory, lock_access, count_notes
 ):
-    # Fix round 1 (I1): the second look reads the person's role of now. No grant of the adult's
-    # covers it, so the judge is asked; meanwhile she becomes a child, whom a lock keeps from it.
+    # Fix round 1 (I1), B18: the second look reads the person's role of now. A note is natural
+    # access: a condition in words on the adult's notes sends it to the judge; meanwhile she
+    # becomes a child, whom a lock keeps from it, and that lock wins once the judge says do.
     await without_starting_grant(session_factory, "adult", "note.leave")
+    await judged_for(session_factory, adult_chat.person, "note.leave")
     await lock_access("note.leave", role="child")
     person = adult_chat.person
 
