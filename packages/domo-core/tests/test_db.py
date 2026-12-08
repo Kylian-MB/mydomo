@@ -113,6 +113,7 @@ def test_every_table_is_declared_on_the_shared_base():
         "world_kinds",
         "presence",
         "microphone_places",
+        "microphones_given",
         # The ways of a request (migration 0085).
         "request_ways",
         "access_grants",

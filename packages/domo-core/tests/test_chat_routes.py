@@ -272,6 +272,21 @@ async def test_the_page_gives_its_browser_a_microphone_secret_it_keeps(chat_clie
     assert kept and kept[0].split(";")[0] == f"domo_microphone={secret}"
 
 
+async def test_a_microphone_secret_the_core_never_gave_is_replaced(chat_client):
+    """Review C2: a well-formed secret the core never gave is not kept: the browser is given a
+    new one, which the core keeps."""
+    chat_client.cookies.set("domo_microphone", "z" * 32)
+    page = await chat_client.get("/chat")
+    given = [h for h in page.headers.get_list("set-cookie") if h.startswith("domo_microphone=")]
+    assert len(given) == 1
+    secret = given[0].split(";")[0].split("=", 1)[1]
+    assert secret != "z" * 32 and len(secret) == 32
+    chat_client.cookies.set("domo_microphone", secret)
+    again = await chat_client.get("/chat")
+    kept = [h for h in again.headers.get_list("set-cookie") if h.startswith("domo_microphone=")]
+    assert kept and kept[0].split(";")[0] == f"domo_microphone={secret}"
+
+
 async def test_the_page_has_the_form_the_end_to_end_tests_use(chat_client):
     page = (await chat_client.get("/chat")).text
     form = re.search(r'<form\b[^>]*\bid="chat-form"[^>]*>(.*?)</form>', page, re.DOTALL)

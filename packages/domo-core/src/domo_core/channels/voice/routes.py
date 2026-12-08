@@ -66,7 +66,7 @@ from domo_core.accounts.sessions import SESSION_COOKIE, resolve_session
 from domo_core.channels.page.speaker import signed_in_at_of_token
 from domo_core.channels.voice import protocol
 from domo_core.channels.voice.listener import SinkClosed, VoiceSink
-from domo_core.channels.voice.microphone import MICROPHONE_COOKIE, microphone_id
+from domo_core.channels.voice.microphone import MICROPHONE_COOKIE, given, microphone_id
 from domo_core.channels.voice.protocol import (
     CLOSE_ANOTHER_PERSON,
     CLOSE_ERROR,
@@ -307,6 +307,13 @@ class _Signed:
             return await signed_in_at_of_token(session, self.token)
 
 
+async def _given(websocket: WebSocket, secret: str) -> bool:
+    """Whether the core gave the microphone's ``secret`` (``microphone.given``)."""
+    session_factory: SessionFactory = websocket.app.state.session_factory
+    async with session_factory() as session:
+        return await given(session, secret)
+
+
 @router.websocket(VOICE_PATH)
 async def voice_socket(
     websocket: WebSocket,
@@ -327,7 +334,7 @@ async def voice_socket(
         return
     signed = _Signed(websocket, token, clock)
     person_id = await signed.person_id()
-    if person_id is None:
+    if person_id is None or not await _given(websocket, secret):
         await websocket.close(CLOSE_POLICY)
         return
     if sessions is None:

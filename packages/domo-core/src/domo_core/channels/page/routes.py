@@ -232,7 +232,8 @@ async def chat_page(
     )
     _seen(request, person, now, came_back=True)
     # The browser's microphone secret, for the voice socket (``channels.voice.microphone``).
-    give_microphone(request, page)
+    async with session_factory() as given_in:
+        await give_microphone(request, page, given_in)
     return page
 
 

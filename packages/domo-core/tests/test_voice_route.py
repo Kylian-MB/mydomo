@@ -23,7 +23,7 @@ from domo_core.accounts.models import Account, Person, WebSession
 from domo_core.accounts.sessions import SESSION_COOKIE
 from domo_core.channels.voice import protocol, routes
 from domo_core.channels.voice.listener import SinkClosed, VoiceSink
-from domo_core.channels.voice.microphone import MICROPHONE_COOKIE, microphone_id
+from domo_core.channels.voice.microphone import MICROPHONE_COOKIE, device_of, microphone_id
 from domo_core.channels.voice.protocol import (
     MAX_FRAME_BYTES,
     MAX_TEXT_BYTES,
@@ -38,6 +38,7 @@ from domo_core.channels.voice.protocol import (
     SpeechStart,
 )
 from domo_core.channels.voice.routes import VOICE_PATH, get_voice_sessions
+from domo_core.world.models import MicrophoneGiven
 from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -300,9 +301,17 @@ def recorder(app: FastAPI) -> Recorder:
     return recorder
 
 
+async def give(app: FastAPI, *secrets: str) -> None:
+    """Keep ``secrets`` as microphones the core gave (``microphone.give_microphone``)."""
+    async with app.state.session_factory() as session:
+        session.add_all(MicrophoneGiven(device=device_of(secret)) for secret in secrets)
+        await session.commit()
+
+
 @pytest.fixture
-async def cookie(client: httpx.AsyncClient, owner_account: Account) -> str:
+async def cookie(app: FastAPI, client: httpx.AsyncClient, owner_account: Account) -> str:
     await log_in(client)
+    await give(app, MICROPHONE)
     return cast(str, client.cookies[SESSION_COOKIE])
 
 
@@ -400,6 +409,20 @@ async def test_a_tab_of_another_person_is_told_so_and_closed(
     assert recorder.made == []
 
 
+async def test_a_secret_the_core_never_gave_opens_no_socket(
+    app: FastAPI, cookie: str, recorder: Recorder, owner_account: Account
+) -> None:
+    # Review C2: a well-formed secret the page made up, which the core never gave, names no
+    # microphone of the house: the socket is not opened.
+    socket = Socket(app, headers(cookie=cookie, microphone="z" * 32))
+    if await socket.accepted():
+        socket.send(Hello(microphone="desk-1", person=owner_account.person_id))
+        assert await socket.closed_with() == 1008
+    else:
+        assert socket.refused_with == 1008
+    assert recorder.made == []
+
+
 async def test_the_microphone_is_the_browsers_secret_never_the_pages_word(
     app: FastAPI, cookie: str, recorder: Recorder, owner_account: Account
 ) -> None:
@@ -409,6 +432,7 @@ async def test_the_microphone_is_the_browsers_secret_never_the_pages_word(
         assert not await socket.accepted()
         assert socket.refused_with == 1008
     assert recorder.made == []
+    await give(app, "a" * 32, "b" * 32)
     # Two browsers whose pages say the same words have two microphones: what a page says never
     # names another browser's microphone (whose place would be the place of its voice).
     made: list[str] = []
@@ -718,6 +742,7 @@ async def test_one_person_has_a_bounded_number_of_sockets(
     owner_account: Account,
     recorder: Recorder,
 ) -> None:
+    await give(app, MICROPHONE)
     sockets: list[Socket] = []
     for _ in range(routes.SOCKETS_PER_PERSON + 1):
         async with client_factory(app) as browser:
@@ -858,6 +883,7 @@ async def test_a_real_server_opens_the_socket_and_refuses_another_site(
         httpx.AsyncClient(base_url=base_url, headers={"origin": base_url}) as browser,
     ):
         await log_in_live(browser)
+        await give(app, MICROPHONE)
         cookie = (
             f"{SESSION_COOKIE}={browser.cookies[SESSION_COOKIE]}; {MICROPHONE_COOKIE}={MICROPHONE}"
         )
