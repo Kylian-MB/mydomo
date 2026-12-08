@@ -516,12 +516,10 @@ async def test_a_place_that_cannot_be_is_refused(session_factory: SessionFactory
 
 async def test_who_gives_an_account(session_factory: SessionFactory):
     alex, sam, dana, paul = await household(session_factory)
-    # A child gives an account of their own, not the house's; a guest gives none.
-    refusal = await refused("account_ask", context(dana, session_factory), **ACCOUNT)
-    assert refusal.code == "not_possible"
-    await run("account_ask", context(dana, session_factory), **{**ACCOUNT, "for": "me"})
-    guest = await refused("account_ask", context(paul, session_factory), **{**ACCOUNT, "for": "me"})
-    assert guest.code == "not_possible"
+    # No fixed rule of the tool's for a child or a guest (decision 0030, design 3.8, I10): who
+    # may give which account is access's, their locks and the judge (a house account too).
+    await run("account_ask", context(dana, session_factory), **ACCOUNT)
+    await run("account_ask", context(paul, session_factory), **{**ACCOUNT, "for": "me"})
     # In someone's conversation, it is theirs to give.
     named = await refused("account_ask", context(sam, session_factory), **ACCOUNT, giver="Dana")
     assert named.code == "invalid"
@@ -1236,3 +1234,22 @@ async def test_a_tool_s_look_tells_a_former_owner_s_closing_as_the_facts_do(
     [closed] = looked["closed"]  # type: ignore[misc]
     assert closed["closed_by_the_owner"] is True  # type: ignore[index]
     assert closed.get("closed_by_former_owner") is True  # type: ignore[union-attr]
+
+
+async def test_a_child_s_house_account_is_weighed_by_access_not_refused_by_the_tool(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    # I10 (decision 0030): no fixed rule for a child on service accounts. The call goes through
+    # access: the judge weighs it, and his "do_not" refuses it, with his reason.
+    from access_support import judge_with, people_of, turn_of
+    from domo_core.access.decide import Verdict
+    from domo_core.conversation.execution import handle_tool_call
+    from domo_core.llm.types import ToolCall
+
+    people = await people_of(session_factory, ("Alex", "owner"), ("Dana", "child"))
+    judge = judge_with(monkeypatch, Verdict("do_not", reason="the house's accounts are Alex's"))
+    ctx, reply_id, _ = await turn_of(session_factory, people["Dana"])
+    call = ToolCall("a1", "account_ask", json.dumps(ACCOUNT))
+    record = await handle_tool_call(call, ctx=ctx, reply_id=reply_id)
+    assert len(judge.asked) == 1
+    assert (record.status, record.model_result["reason"]) == ("refused", "judge")

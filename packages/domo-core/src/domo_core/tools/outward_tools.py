@@ -72,7 +72,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.access.actor import Actor, actor_label, domo_actor
 from domo_core.access.decide import Approver
 from domo_core.access.gate import gate_of
-from domo_core.accounts.actors import is_child, is_visiting
+from domo_core.accounts.actors import is_visiting
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import MADE_PREFIX, NET_OPEN_HOST
 from domo_core.actions.described import DescribedAction, FactValue
@@ -168,13 +168,8 @@ _REMOVED_SINCE: Final = (
     "removed_by_owner: the owner removed this account since it was asked: call account_ask "
     "again, and it is weighed with that removal. Nothing was done"
 )
-_HOUSE_ACCOUNT: Final = (
-    "a house account is given by the owner or an adult: ask one of them, or ask for an account of "
-    'the person\'s own (for: "me"). Nothing was done'
-)
 _NO_GIVER: Final = (
-    "you act on your own: say who gives the account (giver), someone of the household who is not "
-    "a guest"
+    "you act on your own: say who gives the account (giver), someone of the household"
 )
 _GIVER_IS_THEM: Final = (
     "in someone's conversation the account is theirs to give: leave giver and note out (on your "
@@ -190,11 +185,6 @@ _NOT_A_STEP: Final = (
     "the same answer"
 )
 _NOTE_SECRET: Final = "the note looks like it holds a secret: none goes in a note. Nothing was done"
-_NOT_THEIR_OWN: Final = (
-    "a child removes an account of their own only, never the house's nor someone else's. Nothing "
-    "was done"
-)
-_GUEST_GIVES_NONE: Final = "a guest gives no account. Nothing was done"
 _NO_ACCOUNT: Final = "no account of this name is there for whom you said"
 _NOT_THEIRS: Final = "only whoever gave this account removes it, or the owner. Nothing was done"
 _NOBODY_S_OWN: Final = (
@@ -831,8 +821,8 @@ class _Ask:
 
 
 async def _giver(session: AsyncSession, ctx: ToolContext, given: _Ask) -> Person:
-    """Who gives the account: the person of the turn, or, on his own, whom Domo names (never a
-    guest); a house account only an owner's or an adult's."""
+    """Who gives the account: the person of the turn, or, on his own, whom Domo names; whether
+    they may give it, a house account included, is access's."""
     if ctx.on_his_own:
         if given.giver_name is None:
             raise InvalidArguments("invalid", _NO_GIVER)
@@ -843,12 +833,8 @@ async def _giver(session: AsyncSession, ctx: ToolContext, given: _Ask) -> Person
         if given.giver_name is not None or given.note is not None:
             raise InvalidArguments("invalid", _GIVER_IS_THEM)
         giver = ctx.person
-    # A guest gives none; someone of another role only passing by is the judge's to weigh (the
-    # owner's answer of 2026-11-27, "Domo juge": the case says where they stand).
-    if giver.role == "guest":
-        raise InvalidArguments("not_possible", _GUEST_GIVES_NONE)
-    if given.for_ == "house" and (giver.role not in ("owner", "adult") or is_child(giver)):
-        raise InvalidArguments("not_possible", _HOUSE_ACCOUNT)
+    # Who may give which account is access's (design of step 3, part 3.8, decision 0030): no
+    # fixed rule for a child or a guest here, their locks and the judge decide.
     return giver
 
 
@@ -1203,8 +1189,6 @@ async def _removable(session: AsyncSession, ctx: ToolContext, given: _Whose) -> 
         return account
     account, owner = await _account_named(session, ctx, given)
     theirs = account.given_by == ctx.person.id or (owner is not None and owner.id == ctx.person.id)
-    if is_child(ctx.person) and account.person_id != ctx.person.id:
-        raise InvalidArguments("not_possible", _NOT_THEIR_OWN)
     if not theirs and ctx.person.role != "owner":
         raise InvalidArguments("not_possible", _NOT_THEIRS)
     return account
