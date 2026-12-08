@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from domo_core.access.actor import Actor
 from domo_core.access.decide import Verdict
-from domo_core.access.judge import TurnContext
+from domo_core.access.judge import TurnContext, keep_verdict
 from domo_core.access.level0 import NoRule, Question
 from domo_core.access.models import AccessGrant
 from domo_core.accounts.actors import actor_of
@@ -64,16 +64,30 @@ class FakeJudge:
         return self.verdicts[min(len(self.asked), len(self.verdicts)) - 1]
 
 
-def judge_with(monkeypatch: pytest.MonkeyPatch, *verdicts: Verdict) -> FakeJudge:
-    """The judge of the test answers ``verdicts`` (``do`` when none) from now on."""
+def judge_with(
+    monkeypatch: pytest.MonkeyPatch, *verdicts: Verdict, keeps: bool = False
+) -> FakeJudge:
+    """The judge of the test answers ``verdicts`` (``do`` when none) from now on; ``keeps``: it
+    keeps and audits each verdict as the judge of access does (``access.judge.keep_verdict``)."""
     fake = FakeJudge(*verdicts)
 
     class _Judge:
         def __init__(self, session: Any, model: Any, context: TurnContext, now: Any) -> None:
             fake.contexts.append(context)
+            self.session = session
+            self.kept: list[uuid.UUID] = []
 
-        async def __call__(self, *args: Any) -> Verdict:
-            return await fake.judge(*args)
+        async def __call__(
+            self, question: Question, why: NoRule, action: DescribedAction, case: Any
+        ) -> Verdict:
+            verdict = await fake.judge(question, why, action, case)
+            if keeps:
+                row = await keep_verdict(
+                    self.session, person_id=question.who.person_id, action=action, case=case,
+                    verdict=verdict, noted=verdict.reason,
+                )  # fmt: skip
+                self.kept.append(row.id)
+            return verdict
 
     monkeypatch.setattr(access_step, "AccessJudge", _Judge)
     return fake

@@ -15,6 +15,7 @@ from uuid import UUID
 
 from sqlalchemy import Exists, String, and_, cast, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from domo_core.actions.subjects import UNDOES
 from domo_core.audit.models import AuditEntry
@@ -57,11 +58,14 @@ class Undone:
 def _judge_let_it_through() -> Exists:
     """Whether the judge's model said ``do`` of the action of the row, as the audit ties it
     (``judge.verdict`` with its ``action_id``); a fallback is no verdict of his."""
+    acted = aliased(AuditEntry)
     return exists().where(
         AuditEntry.action == "judge.verdict",
-        AuditEntry.details["action_id"].astext == cast(MessageAction.id, String),
         AuditEntry.details["verdict"].astext == "do",
         AuditEntry.details["source"].astext == "model",
+        acted.action == "judge.acted",
+        acted.details["action_id"].astext == cast(MessageAction.id, String),
+        acted.details["verdict_id"].astext == AuditEntry.details["verdict_id"].astext,
     )
 
 

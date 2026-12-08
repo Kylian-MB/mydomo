@@ -950,6 +950,7 @@
   "audit.line.policy.updated": "{when}: {who} changed a setting of the household.",
   "audit.line.access.decision": "{when}: the code decided an action for {who}: {decision}.",
   "audit.line.judge.verdict": "{when}: the assistant weighed an action for {who}: {decision}.",
+  "audit.line.judge.acted": "{when}: an action the assistant weighed for {who} was done.",
   "audit.line.confirmation.decided": "{when}: {who} answered a request: {decision}.",
   "audit.line.confirmation.expired": "{when}: a request ended without an answer.",
   "audit.line.confirmation.rerouted": "{when}: after {who} answered, a request now waits for someone else's yes.",

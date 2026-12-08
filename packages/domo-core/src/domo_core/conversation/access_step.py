@@ -11,6 +11,7 @@ someone else's yes.
 
 import logging
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Final, Literal, Protocol, runtime_checkable
 from uuid import UUID
 
@@ -278,6 +279,8 @@ async def decided(
                     local_now=local, emergency=danger is not None,
                 )  # fmt: skip
                 await session.commit()
+                if isinstance(outcome, Go) and outcome.by == "judge" and judge.kept:
+                    outcome = replace(outcome, verdict_id=judge.kept[-1])
                 return outcome
         except Exception as error:
             logger.error("Access could not be decided (%s)", type(error).__name__)

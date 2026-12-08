@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import pytest
+from access_support import judge_with
 from domo_core.access.decide import Verdict
 from domo_core.chat.models import Message
 from domo_core.conversation.execution import handle_tool_call
@@ -124,20 +124,20 @@ async def test_a_wasted_yes_is_noted_as_asked_for_nothing(session_factory):
     assert (fact.kind, fact.subject_key, fact.of_domo) == ("asked_for_nothing", None, True)
 
 
-# The new judge's audit line (``access.judge.keep_verdict``) carries no ``action_id``, which
-# ``learning.undone`` reads to tie a verdict to the act it let through: no complaint finds it.
-# Kept as it should be, and marked, until the verdict is tied to its act again (ledger B13).
-@pytest.mark.xfail(strict=True, reason="a verdict is no longer tied to its act (ledger B13)")
+# The judge's verdict is tied to the act it let through (``judge.acted``, ledger B13): a complaint
+# about it finds it.
 async def test_a_complaint_about_what_the_judge_let_through_is_a_wrong_verdict_too(
     session_factory, monkeypatch
 ):
-    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
-    _judge(monkeypatch, Verdict("do", reason="they invite friends often"))
-    ctx, reply_id, _ = await _turn(session_factory, alex, said="Invite Tom for the night.")
+    # An adult holds no grant to invite: the judge's model weighs it and lets it through.
+    dana = (await _people(session_factory, ("Alex", "owner"), ("Dana", "adult")))["Dana"]
+    judge = judge_with(monkeypatch, Verdict("do", reason="they invite friends often"), keeps=True)
+    ctx, reply_id, _ = await _turn(session_factory, dana, said="Invite Tom for the night.")
     assert (await handle_tool_call(invite(), ctx=ctx, reply_id=reply_id)).status == "done"
+    assert len(judge.asked) == 1
     invited = await action_of(session_factory, "household.invite")
 
-    ctx, reply_id, _ = await _turn(session_factory, alex, said="I never wanted Tom here!")
+    ctx, reply_id, _ = await _turn(session_factory, dana, said="I never wanted Tom here!")
     record = await handle_tool_call(
         note(action_type="household.invite", subject="invitee:tom"), ctx=ctx, reply_id=reply_id
     )
@@ -146,7 +146,7 @@ async def test_a_complaint_about_what_the_judge_let_through_is_a_wrong_verdict_t
     assert sorted(fact.kind for fact in found) == ["complaint", "wrong_verdict"]
     wrong = next(fact for fact in found if fact.kind == "wrong_verdict")
     assert (wrong.action_id, wrong.subject_key, wrong.of_domo) == (invited.id, "invitee:tom", True)
-    assert (wrong.by_person_id, wrong.about_person_id) == (alex.id, alex.id)
+    assert (wrong.by_person_id, wrong.about_person_id) == (dana.id, dana.id)
 
 
 async def test_a_complaint_about_what_the_judge_did_not_let_through_is_no_wrong_verdict(

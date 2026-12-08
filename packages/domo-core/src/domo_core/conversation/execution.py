@@ -115,7 +115,7 @@ import anyio
 from domo_common.timing import Steps, timing_logger
 from sqlalchemy import select
 
-from domo_core.access.actor import Actor, domo_actor
+from domo_core.access.actor import Actor, actor_label, domo_actor
 from domo_core.access.chain import ChainBasis
 from domo_core.access.decide import Approver, Go
 from domo_core.access.decide import Ask as AccessAsk
@@ -137,6 +137,7 @@ from domo_core.actions.catalog import (
 )
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.subjects import concerned_of, keys_of, owner_of_now, subject_of
+from domo_core.audit.log import append_audit
 from domo_core.chat.agent import ActionRecord
 from domo_core.chat.store import ConversationStore
 from domo_core.confirmations.asks import (
@@ -510,6 +511,7 @@ async def store_action(
     actor: Actor | None = None,
     idea_reason: str | None = None,
     noted: _Noted | None = None,
+    verdict_id: uuid.UUID | None = None,
 ) -> StoredAction | None:
     """Store the action with the reply and, when the barrier decided, audit the decision: last,
     just before the commit (the audit log holds a lock until the transaction ends), both under
@@ -522,7 +524,9 @@ async def store_action(
     is one by itself (``_failure``, by the code, its reason only when it is a code), but for the
     record of a request that ran and failed (it names it: ``confirmation_id``), whose fact was noted
     when it was settled (``confirmations.service.settle``). The judge's verdict, when one was asked,
-    is audited and kept by access itself (``access.judge``).
+    is audited and kept by access itself (``access.judge``); the act its model let through is
+    tied to it (``verdict_id``: ``judge.acted``, with the stored action's id, which
+    ``learning.undone`` reads to find a wrong verdict, B13).
 
     The one place that knows an action undid what the assistant did or decided himself (spec
     9.2): a person's action ``done`` in their own turn (``_may_undo_his``) that takes back, on the
@@ -571,6 +575,13 @@ async def store_action(
                         idea_reason=_cut(idea_reason),
                     )
                     stored_id = stored.id
+                if verdict_id is not None and stored_id is not None:
+                    await append_audit(
+                        session,
+                        actor=actor_label(judged_as),
+                        action="judge.acted",
+                        details={"verdict_id": str(verdict_id), "action_id": str(stored_id)},
+                    )
                 if noted is not None:
                     await note_went_wrong(
                         session,
@@ -603,6 +614,7 @@ async def _recorded(
     actor: Actor | None = None,
     idea_reason: str | None = None,
     noted: _Noted | None = None,
+    verdict_id: uuid.UUID | None = None,
 ) -> ActionRecord:
     """``store_action``, and the record with the id of the action stored (``action_id``), when it
     was; when it undid what the assistant did or decided himself, what the model reads of it says
@@ -616,6 +628,7 @@ async def _recorded(
         actor=actor,
         idea_reason=idea_reason,
         noted=noted,
+        verdict_id=verdict_id,
     )
     if stored is None:
         return record
@@ -1567,8 +1580,9 @@ async def _through_access(
             run_ctx.judged_as = None
     steps.done("ran")
     stored = await _recorded(
-        ctx, reply_id, record, action=action, actor=actor, idea_reason=idea_reason
-    )
+        ctx, reply_id, record, action=action, actor=actor, idea_reason=idea_reason,
+        verdict_id=outcome.verdict_id,
+    )  # fmt: skip
     steps.done("recorded")
     if stored.action_id is None and reply_id is not None:
         logger.error(

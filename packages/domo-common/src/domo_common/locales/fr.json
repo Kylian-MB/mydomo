@@ -950,6 +950,7 @@
   "audit.line.policy.updated": "{when} : {who} a changé un réglage de la maison.",
   "audit.line.access.decision": "{when} : le code a décidé une action pour {who} : {decision}.",
   "audit.line.judge.verdict": "{when} : l'assistant a jugé une action pour {who} : {decision}.",
+  "audit.line.judge.acted": "{when} : une action jugée par l'assistant pour {who} a été faite.",
   "audit.line.confirmation.decided": "{when} : {who} a répondu à une demande : {decision}.",
   "audit.line.confirmation.expired": "{when} : une demande s'est terminée sans réponse.",
   "audit.line.confirmation.rerouted": "{when} : après la réponse de {who}, une demande attend maintenant le oui de quelqu'un d'autre.",

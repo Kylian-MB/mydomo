@@ -73,6 +73,9 @@ class Go:
     reason: str = ""
     steps: int = 0
     model_calls: int = 0
+    # The judge's kept verdict that let it through (``access_verdicts``), when his model did: the
+    # act it leads to is tied to it (``judge.acted``, B13).
+    verdict_id: UUID | None = None
 
 
 @dataclass(frozen=True)
