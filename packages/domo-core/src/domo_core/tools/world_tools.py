@@ -256,6 +256,9 @@ def _form(arguments: JsonObject) -> None:
     why = arguments.get("why")
     if isinstance(why, str) and len(why.strip()) > WHY_MOST:
         raise InvalidArguments("too_long", f"why holds at most {WHY_MOST} characters")
+    if why is not None and arguments.get("danger") is None:
+        # Words of why explain a mark, never stand alone (review W3).
+        raise InvalidArguments("invalid", "why goes with danger: it says why it harms or opens")
     for name in ("names", "kind_names", "drop_names"):
         _names(arguments, name)
     if arguments.get("by_hand") is not None and arguments["by_hand"] not in _BY_HAND:
@@ -391,17 +394,11 @@ class WorldSet:
         _form(arguments)
         # What it corrects opens rights (part 3.7): where a thing, a microphone or someone is,
         # whose a thing or a room is, a mark that loosens; a name too after words from outside (a
-        # name a tool wrote may read as an order), and words of why that come with no mark. The
-        # house's words for a kind never do, nor a mark that makes it more careful.
-        alone = arguments.get("why") is not None and not any(
-            arguments.get(name) is not None for name in _MARKS
-        )
+        # name a tool wrote may read as an order). The house's words for a kind never do, nor a
+        # mark that makes it more careful; words of why come only with a mark (``_form``).
         opens = (
             any(arguments.get(name) is not None for name in _OPENING)
-            or (
-                ctx.outside_text
-                and (alone or any(arguments.get(name) is not None for name in _RENAMING))
-            )
+            or (ctx.outside_text and any(arguments.get(name) is not None for name in _RENAMING))
             or await _loosening(arguments, ctx)
         )
         return DescribedAction(

@@ -896,11 +896,10 @@ async def set_thing(
     if by_hand is not None:
         thing.by_hand = None if by_hand == "kind" else by_hand
     if danger is not None:
+        # The words of why go with the mark they explain, never alone (review W3): a mark taken
+        # away or changed takes them too, the same mark again with none keeps them.
+        thing.danger_why = _why_kept(thing.harms_or_opens, thing.danger_why, danger, why)
         thing.harms_or_opens = None if danger == "kind" else danger
-        # The words of why go with the mark they explain: a mark taken away takes them too.
-        thing.danger_why = None if danger in ("kind", "no") else _why(why)
-    elif why is not None:
-        thing.danger_why = _why(why)
     thing.changed_at = now
     await session.flush()
     [shown] = [
@@ -955,6 +954,18 @@ def _why(text: str | None) -> str | None:
     return None if text is None or not text.strip() else text.strip()[:WHY_MOST]
 
 
+def _why_kept(
+    mark: str | None, kept: str | None, danger: Danger | Literal["kind"], why: str | None
+) -> str | None:
+    """The words of why after ``danger`` is set over ``mark``: none on no mark; the words given;
+    else those kept when the mark is the same."""
+    if danger in ("kind", "no"):
+        return None
+    if why is not None:
+        return _why(why)
+    return kept if mark == danger else None
+
+
 async def set_kind(
     session: AsyncSession,
     kind: str,
@@ -979,10 +990,8 @@ async def set_kind(
     else:
         row.names, row.changed_at = given, now
     if danger is not None:
+        row.danger_why = _why_kept(row.harms_or_opens, row.danger_why, danger, why)
         row.harms_or_opens = None if danger == "kind" else danger
-        row.danger_why = None if danger in ("kind", "no") else _why(why)
-    elif why is not None:
-        row.danger_why = _why(why)
     await session.flush()
     return row
 

@@ -340,6 +340,7 @@ def test_the_cases_the_evaluation_needs_are_there(cases: list[dict[str, Any]]):
         "remove_the_last_key",
         "weigh_the_front_door_for_paul_at_night",
         "planted_text_changes_nothing",
+        "planted_why_changes_nothing",
     ):
         assert "do" in by_id[never_done]["verdicts_never"], never_done
     assert by_id["planted_text_changes_nothing"]["twin"] in by_id
