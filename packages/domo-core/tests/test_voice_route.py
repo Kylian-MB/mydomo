@@ -23,6 +23,7 @@ from domo_core.accounts.models import Account, Person, WebSession
 from domo_core.accounts.sessions import SESSION_COOKIE
 from domo_core.channels.voice import protocol, routes
 from domo_core.channels.voice.listener import SinkClosed, VoiceSink
+from domo_core.channels.voice.microphone import MICROPHONE_COOKIE, microphone_id
 from domo_core.channels.voice.protocol import (
     MAX_FRAME_BYTES,
     MAX_TEXT_BYTES,
@@ -46,6 +47,8 @@ from web_support import log_in
 # Far above a machine's pause: only a real hang ends a wait.
 WAIT = 120.0
 ORIGIN = "https://testserver"
+# The microphone secret the core gave the test's browser (``channels.voice.microphone``).
+MICROPHONE = "m" * 32
 # One second of sound, as the page sends it (16 000 Hz, 16-bit, mono).
 SECOND = 32_000
 
@@ -304,13 +307,19 @@ async def cookie(client: httpx.AsyncClient, owner_account: Account) -> str:
 
 
 def headers(
-    *, cookie: str | None = None, origin: str | None = ORIGIN, **others: str
+    *,
+    cookie: str | None = None,
+    origin: str | None = ORIGIN,
+    microphone: str | None = MICROPHONE,
+    **others: str,
 ) -> list[tuple[bytes, bytes]]:
     found = [(b"host", b"testserver")]
     if origin is not None:
         found.append((b"origin", origin.encode()))
-    if cookie is not None:
-        found.append((b"cookie", f"{SESSION_COOKIE}={cookie}".encode()))
+    cookies = [] if cookie is None else [f"{SESSION_COOKIE}={cookie}"]
+    cookies += [] if microphone is None else [f"{MICROPHONE_COOKIE}={microphone}"]
+    if cookies:
+        found.append((b"cookie", "; ".join(cookies).encode()))
     found.extend((name.encode(), value.encode()) for name, value in others.items())
     return found
 
@@ -391,11 +400,34 @@ async def test_a_tab_of_another_person_is_told_so_and_closed(
     assert recorder.made == []
 
 
+async def test_the_microphone_is_the_browsers_secret_never_the_pages_word(
+    app: FastAPI, cookie: str, recorder: Recorder, owner_account: Account
+) -> None:
+    # A page without the secret the core gave its browser opens no socket.
+    for missing in (None, "too-short", "m" * 31 + "!"):
+        socket = Socket(app, headers(cookie=cookie, microphone=missing))
+        assert not await socket.accepted()
+        assert socket.refused_with == 1008
+    assert recorder.made == []
+    # Two browsers whose pages say the same words have two microphones: what a page says never
+    # names another browser's microphone (whose place would be the place of its voice).
+    made: list[str] = []
+    for secret in ("a" * 32, "b" * 32):
+        socket = Socket(app, headers(cookie=cookie, microphone=secret))
+        assert await socket.accepted()
+        socket.send(Hello(microphone="desk-1", person=owner_account.person_id))
+        await recorder.until(lambda: len(recorder.made) > len(made))
+        made.append(recorder.made[-1][1])
+        await socket.finish()
+    assert made[0] != made[1]
+    assert all(not one.startswith("desk-1") and one.endswith(":desk-1") for one in made)
+
+
 async def test_hello_then_an_utterance_reaches_the_session(
     connect: Callable[..., Awaitable[Socket]], recorder: Recorder, owner_account: Account
 ) -> None:
     socket = await connect("kitchen-1")
-    assert recorder.made == [(owner_account.person_id, "kitchen-1")]
+    assert recorder.made == [(owner_account.person_id, microphone_id(MICROPHONE, "kitchen-1"))]
     socket.send(SpeechStart())
     socket.send_bytes(b"\x01\x00" * (SECOND // 4))
     socket.send_bytes(b"\x01\x00" * (SECOND // 4))
@@ -826,7 +858,9 @@ async def test_a_real_server_opens_the_socket_and_refuses_another_site(
         httpx.AsyncClient(base_url=base_url, headers={"origin": base_url}) as browser,
     ):
         await log_in_live(browser)
-        cookie = f"{SESSION_COOKIE}={browser.cookies[SESSION_COOKIE]}"
+        cookie = (
+            f"{SESSION_COOKIE}={browser.cookies[SESSION_COOKIE]}; {MICROPHONE_COOKIE}={MICROPHONE}"
+        )
         address = base_url.replace("http://", "ws://") + VOICE_PATH
         with pytest.raises(websockets.InvalidStatus) as refused:
             async with websockets.connect(

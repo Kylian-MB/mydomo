@@ -255,6 +255,23 @@ async def test_opening_the_page_sends_nothing_to_the_model(chat_client, use_mode
     assert [call.messages for call in model.calls] == [[ChatMessage("user", "hi")]]
 
 
+async def test_the_page_gives_its_browser_a_microphone_secret_it_keeps(chat_client):
+    """The voice socket makes the microphone's id of a secret the core gives the browser with
+    this page (``channels.voice.microphone``): the page's script cannot read it nor choose it."""
+    first = await chat_client.get("/chat")
+    given = [h for h in first.headers.get_list("set-cookie") if h.startswith("domo_microphone=")]
+    assert len(given) == 1
+    attributes = given[0].lower()
+    assert "httponly" in attributes and "secure" in attributes and "samesite=strict" in attributes
+    secret = given[0].split(";")[0].split("=", 1)[1]
+    assert len(secret) == 32
+    # The browser that has one keeps it.
+    chat_client.cookies.set("domo_microphone", secret)
+    again = await chat_client.get("/chat")
+    kept = [h for h in again.headers.get_list("set-cookie") if h.startswith("domo_microphone=")]
+    assert kept and kept[0].split(";")[0] == f"domo_microphone={secret}"
+
+
 async def test_the_page_has_the_form_the_end_to_end_tests_use(chat_client):
     page = (await chat_client.get("/chat")).text
     form = re.search(r'<form\b[^>]*\bid="chat-form"[^>]*>(.*?)</form>', page, re.DOTALL)

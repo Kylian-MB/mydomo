@@ -68,6 +68,7 @@ from domo_core.channels.page.render import PageListener, cards_of
 from domo_core.channels.page.speaker import PAGE_CHANNEL, page_speaker, signed_in_at_of
 from domo_core.channels.sse import RelaySink, SSEResponse
 from domo_core.channels.turns import get_conversation, get_turn_deps, person_is_there
+from domo_core.channels.voice.microphone import give_microphone
 from domo_core.chat.models import Message
 from domo_core.chat.store import ConversationStore
 from domo_core.config import CoreSettings
@@ -230,6 +231,8 @@ async def chat_page(
         key_new_url=key_new_url,
     )
     _seen(request, person, now, came_back=True)
+    # The browser's microphone secret, for the voice socket (``channels.voice.microphone``).
+    give_microphone(request, page)
     return page
 
 
