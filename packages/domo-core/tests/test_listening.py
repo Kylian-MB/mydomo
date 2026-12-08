@@ -511,6 +511,7 @@ async def test_events_the_core_dropped_while_a_run_waited_are_caught_up(
     await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
+    gatekeeper.says_opened = False  # the drop's catch-up alone
     sandbox = by_program(house=by_do(heard=held_heard, sync=answered(SYNC_BEGIN, LISTEN)))
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with supervising(deps, gatekeeper):
@@ -643,15 +644,17 @@ async def test_a_listen_lost_by_the_gatekeeper_is_opened_again_and_sync_runs(
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with supervising(deps, gatekeeper):
         listen_id = await listened(deps, tool)
-        await until(lambda: asyncio.sleep(0, gatekeeper.opened))
+        # The first opening is said, and caught up on once.
+        await until(lambda: asyncio.sleep(0, ran_with(sandbox, "sync")))
         gatekeeper.lose(listen_id)
         await until(lambda: asyncio.sleep(0, len(gatekeeper.opened) == 2))
-        await until(lambda: asyncio.sleep(0, ran_with(sandbox, "sync")))
+        # The new subscription is said in its turn, and caught up on again.
+        await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "sync")) == 2))
         # Heard again after it was opened again.
         gatekeeper.hear(listen_id, [event("light.a", "on")])
         await until(lambda: asyncio.sleep(0, ran_with(sandbox, "heard")))
     assert [one.id for one in gatekeeper.opened] == [listen_id, listen_id]
-    assert ran_with(sandbox, "sync") == [{"do": "sync"}]
+    assert ran_with(sandbox, "sync") == [{"do": "sync"}, {"do": "sync"}]
 
 
 async def tool_state(session_factory, tool: MadeTool, state: str) -> None:
