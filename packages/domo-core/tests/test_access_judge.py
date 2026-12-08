@@ -4,6 +4,7 @@ verdict kept (design of step 3, part 3.4)."""
 import asyncio
 import json
 from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -79,9 +80,14 @@ def test_silent_what_is_undone_free_and_nobodys_else_goes():
     assert fallback(_question(LIGHT), WHY, "act", idea=False) == Verdict("do", fallback=True)
 
 
-def test_silent_what_opens_asks_and_an_idea_is_not_done():
+def test_silent_what_opens_asks_and_an_idea_follows_the_owners_rule():
     assert fallback(_question(DOOR), WHY, "act", idea=False).verdict == "ask"
-    assert fallback(_question(LIGHT), WHY, "act", idea=True).verdict == "do_not"
+    # His idea follows the rule when nothing came from outside (B1a): undone, free, the house's.
+    assert fallback(_question(LIGHT), WHY, "act", idea=True).verdict == "do"
+    assert fallback(_question(DOOR), WHY, "act", idea=True).verdict == "ask"
+    # After words from outside it is not done: it comes back at his next wake.
+    outside = _question(LIGHT, outside_before=True)
+    assert fallback(outside, WHY, "act", idea=True).verdict == "do_not"
     costs = _question(effect=Effect(costs=True))
     assert fallback(costs, WHY, "act", idea=False).verdict == "ask"
     assert fallback(_question(whose="other"), WHY, "act", idea=False).verdict == "ask"
@@ -154,4 +160,29 @@ async def test_a_judge_that_takes_too_long_falls_back(session, monkeypatch):
 async def test_no_model_falls_back(session):
     judge = AccessJudge(session, None, TurnContext(idea="tidy up"), NOW)
     question = _question(LIGHT, who=Who("person", None), effect=READS)
-    assert (await judge(question, WHY, ACT, "act")).verdict == "do_not"
+    assert (await judge(question, WHY, ACT, "act")).verdict == "do"
+    marked = _question(LIGHT, who=Who("person", None), effect=READS, outside_before=True)
+    assert (await judge(marked, WHY, ACT, "act")).verdict == "do_not"
+
+
+class _Broken(FakeChatModel):
+    """A model whose call fails with something else than ``ModelCallError``."""
+
+    def stream(self, **_: Any) -> Any:
+        raise RuntimeError("the provider's client broke")
+
+
+async def test_a_model_that_breaks_otherwise_falls_back(session):
+    # B1e: whatever the call raises is his silence, and his fallback decides.
+    judge = AccessJudge(session, _Broken(judge=None), TurnContext(), NOW)
+    verdict = await judge(_question(DOOR, who=Who("person", None)), WHY, ACT, "act")
+    assert verdict == Verdict("ask", fallback=True)
+
+
+async def test_a_model_that_cannot_be_found_falls_back(session):
+    async def lost() -> Any:
+        raise RuntimeError("the keys could not be read")
+
+    judge = AccessJudge(session, None, TurnContext(), NOW, pick=lost)
+    verdict = await judge(_question(LIGHT, who=Who("person", None)), WHY, ACT, "act")
+    assert verdict == Verdict("do", fallback=True)

@@ -23,6 +23,7 @@ examples, part 3.4).
 """
 
 import json
+import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
@@ -47,6 +48,8 @@ from domo_core.audit.log import append_audit
 from domo_core.llm.types import ChatChunk, ChatMessage, ChatModel, ModelCallError, ToolCall
 from domo_core.text import is_plain_line
 from domo_core.world.models import Place, Thing
+
+logger = logging.getLogger(__name__)
 
 # How long the judge may take before the rule of 3.4 decides (the owner's answer of 2026-12-06).
 JUDGE_SECONDS: Final = 3.0
@@ -122,13 +125,14 @@ def fallback(question: Question, why: NoRule, case: Case, *, idea: bool) -> Verd
     """The rule of part 3.4 when the judge is silent (see the module docstring)."""
     if case == "emergency":
         return Verdict("do_not", reason="", fallback=True)
-    if idea or question.who.kind == "assistant":
-        return Verdict("do_not", reason="", fallback=True)
     # A lock with words holds unless the judge says its exception is met (part 3.2): silent, it
     # holds, and the one who set it is asked (``access.decide.from_verdict``). A grant with words
     # is no key when he is silent: the rest of the rule decides.
     if why.lock_ids:
         return Verdict("ask", fallback=True)
+    if (idea or question.who.kind == "assistant") and question.outside_before:
+        # His idea after words from outside is not done (B1a): it comes back at his next wake.
+        return Verdict("do_not", reason="", fallback=True)
     if why.doubt == "who":
         return Verdict("ask", "who", fallback=True)
     effect = question.effect
@@ -288,6 +292,10 @@ async def ask_model(model: ChatModel | None, case_json: Mapping[str, JsonValue])
                         pieces.append(item.text)
         except ModelCallError:
             return None
+        except Exception as error:
+            # Whatever else fails in the call is his silence too: his fallback decides (B1e).
+            logger.error("The judge's call failed (%s)", type(error).__name__)
+            return None
         return "".join(pieces)
     return None
 
@@ -350,7 +358,13 @@ class AccessJudge:
     ) -> Verdict:
         self.calls += 1
         if self.model is None and self.pick is not None:
-            self.model, self.pick = await self.pick(), None
+            pick, self.pick = self.pick, None
+            try:
+                with anyio.fail_after(JUDGE_SECONDS):
+                    self.model = await pick()
+            except Exception as error:
+                # No model found in time: he is silent, and his fallback decides (B1e).
+                logger.error("The judge's model could not be found (%s)", type(error).__name__)
         case_json = await dossier(self.session, question, why, action, case, self.context, self.now)
         said = await ask_model(self.model, case_json)
         read = None if said is None else read_verdict(said)

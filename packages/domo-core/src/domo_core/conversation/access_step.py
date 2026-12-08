@@ -38,7 +38,7 @@ from domo_core.access.level0 import AskFirst, No, NoRule, Question
 from domo_core.access.question import Asking, gather
 from domo_core.actions.described import DescribedAction
 from domo_core.household.settings import PolicySettings, load_policy_settings
-from domo_core.llm.types import JsonObject
+from domo_core.llm.types import ChatModel, JsonObject
 from domo_core.memory.models import Memory
 from domo_core.naming import name_shown
 from domo_core.texts.view import REFERENCE
@@ -53,6 +53,10 @@ logger = logging.getLogger(__name__)
 
 # How long gathering the facts may take, the judge's call apart.
 _FACTS_SECONDS: Final = 5.0
+# How long deciding may take in all: the facts, finding the judge's model and his call, each
+# bounded on its own (``access.judge``): past it nothing runs, though the judge's own bounds
+# let his fallback decide first (B1e).
+_DECIDING_SECONDS: Final = _FACTS_SECONDS + 2 * JUDGE_SECONDS
 # The memories already recalled in the turn the judge reads, at most.
 _MEMORIES: Final = 8
 
@@ -85,6 +89,21 @@ async def stored_things(
     if isinstance(tool, TouchesThings):
         return await tool.touched(arguments, ctx)
     return (), False
+
+
+async def _judge_model(ctx: ToolContext) -> ChatModel | None:
+    """The judge's model on ``ctx``'s judge models (``judges_with``), found within
+    ``JUDGE_SECONDS``; ``None`` without one, or when it cannot be found in time: he is then
+    silent, and his fallback decides (B1e)."""
+    picker = judges_with(ctx)
+    if picker is None:
+        return None
+    try:
+        with anyio.fail_after(JUDGE_SECONDS):
+            return await picker.model_for("judge")
+    except Exception as error:
+        logger.error("The judge's model could not be found (%s)", type(error).__name__)
+        return None
 
 
 async def _heard_at(session: AsyncSession, ctx: ToolContext) -> UUID | None:
@@ -210,7 +229,7 @@ async def decided(
 
     things: tuple[UUID, ...] = ()
     unknown = False
-    with anyio.move_on_after(_FACTS_SECONDS + JUDGE_SECONDS):
+    with anyio.move_on_after(_DECIDING_SECONDS):
         try:
             if isinstance(tool, TouchesThings):
                 things, unknown = await tool.touched(arguments, ctx)
@@ -267,11 +286,10 @@ async def judged_once(
     (``access.judge``). When the model does not answer in time, its own fallback decides
     (``access.judge.fallback``); ``not_read`` or ``took_too_long`` when the facts themselves could
     not be read."""
-    with anyio.move_on_after(_FACTS_SECONDS + JUDGE_SECONDS):
+    with anyio.move_on_after(_DECIDING_SECONDS):
         try:
             things, unknown = ((), False) if call is None else await stored_things(ctx, *call)
-            picker = judges_with(ctx)
-            model = None if picker is None else await picker.model_for("judge")
+            model = await _judge_model(ctx)
             async with ctx.session_factory() as session:
                 now = ctx.clock()
                 settings = await load_policy_settings(session)
@@ -312,15 +330,14 @@ async def chain_decided(
     found = plan.access
     if found.asked is None and found.no_rule is None:
         return Go("natural")
-    with anyio.move_on_after(_FACTS_SECONDS + JUDGE_SECONDS):
+    with anyio.move_on_after(_DECIDING_SECONDS):
         try:
             async with ctx.session_factory() as session:
                 now = ctx.clock()
                 if found.asked is not None:
                     return await asked_first(session, found.asked, now)
                 assert found.no_rule is not None
-                picker = judges_with(ctx)
-                model = None if picker is None else await picker.model_for("judge")
+                model = await _judge_model(ctx)
                 settings = await load_policy_settings(session)
                 local = now.astimezone(settings.time_zone) if settings.time_zone else now
                 asking = await asking_of(
@@ -366,8 +383,7 @@ def yes_judge(ctx: ToolContext, actor: Actor, says: str) -> Judge:
     async def judge(
         question: Question, why: NoRule, action: DescribedAction, case: JudgeCase
     ) -> Verdict:
-        picker = judges_with(ctx)
-        model = None if picker is None else await picker.model_for("judge")
+        model = await _judge_model(ctx)
         async with ctx.session_factory() as session:
             now = ctx.clock()
             settings = await load_policy_settings(session)
@@ -391,8 +407,7 @@ def program_judge(ctx: ToolContext, actor: Actor) -> "ProgramJudge":
     (``access.judge``) and commits it."""
 
     async def judge(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
-        picker = judges_with(ctx)
-        model = None if picker is None else await picker.model_for("judge")
+        model = await _judge_model(ctx)
         async with ctx.session_factory() as session:
             now = ctx.clock()
             settings = await load_policy_settings(session)
