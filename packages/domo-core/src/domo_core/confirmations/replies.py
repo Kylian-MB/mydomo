@@ -49,7 +49,7 @@ import unicodedata
 from collections.abc import Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 import anyio
 
@@ -271,6 +271,33 @@ def _reading_of(word: Classification, ask: Ask | None) -> Reading:
             return _UNCLEAR
 
 
+def reader_output_tokens(count: int) -> int:
+    """The longest answer the reader may give about ``count`` requests, in tokens."""
+    return min(_TOKENS_PER_REQUEST * count, _MAX_OUTPUT_TOKENS)
+
+
+def reply_case(
+    text: str,
+    requests: Sequence[ShownRequest],
+    *,
+    speaker: JsonObject | None,
+    before: Sequence[str],
+) -> JsonObject:
+    """The case the reader is given (``_ask_the_reader``), as it is sent: who speaks, the requests
+    shown, numbered as the person saw them, and their last words, oldest first, the last one the
+    reply ``text`` (the evaluation of the judge sends the same, review C1)."""
+    given: JsonObject = {
+        "case": "reply",
+        "speaker": speaker,
+        "requests": [
+            {"n": request.number, "says": request.says, "asks": request.ask or "yes"}
+            for request in requests
+        ],
+        "words": [*(said[:_BEFORE_LENGTH] for said in before[-READ_BEFORE:]), text],
+    }
+    return cast("JsonObject", sendable(given))
+
+
 async def _ask_the_reader(
     model: ChatModel,
     text: str,
@@ -285,23 +312,14 @@ async def _ask_the_reader(
     it) and ``_TOKENS_PER_REQUEST`` tokens a request, ``_MAX_OUTPUT_TOKENS`` at most, within
     ``JUDGE_SECONDS`` (B7). A call that fails, that answers with a tool call or that takes longer
     is silent: ``None`` (an answer with no line for a request gives it no word: ``{}``)."""
-    given = {
-        "case": "reply",
-        "speaker": speaker,
-        "requests": [
-            {"n": request.number, "says": request.says, "asks": request.ask or "yes"}
-            for request in requests
-        ],
-        # Their last words, oldest first: the last one is the reply.
-        "words": [*(said[:_BEFORE_LENGTH] for said in before[-READ_BEFORE:]), text],
-    }
+    given = reply_case(text, requests, speaker=speaker, before=before)
     pieces: list[str] = []
     try:
         with anyio.fail_after(JUDGE_SECONDS):
             stream = model.stream(
                 system=judge_prompt(),
-                messages=[ChatMessage("user", json.dumps(sendable(given), ensure_ascii=False))],
-                max_output_tokens=min(_TOKENS_PER_REQUEST * len(requests), _MAX_OUTPUT_TOKENS),
+                messages=[ChatMessage("user", json.dumps(given, ensure_ascii=False))],
+                max_output_tokens=reader_output_tokens(len(requests)),
                 think=False,
             )
             async with aclosing(stream) as items:
