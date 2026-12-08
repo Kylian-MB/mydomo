@@ -2,8 +2,7 @@
 
 ``start`` is the level a task begins with; ``minimum`` the level it never goes under (``None`` for
 no floor). The protected tasks (the judge, which also reads a yes in words, and the review of a
-made tool) never take a model under ``medium``. The calls counted before step 3 keep their old
-task names (``intent``, ``rights_writer``): the constraint of ``model_calls`` still accepts them.
+made tool) never take a model under ``medium``.
 """
 
 from collections.abc import Mapping
