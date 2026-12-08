@@ -121,6 +121,9 @@ def who_of(actor: Actor, roles: Iterable[UUID] = ()) -> Who:
 
 # The fact a tool sets on a call that writes a fact opening rights (``tools.world_tools``).
 OPENS_RIGHTS: Final = "opens_rights"
+# The owner's directives on people, set or lifted: they open or close what people may do, so after
+# words from outside they are never his at once (A4 of the review wave): the judge reads them.
+_DIRECTIVES: Final = frozenset({"people.directive_set", "people.directive_lift"})
 
 
 def effect_of(action: DescribedAction, policy: PolicyTables) -> Effect:
@@ -134,7 +137,7 @@ def effect_of(action: DescribedAction, policy: PolicyTables) -> Effect:
         undoable=not risks.irreversible,
         costs=risks.costs,
         outward=outward,
-        opens_rights=action.facts.get(OPENS_RIGHTS) is True,
+        opens_rights=action.facts.get(OPENS_RIGHTS) is True or action.action_type in _DIRECTIVES,
     )
 
 
@@ -346,7 +349,23 @@ def _as_rule(row: AccessGrant | AccessLock, used: int = 0) -> Rule:
             on_site=row.on_site,
             **common,  # type: ignore[arg-type]
         )
-    return Rule(kind="lock", ask_first_of=row.ask_first_of, **common)  # type: ignore[arg-type]
+    return Rule(
+        kind="lock",
+        ask_first_of=row.ask_first_of,
+        set_by=_person_of(row.set_by),
+        **common,  # type: ignore[arg-type]
+    )
+
+
+def _person_of(label: str | None) -> UUID | None:
+    """The person a rule's author label names (``person:<id>``); ``None`` for the assistant or
+    anything else."""
+    if label is None or not label.startswith("person:"):
+        return None
+    try:
+        return UUID(label.removeprefix("person:"))
+    except ValueError:
+        return None
 
 
 def _counts(row: AccessGrant | AccessLock, grant_ids: frozenset[UUID] | None) -> bool:

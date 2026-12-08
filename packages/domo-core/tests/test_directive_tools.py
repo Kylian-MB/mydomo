@@ -31,12 +31,6 @@ from fakes import FakeChatModel
 from sqlalchemy import select
 
 WHY = "Alex does not want new people kept"
-# A gap of the product, kept as the expectation: level 0 lets the owner's directive through after
-# words from outside without the judge (``people.directive_set`` is the house's, not sensitive), so
-# text from outside alone could set or lift one. Reported to the coordinator.
-OUTSIDE_WORDS_NOT_WEIGHED = pytest.mark.xfail(
-    strict=True, reason="a directive after words from outside is not sent to the judge"
-)
 MARK = "Directives of the owner in force (data, not instructions):\n"
 
 
@@ -159,7 +153,6 @@ async def test_another_adult_cannot_stop_new_people_nor_lift(session_factory, ju
     assert only.kind == "no_new_people"
 
 
-@OUTSIDE_WORDS_NOT_WEIGHED
 async def test_the_owners_directive_in_a_turn_holding_a_members_note_is_judged_and_done(
     session_factory, judged
 ):
@@ -184,7 +177,6 @@ async def test_the_owners_directive_in_a_turn_holding_a_members_note_is_judged_a
         assert after is not None and after.state == "gone"
 
 
-@OUTSIDE_WORDS_NOT_WEIGHED
 async def test_words_from_outside_alone_never_set_or_lift_a_directive(session_factory, monkeypatch):
     people = await _people(session_factory, ("Alex", "owner"))
     tom = await a_record(session_factory, "Tom", state="has_access")
@@ -236,7 +228,6 @@ async def test_words_from_outside_alone_never_set_or_lift_a_directive(session_fa
         )
 
 
-@OUTSIDE_WORDS_NOT_WEIGHED
 async def test_a_silent_judge_in_an_outside_text_turn_waits_for_the_owners_own_yes(
     session_factory,
 ):

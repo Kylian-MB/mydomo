@@ -4,12 +4,15 @@ back (a directive of the owner, or not allowed), ``Allow`` otherwise. Nobody els
 asked again on a yes: whom to ask was decided when the request was made (design of step 3, 3.4).
 """
 
+from collections.abc import Sequence
 from datetime import datetime
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
-from domo_core.access.again import held_back
+from domo_core.access.again import at_the_yes, held_back
+from domo_core.access.decide import Ask, Go, Judge, Stop
 from domo_core.actions.catalog import PolicyTables
 from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.decisions import Allow, Decision, Refuse
@@ -27,3 +30,29 @@ async def decided_again(
     if held is None:
         return Allow()
     return Refuse("owner_directive" if held.reason == "directive" else "not_allowed")
+
+
+async def decided_at_the_yes(
+    session: AsyncSession,
+    actor: Actor,
+    action: DescribedAction,
+    policy: PolicyTables,
+    judge: Judge | None,
+    now: datetime,
+    things: Sequence[UUID] = (),
+    *,
+    answered: frozenset[UUID] = frozenset(),
+) -> Decision | Ask:
+    """A yes read with every lock on the act and its ``things`` (``access.again.at_the_yes``):
+    ``Allow``, ``Refuse``, or the ``Ask`` it waits for next (an "ask me first" of someone who has
+    not said yes, the one who set a lock with words)."""
+    outcome = await at_the_yes(
+        session, actor, action, policy, judge, now, things, answered=answered
+    )
+    match outcome:
+        case Go():
+            return Allow()
+        case Stop():
+            return Refuse("owner_directive" if outcome.reason == "directive" else "not_allowed")
+        case Ask():
+            return outcome

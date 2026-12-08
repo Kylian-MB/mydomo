@@ -1026,6 +1026,9 @@ class Turn:
             notify=prepared.tool_context.notify,
             thinking_carried=prepared.thinking_carried,
         )
+        # The judge of access asks the turn's models from the start: a yes in words decided
+        # before the turn's own calls (``_decide_and_record``) is weighed with them too.
+        self._ctx = replace(self._ctx, judge_models=self._models)
 
     async def run(self, listener: Listener) -> TurnEnd:
         """Run the turn, giving its events to ``listener``; let go of the claim on the reply
@@ -2173,12 +2176,13 @@ class Turn:
         if ctx.actor.page_person_id is None and action.action_type in WEAKLY_FINE:
             return None
         verdict = await judged_once(
-            self._weighing(),
+            self._ctx,
             ctx.actor,
             action,
             says=description_for_a_model(request),
             why=("a yes in words to a waiting request, from a voice not sure to be theirs",),
             doubt="who",
+            call=(request.tool_name, request.amended_arguments or request.arguments),
         )
         if isinstance(verdict, str) or verdict.verdict == "do_not":
             return "proof"
@@ -2210,7 +2214,7 @@ class Turn:
             else "their own waiting request"
         )
         verdict = await judged_once(
-            self._weighing(),
+            self._ctx,
             ctx.actor,
             action,
             says=f"Refuses with a no in words {whose}, which would: "
@@ -2219,12 +2223,6 @@ class Turn:
             doubt="who",
         )
         return not isinstance(verdict, str) and verdict.verdict == "do" and not verdict.fallback
-
-    def _weighing(self) -> ToolContext:
-        """The turn's context with its models, for the judge that weighs who said a yes or a no
-        in words while the answer is read: the turn's own context gets them only after (a yes
-        carried out runs without them), and without them the judge would always be silent."""
-        return replace(self._ctx, models=self._models)
 
     async def _ask_at_least(self, confirmation_id: uuid.UUID, asks: Ask) -> None:
         """The request ``confirmation_id``, while it waits, asks at least ``asks``, as the judge

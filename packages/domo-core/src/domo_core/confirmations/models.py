@@ -5,7 +5,8 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import CheckConstraint, ForeignKey, Index, func, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from domo_core.db import Base
@@ -208,6 +209,11 @@ class Confirmation(Base):
     # The adult whose yes the assistant weighed and sent to the owner
     # (``service._weighed_now``): theirs no longer answers it, and they still see it.
     weighed_out_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("persons.id"))
+    # Who already said yes to it as the setter of an "ask me first" on it, when another's is
+    # asked next (``service._asked_next``): theirs is never asked again for it.
+    yes_of: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(PgUUID(as_uuid=True)), server_default=text("'{}'"), default=list
+    )
 
 
 class ConfirmationStep(Base):

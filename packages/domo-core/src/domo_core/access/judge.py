@@ -125,9 +125,10 @@ def fallback(question: Question, why: NoRule, case: Case, *, idea: bool) -> Verd
     if idea or question.who.kind == "assistant":
         return Verdict("do_not", reason="", fallback=True)
     # A lock with words holds unless the judge says its exception is met (part 3.2): silent, it
-    # holds. A grant with words is no key when he is silent: the rest of the rule decides.
+    # holds, and the one who set it is asked (``access.decide.from_verdict``). A grant with words
+    # is no key when he is silent: the rest of the rule decides.
     if why.lock_ids:
-        return Verdict("do_not", reason="", fallback=True)
+        return Verdict("ask", fallback=True)
     if why.doubt == "who":
         return Verdict("ask", "who", fallback=True)
     effect = question.effect
@@ -135,9 +136,10 @@ def fallback(question: Question, why: NoRule, case: Case, *, idea: bool) -> Verd
     theirs = question.whose != "other" and all(
         thing.whose() in (None, question.who.person_id) for thing in question.things
     )
-    # After words from outside, what harms or opens asks, and so does what writes a fact that gives
-    # a right (a key, a lock lifted, whose a thing is, its marks, a presence, a microphone).
-    if question.outside_before and (risky or effect.opens_rights):
+    # What writes a fact that gives a right (a key, a lock lifted, whose a thing is, its marks, a
+    # presence, a microphone, a directive) is never free to him: it asks (A5); after words from
+    # outside, so does what harms or opens.
+    if effect.opens_rights or (question.outside_before and risky):
         return Verdict("ask", fallback=True)
     free = not (effect.costs or effect.irreversible or effect.outward)
     if free and theirs and not risky:

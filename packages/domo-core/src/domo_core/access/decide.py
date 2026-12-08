@@ -26,7 +26,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.access.level0 import AskFirst, No, NoRule, Question, Yes, decide
+from domo_core.access.level0 import AskFirst, No, NoRule, Question, Yes, decide, setter_of
 from domo_core.access.question import Asking, gather
 from domo_core.actions.catalog import PolicyTables
 from domo_core.actions.described import DescribedAction
@@ -218,5 +218,12 @@ async def from_verdict(
         return Go("judge", reason=verdict.reason)
     if verdict.verdict == "do_not":
         return Stop("judge", verdict.reason)
+    setter = setter_of(question, why) if verdict.doubt == "thing" else None
+    if setter is not None:
+        # A lock with words the judge does not see met, or did not read: it holds, and the one
+        # who set it is asked (their yes is their exception to it).
+        owner = await _owner_now(session, now)
+        approver: Approver = "owner" if setter == owner else "adult"
+        return Ask("yes", approver, setter, why.why, verdict.reason, rule_id=why.lock_ids[0])
     ask, approver, concerned = await _whom(session, question, verdict.doubt, now)
     return Ask(ask, approver, concerned, why.why, verdict.reason)

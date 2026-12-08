@@ -18,8 +18,6 @@ from typing import Any, cast
 from chat_support import ChatPilot
 from domo_common.gatekeeper_api import OutRequest, OutResponse
 from domo_common.sandbox_api import RunRequest, RunResult
-from domo_core.access import grants as access_grants
-from domo_core.access.grants import Bounds, On
 from domo_core.access.models import AccessGrant, AccessLock
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
@@ -58,23 +56,11 @@ IN_WORDS = "only when I say so twice"
 
 async def judged_for(session_factory: Any, person: Person, *action_types: str) -> None:
     """Each of ``action_types`` asked by ``person`` goes to the judge: a lock with a condition in
-    words on ``person``, set by the owner (by himself when ``person`` is the owner; by ``person``
-    when the household has no owner, written as it is: a test's setting, not a gesture of
-    anyone's), committed."""
+    words on ``person``, written as set by ``person`` themselves (a test's setting, not a gesture
+    of anyone's): the judge's ``ask`` on it asks whom the code asks for the act, never another
+    setter (``access.level0.setter_of``), committed."""
     async with session_factory() as writer:
-        owner = await writer.scalar(select(Person).where(Person.role == "owner").limit(1))
         for action_type in action_types:
-            if owner is not None:
-                await access_grants.set_lock(
-                    writer,
-                    actor_of(owner),
-                    On("person", person_id=person.id),
-                    "type",
-                    action_type,
-                    "a lock of the test",
-                    Bounds(words=IN_WORDS),
-                )
-                continue
             writer.add(
                 AccessLock(
                     subject_kind="person",

@@ -320,7 +320,19 @@ def _base(question: Question) -> No | None:
     return None
 
 
-def _locked(question: Question, thing: ThingFacts | None) -> Answer | None:
+def _locked(
+    question: Question,
+    thing: ThingFacts | None,
+    answered: frozenset[UUID] = frozenset(),
+    *,
+    his_act: bool = False,
+) -> Answer | None:
+    """The locks on the act (``thing`` ``None``) or on one of its things: a lock without a
+    condition wins; then an "ask me first" of someone who has not said yes yet (``answered``);
+    then the locks with words, for the judge. An "ask me first" never hides a lock with words:
+    once its setter said yes, the words are read (``holds_back``). A person's own "ask me first"
+    asks nobody when they ask, but asks them before an act of the assistant's in their turn
+    (``his_act``)."""
     words: list[str] = []
     ids: list[UUID] = []
     asked: AskFirst | None = None
@@ -330,7 +342,8 @@ def _locked(question: Question, thing: ThingFacts | None) -> Answer | None:
         if not _lock_holds(rule, question):
             continue
         if rule.ask_first_of is not None:
-            if rule.ask_first_of != question.who.person_id:
+            theirs = rule.ask_first_of == question.who.person_id and not his_act
+            if not theirs and rule.ask_first_of not in answered:
                 asked = asked or AskFirst(rule.ask_first_of, rule.id)
             continue
         if rule.words:
@@ -486,17 +499,37 @@ def _together(answers: Iterable[tuple[ThingFacts | None, Answer]]) -> Answer:
     return last
 
 
-def holds_back(question: Question) -> No | None:
-    """What still holds an act back once someone said yes to it (part 3.4, the yes path): the base,
-    or a lock without a condition on it or on one of its things, set since; nothing else is read
-    again (the yes answered the rest)."""
+def holds_back(
+    question: Question, answered: frozenset[UUID] = frozenset(), *, his_act: bool = False
+) -> No | AskFirst | NoRule | None:
+    """What still holds an act back once someone said yes to it (part 3.4, the yes path), on it or
+    on one of its things: the base, or a lock without a condition (``No``); an "ask me first" of
+    someone who has not said yes (``answered``: those who did, the one who answers now
+    included), whom it waits for next; a lock with words, set before or since, which the judge
+    reads (``NoRule``). Nothing else is read again (the yes answered the rest). ``his_act``: for
+    an act of the assistant's in the turn of the one who asks (``_locked``)."""
     refused = _base(question)
     if refused is not None:
         return refused
+    found: list[tuple[ThingFacts | None, Answer]] = []
     for thing in (None, *question.things):
-        locked = _locked(question, thing)
-        if isinstance(locked, No):
-            return locked
+        locked = _locked(question, thing, answered, his_act=his_act)
+        if locked is not None:
+            found.append((thing, locked))
+    if not found:
+        return None
+    held = _together(found)
+    assert isinstance(held, No | AskFirst | NoRule)
+    return held
+
+
+def setter_of(question: Question, why: NoRule) -> UUID | None:
+    """Who set the first of the locks with words ``why`` is about, when it is someone else than
+    the one who asks: the judge's ``ask`` on it, or his silence, asks them (``access.decide``)."""
+    for lock_id in why.lock_ids:
+        for rule in question.rules:
+            if rule.id == lock_id and rule.set_by not in (None, question.who.person_id):
+                return rule.set_by
     return None
 
 

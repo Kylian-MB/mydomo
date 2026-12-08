@@ -378,7 +378,7 @@ async def prove_confirmation(
         made_tool_named=made_tool_finder(deps),
         launch_deps=made_tool_deps(deps),
         record_listeners=deps.record_listeners,
-        models=models,
+        judge_models=models,
     )
     try:
         outcome, record = await prove(

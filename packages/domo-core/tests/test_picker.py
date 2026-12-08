@@ -10,6 +10,7 @@ from domo_core.accounts.actors import actor_of
 from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.actions.described import DescribedAction
 from domo_core.chat.agent import TurnFailed, run_turn
+from domo_core.confirmations.service import requester_context
 from domo_core.conversation.access_step import judged_once
 from domo_core.llm import picker as picker_module
 from domo_core.llm.models import (
@@ -104,6 +105,34 @@ async def test_the_judge_never_takes_a_model_below_medium(owner, session_factory
     # The conversation is no protected task: it takes the small model.
     await picker.conversation()
     assert factory.requested == [(key.id, "x-haiku")]
+
+
+async def test_someone_elses_request_never_runs_on_the_deciders_models(
+    owner, add_member, session_factory, clock
+):
+    # The one who decides lends the judge their models; the request runs as the one who asked's,
+    # reading its key from what it stores (``confirmations.service.requester_context``).
+    key = await add_key(session_factory, owner.id)
+    picker = picker_on(key, session_factory, clock, fake_factory(FakeChatModel(["ok"])))
+    dana = await add_member("Dana", "adult")
+    ctx = ToolContext(
+        session_factory=session_factory,
+        actor=actor_of(owner),
+        person=owner,
+        conversation_id=uuid.uuid4(),
+        origin="https://domo.example.com/",
+        gatekeeper=None,  # type: ignore[arg-type]
+        clock=clock,
+        registry=TOOLS,
+        policy=DEFAULT_POLICY,
+        reply_message_id=uuid.uuid4(),
+        models=picker,
+        judge_models=picker,
+    )
+    build = requester_context(ctx)
+    theirs = build(dana, uuid.uuid4())
+    assert (theirs.models, theirs.judge_models) == (None, picker)
+    assert build(owner, uuid.uuid4()).models is picker
 
 
 async def test_each_task_gets_its_route(owner, session_factory, clock):

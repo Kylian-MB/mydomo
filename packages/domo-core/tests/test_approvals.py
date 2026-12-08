@@ -102,6 +102,23 @@ async def test_an_adults_yes_with_the_button_is_weighed_by_the_model_first(
     assert await invitations(session_factory) == []
 
 
+async def test_an_adults_yes_in_words_is_weighed_by_the_model_first(
+    child_chat, adult_chat, session_factory, confirmation_status
+):
+    # A yes in words is weighed as a tapped one: the judge has the turn's models before the
+    # turn's own calls (``judge_models``), never the silent judge's fallback.
+    reply = await sams_invite(child_chat)
+    rid = reply.pending_confirmation_id
+    await adult_chat.say_with_tool("confirmation_remind", {"request_id": str(rid)})
+    model = adult_chat.use_model(
+        FakeChatModel(["D'accord."], weighing="owner: the owner should see this")
+    )
+    await adult_chat.say("oui")
+    assert len(model.weighing_calls()) == 1
+    assert await invitations(session_factory) == []
+    assert await confirmation_status(rid) == "pending"
+
+
 async def test_child_cannot_approve_its_own_request(
     child_chat, confirmation_status, count_invitations
 ):

@@ -20,11 +20,21 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
-from domo_core.access.again import held_back
+from domo_core.access.again import binding
 from domo_core.access.chain import judge_chain
-from domo_core.access.decide import Approver, Ask, Go, Outcome, Verdict, asked_first, decide_now
+from domo_core.access.decide import (
+    Approver,
+    Ask,
+    Go,
+    Judge,
+    JudgeCase,
+    Outcome,
+    Verdict,
+    asked_first,
+    decide_now,
+)
 from domo_core.access.judge import JUDGE_SECONDS, AccessJudge, Case, TurnContext
-from domo_core.access.level0 import No, NoRule, Question
+from domo_core.access.level0 import AskFirst, No, NoRule, Question
 from domo_core.access.question import Asking, gather
 from domo_core.actions.described import DescribedAction
 from domo_core.household.settings import PolicySettings, load_policy_settings
@@ -32,7 +42,7 @@ from domo_core.llm.types import JsonObject
 from domo_core.memory.models import Memory
 from domo_core.naming import name_shown
 from domo_core.texts.view import REFERENCE
-from domo_core.tools.context import OwnIdea, ToolContext
+from domo_core.tools.context import OwnIdea, ToolContext, judges_with
 
 if TYPE_CHECKING:
     from domo_core.madetools.access_of import ProgramJudge
@@ -61,6 +71,20 @@ class TouchesThings(Protocol):
         """The ids of the things the call touches, and whether it names one the world does not
         know."""
         ...
+
+
+async def stored_things(
+    ctx: ToolContext, tool_name: str, arguments: JsonObject
+) -> tuple[tuple[UUID, ...], bool]:
+    """The things a stored call (a waiting request's ``tool_name`` and ``arguments``) touches, and
+    whether it names one the world does not know, read again now by its tool, one of the registry
+    or of the assistant's own (``TouchesThings``); none for a tool that does not say."""
+    tool: object = ctx.registry.get(tool_name)
+    if tool is None and ctx.made_tool_named is not None:
+        tool = await ctx.made_tool_named(tool_name)
+    if isinstance(tool, TouchesThings):
+        return await tool.touched(arguments, ctx)
+    return (), False
 
 
 async def _heard_at(session: AsyncSession, ctx: ToolContext) -> UUID | None:
@@ -134,22 +158,37 @@ async def held_for(
     arguments: JsonObject,
     action: DescribedAction,
     person: Actor,
-) -> No | Undecided | None:
-    """What holds ``person`` back from the call (``access.again``: the base, a lock on them or on
-    one of its things), for an act of the assistant's in their turn; ``None``: nothing does."""
+) -> No | AskFirst | NoRule | Undecided | None:
+    """What binds ``person`` on the call (``access.again.binding``: the base, a lock on them or on
+    one of its things, an "ask me first" of someone else, a lock with words), for an act of the
+    assistant's in their turn; ``None``: nothing does."""
     with anyio.move_on_after(_FACTS_SECONDS):
         try:
             things: tuple[UUID, ...] = ()
             if isinstance(tool, TouchesThings):
                 things, _ = await tool.touched(arguments, ctx)
             async with ctx.session_factory() as session:
-                return await held_back(
+                return await binding(
                     session, person, action, ctx.policy, ctx.clock(), things, his_act=True
                 )
         except Exception as error:
             logger.error("What holds a person back could not be read (%s)", type(error).__name__)
             return "not_read"
     logger.error("Reading what holds a person back took too long")
+    return "took_too_long"
+
+
+async def asked_for(ctx: ToolContext, answer: AskFirst) -> Ask | Undecided:
+    """Whom an "ask me first" asks (``access.decide.asked_first``), read now; ``not_read`` or
+    ``took_too_long`` when it could not be."""
+    with anyio.move_on_after(_FACTS_SECONDS):
+        try:
+            async with ctx.session_factory() as session:
+                return await asked_first(session, answer, ctx.clock())
+        except Exception as error:
+            logger.error("Whom to ask first could not be read (%s)", type(error).__name__)
+            return "not_read"
+    logger.error("Reading whom to ask first took too long")
     return "took_too_long"
 
 
@@ -175,7 +214,7 @@ async def decided(
         try:
             if isinstance(tool, TouchesThings):
                 things, unknown = await tool.touched(arguments, ctx)
-            models = ctx.models
+            models = judges_with(ctx)
             async with ctx.session_factory() as session:
                 now = ctx.clock()
                 settings = await load_policy_settings(session)
@@ -220,20 +259,26 @@ async def judged_once(
     why: tuple[str, ...] = (),
     doubt: Literal["thing", "who"] = "thing",
     extra: dict[str, JsonValue] | None = None,
+    call: tuple[str, JsonObject] | None = None,
 ) -> Verdict | Undecided:
     """The judge's verdict on ``action`` asked by ``actor``, read once with the turn's words
-    (``says``: what it does, in plain words; ``extra``: what the case adds), kept and committed
+    (``says``: what it does, in plain words; ``extra``: what the case adds; ``call``: the stored
+    call's tool and arguments, whose things the judge reads, ``stored_things``), kept and committed
     (``access.judge``). When the model does not answer in time, its own fallback decides
     (``access.judge.fallback``); ``not_read`` or ``took_too_long`` when the facts themselves could
     not be read."""
     with anyio.move_on_after(_FACTS_SECONDS + JUDGE_SECONDS):
         try:
-            model = None if ctx.models is None else await ctx.models.model_for("judge")
+            things, unknown = ((), False) if call is None else await stored_things(ctx, *call)
+            picker = judges_with(ctx)
+            model = None if picker is None else await picker.model_for("judge")
             async with ctx.session_factory() as session:
                 now = ctx.clock()
                 settings = await load_policy_settings(session)
                 local = now.astimezone(settings.time_zone) if settings.time_zone else now
-                asking = await asking_of(session, ctx, actor, (), in_their_turn=True)
+                asking = await asking_of(
+                    session, ctx, actor, things, in_their_turn=True, unknown_things=unknown
+                )
                 question = await gather(session, asking, action, ctx.policy, now, local)
                 context = TurnContext(
                     name=_named(ctx, actor, settings),
@@ -274,7 +319,8 @@ async def chain_decided(
                 if found.asked is not None:
                     return await asked_first(session, found.asked, now)
                 assert found.no_rule is not None
-                model = None if ctx.models is None else await ctx.models.model_for("judge")
+                picker = judges_with(ctx)
+                model = None if picker is None else await picker.model_for("judge")
                 settings = await load_policy_settings(session)
                 local = now.astimezone(settings.time_zone) if settings.time_zone else now
                 asking = await asking_of(
@@ -311,13 +357,42 @@ def chain_approver(ask: Ask) -> Approver:
     return ask.approver
 
 
+def yes_judge(ctx: ToolContext, actor: Actor, says: str) -> Judge:
+    """The judge of a yes read again (``access.again.at_the_yes``), for a request of ``actor``
+    that does ``says`` in plain words: one call with the words of the moment of the yes, on the
+    judge's models of ``ctx`` (``judges_with``), its verdict kept (``access.judge``) and
+    committed."""
+
+    async def judge(
+        question: Question, why: NoRule, action: DescribedAction, case: JudgeCase
+    ) -> Verdict:
+        picker = judges_with(ctx)
+        model = None if picker is None else await picker.model_for("judge")
+        async with ctx.session_factory() as session:
+            now = ctx.clock()
+            settings = await load_policy_settings(session)
+            local = now.astimezone(settings.time_zone) if settings.time_zone else now
+            context = TurnContext(
+                name=_named(ctx, actor, settings),
+                words=_words(ctx),
+                memories=await _memories(session, sorted(ctx.memories_found)),
+                says=says,
+            )
+            verdict = await AccessJudge(session, model, context, local)(question, why, action, case)
+            await session.commit()
+            return verdict
+
+    return judge
+
+
 def program_judge(ctx: ToolContext, actor: Actor) -> "ProgramJudge":
     """The judge of the turn of ``ctx`` for a program's gesture the code has no rule for
     (``madetools.access_of``): it reads the gesture with the turn's words, keeps its verdict
     (``access.judge``) and commits it."""
 
     async def judge(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
-        model = None if ctx.models is None else await ctx.models.model_for("judge")
+        picker = judges_with(ctx)
+        model = None if picker is None else await picker.model_for("judge")
         async with ctx.session_factory() as session:
             now = ctx.clock()
             settings = await load_policy_settings(session)

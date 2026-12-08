@@ -1,6 +1,9 @@
 """Level 0 read again when a yes comes (design of step 3, part 3.4): a request that waited runs on
-the yes, unless the base or a lock set since holds it back. No model is called and no grant is
-read: the yes answered what the code had no rule for.
+the yes, unless the base or a lock holds it back. No grant is read: the yes answered what the code
+had no rule for. ``held_back`` reads the base and the locks without a condition alone, no model;
+``at_the_yes`` reads every lock on the act and its things: an "ask me first" of someone who has
+not said yes yet asks them next, and a lock with words goes to the judge (one call at most), whose
+``ask``, or silence, asks the one who set it.
 
 ``goes_at_once`` is level 0 alone for what no model call asks: a click on a page, or which link
 an idea of the assistant's is for. It says yes only when the code does.
@@ -14,7 +17,9 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor, domo_actor
-from domo_core.access.level0 import No, Yes, decide, holds_back
+from domo_core.access.decide import Go, Judge, Outcome, Stop, asked_first, from_verdict
+from domo_core.access.judge import fallback
+from domo_core.access.level0 import AskFirst, No, NoRule, Yes, decide, holds_back
 from domo_core.access.question import Asking, gather
 from domo_core.actions.catalog import PolicyTables
 from domo_core.actions.described import DescribedAction
@@ -32,11 +37,28 @@ async def held_back(
     *,
     his_act: bool = False,
 ) -> No | None:
-    """Why ``action``, asked by ``actor`` and said yes to, may not run now (``level0.holds_back``),
-    or ``None``: it runs. ``his_act``: it is the assistant's act in ``actor``'s turn; an owner's
-    directive that holds ``actor`` back lets it through when the exception the assistant named
-    is one the owner's words allow (``people.directives.refusal_for``: only he names one).
-    Reads only."""
+    """Why ``action``, asked by ``actor`` and said yes to, may not run now (``level0.holds_back``:
+    the base and the locks without a condition), or ``None``: it runs. ``his_act``: it is the
+    assistant's act in ``actor``'s turn; an owner's directive that holds ``actor`` back lets it
+    through when the exception the assistant named is one the owner's words allow
+    (``people.directives.refusal_for``: only he names one). Reads only."""
+    held = await binding(session, actor, action, policy, now, things, his_act=his_act)
+    return held if isinstance(held, No) else None
+
+
+async def binding(
+    session: AsyncSession,
+    actor: Actor,
+    action: DescribedAction,
+    policy: PolicyTables,
+    now: datetime,
+    things: Sequence[UUID] = (),
+    *,
+    his_act: bool = False,
+) -> No | AskFirst | NoRule | None:
+    """Every lock that binds ``actor`` on ``action`` and its ``things`` (``level0.holds_back``),
+    as ``held_back`` reads the base: a lock without a condition, an "ask me first" of someone
+    else, a lock with words. Reads only."""
     settings = await load_policy_settings(session)
     local = now.astimezone(settings.time_zone) if settings.time_zone else now
     asking = Asking(actor, "written", things=tuple(things))
@@ -47,7 +69,44 @@ async def held_back(
         and await refusal_for(session, domo_actor(), action, now) is None
     ):
         question = replace(question, directive_refused=False)
-    return holds_back(question)
+    return holds_back(question, his_act=his_act)
+
+
+async def at_the_yes(
+    session: AsyncSession,
+    actor: Actor,
+    action: DescribedAction,
+    policy: PolicyTables,
+    judge: Judge | None,
+    now: datetime,
+    things: Sequence[UUID] = (),
+    *,
+    answered: frozenset[UUID] = frozenset(),
+) -> Outcome:
+    """Whether ``action``, asked by ``actor`` and said yes to by ``answered`` (the one who answers
+    now included), runs now: ``Go``; ``Stop`` for the base or a lock without a condition; ``Ask``
+    of the next one who set an "ask me first" on it or on one of its ``things``, or of the one who
+    set a lock with words the judge (``judge``; ``None``, or silent: his own fallback) does not see
+    met. The judge's ``do_not`` stops it."""
+    settings = await load_policy_settings(session)
+    local = now.astimezone(settings.time_zone) if settings.time_zone else now
+    asking = Asking(actor, "written", things=tuple(things))
+    question = await gather(session, asking, action, policy, now, local_now=local)
+    held = holds_back(question, answered)
+    match held:
+        case None:
+            return Go("natural")
+        case No():
+            return Stop(held.reason, held.said, held.rule_id)
+        case AskFirst():
+            return await asked_first(session, held, now)
+        case NoRule():
+            verdict = (
+                fallback(question, held, "act", idea=False)
+                if judge is None
+                else await judge(question, held, action, "act")
+            )
+            return await from_verdict(session, question, held, verdict, now)
 
 
 async def goes_at_once(

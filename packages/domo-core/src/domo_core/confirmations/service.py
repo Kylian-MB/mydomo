@@ -191,7 +191,7 @@ from domo_core.audit.log import append_audit
 from domo_core.chat.agent import ActionRecord
 from domo_core.chat.models import Message
 from domo_core.chat.store import ConversationStore
-from domo_core.confirmations.again import decided_again
+from domo_core.confirmations.again import decided_again, decided_at_the_yes
 from domo_core.confirmations.asks import (
     Ask,
     Asked,
@@ -247,7 +247,14 @@ from domo_core.confirmations.store import (
     warned_one,
     who_answers,
 )
-from domo_core.conversation.access_step import chain_approver, chain_decided, decided, judged_once
+from domo_core.conversation.access_step import (
+    chain_approver,
+    chain_decided,
+    decided,
+    judged_once,
+    stored_things,
+    yes_judge,
+)
 from domo_core.conversation.execution import (
     NOT_ALLOWED_DETAIL,
     OWNER_DIRECTIVE_DETAIL,
@@ -1178,6 +1185,43 @@ async def _reroute(
     await session.commit()
 
 
+def _answered_by(ask: AccessAsk, decider: Person, requester: Person) -> bool:
+    """Whether the yes ``ask`` would wait for is the one ``decider`` just gave: theirs by name, or
+    the one who asked's own when they are the one who answers."""
+    if ask.concerned_id is not None:
+        return ask.concerned_id == decider.id
+    return ask.approver == "self" and decider.id == requester.id
+
+
+async def _asked_next(
+    session: AsyncSession, c: Confirmation, decider: Person, ask: AccessAsk
+) -> None:
+    """The yes of ``decider`` stands, and the request waits for another (``ask``): the setter of
+    another "ask me first" on it, or of a lock with words the judge did not see met. Their yes is
+    kept (``yes_of``) so that it is never asked again for it; the request keeps its age. The
+    audit says ``confirmation.rerouted``, last. Committed."""
+    before = c.approver_kind
+    c.yes_of = list(dict.fromkeys([*c.yes_of, decider.id]))
+    c.approver_kind = ask.approver
+    c.concerned_id = ask.concerned_id
+    c.ask = ask.ask
+    c.asked_by = "rule" if ask.rule_id is not None else "judge"
+    _unmark(c)
+    await session.flush()
+    await append_audit(
+        session,
+        actor=f"person:{decider.id}",
+        action="confirmation.rerouted",
+        details={
+            "confirmation_id": str(c.id),
+            "action_type": action_type_of(c),
+            "approver_kind": c.approver_kind,
+            "before": before,
+        },
+    )
+    await session.commit()
+
+
 async def _run_and_settle(
     session: AsyncSession,
     session_factory: SessionFactory,
@@ -1260,7 +1304,9 @@ def requester_context(base: ToolContext) -> Callable[[Person, uuid.UUID], ToolCo
     the requester's, in the request's conversation (the action is theirs, whoever approved it).
     The plans due in the turn of the decision, if any, are not the request's: they are left out
     (``due_plans``, ``asked_before``); and the request runs as the requester's, never as an act of
-    Domo on his own (``on_his_own``: a yes a person gave is theirs)."""
+    Domo on his own (``on_his_own``: a yes a person gave is theirs). Someone else's request never
+    runs on the models of the one who decides (``models``: their turn's, their key): it reads its
+    key from what it stores, as outside a turn; the judge keeps theirs (``judge_models``)."""
 
     def build(requester: Person, conversation_id: uuid.UUID) -> ToolContext:
         return replace(
@@ -1271,6 +1317,7 @@ def requester_context(base: ToolContext) -> Callable[[Person, uuid.UUID], ToolCo
             due_plans=(),
             asked_before=False,
             on_his_own=False,
+            models=base.models if requester.id == base.person.id else None,
         )
 
     return build
@@ -1409,6 +1456,7 @@ async def _weighed_now(
             "yes_by": {"name": cut_to_a_fact(decider.display_name), "standing": decider.standing},
             "how": via,
         },
+        call=(c.tool_name, c.amended_arguments or c.arguments),
     )
     kind = "owner" if isinstance(verdict, str) else verdict.verdict
     reason = "" if isinstance(verdict, str) else verdict.reason
@@ -1672,7 +1720,21 @@ async def _decide(
                 session, c, current, via=via, now=now, means=means, why=_NO_LONGER_POSSIBLE
             )
             return "refused", _refused_yes(c, "no_longer_possible")
-        decision = await decided_again(session, actor, now_action, policy, now)
+        # Every lock on it and its things, read again: an "ask me first" of someone who has not
+        # said yes asks them next; a lock with words goes to the judge (A2 of the wave).
+        things, _ = await stored_things(ctx, c.tool_name, arguments)
+        again = await decided_at_the_yes(
+            session, actor, now_action, policy,
+            yes_judge(ctx, actor, description_for_a_model(c)), now, things,
+            answered=frozenset([*c.yes_of, current.id]),
+        )  # fmt: skip
+        if isinstance(again, AccessAsk):
+            if not _answered_by(again, current, requester):
+                await _asked_next(session, c, current, again)
+                return "approver_changed", rerouted_yes(c)
+            decision: Decision = Allow()
+        else:
+            decision = again
         if idea_speaker is not None:
             decision = await idea_decided_with_the_speaker(
                 session, idea_speaker, now_action, policy, decision, now

@@ -95,9 +95,10 @@ def test_silent_a_doubt_on_who_asks_a_proof_and_an_emergency_holds_the_lock():
 
 def test_silent_a_lock_with_words_holds_and_a_grant_with_words_is_no_key():
     """« Pas de console après 20 h, sauf si sa mère est là »: the judge silent, the lock holds
-    even on a light; a grant with words alone leaves the rest of the rule to decide."""
+    even on a light, and the one who set it is asked (``access.decide.from_verdict``); a grant
+    with words alone leaves the rest of the rule to decide."""
     locked = NoRule(words=("unless his mother is there",), lock_ids=(uuid4(),))
-    assert fallback(_question(LIGHT), locked, "act", idea=False).verdict == "do_not"
+    assert fallback(_question(LIGHT), locked, "act", idea=False).verdict == "ask"
     granted = NoRule(words=("while I am away",))
     assert fallback(_question(DOOR), granted, "act", idea=False).verdict == "ask"
 

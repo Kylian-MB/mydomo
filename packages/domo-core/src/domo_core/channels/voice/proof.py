@@ -315,7 +315,6 @@ async def _the_judge_lets_it(
             actor=actor,
             speaker=speaker,
             conversation_id=made_in or context.conversation_id,
-            models=await _models_of(deps, person),
         )
         verdict = await judged_once(
             ctx,
@@ -325,6 +324,7 @@ async def _the_judge_lets_it(
             why=("a proof was just given for this waiting request, by a voice unlike theirs",),
             doubt="who",
             extra={"proof": "just given"},
+            call=(c.tool_name, c.amended_arguments or c.arguments),
         )
     except Exception as error:
         logger.error(
@@ -355,7 +355,9 @@ async def _moment_of_the_decision(
     deps: VoiceDeps, person: Person, confirmation_id: uuid.UUID, origin: str
 ) -> ToolContext:
     """The moment of the decision a proof makes (``decide_confirmation``'s), made the
-    requester's by ``requester_context``, as the API's proof makes it."""
+    requester's by ``requester_context``, as the API's proof makes it: the judge that weighs a
+    yes for someone else, or the voice that gave it, has the models of the one who proves
+    (``judge_models``); the stored call never runs on them."""
     turn = deps.turn
     async with turn.session_factory() as session:
         policy = await load_policy(session, turn.policy)
@@ -378,4 +380,5 @@ async def _moment_of_the_decision(
         abilities=VOICE,
         made_tool_named=made_tool_finder(turn),
         launch_deps=made_tool_deps(turn),
+        judge_models=await _models_of(deps, person),
     )

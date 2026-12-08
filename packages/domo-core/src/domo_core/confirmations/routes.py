@@ -887,7 +887,8 @@ def _deciders_context(
     decision, made the requester's (``requester_context``), on a page (``PAGE``: a vault form it
     opens is shown in the answer); what the request does that is news for someone is told to the
     core (``notify``); a stored call of one of Domo's tools is found as a turn finds it; the
-    judge weighs a yes for someone else with the models of the one who decides (``models``)."""
+    judge weighs a yes for someone else with the models of the one who decides (``models``, as
+    ``judge_models``: the stored call never runs on them, ``ToolContext.models`` stays unset)."""
     # Here: the channels' turns import this module's neighbours.
     from domo_core.channels.turns import app_made_tool_finder, app_turn_deps
     from domo_core.conversation.prepare import made_tool_deps
@@ -913,7 +914,7 @@ def _deciders_context(
             # A stored program run by hand runs as a turn runs it (``tools.program_run``).
             launch_deps=made_tool_deps(deps),
             record_listeners=deps.record_listeners,
-            models=models,
+            judge_models=models,
         )
     )
 

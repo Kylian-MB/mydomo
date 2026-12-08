@@ -24,6 +24,7 @@ from domo_core.access.grants import On, set_lock
 from domo_core.access.models import AccessGrant, AccessLock
 from domo_core.accounts.actors import actor_of
 from domo_core.confirmations.models import Confirmation
+from domo_core.conversation.access_step import judged_once
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.llm.types import JsonObject, ToolCall
 from domo_core.madetools.models import MadeTool
@@ -53,6 +54,30 @@ from test_madetools_handover import add_tool, by_program
 async def _requests(session_factory) -> list[Confirmation]:
     async with session_factory() as reader:
         return list(await reader.scalars(select(Confirmation)))
+
+
+# --- a waiting request's things ------------------------------------------------------------------
+
+
+async def test_the_judge_of_a_stored_call_reads_the_things_it_touches(
+    session_factory, judged: FakeJudge
+):
+    # A yes weighed, a proof against the voice, a yes from an unsure voice: the judge reads the
+    # stored call once (``access_step.judged_once``), and "unlock the front door" is the door.
+    house = await a_house(session_factory)
+    ctx, _ = await house.turn("Dana")
+    arguments: JsonObject = {"do": "act", "ids": ["lock.front"], "service": "unlock"}
+    action = await house.offer.describe(arguments, ctx.actor, ctx)
+    judged.answers(Verdict("ask"))
+    verdict = await judged_once(
+        ctx, ctx.actor, action, says="unlocks the front door", case="weigh",
+        call=("home", arguments),
+    )  # fmt: skip
+    assert not isinstance(verdict, str) and verdict.verdict == "ask"
+    [(question, _, case)] = judged.asked
+    assert case == "weigh"
+    [door] = question.things
+    assert (door.id, door.danger) == (house.things["door"], "opens")
 
 
 # --- the door's key and a device's name -----------------------------------------------------------
@@ -459,6 +484,7 @@ async def _a_forged_event(
         return None
 
     gatekeeper = FakeListens()
+    gatekeeper.says_opened = False  # the forged event alone, never the opening's catch-up
     sandbox = by_program(house=by_do(heard=obeys))
     deps = deps_with(session_factory, clock, sandbox, gatekeeper, [])
     async with supervising(deps, gatekeeper):

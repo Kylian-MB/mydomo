@@ -137,6 +137,7 @@ from domo_core.confirmations.store import (
     requester_of,
     warned_one,
 )
+from domo_core.conversation.access_step import stored_things
 from domo_core.conversation.execution import (
     WHO_SAYS_YES,
     execute_allowed,
@@ -591,7 +592,8 @@ class _Runner:
             # the chain was judged before this step could be described: no verdict was given to
             # it. Nothing is done and nothing is asked; it may be asked again on its own.
             return await self._stop(position, step, NOT_WEIGHED)
-        decided = await self._decided(current.actor, action, basis)
+        things, _ = await stored_things(current, step.tool_name, step.arguments)
+        decided = await self._decided(current.actor, action, basis, things)
         if decided is None:
             return await self._stop(position, step, CHECK_FAILED)
         judged, decision = decided
@@ -759,19 +761,23 @@ class _Runner:
         return await _open_invitation(session, c, name, now, made_by_the_requester_only=False)
 
     async def _decided(
-        self, actor_now: Actor, action: DescribedAction, basis: ChainBasis | None
+        self,
+        actor_now: Actor,
+        action: DescribedAction,
+        basis: ChainBasis | None,
+        things: tuple[uuid.UUID, ...] = (),
     ) -> tuple[Actor, Allow | Refuse] | None:
         """Whether the step runs now, and the person as judged (``access.chain.judged_actor`` with
         ``basis``, else as they are now): the base and the locks read again
         (``access.again.held_back``: a lock set since the chain was decided wins, design of step 3,
-        part 3.8), nothing else; ``None`` when the facts could not be read, or not within
-        ``_CHECK_SECONDS`` (nothing may run then)."""
+        part 3.8), on the step and on the ``things`` it touches, nothing else; ``None`` when the
+        facts could not be read, or not within ``_CHECK_SECONDS`` (nothing may run then)."""
         ctx = self.ctx
         judged = actor_now if basis is None else judged_actor(actor_now, basis, self.done_actions)
         with anyio.move_on_after(_CHECK_SECONDS):
             try:
                 async with ctx.session_factory() as session:
-                    held = await held_back(session, judged, action, ctx.policy, ctx.clock())
+                    held = await held_back(session, judged, action, ctx.policy, ctx.clock(), things)
             except Exception as error:
                 logger.error(
                     "The facts could not be read for a step of a chain (%s)", type(error).__name__

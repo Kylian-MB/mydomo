@@ -871,7 +871,7 @@ class DoInOrder:
         async with ctx.session_factory() as session:
             question = await gather(session, asking, chain, ctx.policy, now, local)
         held = holds_back(question)
-        if held is not None:
+        if isinstance(held, No):
             return refused(Refuse(LEVEL0_REFUSALS[held.reason]), None)
         found = together(answers, effects)
         if found.refused is not None:

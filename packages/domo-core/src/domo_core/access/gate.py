@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor, domo_actor
 from domo_core.access.level0 import (
+    No,
     Question,
     Rule,
     Who,
@@ -67,7 +68,8 @@ class Gate:
         """Whether neither the base nor a lock keeps ``action_type`` from them."""
         if action_type not in self.policy.known:
             return False
-        return holds_back(self._question(action_type)) is None
+        # An "ask me first" or a lock with words leaves it open: asked, or judged, when used.
+        return not isinstance(holds_back(self._question(action_type)), No)
 
     @property
     def owner(self) -> bool:

@@ -120,6 +120,7 @@ from domo_core.access.chain import ChainBasis
 from domo_core.access.decide import Approver, Go
 from domo_core.access.decide import Ask as AccessAsk
 from domo_core.access.decide import Stop as AccessStop
+from domo_core.access.level0 import AskFirst, NoRule
 from domo_core.access.question import effect_of
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
@@ -420,11 +421,13 @@ def _takes_the_mark(tool: InternalTool) -> bool:
     (``ToolContext.take_own_idea``): one that changes something and is shown, and a silent one
     listed among those an idea of his reaches (``catalog.SILENT_YET_HIS_IDEA``); never a chain
     (``PlansSteps``, ruling R27: its steps run with the person's rights, and the mark waits for
-    the next action that is no chain)."""
+    the next action that is no chain). A launch of a tool of his takes it too, though never shown:
+    his idea on the house in a person's turn is his, bound by what binds them (A3 of the review
+    wave), never taken for their own request."""
     if isinstance(tool, PlansSteps):
         return False
     action_type = tool.action_type
-    if action_type in SILENT_YET_HIS_IDEA:
+    if action_type in SILENT_YET_HIS_IDEA or is_made(action_type):
         return True
     return action_type not in CHANGES_NOTHING and not is_silent(action_type)
 
@@ -1383,15 +1386,28 @@ async def _through_access(
         if action.action_type in CHANGES_NOTHING or is_silent(action.action_type)
         else ctx.take_emergency()
     )
+    asked_first: AccessAsk | None = None
     if actor.subject == "domo" and not ctx.on_his_own and ctx.actor.subject == "person":
         # His act or his idea in a person's turn: what holds them back (the base, a lock on
-        # them) holds it back too, audited under them, and no judge is asked (ruling R26).
+        # them) holds it back too, audited under them, and no judge is asked (ruling R26). What
+        # binds them with a condition (an "ask me first" of someone else, a lock with words)
+        # binds it too: decided as them, it asks that person, or the judge reads the words (A3).
         held = await access_step.held_for(ctx, tool, arguments, action, ctx.actor)
         if isinstance(held, str):
             record = undecided_record(tool_name, action.action_type, held)
             return await _recorded(ctx, reply_id, record, idea_reason=idea_reason)
-        if held is not None and held.reason == "lock" and danger is not None:
-            # A lock on them, in a real emergency: decided as them, the judge reading the danger.
+        if isinstance(held, AskFirst):
+            # Their "ask me first", or someone else's on them: whoever set it says yes first.
+            asked = await access_step.asked_for(ctx, held)
+            if isinstance(asked, str):
+                record = undecided_record(tool_name, action.action_type, asked)
+                return await _recorded(ctx, reply_id, record, idea_reason=idea_reason)
+            asked_first = asked
+        elif isinstance(held, NoRule) or (
+            held is not None and held.reason == "lock" and danger is not None
+        ):
+            # Or a lock on them, in a real emergency: decided as them, the judge reading the
+            # danger.
             actor = ctx.actor
         elif held is not None:
             reason = _ACCESS_REFUSALS[held.reason]
@@ -1399,7 +1415,7 @@ async def _through_access(
             return await _recorded(
                 ctx, reply_id, record, action=action, actor=ctx.actor, idea_reason=idea_reason
             )
-    outcome = await access_step.decided(
+    outcome = asked_first or await access_step.decided(
         ctx,
         tool,
         arguments,

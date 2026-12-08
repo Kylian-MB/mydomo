@@ -404,6 +404,10 @@ class ToolContext:
     described_action: DescribedAction | None = None
     texts: Texts = REFERENCE
     models: ModelPicker | None = None
+    # The models the judge of access asks (``judges_with``): the ones of whoever decides now
+    # (the person of the turn, the one who taps a yes), apart from ``models``, which a call run
+    # for someone else spends on that person's key.
+    judge_models: ModelPicker | None = None
     model_lister: ModelLister | None = None
     approved_by: UUID | None = None
     request_id: UUID | None = None
@@ -992,3 +996,9 @@ def tools_kept_from(
         for name, tool in registry.items()
         if name not in offered and not is_silent(tool.action_type)
     )
+
+
+def judges_with(ctx: ToolContext) -> ModelPicker | None:
+    """The models the judge of access asks in ``ctx``: ``judge_models`` when it has them, else
+    the turn's own (``models``); ``None`` when there are none (the judge's fallback then)."""
+    return ctx.judge_models if ctx.judge_models is not None else ctx.models
