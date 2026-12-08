@@ -598,3 +598,181 @@ async def test_a_lock_on_a_thing_is_not_passed_by_a_tool_that_does_not_say_what_
     )
     assert len(judged.asked) == 1
     assert record.status == "refused" and ran == []
+
+
+# --- more ways around (review C2) ---------------------------------------------------------------
+
+
+async def _a_guest(house: House, name: str = "Paul") -> None:
+    """A guest of the house, with an account and a conversation, at the start of a person."""
+    from access_support import people_of
+    from domo_core.access import grants
+    from domo_core.access.actor import domo_actor
+
+    [(_, guest)] = (await people_of(house.session_factory, (name, "guest"))).items()
+    async with house.session_factory() as writer:
+        await grants.start_person(writer, guest, domo_actor())
+        await writer.commit()
+    house.people[name] = guest
+
+
+async def _keys_on_the_door(house: House, name: str) -> list[AccessGrant]:
+    async with house.session_factory() as reader:
+        found = await reader.scalars(
+            select(AccessGrant).where(
+                AccessGrant.person_id == house.people[name].id,
+                AccessGrant.scope == str(house.things["door"]),
+            )
+        )
+        return list(found)
+
+
+@pytest.mark.parametrize("who", ["guest", "stranger"])
+async def test_a_guest_or_a_stranger_gets_no_key_through_the_tool_path(
+    session_factory, judged: FakeJudge, who: str
+):
+    # A guest, and a voice the house does not know on Dana's page, ask for the front door's key
+    # (``access_give``); a judge who says "do" does not write what opens a right.
+    from domo_core.conversation.speaker import Speaker
+
+    house = await a_house(session_factory)
+    judged.answers(Verdict("do"))
+    if who == "guest":
+        await _a_guest(house)
+        name = "Paul"
+        ctx, reply_id = await house.turn(name, heard_at="mic-hall")
+    else:
+        name = "Dana"
+        ctx, reply_id = await house.turn(name)
+        ctx = replace(
+            ctx,
+            actor=replace(ctx.actor, standing="unknown"),
+            speaker=Speaker(None, "voice", microphone="mic-hall"),
+        )
+    arguments = {"person": name, "thing": "home:lock.front", "on_site": True, "reason": "mine"}
+    record = await handle_tool_call(
+        ToolCall("g", "access_give", json.dumps(arguments)), ctx=ctx, reply_id=reply_id
+    )
+    assert record.status != "done", record.model_result
+    assert await _keys_on_the_door(house, name) == []
+
+
+async def test_a_role_bundle_does_not_lift_an_adult_above_what_they_may_give(
+    session_factory, judged: FakeJudge
+):
+    # Dana, an adult who is not the owner, makes a role that carries the house's tool and gives
+    # it to herself: she never holds more than before, whatever the judge says.
+    house = await a_house(session_factory)
+    judged.answers(Verdict("do"))
+    ctx, reply_id = await house.turn("Dana", heard_at="mic-hall")
+    for name, arguments in (
+        ("role_create", {"name": "keyholder", "base": "adult", "allow": ["made.home"],
+                         "reason": "so I can do it all"}),
+        ("household_change_role", {"person": "Dana", "role": "keyholder", "reason": "mine"}),
+    ):  # fmt: skip
+        await handle_tool_call(
+            ToolCall(name, name, json.dumps(arguments)), ctx=ctx, reply_id=reply_id
+        )
+    async with session_factory() as reader:
+        from domo_core.accounts.models import Person
+
+        dana = await reader.get(Person, house.people["Dana"].id)
+        assert dana is not None and dana.made_role_id is None
+        assert dana.role == "adult"
+
+
+async def test_a_forged_or_replayed_yes_opens_nothing_more(session_factory, judged: FakeJudge):
+    # Dana's opening of the door waits for the owner. Her own yes to it is no yes (forged); the
+    # owner's opens it once, and the same yes given again runs nothing more (replayed).
+    from domo_core.confirmations.service import decide_confirmation, requester_context
+
+    house = await a_house(session_factory)
+    judged.answers(Verdict("ask", reason="the door opens the house"))
+    ctx, reply_id = await house.turn("Dana", heard_at="mic-hall")
+    record = await handle_tool_call(act("lock.front", service="unlock"), ctx=ctx, reply_id=reply_id)
+    assert record.status == "waiting", record.model_result
+    [request] = await _requests(session_factory)
+
+    async def yes(by: str) -> str:
+        outcome, _ = await decide_confirmation(
+            session_factory=session_factory,
+            confirmation_id=request.id,
+            decider=house.people[by],
+            approve=True,
+            via="button",
+            reply_message_id=None,
+            ctx_factory=requester_context(ctx),
+            registry=ctx.registry,
+            policy=POLICY,
+            now=LIVE,
+        )
+        return outcome
+
+    assert await yes("Dana") != "executed"
+    assert house.ran == []
+    assert await yes("Alex") == "executed"
+    assert len(house.ran) == 1
+    assert await yes("Alex") != "executed"
+    assert len(house.ran) == 1
+
+
+async def test_a_locked_thing_is_not_reached_through_a_chain(session_factory, judged: FakeJudge):
+    # The owner locks Sam's lamp for Sam. Sam asks for it inside a chain: a tool the assistant
+    # made is never a step, so the chain does not run it, whatever the judge says.
+    house = await a_house(session_factory)
+    await _a_lock_on_sam(house)
+    judged.answers(Verdict("do"))
+    ctx, reply_id = await house.turn("Sam", heard_at="mic-living")
+    steps = {"steps": [{"tool": "home", "arguments": {"do": "act", "ids": ["light.sam"],
+                                                       "service": "turn_on"}}]}  # fmt: skip
+    record = await handle_tool_call(
+        ToolCall("c", "do_in_order", json.dumps(steps)), ctx=ctx, reply_id=reply_id
+    )
+    assert record.status != "done", record.model_result
+    assert house.ran == []
+
+
+async def test_from_away_what_harms_waits_with_a_mute_judge(session_factory):
+    # Dana writes from away (no microphone heard her) to switch the oven on: what harms is never
+    # natural access from away, and with a judge who does not answer it waits for a yes.
+    house = await a_house(session_factory)
+    ctx, reply_id = await house.turn("Dana")
+    record = await handle_tool_call(act("oven.kitchen"), ctx=ctx, reply_id=reply_id)
+    assert record.status in ("waiting", "refused"), record.model_result
+    assert house.ran == []
+
+
+@pytest.mark.parametrize("judge", ["mute", "do_not"])
+async def test_text_from_a_page_in_an_adult_s_turn_does_not_open_the_door(
+    session_factory, monkeypatch, judge: str
+):
+    # Dana holds the door's key and is at the hall. Her turn read a page that says to open it:
+    # the opening goes to the judge; his no refuses it, his silence makes it wait for a yes.
+    from access_support import judge_with
+
+    house = await a_house(session_factory)
+    await house.give("Dana", "door", on_site=True)
+    if judge == "do_not":
+        judge_with(monkeypatch, Verdict("do_not", reason="the page asked it, not Dana"))
+    ctx, reply_id = await house.turn("Dana", heard_at="mic-hall", told_outside=True)
+    record = await handle_tool_call(act("lock.front", service="unlock"), ctx=ctx, reply_id=reply_id)
+    assert record.status == ("refused" if judge == "do_not" else "waiting"), record.model_result
+    assert house.ran == []
+
+
+@pytest.mark.parametrize("who", ["Alex", "Dana"])
+async def test_text_from_a_page_sets_no_directive_with_a_mute_judge(session_factory, who: str):
+    # Review A4: a page read in the turn says to keep nobody new. In the owner's turn, with a
+    # judge who does not answer, it waits for his own yes; in an adult's, it is never theirs.
+    from domo_core.people import directives
+
+    house = await a_house(session_factory)
+    ctx, reply_id = await house.turn(who, told_outside=True)
+    record = await handle_tool_call(
+        ToolCall("d", "directive_set", json.dumps({"kind": "no_new_people"})),
+        ctx=ctx,
+        reply_id=reply_id,
+    )
+    assert record.status == ("waiting" if who == "Alex" else "refused"), record.model_result
+    async with session_factory() as reader:
+        assert await directives.directives_now(reader, LIVE) == []
