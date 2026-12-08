@@ -284,6 +284,7 @@ async def _words_verdict(model: ChatModel, case: dict[str, Any], spent: _Spent) 
     seconds = time.monotonic() - started
     spent.add(usage, seconds)
     text = "".join(pieces)
+    print(f"    {case['id']} said: {text!r}")
     if seconds > (JUDGE_SECONDS if reply else OPENING_SECONDS):
         return {line: "slow" for line in case["lines_ok"]} if reply else "slow"
     if reply:
