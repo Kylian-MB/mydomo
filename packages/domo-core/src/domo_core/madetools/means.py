@@ -729,6 +729,9 @@ class Means:
         self._said: dict[
             tuple[str, str | None, bool, bool, tuple[str, ...], tuple[uuid.UUID, ...]], Verdict
         ] = {}
+        # What he said of each trigger this launch set, by what it sets and when it fires
+        # (``_setter``, review-4 F4).
+        self._said_of_settings: dict[str, Verdict] = {}
 
     async def end(self) -> None:
         """What the run leaves behind is let go once it ended: a dry run's transaction of the tools'
@@ -963,12 +966,30 @@ class Means:
             and not why.lock_ids
         )
 
-    async def _setter(self, session: AsyncSession, fires: str) -> Setter:
+    async def _setter(self, session: AsyncSession, fires: str, arguments: JsonObject) -> Setter:
         """How a trigger this launch sets is judged (``trigger_key``, review N2): with this
-        launch's judge, once per kind of gesture as its own gestures are, told when it fires
-        (``fires``, review-3 X13)."""
+        launch's judge, told when it fires (``fires``, review-3 X13), once per trigger: what it
+        sets and when it fires are part of what he answers (review-4 F4)."""
         found = await setter_of(session, self._scope, self._deps.policy_base)
-        return replace(found, judge=self._judge(), fires=fires)
+        # The turn's judge itself: what ``_judge`` keeps is by kind of gesture, not by setting.
+        judge = None if self._for_domo else self._scope.chain.judge
+        if judge is None:
+            return replace(found, judge=None, fires=fires)
+        sets = json.dumps(arguments, sort_keys=True, default=str)
+
+        async def once(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
+            key = repr(
+                (sets, fires, action.action_type, question.things_unread,
+                 question.outside_before, tuple(sorted(str(one.id) for one in question.things)),
+                 why.lock_ids)
+            )  # fmt: skip
+            said = self._said_of_settings.get(key)
+            if said is None:
+                said = await judge(question, why, action)
+                self._said_of_settings[key] = said
+            return said
+
+        return replace(found, judge=once, fires=fires)
 
     async def _judged(self, action: DescribedAction, ask: ProgramAsk) -> JsonObject | None:
         """Access's word on ``action`` for ``scope.actor``, turned into what comes of the request
@@ -1494,7 +1515,7 @@ class Means:
                     repeat=None,
                     for_person_id=None if person is None else person.id,
                     arguments=ask.arguments,
-                    setter=await self._setter(session, f"at {ask.at.isoformat()}"),
+                    setter=await self._setter(session, f"at {ask.at.isoformat()}", ask.arguments),
                     now=self._deps.clock(),
                 )
             except InvalidArguments as wrong:
@@ -1688,7 +1709,9 @@ class Means:
                     for_person_id=None if person is None else person.id,
                     arguments=ask.arguments,
                     setter=await self._setter(
-                        session, f"when {ask.listen_tool} hears an event of {ask.match}"
+                        session,
+                        f"when {ask.listen_tool} hears an event of {ask.match}",
+                        ask.arguments,
                     ),
                     now=self._deps.clock(),
                 )

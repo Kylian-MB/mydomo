@@ -1129,6 +1129,27 @@ async def test_a_trigger_for_a_device_the_world_does_not_hold_keeps_its_key_on_t
     assert len(judged.asked) == 1
 
 
+async def test_two_triggers_of_one_turn_on_the_same_thing_are_each_judged(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    # Review-4 F4: « verrouille la porte à 22 h et déverrouille-la à 3 h », two calls of one
+    # turn on the same door: the "do" on the first is no verdict on the second.
+    judged = _judge(monkeypatch, Verdict("do"))
+    alex, *_ = await household(session_factory)
+    await _home(session_factory)
+    ctx = context(alex, session_factory)
+    for when, service in (
+        ("2030-01-08T22:00:00+00:00", "lock"),
+        ("2030-01-09T03:00:00+00:00", "unlock"),
+    ):
+        await run(
+            "tool_launch_when", ctx, name="home", when=when,
+            arguments={"do": "act", "ids": ["lock.front"], "service": service}, **{"for": "house"},
+        )  # fmt: skip
+    assert len(await trigger_rows(session_factory)) == 2
+    assert len(judged.asked) == 2
+
+
 async def test_a_tool_with_things_in_the_world_keeps_no_key_on_an_operation(
     session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
 ):

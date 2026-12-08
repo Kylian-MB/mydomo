@@ -1862,7 +1862,7 @@ class MadeToolLaunchWhen:
             if given.cancel is not None or ctx.approved_by is not None:
                 return None
             tool = await _reach_to_act(session, given.name, ctx)
-            setter = self._setter(ctx, given.house, given.fires)
+            setter = self._setter(ctx, given.house, given.arguments, given.fires)
             return await yes_it_waits_for(session, tool, given.arguments, setter, ctx.clock())
 
     async def never_a_step(self, arguments: JsonObject, ctx: ToolContext) -> str | None:
@@ -1877,12 +1877,14 @@ class MadeToolLaunchWhen:
             if given.cancel is not None:
                 return None
             tool = await _reach_to_act(session, given.name, ctx)
-            setter = self._setter(ctx, given.house, given.fires)
+            setter = self._setter(ctx, given.house, given.arguments, given.fires)
             waits = await yes_it_waits_for(session, tool, given.arguments, setter, ctx.clock())
         return None if waits is None else _WAITS_ON_ITS_OWN
 
     @staticmethod
-    def _setter(ctx: ToolContext, house: bool, fires: str | None = None) -> Setter:
+    def _setter(
+        ctx: ToolContext, house: bool, arguments: JsonObject, fires: str | None = None
+    ) -> Setter:
         """How the launch a trigger stands for is judged when it is set (``trigger_key``): for
         the person, as if they asked it in this turn, with the turn's judge; for the house, as
         the assistant's, his idea when he acts on his own (review N7). Words from outside in
@@ -1900,10 +1902,12 @@ class MadeToolLaunchWhen:
 
         async def once(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
             # What a call waits for and its setting are one judgement (review-3 X9): his
-            # verdict on this very launch is kept for the turn.
+            # verdict on this very call, what it sets and when it fires (review-4 F4), is kept
+            # for the turn.
             key = repr(
                 (question.who, action.action_type, question.things, question.things_unread,
-                 question.operation, question.outside_before, why.why, why.lock_ids)
+                 question.operation, question.outside_before, why.why, why.lock_ids,
+                 json.dumps(arguments, sort_keys=True, default=str), fires)
             )  # fmt: skip
             kept = ctx.trigger_verdicts.get(key)
             if isinstance(kept, Verdict):
@@ -1954,7 +1958,7 @@ class MadeToolLaunchWhen:
             # The right is judged now, when it is set (design of step 3, part 3.8, review C2):
             # this launch, these things, for this person, as if it were asked now. Its key
             # then holds those things alone.
-            setter = self._setter(ctx, given.house, given.fires)
+            setter = self._setter(ctx, given.house, given.arguments, given.fires)
             approved = ctx.approved_by is not None
             if approved:
                 # Run after the yes it waited for (``waits_for``): the judge was heard then.

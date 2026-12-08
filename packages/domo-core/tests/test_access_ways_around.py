@@ -553,3 +553,31 @@ async def test_a_trigger_a_child_s_launch_sets_is_judged_for_the_child(
     assert (people["Sam"].id, (lock,)) in asked, (came, asked)
     async with session_factory() as reader:
         assert list(await reader.scalars(select(MadeToolTrigger))) == [], came
+
+
+async def test_two_laters_of_one_program_are_each_judged(session_factory, live_clock):
+    # Review-4 F4: « lock the door at 22:00 and unlock it at 3:00 », two ``later`` of one run on
+    # the same door: his "do" on the first never sets the second; each is read with when it
+    # fires and what it sets.
+    people, tool = await _house(session_factory, TARGETED)
+    lock = await _thing(session_factory, "lock.front")
+    fired: list[str | None] = []
+
+    async def judge(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
+        if tuple(thing.id for thing in question.things) == (lock,):
+            fired.append(action.action_type)
+        return Verdict("do")
+
+    async def program(request: Any, ask: FakeAsk) -> None:
+        await ask({"do": "begin", "operation": "act"})
+        for hours, service in ((10, "lock"), (15, "unlock")):
+            at = (live_clock() + timedelta(hours=hours)).isoformat()
+            await ask({"do": "later", "at": at, "arguments": {**LOCK, "service": service}})
+
+    deps = deps_of(session_factory, live_clock, by_program(home=program), [])
+    came = await launch(
+        deps, tool.id, arguments=LAMP, for_whom=ForWhom(people["Dana"]),
+        cause="turn", chain=Chain(turn_waits=True, judge=judge),
+    )  # fmt: skip
+    assert came.status == "done", came
+    assert len(fired) == 2, fired
