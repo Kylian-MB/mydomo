@@ -345,23 +345,17 @@ async def _paul_changes(
     )
 
 
-async def test_the_concerned_person_s_change_asked_again_goes_to_the_owner(
+async def test_the_concerned_person_s_change_the_judge_asks_a_yes_of_is_their_yes(
     session_factory, monkeypatch
 ):
-    # Ledger R40: a change is decided by access as a new request, and the owner answers in the
-    # place of a person access names.
+    # Ledger R40, R84 and B5: a change is decided by access as a new request; when the judge
+    # asks a plain yes of the very person who changes it (whose thing it is), the change is that
+    # yes: it runs, nothing is asked of the owner in their place.
     people, danas, request = await _danas_take_back_waiting_for_paul(session_factory, monkeypatch)
-    alex, dana, paul = people["Alex"], people["Dana"], people["Paul"]
+    paul = people["Paul"]
     assert request.concerned_id == paul.id
-    outcome, _, new = await _paul_changes(session_factory, paul, request, why="it is old")
-    assert outcome in ("asked_again", "approver_changed"), outcome
-    assert new is not None and new.id != request.id
-    assert (new.approver_kind, new.concerned_id) == ("owner", None)
-    assert (new.requester_id, new.by_domo) == (dana.id, False)
-    assert may_decide(new, alex, LIVE) and not may_decide(new, paul, LIVE)
-    async with session_factory() as reader:
-        # Still made in Dana's turn: run and woken there.
-        assert await conversation_made_in(reader, new) == danas.conversation_id
+    outcome, _, _ = await _paul_changes(session_factory, paul, request, why="it is old")
+    assert outcome == "executed", outcome
 
 
 async def test_the_concerned_person_s_change_that_runs_runs_in_the_turn_it_was_made_in(

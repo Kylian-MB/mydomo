@@ -561,7 +561,8 @@ async def test_a_turn_counts_as_asked_only_when_every_plan_due_keeps_their_words
     await make_plan(adult_chat, "invite Jo", their_words=said)
     await make_plan(adult_chat, "check who comes", made_by_domo=True)
     # One of them nobody asked for: an action of the turn may be for it, an idea of his. The
-    # judge does not answer: nothing is done, and nobody is asked.
+    # judge does not answer: nothing came from outside, so the rule decides (B1a), and an
+    # invitation is never free to a silent judge: nothing is done, it is asked first.
     model = adult_chat.use_model(
         FakeChatModel(tool_script=[invite_jo(), "I asked first."], judge="mumble")
     )
@@ -571,11 +572,11 @@ async def test_a_turn_counts_as_asked_only_when_every_plan_due_keeps_their_words
     cases = [json.loads(str(call.messages[0].content)) for call in model.judge_calls()]
     assert [case["words"] for case in cases] == [[said]]
     assert await count_invitations() == 0
-    assert await requests_of(server) == []
+    assert [request.status for request in await requests_of(server)] == ["pending"]
     reply = (await replies_of(server, adult_chat))[-1]
     async with server.session_factory() as session:
         [action] = await actions_of(session, reply.id)
-    assert action["status"] == "refused"
+    assert action["status"] == "waiting"
 
 
 async def test_a_plan_on_return_may_act_in_the_arrival_turn(

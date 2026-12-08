@@ -200,7 +200,7 @@ async def test_the_new_owners_requests_now_wait_for_their_own_yes(
     assert (await adult_chat.confirm_last(asked)).status == "executed"
 
 
-async def test_requests_that_waited_for_the_owner_now_wait_for_the_new_one(
+async def test_requests_that_waited_for_the_owner_wait_for_the_new_one_then_the_rule_s_writer(
     child_chat,
     owner_chat,
     child_member,
@@ -227,7 +227,12 @@ async def test_requests_that_waited_for_the_owner_now_wait_for_the_new_one(
     # The old owner is an adult now: the yes of the owner is not theirs to give.
     assert status_of(await live_owner_client.post(path)) == "not_yours"
     assert await count_notes() == 0
-    assert status_of(await live_adult_client.post(path)) == "executed"
+    # The new owner's yes stands; their "ask me first" is still in force and keeps its writer's
+    # name (a former owner's rule stays as it was written, ``people.owners_rules``): read again
+    # at the yes (A2, I2), it waits for theirs, and with it the note is left.
+    assert status_of(await live_adult_client.post(path)) == "approver_changed"
+    assert await count_notes() == 0
+    assert status_of(await live_owner_client.post(path)) == "executed"
     assert await count_notes() == 1
 
 
