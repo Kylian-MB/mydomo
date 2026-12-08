@@ -122,6 +122,7 @@ from domo_core.conversation.visits import touch_visit
 from domo_core.devices.models import Device
 from domo_core.devices.service import device_of, finish_pairing
 from domo_core.household.settings import load_policy_settings
+from domo_core.llm.person_picker import person_picker
 from domo_core.naming import name_shown
 from domo_core.proofs.service import ProofHeldBack, prove
 from domo_core.texts.view import Texts, person_texts
@@ -347,6 +348,15 @@ async def prove_confirmation(
     # (``web.deps.policy_now``): a request of one of his tools is judged as it was asked.
     async with deps.session_factory() as session:
         policy = await load_policy(session, deps.policy)
+        # The judge weighs a yes for someone else with the models of the one who decides.
+        models = await person_picker(
+            session,
+            person,
+            session_factory=deps.session_factory,
+            model_factory=deps.model_factory,
+            clock=deps.clock,
+            now=deps.clock(),
+        )
     # The moment of the decision, made the requester's (``requester_context``), as on the page.
     moment = ToolContext(
         session_factory=deps.session_factory,
@@ -368,6 +378,7 @@ async def prove_confirmation(
         made_tool_named=made_tool_finder(deps),
         launch_deps=made_tool_deps(deps),
         record_listeners=deps.record_listeners,
+        models=models,
     )
     try:
         outcome, record = await prove(

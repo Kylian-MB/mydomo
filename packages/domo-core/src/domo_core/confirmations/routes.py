@@ -132,6 +132,8 @@ from domo_core.gatekeeper_client import GatekeeperClient
 from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.llm.factory import ModelFactory
 from domo_core.llm.listing import ModelLister
+from domo_core.llm.person_picker import person_picker
+from domo_core.llm.picker import ModelPicker
 from domo_core.proofs.kinds import PROOF_KINDS
 from domo_core.proofs.service import ProofHeldBack, prove
 from domo_core.texts import cards
@@ -839,6 +841,7 @@ async def _decide(
             registry=registry,
             policy=policy,
             notify=core.notify,
+            models=await _models_of(session_factory, model_factory, clock, person),
         ),
         registry=registry,
         policy=policy,
@@ -878,11 +881,13 @@ def _deciders_context(
     registry: Mapping[str, InternalTool],
     policy: PolicyTables,
     notify: Notify,
+    models: ModelPicker | None,
 ) -> Callable[[Person, uuid.UUID], ToolContext]:
     """The ``ctx_factory`` of a decision made on this page (a button, a proof): the moment of the
     decision, made the requester's (``requester_context``), on a page (``PAGE``: a vault form it
     opens is shown in the answer); what the request does that is news for someone is told to the
-    core (``notify``); a stored call of one of Domo's tools is found as a turn finds it."""
+    core (``notify``); a stored call of one of Domo's tools is found as a turn finds it; the
+    judge weighs a yes for someone else with the models of the one who decides (``models``)."""
     # Here: the channels' turns import this module's neighbours.
     from domo_core.channels.turns import app_made_tool_finder, app_turn_deps
     from domo_core.conversation.prepare import made_tool_deps
@@ -908,8 +913,28 @@ def _deciders_context(
             # A stored program run by hand runs as a turn runs it (``tools.program_run``).
             launch_deps=made_tool_deps(deps),
             record_listeners=deps.record_listeners,
+            models=models,
         )
     )
+
+
+async def _models_of(
+    session_factory: SessionFactory,
+    model_factory: ModelFactory,
+    clock: Callable[[], datetime],
+    person: Person,
+) -> ModelPicker | None:
+    """The models the judge may use for a decision of ``person`` on this page (to weigh their yes
+    for someone else): ``person_picker``'s, ``None`` without a key they may use."""
+    async with session_factory() as session:
+        return await person_picker(
+            session,
+            person,
+            session_factory=session_factory,
+            model_factory=model_factory,
+            clock=clock,
+            now=clock(),
+        )
 
 
 def _core(
@@ -1177,6 +1202,7 @@ async def prove_confirmation(
                 registry=registry,
                 policy=policy,
                 notify=core.notify,
+                models=await _models_of(session_factory, model_factory, clock, person),
             ),
             registry=registry,
             policy=policy,

@@ -89,6 +89,19 @@ async def test_a_childs_invitation_waits_for_an_adult_then_is_made(
     assert (made.display_name, made.created_by) == ("Tom", child_member.person.id)
 
 
+async def test_an_adults_yes_with_the_button_is_weighed_by_the_model_first(
+    child_chat, live_adult_client, session_factory
+):
+    # The page gives the judge the models of the one who decides: their yes for a child is
+    # weighed by one call (decision 0017), never let through by the silent judge's fallback.
+    reply = await sams_invite(child_chat)
+    model = child_chat.use_model(FakeChatModel(weighing="owner: the owner should see this"))
+    answer = await live_adult_client.post(f"/confirmations/{reply.pending_confirmation_id}/approve")
+    assert 'data-outcome="approver_changed"' in answer.text, answer.text
+    assert len(model.weighing_calls()) == 1
+    assert await invitations(session_factory) == []
+
+
 async def test_child_cannot_approve_its_own_request(
     child_chat, confirmation_status, count_invitations
 ):
