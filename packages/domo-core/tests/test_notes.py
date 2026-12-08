@@ -68,6 +68,7 @@ from domo_core.tools.notes import MAX_KEEP_DAYS, MAX_NOTE_LENGTH, MAX_NOTES_LIST
 from domo_core.tools.registry import TOOLS, InvalidArguments, tools_for
 from fakes import FakeChatModel, is_judge_call
 from sqlalchemy import delete, select, update
+from support_batch1 import judged_for
 from support_batch2 import CONTINUE, ONLY_IF, TOOL, add_limit, chain, remove
 from web_support import in_words
 
@@ -297,9 +298,9 @@ async def test_words_rephrased_by_domo_are_not_kept_and_the_card_says_what_he_no
 async def test_a_note_left_without_a_message_shows_what_domo_noted_and_says_so(
     adult_chat, child_member, child_chat, stored_notes, session_factory, live_clock, lock_access
 ):  # review focus 4
-    # A lock of the owner's with words the code cannot check: the judge reads them, and asks
-    # her own yes.
-    await lock_access("note.leave", person=adult_chat.person, bounds=ONLY_IF)
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "note.leave")
     # Left after the person's yes: the call runs in no turn of theirs with its message, so no
     # words are kept, and none are made up.
     # The judge asks their own yes.
@@ -413,9 +414,9 @@ async def test_a_note_left_after_a_yes_in_words_keeps_no_exact_words(
     """The yes is the person's message of its turn, but the note was asked for in an earlier one:
     the request runs with no message to check against (``_run_and_settle``), so the words of the
     yes are never taken for the note's, even when they hold the passage Domo gave."""
-    # A lock of the owner's with words the code cannot check: the judge reads them, and asks
-    # her own yes.
-    await lock_access("note.leave", person=adult_chat.person, bounds=ONLY_IF)
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "note.leave")
     reply = await adult_chat.say_with_tool(
         "note_leave",
         {"recipient": "Sam", "text": NOTED, "exact": "oui"},
@@ -435,9 +436,9 @@ async def test_a_note_left_in_a_wake_keeps_no_exact_words(
 ):  # ruling R11
     """A button wakes Domo (``prepare_turn`` with what was decided): the person's last message is
     not the message of that turn, so it is never the note's, even when it holds the passage."""
-    # A lock of the owner's with words the code cannot check: the judge reads them, and asks
-    # her own yes.
-    await lock_access("profile.rename", person=adult_chat.person, bounds=ONLY_IF)
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "profile.rename")
     reply = await adult_chat.say_with_tool(
         "profile_rename",
         {"name": "Alex B"},
@@ -1023,9 +1024,9 @@ async def test_a_turn_without_tools_that_fails_or_says_nothing_tells_no_note(
 async def test_a_wake_carries_the_notes_to_tell(
     adult_chat, a_note_for_adult, chat_server, stored_notes, lock_access
 ):  # ruling R39
-    # A lock of the owner's with words the code cannot check: the judge reads them, and asks
-    # her own yes.
-    await lock_access("profile.rename", person=adult_chat.person, bounds=ONLY_IF)
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "profile.rename")
     reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge="ask")
     assert reply.pending_confirmation_id is not None
     adult_chat.use_model(FakeChatModel(["Your name is changed."]))
@@ -1317,9 +1318,9 @@ async def test_an_adult_leaves_a_note_after_their_own_yes(
     audit_dump,
     lock_access,
 ):
-    # A lock of the owner's with words the code cannot check: the judge reads them, and asks
-    # her own yes.
-    await lock_access("note.leave", person=adult_chat.person, bounds=ONLY_IF)
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "note.leave")
     text = "Les devoirs d'abord."
     reply = await adult_chat.say_with_tool(
         "note_leave", {"recipient": "Sam", "text": text}, judge="ask"
@@ -1358,9 +1359,9 @@ async def test_a_yes_in_words_leaves_the_note(owner_chat, adult_member, stored_n
 async def test_a_refused_note_is_never_left(
     adult_chat, child_member, count_notes, confirmation_status, lock_access
 ):
-    # A lock of the owner's with words the code cannot check: the judge reads them, and asks
-    # her own yes.
-    await lock_access("note.leave", person=adult_chat.person, bounds=ONLY_IF)
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "note.leave")
     reply = await adult_chat.say_with_tool(
         "note_leave", {"recipient": "Sam", "text": "Salut"}, judge="ask"
     )
@@ -1662,9 +1663,9 @@ async def test_a_stored_request_only_runs_for_the_person_it_was_about(
 async def test_a_request_for_someone_who_left_meanwhile_is_refused_and_leaves_nothing(
     adult_chat, child_member, count_notes, session_factory, lock_access
 ):
-    # A lock of the owner's with words the code cannot check: the judge reads them, and asks
-    # her own yes.
-    await lock_access("note.leave", person=adult_chat.person, bounds=ONLY_IF)
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "note.leave")
     reply = await adult_chat.say_with_tool(
         "note_leave", {"recipient": "Sam", "text": "Salut"}, judge="ask"
     )
@@ -1934,9 +1935,9 @@ async def test_a_note_already_told_is_withdrawn_and_the_author_is_told_it_was_se
 async def test_a_note_that_waits_for_a_yes_is_stored_with_its_length_never_its_text(
     adult_chat, child_member, session_factory, lock_access
 ):
-    # A lock of the owner's with words the code cannot check: the judge reads them, and asks
-    # her own yes.
-    await lock_access("note.leave", person=adult_chat.person, bounds=ONLY_IF)
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "note.leave")
     words = "Les devoirs d'abord, puis le jeu."
     reply = await adult_chat.say_with_tool(
         "note_leave", {"recipient": "Sam", "text": words}, judge="ask"
@@ -2327,9 +2328,9 @@ async def test_a_note_for_a_guest_who_left_can_still_be_kept(
 async def test_a_request_to_keep_that_waits_for_a_yes_is_checked_again_when_the_yes_comes(
     adult_chat, guest_member, leave_note, stored_notes, live_clock, lock_access
 ):
-    # A lock of the owner's with words the code cannot check: the judge reads them, and asks
-    # her own yes.
-    await lock_access("note.keep", person=adult_chat.person, bounds=ONLY_IF)
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "note.keep")
     # An adult's note: the judge asks her own yes (the owner's acts are never judged).
     note = await leave_note(adult_chat.person, guest_member.person, "x")
     until = a_day_from_today(live_clock, 2)

@@ -1185,12 +1185,16 @@ async def _reroute(
     await session.commit()
 
 
-def _answered_by(ask: AccessAsk, decider: Person, requester: Person) -> bool:
-    """Whether the yes ``ask`` would wait for is the one ``decider`` just gave: theirs by name, or
-    the one who asked's own when they are the one who answers."""
+def _answered_by(ask: AccessAsk, decider: Person, requester: Person, c: Confirmation) -> bool:
+    """Whether the yes ``ask`` would wait for is the one ``decider`` just gave: theirs by name, the
+    one who asked's own when they are the one who answers, or the agreement of the owner (or of an
+    adult for a child) when ``decider`` gives it (an "ask me first" the owner set as the owner is
+    answered by the owner of now)."""
     if ask.concerned_id is not None:
         return ask.concerned_id == decider.id
-    return ask.approver == "self" and decider.id == requester.id
+    if ask.approver == "self":
+        return decider.id == requester.id
+    return approves(ask.approver, decider, requester.id, for_the_house=about_the_house(c))
 
 
 async def _asked_next(
@@ -1729,7 +1733,7 @@ async def _decide(
             answered=frozenset([*c.yes_of, current.id]),
         )  # fmt: skip
         if isinstance(again, AccessAsk):
-            if not _answered_by(again, current, requester):
+            if not _answered_by(again, current, requester, c):
                 await _asked_next(session, c, current, again)
                 return "approver_changed", rerouted_yes(c)
             decision: Decision = Allow()
@@ -2540,9 +2544,18 @@ async def _amend(
         )
         c.approver_note = kept_note
         asked = asked_after_a_change(outcome, old=asked_of(c), raised=raised)
+        # An approver of someone else's request who changes it gives their yes with the change
+        # (B5, as R84 for "ask me first"): a plain yes the judge asks of the change is theirs.
+        approvers_yes = (
+            not for_others
+            and person.id != requester.id
+            and asked is not None
+            and asked.ask == "yes"
+            and asked.by == "judge"
+        )
         # What Domo asks more of the change (or his asking it again) is never given by its words,
         # even when a rule's plain yes ties with it and is the one kept as asked.
-        if by_the_rights or raised is not None or not given_by_the_change(asked):
+        if by_the_rights or raised is not None or not (given_by_the_change(asked) or approvers_yes):
             outcome_again, new = await _ask_again(
                 session,
                 c,

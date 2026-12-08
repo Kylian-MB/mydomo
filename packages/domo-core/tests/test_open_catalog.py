@@ -31,7 +31,7 @@ from domo_core.actions.open_catalog import KIND_ADDED, KindRefused, add_kind, lo
 from domo_core.confirmations.describe import describe_type
 from domo_core.madetools.models import ActionKind
 from domo_core.texts.view import CatalogTexts
-from support_batch2 import ONLY_IF
+from support_batch1 import judged_for
 
 NOW = datetime(2026, 11, 17, 10, 0, tzinfo=UTC)
 SPLIT = "made.split"
@@ -228,8 +228,9 @@ async def test_the_turn_a_button_wakes_lays_the_kinds_over_the_code_s_catalog(
         return real(*args, **kwargs)
 
     monkeypatch.setattr(turns, "turn_deps_of", turn_deps_of)
-    # A lock with words the code cannot check sends her note to the judge, who asks her own yes.
-    await lock_access("note.leave", person=adult_chat.person, bounds=ONLY_IF)
+    # A lock with words the code cannot check, set as her own (a test's setting), sends her note
+    # to the judge, who asks her own yes (the setter's, I1).
+    await judged_for(session_factory, adult_chat.person, "note.leave")
     reply = await adult_chat.say_with_tool(
         "note_leave", {"recipient": "Owner", "text": "x"}, judge="ask"
     )

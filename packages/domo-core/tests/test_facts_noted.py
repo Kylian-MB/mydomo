@@ -400,7 +400,7 @@ async def test_what_holds_an_idea_back_that_takes_too_long_says_nothing_was_done
 
     await handle_tool_call(mark(), ctx=ctx, reply_id=reply_id)
     monkeypatch.setattr(access_step, "held_for", then_a_short_deadline)
-    monkeypatch.setattr(access_step, "held_back", stalls)
+    monkeypatch.setattr(access_step, "binding", stalls)
     with anyio.fail_after(60):
         record = await handle_tool_call(invite(his=True), ctx=ctx, reply_id=reply_id)
     assert (record.status, record.model_result["reason"]) == ("failed", "took_too_long")

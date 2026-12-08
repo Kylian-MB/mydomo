@@ -839,13 +839,14 @@ def test_a_step_checked_in_its_turn_that_is_now_the_last_key_is_warned():
 
 async def test_a_silent_judge_keeps_the_owners_lock_with_words(owner_chat, lock_access):
     # Review point 4: a condition in words the owner set on his own removals is the judge's to
-    # read; a silent judge leaves the lock holding (part 3.2): the last key is not removed.
+    # read; a silent judge leaves the lock holding and asks the one who set it (part 3.2, B1b):
+    # the last key is not removed before his yes.
     await lock_access(
         "key.remove", person=owner_chat.person, bounds=Bounds(words="only for guests")
     )
     general = owner_chat.server.provider_id
     reply = await owner_chat.say_with_tool("key_remove", {"key": general}, judge="maybe")
-    assert reply.actions == [{"tool": "key_remove", "status": "refused", "reason": "judge"}]
+    assert reply.actions == [{"tool": "key_remove", "status": "waiting"}]
     assert [key.id for key in await all_keys(owner_chat)] == [general]
 
 

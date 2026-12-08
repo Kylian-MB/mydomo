@@ -329,8 +329,9 @@ def _locked(
 ) -> Answer | None:
     """The locks on the act (``thing`` ``None``) or on one of its things: a lock without a
     condition wins; then an "ask me first" of someone who has not said yes yet (``answered``);
-    then the locks with words, for the judge. An "ask me first" never hides a lock with words:
-    once its setter said yes, the words are read (``holds_back``). A person's own "ask me first"
+    then the locks with words, for the judge, but for one whose setter said yes (``answered``).
+    An "ask me first" never hides a lock with words: once its setter said yes, the words are read
+    (``holds_back``). A person's own "ask me first"
     asks nobody when they ask, but asks them before an act of the assistant's in their turn
     (``his_act``)."""
     words: list[str] = []
@@ -347,6 +348,9 @@ def _locked(
                 asked = asked or AskFirst(rule.ask_first_of, rule.id)
             continue
         if rule.words:
+            if rule.set_by is not None and rule.set_by in answered:
+                # Its setter said yes: the one whose words they are found them met (I1).
+                continue
             words.append(rule.words)
             ids.append(rule.id)
             continue

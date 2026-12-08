@@ -448,6 +448,26 @@ async def test_an_approvers_yes_with_a_change_runs_the_changed_action_at_once(
     assert changed_by("confirmation.changed") in plain(alexs_page)
 
 
+async def test_an_adults_change_the_judge_asks_a_yes_of_is_their_yes(
+    child_chat, adult_chat, asks_first, session_factory, confirmation_status
+):  # B5: the change is the approver's yes, as R84 did for "ask me first"
+    await sam_may_invite(asks_first, child_chat.person)
+    reply = await child_chat.say_with_tool("household_invite", tom_for(7), judge=ASK)
+    rid = str(reply.pending_confirmation_id)
+    await adult_chat.say_with_tool("confirmation_remind", {"request_id": rid})
+    adult_chat.use_model(
+        FakeChatModel(
+            tool_script=["change", amend(rid, {"guest_days": 3}), "ok"],
+            judge="ask: three days for a guest",
+        )
+    )
+    answer = await adult_chat.say("oui pour la demande de Sam, mais 3 jours")
+    # The judge asks an adult's yes of the change: the adult who changed it just gave it.
+    assert answer.model_results[0]["outcome"] == "executed"
+    assert await confirmation_status(rid) == "executed"
+    assert (await invitation_named(session_factory, "Tom")).guest_days == 3
+
+
 async def test_the_card_tells_the_one_who_asked_that_the_owner_changed_their_request(
     adult_chat, owner_chat, asks_first, display_name_of
 ):

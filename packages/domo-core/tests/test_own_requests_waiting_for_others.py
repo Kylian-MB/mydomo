@@ -41,8 +41,8 @@ from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import ToolCall
 from fakes import FakeChatModel
 from sqlalchemy import update
+from support_batch1 import judged_for
 from support_batch2 import (
-    ONLY_IF,
     OTHERS_MARK,
     PENDING_MARK,
     amend,
@@ -562,12 +562,12 @@ async def test_a_change_without_an_answer_leaves_the_grant_of_another_request(
 ):
     """ "Yes, but Alex C, and change my note to Sam": the change of the note, which waits for the
     owner and needs no answer, does not use up the grant the words gave to the rename."""
-    # The owner's "ask me first" on Alex's notes; a lock with words on Alex renaming herself,
-    # which the judge doubts: her own yes.
+    # The owner's "ask me first" on Alex's notes; a lock with words on Alex renaming herself, set
+    # as her own (a test's setting), which the judge doubts: her own yes (I1).
     await lock_access(
         "note.leave", person=adult_chat.person, by=owner_member.person, ask_me_first=True
     )
-    await lock_access("profile.rename", person=adult_chat.person, bounds=ONLY_IF)
+    await judged_for(session_factory, adult_chat.person, "profile.rename")
     note = await adult_chat.say_with_tool("note_leave", {"recipient": "Sam", "text": "Salut"})
     rename = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge="ask")
     note_id, rename_id = note.pending_confirmation_id, rename.pending_confirmation_id
