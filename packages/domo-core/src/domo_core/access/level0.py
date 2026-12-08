@@ -228,19 +228,24 @@ def _timed(rule: Rule) -> bool:
 
 
 def _in_time(rule: Rule, now: datetime | None) -> bool:
+    """Whether ``now`` (the household's local time) is within the rule's end, hours and days. A
+    window that wraps past midnight belongs to the day it began: "Friday 22:00 to 06:00" holds at
+    02:00 on Saturday (B8)."""
     if rule.until is not None and (now is None or now >= rule.until):
         return False
-    if rule.weekdays is not None and (now is None or now.weekday() not in rule.weekdays):
-        return False
+    if now is None:
+        return rule.weekdays is None and rule.hours is None
+    day = now.weekday()
     if rule.hours is not None:
-        if now is None:
-            return False
         minute = now.hour * 60 + now.minute
         start, end = rule.hours
         inside = start <= minute < end if start <= end else minute >= start or minute < end
         if not inside:
             return False
-    return True
+        if start > end and minute < end:
+            # The part after midnight of a window that began the day before.
+            day = (day - 1) % 7
+    return rule.weekdays is None or day in rule.weekdays
 
 
 def _present(rule: Rule, question: Question) -> bool:

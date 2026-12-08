@@ -3,6 +3,7 @@
 code's; giving and lifting open rights, so only the owner's word does it at once, else the judge."""
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 from access_support import LIVE, FakeJudge
@@ -176,3 +177,65 @@ async def test_a_made_role_is_a_bundle_of_grants_and_locks_its_holder_carries(se
             )
         )
         assert list(live) == []
+
+
+# --- hours and ends, in the household's time (B8) ------------------------------------------------
+
+
+async def test_a_lock_with_hours_holds_in_the_households_time(
+    session_factory, judged: FakeJudge, set_setting
+):
+    people = await _people(session_factory, ("Alex", "owner"), ("Paul", "child"))
+    # Fourteen hours ahead of UTC: 21:00 there is 07:00 UTC, 16:00 there is 02:00 UTC.
+    await set_setting("household.time_zone", "Pacific/Kiritimati")
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    record = await handle_tool_call(
+        _call("lock_set", person="Paul", action="note.leave", hours=[20, 24], reason="evening"),
+        ctx=ctx, reply_id=reply_id,
+    )  # fmt: skip
+    assert record.status == "done", record.model_result
+    note = _call("note_leave", recipient="Alex", text="Bonne nuit")
+    at_nine = datetime(2026, 12, 8, 7, 0, tzinfo=UTC)
+    paul_ctx, paul_reply, _ = await _turn(session_factory, people["Paul"], clock=lambda: at_nine)
+    record = await handle_tool_call(note, ctx=paul_ctx, reply_id=paul_reply)
+    assert record.status == "refused", record.model_result
+    at_four = datetime(2026, 12, 8, 2, 0, tzinfo=UTC)
+    paul_ctx, paul_reply, _ = await _turn(session_factory, people["Paul"], clock=lambda: at_four)
+    record = await handle_tool_call(note, ctx=paul_ctx, reply_id=paul_reply)
+    assert record.status == "done", record.model_result
+
+
+async def test_an_empty_window_is_refused_and_an_end_is_the_households_time(
+    session_factory, judged: FakeJudge, set_setting
+):
+    people = await _people(session_factory, ("Alex", "owner"), ("Paul", "child"))
+    await set_setting("household.time_zone", "Europe/Brussels")
+    ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+    for hours in ([8, 8], [0, 0]):
+        record = await handle_tool_call(
+            _call("lock_set", person="Paul", action="note.leave", hours=hours, reason="x"),
+            ctx=ctx, reply_id=reply_id,
+        )  # fmt: skip
+        assert record.status == "invalid" and "two different hours" in json.dumps(
+            record.model_result
+        )
+    # An end said with no zone is Brussels' time: winter (UTC+1), then summer (UTC+2).
+    for until, utc in (
+        ("2026-12-24T18:00", datetime(2026, 12, 24, 17, 0, tzinfo=UTC)),
+        ("2027-07-01T18:00", datetime(2027, 7, 1, 16, 0, tzinfo=UTC)),
+    ):
+        record = await handle_tool_call(
+            _call("access_give", person="Paul", action="note.leave", until=until, reason="x"),
+            ctx=ctx, reply_id=reply_id,
+        )  # fmt: skip
+        assert record.status == "done", record.model_result
+        grants = await _rows(session_factory, AccessGrant)
+        assert any(grant.until == utc for grant in grants), [g.until for g in grants]
+    # A grant's hours, told in hours, are kept in minutes of the day.
+    record = await handle_tool_call(
+        _call("access_give", person="Paul", action="note.keep", hours=[9, 17], reason="x"),
+        ctx=ctx, reply_id=reply_id,
+    )  # fmt: skip
+    assert record.status == "done", record.model_result
+    [given] = [g for g in await _rows(session_factory, AccessGrant) if g.scope == "note.keep"]
+    assert (given.hours_from, given.hours_to) == (9 * 60, 17 * 60)

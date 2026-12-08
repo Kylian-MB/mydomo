@@ -451,8 +451,14 @@ async def gather(
     local_now: datetime | None = None,
 ) -> Question:
     """The facts of ``action`` asked as ``asking`` says, at ``now`` (``local_now``: the
-    household's local time, aware, for a rule's hours, days and end; not given, a timed lock holds
-    and a timed grant does not)."""
+    household's local time, aware, for a rule's hours, days and end; not given, it is read here
+    from the household's time zone, UTC when the household has none: B8)."""
+    if local_now is None:
+        # Here, not at the top: the household's settings read the access tables.
+        from domo_core.household.settings import load_policy_settings
+
+        zone = (await load_policy_settings(session)).time_zone
+        local_now = now.astimezone(zone) if zone is not None else now
     actor = asking.actor
     roles: frozenset[UUID] = frozenset()
     if actor.subject == "person":
@@ -468,7 +474,7 @@ async def gather(
         session,
         who,
         asking.grant_ids,
-        local_now=local_now or now,
+        local_now=local_now,
         not_counting=asking.not_counting,
     )
     present: tuple[tuple[UUID, UUID | None], ...] = ()
@@ -504,7 +510,7 @@ async def gather(
         told_irreversible=effect.irreversible
         and await told_irreversible(session, who, action.action_type),
         amount_cents=asking.amount_cents,
-        # The household's local time; unknown, a timed lock holds and a timed grant does not.
+        # The household's local time.
         now=local_now,
         unknown_things=unknown,
         operation=asking.operation,

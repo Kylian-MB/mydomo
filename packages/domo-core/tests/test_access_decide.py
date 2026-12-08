@@ -17,6 +17,7 @@ from domo_core.access.question import Asking, whose_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import DEFAULT_POLICY, OpenKind
 from domo_core.actions.described import DescribedAction
+from domo_core.household.settings import update_policy_setting
 from domo_core.madetools.models import MadeTool
 from domo_core.world.models import Place, Presence, Thing
 from sqlalchemy import select
@@ -219,6 +220,22 @@ async def test_a_lock_set_by_an_adult_on_a_child_wins(session, house):
     asking = Asking(_actor(sam), "voice", house["living"].id, things=(house["light"].id,))
     outcome = await _decide(session, asking, judge)
     assert isinstance(outcome, Stop) and outcome.rule_id == lock.id and judge.asked == []
+
+
+async def test_a_timed_lock_reads_the_households_time_when_none_is_given(session, house):
+    # B8: a caller that gives no local time does not leave a timed lock always holding: the
+    # household's time zone is read. NOW is 18:00 UTC, 08:00 in Honolulu (UTC-10).
+    alex, sam = house["alex"], house["sam"]
+    await update_policy_setting(
+        session, key="household.time_zone", value="Pacific/Honolulu", by=house["owner"].id,
+        now=NOW,
+    )  # fmt: skip
+    lock = await grants.set_lock(session, _actor(alex), On("person", sam.id), "thing",
+                                 str(house["light"].id), "bedtime",
+                                 Bounds(hours=(20 * 60, 7 * 60)))  # fmt: skip
+    asking = Asking(_actor(sam), "voice", house["living"].id, things=(house["light"].id,))
+    outcome = await _decide(session, asking, FakeJudge(Verdict("do")))
+    assert not (isinstance(outcome, Stop) and outcome.rule_id == lock.id), outcome
 
 
 async def test_a_lock_yields_only_in_a_real_emergency_and_the_owner_is_told(session, house):

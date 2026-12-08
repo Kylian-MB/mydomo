@@ -169,6 +169,35 @@ def test_a_lock_on_the_console_after_eight() -> None:
     assert decide(afternoon) == Yes("natural")
 
 
+def test_a_window_s_edges_are_to_the_minute_and_past_midnight() -> None:
+    # B8: from 20:00 (held) to 07:00 (no longer held), wrapping past midnight.
+    lock = _lock("thing", str(CONSOLE.id), hours=(20 * 60, 7 * 60))
+
+    def at(when: datetime) -> object:
+        return decide(_ask(SAM, CONSOLE, where=_in(LIVING), rules=(lock,), now=when))
+
+    assert at(datetime(2026, 12, 7, 19, 59)) == Yes("natural")
+    assert at(datetime(2026, 12, 7, 20, 0)) == No("lock", lock.id)
+    assert at(datetime(2026, 12, 8, 2, 0)) == No("lock", lock.id)
+    assert at(datetime(2026, 12, 8, 6, 59)) == No("lock", lock.id)
+    assert at(datetime(2026, 12, 8, 7, 0)) == Yes("natural")
+
+
+def test_a_friday_night_window_holds_into_saturday_morning() -> None:
+    # B8: "Friday 22:00 to 06:00" is Friday's night: it holds at 02:00 on Saturday, not at 02:00
+    # on Friday (that is Thursday's night).
+    friday = 4
+    lock = _lock("thing", str(CONSOLE.id), hours=(22 * 60, 6 * 60), weekdays=frozenset({friday}))
+
+    def at(when: datetime) -> object:
+        return decide(_ask(SAM, CONSOLE, where=_in(LIVING), rules=(lock,), now=when))
+
+    assert at(datetime(2026, 12, 11, 23, 0)) == No("lock", lock.id)  # Friday 23:00
+    assert at(datetime(2026, 12, 12, 2, 0)) == No("lock", lock.id)  # Saturday 02:00
+    assert at(datetime(2026, 12, 11, 2, 0)) == Yes("natural")  # Friday 02:00
+    assert at(datetime(2026, 12, 12, 23, 0)) == Yes("natural")  # Saturday 23:00
+
+
 def test_a_lock_lifts_while_a_parent_is_there() -> None:
     lock = _lock("thing", str(CONSOLE.id), present_person=ALEX.person_id, present_where="house")
     alone = _ask(SAM, CONSOLE, where=_in(LIVING), rules=(lock,))

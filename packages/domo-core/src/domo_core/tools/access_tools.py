@@ -11,7 +11,7 @@ from outside alone never do it (level 0). A call judged as the assistant's own i
 
 import uuid
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Final, Literal, cast
 
 from sqlalchemy import or_, select
@@ -24,6 +24,7 @@ from domo_core.access.question import OPENS_RIGHTS
 from domo_core.actions.catalog import KNOWN_ACTIONS
 from domo_core.actions.described import DescribedAction
 from domo_core.household.service import resolve_person
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools.models import MadeTool
 from domo_core.people.made_roles import name_key
@@ -92,8 +93,12 @@ def _bounds(arguments: JsonObject) -> Bounds:
         and len(cast(list[object], hours)) == 2
         and all(isinstance(h, int) and 0 <= h <= 24 for h in cast(list[object], hours))
         and cast(list[int], hours)[0] < 24
+        and cast(list[int], hours)[0] != cast(list[int], hours)[1]
     ):
-        raise InvalidArguments("invalid", "hours is [from, to], 0 to 24")
+        # From and to the same hour is no window (B8): all day is said with no hours.
+        raise InvalidArguments(
+            "invalid", "hours is [from, to], 0 to 24, two different hours (all day: no hours)"
+        )
     if days is not None and not (
         isinstance(days, list)
         and all(isinstance(d, int) and 0 <= d <= 6 for d in cast(list[object], days))
@@ -240,6 +245,10 @@ class _Write:
             bounds = replace(bounds, on_site=True)
         reason = cast(str, _str(arguments, "reason"))
         async with ctx.session_factory() as session:
+            if bounds.until is not None and bounds.until.tzinfo is None:
+                # An end said without a zone is the household's local time (B8).
+                zone = (await load_policy_settings(session)).time_zone or UTC
+                bounds = replace(bounds, until=bounds.until.replace(tzinfo=zone))
             on = await _whom(session, arguments, ctx)
             kind, scope, said = await _scope(session, arguments)
             try:
