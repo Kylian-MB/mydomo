@@ -57,7 +57,7 @@ _HOURS_RULE = (
     " AND (hours_from IS NULL OR (hours_from BETWEEN 0 AND 1439 AND hours_to BETWEEN 0 AND 1440))"
 )
 # A presence condition names a place to be; its person, once removed, is null and the condition
-# never holds again (a grant stops, a lock stays: ledger R14).
+# never holds again (a grant stops, a lock stays).
 _PRESENT_RULE = "present_person_id IS NULL OR present_where IS NOT NULL"
 
 

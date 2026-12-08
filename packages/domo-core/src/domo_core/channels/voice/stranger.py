@@ -7,8 +7,8 @@ spec 6.10). Until then no record is opened: the voice has its reference alone.
 
 The voice session comes here once the proof windows weighed the sentence by code and the quick
 judgement said it is for him (``channels.voice.session``). ``answer_a_stranger`` makes ONE call of
-a model (task ``conversation``, on the key the page's person may use and counted for them, ruling
-R11), with no tool offered and nothing of anybody of the house: no discussion, memory, note,
+a model (task ``conversation``, on the key the page's person may use and counted for them),
+with no tool offered and nothing of anybody of the house: no discussion, memory, note,
 plan, request
 or name, but the assistant's own name in the house (``house.domo_name``, else the default). It
 is given, as data, what the

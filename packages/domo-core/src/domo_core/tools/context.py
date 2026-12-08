@@ -512,7 +512,7 @@ class ToolContext:
         base, anyone a grant gives it to), or after the yes of someone who holds it
         (``approved_by``, in the household now). Anyone else's call waits for the owner's yes. A
         launch for the house is judged as the assistant's, and his own yes answers its cost (Task
-        9, R15). The gate is read for whoever sets it, Domo too (``_sets_at_once``): a lock on it
+        9). The gate is read for whoever sets it, Domo too (``_sets_at_once``): a lock on it
         refuses it (``InvalidArguments`` ``not_possible``). Reads only."""
         setter = domo_actor() if self.on_his_own else self.actor
         now = self.clock()
@@ -799,7 +799,7 @@ _HOUSE_SET_DENIED: Final = (
 
 def _sets_at_once(gate: Gate, *, refuses: bool = True) -> bool:
     """Whether whoever ``gate`` is of sets something for the house at once (``house.set``): the
-    assistant in a turn of his own, the owner, or anyone a grant gives it to (ledger R5). A lock
+    assistant in a turn of his own, the owner, or anyone a grant gives it to. A lock
     on it raises ``InvalidArguments`` ``not_possible`` (``refuses``), else counts as not at
     once."""
     if not gate.open(HOUSE_SET):
@@ -807,7 +807,7 @@ def _sets_at_once(gate: Gate, *, refuses: bool = True) -> bool:
             raise InvalidArguments("not_possible", _HOUSE_SET_DENIED)
         return False
     if gate.asks_first(HOUSE_SET):
-        # The owner's "ask me first" on it: never at once, his yes first (ruling R2).
+        # The owner's "ask me first" on it: never at once, his yes first.
         return False
     return gate.who.kind == "assistant" or gate.granted(HOUSE_SET)
 

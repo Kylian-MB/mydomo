@@ -124,9 +124,9 @@ the person the requests of others that wait for their yes (spec 5.1), through th
 * ``amend_confirmation`` applies a "yes, but change X": only right after the person answered the
   request with a change, in that turn (``ToolContext.change_grant``), with the same tool and
   type of action, an actual change, and through the barrier again. Access decides the changed
-  action as a new request of the one who asked (``conversation.access_step.decided``, ledger
-  R33): a stop refuses it at once, sparing whoever's agreement it would need. When the rights
-  decide whose yes it needs (an agreement the person cannot give, Ruling R27), it becomes a new
+  action as a new request of the one who asked (``conversation.access_step.decided``):
+  a stop refuses it at once, sparing whoever's agreement it would need. When the rights
+  decide whose yes it needs (an agreement the person cannot give), it becomes a new
   request asking what is asked then (``asked_after_a_change``: what access asks, what Domo asks
   more, what the request asked when words never give it); otherwise the change runs at once
   (the person's words are their yes to it), through the same phases as a decision, only when
@@ -1459,7 +1459,7 @@ async def _weighed_now(
     changed: bool = False,
 ) -> tuple[Literal["refused", "approver_changed", "already_decided"], ActionRecord] | None:
     """Someone else's yes weighed before it runs (``owes_a_weighing``) by one call of the judge
-    (``access_step.judged_once``, case ``weigh``, ledger R28): ``None`` when it is owed none or
+    (``access_step.judged_once``, case ``weigh``): ``None`` when it is owed none or
     the judge lets it go (``do``: it runs). ``ask`` sends the request to
     the owner (``approver_changed``: the one who said yes no longer answers it and still sees it,
     ``weighed_out_id``); ``do_not`` refuses it with the judge's reason. The judge reads the request
@@ -1762,7 +1762,7 @@ async def _decide(
             # acts (``program_run``, the ``tool_*``), whose rights of now (a "no more" of the
             # owner's since) decide, and whose history and audit it is; the requester otherwise.
             actor = judged_actor_of(tool, ctx)
-        # What the card describes is what runs (R75).
+        # What the card describes is what runs.
         arguments = effective_arguments(c)
         chain = c.chain_basis is not None
         if chain:
@@ -1842,7 +1842,7 @@ async def _decide(
         # What the request asks now (F21): a rule added since it was made counts.
         rule = decision.rule if isinstance(decision, Allow) else None
         raised = _raise_to(c, rule)
-        # Whose yes the request needs was decided when it was asked (access, ledger R33): at the
+        # Whose yes the request needs was decided when it was asked (access): at the
         # yes, access reads only the base and the locks, so an ``Allow`` here says nothing holds
         # it back, never that nobody else's agreement is needed any more. The approver's yes
         # stands; it is never sent back to the one who asked.
@@ -2252,7 +2252,7 @@ async def amend_confirmation(
        waits for someone else's yes, refused, leaves it as it was, waiting (``_change_refused``:
        they gave it no yes and no no), and only the refusal comes back;
     5. access decides the changed action as a new request of the one who asked
-       (``conversation.access_step.decided``, ledger R33: their things, the rules of now, the
+       (``conversation.access_step.decided``: their things, the rules of now, the
        judge when no rule decides, without the request's history). A stop makes it ``refused``
        at once, with the judge's reason when it was his: whoever's agreement it would need is
        never bothered (spec 4.4); but the one who asked's change of their request that waits for
@@ -2266,7 +2266,7 @@ async def amend_confirmation(
        someone else is the owner's, or an adult's for a child (a person access names is answered
        for by the owner, as for a chain: ``access_step.chain_approver``). When the rights decide
        whose yes it needs (``_the_rights_ask_again``: the one who asked changed their request
-       that waits for someone else's yes; an agreement the person cannot give, Ruling R27; or an
+       that waits for someone else's yes; an agreement the person cannot give; or an
        approver changed it once nobody else's agreement is needed, and it asked the one who
        asked's own yes), it is a new request; otherwise too, unless the words of the change give
        what is asked (nothing, or the plain yes of a rule: ``given_by_the_change``);
@@ -2537,7 +2537,7 @@ async def _amend(
             reason = _why_refused(decision, person, requester.id)
             return "refused", _refused_yes(c, reason), c
 
-        # Access decides the changed action as a new request of the one who asked (ledger R33):
+        # Access decides the changed action as a new request of the one who asked:
         # their words, their things, the rules of now; the judge when no rule decides.
         outcome = await decided(run_ctx, tool, arguments, action, actor, idea=None)
         if isinstance(outcome, str):
@@ -2569,8 +2569,8 @@ async def _amend(
         if isinstance(outcome, AccessAsk) and chain_approver(outcome) != "self":
             # Someone else's agreement: the owner, or any adult for a child.
             decision = NeedsApproval(cast(Literal["adult", "owner"], chain_approver(outcome)))
-        # The rights may decide whose yes it needs (an agreement the person cannot give: Ruling
-        # R27): it is then a new request.
+        # The rights may decide whose yes it needs (an agreement the person cannot give): it
+        # is then a new request.
         by_the_rights = _the_rights_ask_again(
             decision,
             c,
@@ -2606,7 +2606,7 @@ async def _amend(
             and outcome.approver != "owner"
         ):
             # The one access names (who set "ask me first", whose thing it is) changes it: the
-            # change is their own yes. Only what more is asked of it goes to the owner (R40).
+            # change is their own yes. Only what more is asked of it goes to the owner.
             by_the_rights = for_others
         await _mark_decided(
             session,
@@ -2620,7 +2620,7 @@ async def _amend(
         c.approver_note = kept_note
         asked = asked_after_a_change(outcome, old=asked_of(c), raised=raised)
         # An approver of someone else's request who changes it gives their yes with the change
-        # (B5, as R84 for "ask me first"): a plain yes the judge asks of the change is theirs.
+        # (B5, as for "ask me first"): a plain yes the judge asks of the change is theirs.
         approvers_yes = (
             not for_others
             and person.id != requester.id
@@ -3478,8 +3478,8 @@ async def _amend_chain(
     4. a ``Refuse`` makes it ``refused``, with the number of the step that refused it
        (``"step"``, from 1, the steps done counted); a change by the one who asked of their chain
        that waits for someone else's yes leaves it as it was (``_change_refused``);
-    5. access decides the rest as a new chain (``conversation.access_step.chain_decided``, ledger
-       R33: the judge reads the whole chain once when a step has no rule, without the request's
+    5. access decides the rest as a new chain (``conversation.access_step.chain_decided``:
+       the judge reads the whole chain once when a step has no rule, without the request's
        history). A stop makes it ``refused``, with the judge's reason when it was his, at once:
        whoever's agreement it would need is never bothered (spec 4.4); a change by the one who
        asked of their chain that waits for someone else's yes leaves it as it was;
@@ -3623,7 +3623,7 @@ async def _amend_chain(
         )
     )
 
-    # Access decides the rest as a new chain (ledger R33): the judge reads it once when a step
+    # Access decides the rest as a new chain: the judge reads it once when a step
     # has no rule, without the request's history.
     outcome = await chain_decided(run_ctx, plan, actor, idea=None)
     if isinstance(outcome, str):

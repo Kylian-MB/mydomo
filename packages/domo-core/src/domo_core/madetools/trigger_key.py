@@ -18,8 +18,8 @@ What comes of the decision:
 - nobody can judge it now (no turn: a program run by a trigger or for later) and the code has no
   rule: it is set with no key, and each firing is decided by level 0 alone.
 
-A launch for the house is the assistant's own: the base and the locks let it, his tools go
-(ledger R35), as long as no words from outside came before it. After them, or when it is his idea
+A launch for the house is the assistant's own: the base and the locks let it, his tools go,
+as long as no words from outside came before it. After them, or when it is his idea
 in a turn (``idea``), the judge reads it, his fallback included."""
 
 from dataclasses import dataclass

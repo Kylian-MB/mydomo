@@ -1833,7 +1833,7 @@ class MadeToolLaunchWhen:
 
     async def waits_for(self, arguments: JsonObject, ctx: ToolContext) -> WaitsForAYes | None:
         """A trigger for the house asked by someone who may not set it: Domo's request waiting
-        for the owner's yes (ruling R17), never refused. A trigger whose launch needs a yes now:
+        for the owner's yes, never refused. A trigger whose launch needs a yes now:
         that yes, as for the act itself (review W5). Any other call: ``None``."""
         given = self._given(arguments, ctx)
         async with ctx.session_factory() as session:

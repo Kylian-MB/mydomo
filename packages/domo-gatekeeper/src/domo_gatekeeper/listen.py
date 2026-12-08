@@ -43,7 +43,7 @@ seconds (back to 1 only after a connection that stayed open ``STEADY_SECONDS``: 
 that takes the opening and closes at once never gets the token every second), and the next
 batch says ``reopened``: the core then has the tool catch up on what it missed. The first
 opening is said too (``opened``, once the opening's last step passed: the subscription holds),
-for what changed before it held is missed as well (ledger R36). A listen asked
+for what changed before it held is missed as well. A listen asked
 again under its id replaces the one held: its events are numbered on from that one's (a number
 of the replaced listen, asked late, acknowledges nothing new), and what that one heard that the
 core never took is counted dropped (the core then has the tool catch up). A listen

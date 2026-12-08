@@ -29,7 +29,7 @@ listen (``_Follower``):
   and counted); events dropped, here or by the gatekeeper, and events handed to a run that did
   not end done, make the tool catch up (below);
 * a listen the gatekeeper says opened (``opened``, the first time: what changed before the
-  subscription held is missed, ledger R36) or reopened by itself (``reopened``) may have missed
+  subscription held is missed) or reopened by itself (``reopened``) may have missed
   changes: its tool is launched with
   ``{"do": catch_up}``, the operation it named when it asked to listen (``Listen.catch_up``),
   one at a time, ``CATCH_UPS_PER_HOUR`` an hour at most (one asked past it waits, and covers all
@@ -165,7 +165,7 @@ def address_open(open_now: list[OpenAddress], host: str, port: int) -> bool:
 async def zone_of(
     lookup: Lookup, open_now: list[OpenAddress], host: str, port: int, http_url: str
 ) -> Zone:
-    """Where ``host``:``port`` leads, as a program's request out is judged (rulings R12, R14): a
+    """Where ``host``:``port`` leads, as a program's request out is judged: a
     port of the machine that hosts Domo opened as such, the literal of an address, or, for a
     name, what the gatekeeper's lookup finds. ``OutRefused`` with the lookup's refusal."""
     if any(o.on_host and o.host.strip("[]") == host and o.port == port for o in open_now):
@@ -452,7 +452,7 @@ class _Follower:
     async def _follow(self) -> None:
         try:
             # Caught up once the gatekeeper says it opened (``opened``): not before, or a change
-            # made before the subscription held would be missed (ledger R36).
+            # made before the subscription held would be missed.
             if not await self._opened():
                 return
             held_now(self.held.id)

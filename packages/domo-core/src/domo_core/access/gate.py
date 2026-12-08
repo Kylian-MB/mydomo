@@ -85,7 +85,7 @@ class Gate:
 
     def granted(self, action_type: str) -> bool:
         """Whether ``action_type`` is open and a grant on it holds now (the owner's, by the
-        base: ledger R5)."""
+        base)."""
         if self.owner:
             return self.open(action_type)
         if action_type not in self.policy.known:

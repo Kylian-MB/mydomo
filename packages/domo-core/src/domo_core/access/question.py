@@ -8,7 +8,7 @@ presences a rule's condition reads, whether the person was already told it canno
 the owner's directives on people. The declaration of the type (its effect and whose it is) is
 read from the catalog and ``actions.subjects``: no second list.
 
-Where a person is, by the source of their presence (part 3.7, ledger R7 and R8):
+Where a person is, by the source of their presence (part 3.7):
 
 * a voice: the place of the microphone that heard this sentence (``heard_at``); a placed
   microphone and a sure voice make a sure presence, the one what harms or opens asks for;
@@ -72,7 +72,7 @@ from domo_core.people.directives import refusal_for
 from domo_core.people.models import MadeRole
 from domo_core.world.models import Place, Presence, Thing, WorldKind
 
-# How old a presence a thing perceived may be and still give natural access (ledger R7).
+# How old a presence a thing perceived may be and still give natural access.
 FRESH: Final = timedelta(minutes=15)
 # How many presences the judge's dossier reads at most, newest first (``sightings``).
 _SIGHTINGS_READ: Final = 200
@@ -221,9 +221,9 @@ def _fresh(
     now: datetime,
     listened: dict[UUID, datetime | None],
 ) -> bool:
-    """A presence of the house system that is fresh enough (ledger R7, design part 3.7). A
+    """A presence of the house system that is fresh enough (design part 3.7). A
     microphone's counts only for the sentence it heard (``Asking.heard_at``), and what someone
-    said never (R8). ``listened``: for each tool with a listen, ``None`` while one is open, else
+    said never. ``listened``: for each tool with a listen, ``None`` while one is open, else
     when its listens last heard something."""
     if presence.source != "house_system" or round(presence.sure, 3) < PERCEIVED_AT_LEAST:
         return False
@@ -371,7 +371,7 @@ async def roles_of(session: AsyncSession, person_id: UUID) -> frozenset[UUID]:
     child, a guest; the owner none: he has the base), whatever made or changed the record, and
     the roles given them (``person_roles``, starting ones there aside: the record says those), and
     the made role their record carries (``persons.made_role_id``, until it moves to
-    ``person_roles``: ledger R31)."""
+    ``person_roles``)."""
     person = await session.get(Person, person_id)
     if person is None:
         return frozenset()
@@ -540,7 +540,7 @@ async def rules_of(
             )
             if who.unsure and table is AccessLock:
                 # A voice the house is not sure of may be someone it does not know: a lock on
-                # "someone" binds it too (design 3.8, "une voix pas sûre"; review I6, R71).
+                # "someone" binds it too (design 3.8, "une voix pas sûre"; review I6).
                 on = or_(on, table.subject_kind == "someone")
         query = select(table).where(on, table.ended_at.is_(None))
         if who.owner and table is AccessLock:
@@ -628,7 +628,7 @@ async def gather(
     directive = None if who.kind == "someone" else await refusal_for(session, actor, action, now)
     if directive is None and action.also_domo and who.kind == "person":
         # A person's act that is the assistant's own too: a directive that refuses him holds
-        # it, whoever asked, the owner included (B17, ruling R29).
+        # it, whoever asked, the owner included (B17).
         directive = await refusal_for(session, domo_actor(), action, now)
     return Question(
         who=who,

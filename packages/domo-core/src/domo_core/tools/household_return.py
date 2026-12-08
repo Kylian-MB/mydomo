@@ -567,7 +567,7 @@ class HouseholdBringBack:
     ) -> JsonObject:
         """The grants given to them that are still in force when they come back (spec 5.12; those
         they had when they left ended then): the owner says which to give again. The card says
-        which, whoever asked (Ruling R26): the owner reads it, whether they asked or said yes to
+        which, whoever asked: the owner reads it, whether they asked or said yes to
         someone else's request (a yes by the button never sends the model's result back to Domo).
         Domo is told them when the owner asked, to remind them."""
         paused = await own_grant_reasons(session, person.id)

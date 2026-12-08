@@ -125,14 +125,14 @@ class _Count:
 
 
 # What opens the house to someone (an invitation, bringing someone back, a role): from a voice the
-# house is not sure of, a proof (B6, ledger R15 and R77).
+# house is not sure of, a proof (B6).
 def _sensitive(question: Question) -> bool:
     effect = question.effect
     if effect.costs or effect.irreversible or effect.outward or question.whose == "other":
         return True
     if question.who.unsure and (effect.opens_rights or question.action_type in OPENS_THE_HOUSE):
         # A voice the house is not sure of opening the house, or writing a fact that opens
-        # rights, proves who it is (B6, R77); a signed-in page the judge doubts says yes.
+        # rights, proves who it is (B6); a signed-in page the judge doubts says yes.
         return True
     return any(
         thing.danger != "no" or thing.whose() not in (None, question.who.person_id)
@@ -214,7 +214,7 @@ async def decide_now(
         and action.facts.get(OWNER_FIRST) is True
     ):
         # The assistant judged that the owner should agree first (an invitation's
-        # ``owner_first``, ledger R66): what would go waits for the owner's yes.
+        # ``owner_first``): what would go waits for the owner's yes.
         outcome = Ask(
             "yes", "owner", why=(OWNER_FIRST_WHY,), steps=outcome.steps,
             model_calls=outcome.model_calls,

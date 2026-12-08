@@ -100,7 +100,7 @@ stopped; Domo gives them again changed (``steps``, never those done), or not:
   changed or added is judged with the role of now (spec 4.1). A step level 0 refuses refuses it
   (``invalid``, with its number), and nothing changes;
 * the rest as it was, with nothing Domo asks more (``ask_before_acting``), runs under the yes
-  already given (ledger R33): the step that failed ``stopped`` again, the request ``executing``
+  already given: the step that failed ``stopped`` again, the request ``executing``
   again (``chain.continued`` is audited, with how many steps are left), and its steps left run as
   after the yes, each reading the base and the locks again in its turn; what came of it is
   recorded as for a yes (``run_under_the_same_yes``, ``confirmations.service.settle``), and its
@@ -488,7 +488,7 @@ def _invited_by(done: Sequence[DescribedAction]) -> frozenset[str]:
 def _step_effect(asked: Question) -> AccessEffect:
     """What a step does, as the chain counts it: a step that opens the house counts as one that
     opens rights, so that from a voice the house is not sure of the chain asks a proof, as the
-    step alone would (B6, R15 and R77)."""
+    step alone would (B6)."""
     if asked.action_type in OPENS_THE_HOUSE:
         return replace(asked.effect, opens_rights=True)
     return asked.effect
@@ -1359,7 +1359,7 @@ async def _the_rest_planned(
 
     The rest as it was, with nothing Domo ``raised``, goes on under the yes already given
     (``_under_the_same_yes``): that yes was given to these steps, and each reads the base and the
-    locks again when it runs (ledger R33). A rest changed is decided as a new chain
+    locks again when it runs. A rest changed is decided as a new chain
     (``access_step.chain_decided``: the judge reads it once when one of its steps has no rule).
     The judge's ``do_not`` leaves the chain as it is (``"chain": "not_continued"``, with its
     reason); when access lets it go and Domo raised nothing, the change runs under the yes given.

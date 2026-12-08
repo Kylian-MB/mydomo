@@ -643,7 +643,7 @@ async def _may_look_at_others(session: AsyncSession, ctx: ToolContext, actor: Ac
     gate = await gate_of(session, actor, ctx.policy, ctx.clock())
     if not gate.open("people.look"):
         return False
-    # Every starting role holds ``people.look`` for each one's own record (ledger R12): that
+    # Every starting role holds ``people.look`` for each one's own record: that
     # grant opens nobody else's, so the grants are read again without those roles. Any other
     # grant on the type counts here, with words or hours too: access reads those at the call.
     who = replace(gate.who, roles=gate.who.roles - frozenset(STARTING_ROLES.values()))

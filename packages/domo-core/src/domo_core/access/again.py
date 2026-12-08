@@ -83,7 +83,7 @@ async def his_side(
     now: datetime,
 ) -> No | None:
     """For an act of a person's that is the assistant's own too (``DescribedAction.also_domo``: a
-    note in his name, ruling R29), what holds him back on it (the base, a lock on him without a
+    note in his name), what holds him back on it (the base, a lock on him without a
     condition): the stricter of the two stands (B17). ``None`` for any other act. Reads only."""
     if not action.also_domo or actor.subject != "person":
         return None

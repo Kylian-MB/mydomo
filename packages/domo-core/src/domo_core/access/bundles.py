@@ -11,7 +11,7 @@ never in a bundle: natural access, a grant on a thing, or the judge. A child and
 correct the world (``world.set``: a room, whose a thing is, its marks) without the judge: those
 facts open rights (part 3.7).
 
-Two kinds of types are new in step 3 (ledger R32): giving and locking access (``access.give``,
+Two kinds of types are new in step 3: giving and locking access (``access.give``,
 ``access.withdraw``, ``access.lock``, ``access.unlock``) are never in a bundle (who may write is
 the code's, whether now access's), and looking at access is the judge's (who holds what is the
 household's own business); saying an emergency is in every bundle that holds the assistant's own

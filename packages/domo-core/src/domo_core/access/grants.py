@@ -16,7 +16,7 @@ Who may write what is here, in code (decision 0005: "qui a le droit"):
   spend for the house) is given by the owner, or written by the assistant once the caller let
   the house's be set (``tools.agreements``).
 
-A grant or a lock is ended (``ended_at``), never deleted (ledger R14). Nothing here commits; the
+A grant or a lock is ended (``ended_at``), never deleted. Nothing here commits; the
 caller owns the transaction. Words from outside never write here: these functions run only in the
 turn of a person who has the right, or on an idea of the assistant's the judge let through (the
 callers, ``tools.access_tools``).

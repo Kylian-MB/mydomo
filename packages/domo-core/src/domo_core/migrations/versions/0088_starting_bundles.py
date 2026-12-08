@@ -1,6 +1,6 @@
 """The starting bundles: the grants the three starting roles and the assistant hold at the start.
 
-What each could do in 0.18.0 without the judge weighing it (``access.bundles``, ledger R12),
+What each could do in 0.18.0 without the judge weighing it (``access.bundles``),
 written here as it is today: a migration does not import the application, and
 ``tests/test_access_bundles.py`` checks the two agree. Going back down removes them.
 

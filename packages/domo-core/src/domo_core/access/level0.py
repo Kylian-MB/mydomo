@@ -194,7 +194,7 @@ class Question:
     # The operation of a tool of the assistant's a program begins (``<tool id>:<operation>``),
     # which a grant on that operation covers (a standing agreement: ``covering_grant``).
     operation: str | None = None
-    # A person's act that is the assistant's own word too (a note in his name, ruling R29).
+    # A person's act that is the assistant's own word too (a note in his name).
     in_his_name: bool = False
 
 

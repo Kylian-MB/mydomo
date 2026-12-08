@@ -1450,7 +1450,7 @@ async def _through_access(
         record = undecided_record(tool_name, action.action_type, his)
         return await _recorded(ctx, reply_id, record, idea_reason=idea_reason)
     if his is not None:
-        # His own word in their turn: a lock on him stops it, whatever they may (B17, R29).
+        # His own word in their turn: a lock on him stops it, whatever they may (B17).
         await access_step.audit_refused(ctx, domo_actor(), action, his, tool_name)
         record = _refused(tool_name, action.action_type, _ACCESS_REFUSALS[his.reason], side="domo")
         return await _recorded(

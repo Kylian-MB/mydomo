@@ -448,7 +448,7 @@ async def audit_refused(
 
 def chain_approver(ask: Ask) -> Approver:
     """Whose yes a chain waits for when access asks one: the person themselves, any adult (for a
-    child), or the owner. A chain is never moved to a person named (ruling R34 of 0.12: it waits in
+    child), or the owner. A chain is never moved to a person named (as in 0.12: it waits in
     the conversation it was asked in): when access names one (whose thing it is, who set "ask me
     first"), the owner answers in their place."""
     if ask.concerned_id is not None and ask.approver != "owner":

@@ -782,7 +782,7 @@ async def remove(session: AsyncSession, rule: Rule, *, by: str, now: datetime) -
     if kind in ("grant", "lock"):
         row = await session.get(AccessGrant if kind == "grant" else AccessLock, UUID(rest))
         if row is not None and row.ended_at is None:
-            # Ended, never deleted (ledger R14): the history keeps it.
+            # Ended, never deleted: the history keeps it.
             row.ended_at = now
             await session.flush()
             await append_audit(

@@ -2,7 +2,7 @@
 
 The assistant says a real danger before the gesture that meets it (``confirmation.emergency``):
 like his own mark (``confirmation.own_idea``), it changes nothing by itself, and every bundle that
-holds that mark holds it too (``access.bundles.STEP_3``, ledger R32). Going back down removes it.
+holds that mark holds it too (``access.bundles.STEP_3``). Going back down removes it.
 
 Revision ID: 0089
 Revises: 0088
