@@ -243,6 +243,26 @@ async def test_his_idea_in_an_unsure_voices_turn_weighs_the_doubt_at_the_mark(
     assert question.who.unsure and why.doubt == "who"
 
 
+@pytest.mark.parametrize("standing", ["unsure", "sure"])
+async def test_a_tool_acting_as_the_assistant_keeps_the_doubt_on_who_asks(
+    session_factory: Any, judged: FakeJudge, standing: Standing
+) -> None:
+    # Removing one of his tools at an unsure voice's word: the doubt on who asks reaches the
+    # judge (review W8); a sure voice has him do it as his own, no judge asked.
+    people = await people_of(session_factory, ("Alex", "owner"))
+    await add_tool(session_factory, "tally")
+    ctx, reply_id, _ = await turn_of(session_factory, people["Alex"])
+    ctx.actor = replace(ctx.actor, standing=standing)
+    call = ToolCall("r", "tool_remove", json.dumps({"name": "tally"}))
+    record = await handle_tool_call(call, ctx=ctx, reply_id=reply_id)
+    assert record.status == "done", record.model_result
+    if standing == "unsure":
+        [(question, why, _)] = judged.asked
+        assert question.who.unsure and why.doubt == "who"
+    else:
+        assert judged.asked == []
+
+
 # --- a tool of the assistant's in the house -------------------------------------------------
 
 

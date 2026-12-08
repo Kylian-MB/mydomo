@@ -604,6 +604,11 @@ async def store_action(
     return None
 
 
+def _unsure(actor: Actor) -> bool:
+    """Whether the house doubts who ``actor`` is (``access.question.who_of``)."""
+    return not actor.trusted or actor.page_person_id is not None
+
+
 async def _recorded(
     ctx: ToolContext,
     reply_id: uuid.UUID | None,
@@ -1421,6 +1426,10 @@ async def _through_access(
         ):
             # Or a lock on them, in a real emergency: decided as them, the judge reading the
             # danger.
+            actor = ctx.actor
+        elif held is None and _unsure(ctx.actor) and action.action_type not in CHANGES_NOTHING:
+            # An unsure voice: what it has him change is decided as them, the doubt on who asks
+            # kept (review W8): proved, their word goes, as his for what is his.
             actor = ctx.actor
         elif held is not None:
             reason = _ACCESS_REFUSALS[held.reason]
