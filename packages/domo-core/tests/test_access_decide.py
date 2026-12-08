@@ -672,3 +672,29 @@ async def test_a_timed_lock_follows_the_household_s_summer_time(session, house):
     # 18:30 UTC is 20:30 in summer (UTC+2) and 19:30 in winter (UTC+1).
     assert await held_at(datetime(2026, 7, 1, 18, 30, tzinfo=UTC))
     assert not await held_at(datetime(2026, 1, 15, 18, 30, tzinfo=UTC))
+
+
+async def test_a_thing_s_own_mark_wins_over_its_kind_s_which_wins_over_the_code_s(session, house):
+    # Design 3.7 (review C2, minor): a thing's own mark, else the household's on its kind, else
+    # the code's; the household never lowers a kind of the code's list, a thing's own mark may.
+    from domo_core.access.question import things_of
+    from domo_core.world.models import WorldKind
+
+    light, door = house["light"], house["door"]
+
+    async def marks() -> dict[object, str]:
+        found = await things_of(session, (light.id, door.id))
+        return {facts.id: facts.danger for facts in found}
+
+    assert await marks() == {light.id: "no", door.id: "opens"}
+    session.add_all(
+        [
+            WorldKind(kind="light", harms_or_opens="harms"),
+            WorldKind(kind=door.kind, harms_or_opens="no"),
+        ]
+    )
+    await session.flush()
+    assert await marks() == {light.id: "harms", door.id: "opens"}
+    light.harms_or_opens, door.harms_or_opens = "no", "no"
+    await session.flush()
+    assert await marks() == {light.id: "no", door.id: "no"}

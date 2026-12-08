@@ -7,9 +7,10 @@ allowed (``catalog.ALLOWED_ACTIONS``, the assistant's ``DOMO_ACTIONS``) that the
 weighed (``catalog.needs_the_judge`` false), less what a role never carries (the owner's own
 types and the base, ``grants.NEVER_IN_A_ROLE``). What the judge weighed in 0.18.0 stays with
 him: no grant opens it. A tool of the assistant's (``made.*``) and the things of the world are
-never in a bundle: natural access, a grant on a thing, or the judge. A child and a guest do not
-correct the world (``world.set``: a room, whose a thing is, its marks) without the judge: those
-facts open rights (part 3.7).
+never in a bundle: natural access, a grant on a thing, or the judge. A child's or a guest's
+bundle holds no ``world.set``: a correction that opens no right (a name, a mark made more careful)
+is natural to anyone of the house (``level0._natural``, review S2); one that opens rights (a room,
+whose a thing is, a mark loosened) is the owner's or the judge's, whoever writes it (part 3.7).
 
 Two kinds of types are new in step 3: giving and locking access (``access.give``,
 ``access.withdraw``, ``access.lock``, ``access.unlock``) are never in a bundle (who may write is
