@@ -169,6 +169,10 @@ async def _whom(
     owner = await _owner_now(session, now)
     if other is not None:
         return "yes", ("owner" if other == owner else "adult"), other
+    if who.child and any(thing.danger != "no" for thing in question.things):
+        # What harms or opens is never answered by a child (3.2), their own thing included, nor
+        # by a voice taken for them (review N10): an adult says yes.
+        return "yes", "adult", None
     house = question.whose == "house" or any(thing.whose() is None for thing in question.things)
     if who.kind == "assistant":
         if question.whose == "person" and question.belongs_to is not None:
@@ -349,6 +353,13 @@ async def asked_first(session: AsyncSession, answer: AskFirst, now: datetime) ->
     return Ask("yes", approver, answer.of, ("ask me first",), rule_id=answer.rule_id)
 
 
+def _set_by_nobody(question: Question) -> frozenset[UUID]:
+    """The locks among the question's rules no person set (the assistant's own)."""
+    return frozenset(
+        rule.id for rule in question.rules if rule.kind == "lock" and rule.set_by is None
+    )
+
+
 async def from_verdict(
     session: AsyncSession, question: Question, why: NoRule, verdict: Verdict, now: datetime
 ) -> Outcome:
@@ -366,5 +377,11 @@ async def from_verdict(
         owner = await _owner_now(session, now)
         approver: Approver = "owner" if setter == owner else "adult"
         return Ask("yes", approver, setter, why.why, verdict.reason, rule_id=why.lock_ids[0])
+    his = next((lock for lock in why.lock_ids if lock in _set_by_nobody(question)), None)
+    if his is not None:
+        # A lock with words the assistant set has no person to answer for it: the owner does,
+        # never the one it holds back (review I1).
+        owner = await _owner_now(session, now)
+        return Ask("yes", "owner", owner, why.why, verdict.reason, rule_id=his)
     ask, approver, concerned = await _whom(session, question, verdict.doubt, now)
     return Ask(ask, approver, concerned, why.why, verdict.reason)

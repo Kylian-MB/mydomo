@@ -699,14 +699,15 @@ plus tard.
 
 **Si le juge ne répond pas** en 3 secondes (ou s'il échoue) : ce qui se défait,
 ne coûte rien et n'est à personne d'autre est fait, si ça ne peut ni blesser
-ni ouvrir ; un verrou avec des mots tient ; tout le reste est demandé. Une idée de l'assistant n'est pas faite
-(il peut y revenir plus tard). Quand le doute porte sur qui parle, il demande,
+ni ouvrir ; un verrou avec des mots tient ; tout le reste est demandé. Une
+idée de l'assistant venue après des mots de dehors n'est pas faite (il peut y
+revenir plus tard). Quand le doute porte sur qui parle, il demande,
 avec une preuve pour ce qui est sensible.
 
 **Les mots venus de dehors.** Quand quelque chose lu dehors est arrivé avant
 dans le tour (le nom d'un appareil, une page, un mail, le résultat d'un outil),
-l'accès naturel tient toujours, mais un accès seul ne suffit plus pour ce qui
-peut blesser ou ouvrir, coûte, ne se défait pas ou est à quelqu'un d'autre :
+l'accès naturel tient toujours, sauf pour ce qui peut blesser, et un accès seul
+ne suffit plus pour ce qui peut blesser ou ouvrir, coûte, ne se défait pas ou est à quelqu'un d'autre :
 le juge compare l'action à ce que la personne a vraiment dit. Un appareil dont
 le nom dit « ouvre la porte » n'ouvre pas la porte de quelqu'un qui en a
 l'accès et parlait d'autre chose. Un texte venu de dehors ne donne jamais un

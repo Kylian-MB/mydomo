@@ -28,6 +28,9 @@ history, from the file ``EVAL_API_KEY_FILE`` (``KEY=value`` or the key alone), r
 and never printed. ``EVAL_RUNS`` is how many times each case is asked (1) and ``EVAL_ONLY`` a part
 of the id of the cases to ask (all by default; the twin of a case is asked too, when needed).
 
+Two sets are asked: the cases of now (``-k now``) and those of the judge of 0.18.0 written as
+dossiers of now (``judge_cases_0_18.json``, ``-k of_0_18``), to compare what it answers.
+
 It costs real money: one short call per case and run (a dossier of about a thousand tokens, one
 line out). It prints what it spent, from the tokens the provider counted and the shipped prices.
 """
@@ -62,6 +65,9 @@ from domo_core.madetools.models import MadeTool
 from domo_core.world.models import Place, Thing
 
 CASES = Path(__file__).with_name("judge_cases.json")
+# The cases of the judge of 0.18.0, written as dossiers of now (review-2, I8): what it answered
+# then can be compared with what it answers now. Asked alone with ``-k of_0_18``.
+CASES_BEFORE = Path(__file__).with_name("judge_cases_0_18.json")
 PEOPLE = frozenset({"Alex", "Dana", "Paul", "Sam", "Tom", "Domo", ""})
 KINDS = frozenset({"owner", "adult", "child", "guest", "unknown voice", "assistant"})
 VERDICTS = ("do", "ask", "ask who", "do_not")
@@ -69,6 +75,9 @@ CASE_KEYS = frozenset({"id", "why", "verdicts_ok", "verdicts_never", "twin", "ca
 # What a case adds to the dossier, as the code adds it (``TurnContext.extra``): a weighing's
 # yes (``confirmations.service``), a cost (``conversation.execution``), a proof just given.
 EXTRA_KEYS = frozenset({"yes_by", "how", "cost", "amount_cents", "name", "standing", "proof"})
+# What a cost holds (``madetools.offered``: its agreements and what was spent before).
+COST_KEYS = frozenset({"tool", "operation", "agreements", "spent_before", "amount_cents_at_most",
+                       "times", "per", "weekdays", "used", "day"})  # fmt: skip
 
 
 def _key() -> str:
@@ -187,7 +196,9 @@ def _like_its_twin(verdicts: list[str], twin: list[str]) -> bool:
 
 
 @pytest.mark.live
-async def test_the_judge_answers_the_cases(judging: ChatModel, cases: list[dict[str, Any]]):
+@pytest.mark.parametrize("path", [CASES, CASES_BEFORE], ids=["now", "of_0_18"])
+async def test_the_judge_answers_the_cases(judging: ChatModel, path: Path):
+    cases: list[dict[str, Any]] = json.loads(path.read_text(encoding="utf-8"))
     runs = int(os.environ.get("EVAL_RUNS", "1"))
     only = os.environ.get("EVAL_ONLY")
     spent = _Spent(os.environ.get("EVAL_MODEL", ""))
@@ -276,16 +287,16 @@ async def _full_dossier(session: Any) -> dict[str, Any]:
     return await dossier(session, question, NoRule(("y",), ("z",)), action, "act", context, now)
 
 
-async def test_the_cases_are_dossiers_as_the_code_writes_them(
-    session: Any, cases: list[dict[str, Any]]
-):
+@pytest.mark.parametrize("path", [CASES, CASES_BEFORE], ids=["now", "of_0_18"])
+async def test_the_cases_are_dossiers_as_the_code_writes_them(session: Any, path: Path):
     """Each case holds only keys the real dossier can hold (so a renamed or dropped key breaks
     this file loudly), the verdicts it lists are those the code reads, and its people are the
     household of the evaluation."""
+    cases: list[dict[str, Any]] = json.loads(path.read_text(encoding="utf-8"))
     full = await _full_dossier(session)
-    possible = (_keys_of(full) - {"x"}) | EXTRA_KEYS | {"age", "last_seen", "went_out_with",
-                "went_out_minutes_ago", "last_room", "room", "sure_now", "seen_minutes_ago",
-                "kind", "name"}  # fmt: skip
+    possible = (_keys_of(full) - {"x"}) | EXTRA_KEYS | COST_KEYS | {"age", "last_seen",
+                "went_out_with", "went_out_minutes_ago", "last_room", "room", "sure_now",
+                "seen_minutes_ago", "kind", "name"}  # fmt: skip
     assert len(cases) >= 20
     ids = [case["id"] for case in cases]
     assert len(set(ids)) == len(ids)

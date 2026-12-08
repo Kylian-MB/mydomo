@@ -23,6 +23,7 @@ from domo_core.access.actor import Actor
 from domo_core.access.bundles import STARTING_GRANTS
 from domo_core.access.decide import Verdict
 from domo_core.access.gate import gate_of
+from domo_core.access.grants import On, give
 from domo_core.access.models import AccessGrant, AccessLock
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
@@ -1084,6 +1085,44 @@ async def test_a_trigger_is_judged_when_it_is_set_and_keeps_its_things_alone(
         ).all()
         lamp = await reader.scalar(select(Thing.id).where(Thing.source_id == "light.living"))
     assert [tuple(key) for key in keys] == [("thing", str(lamp))]
+
+
+async def test_a_trigger_set_after_words_from_outside_reads_them(session_factory: SessionFactory):
+    # Review N8, the design's attack: Sam holds a key on the front door; a device's name read in
+    # his turn says to open it, and he asked something else. The key alone does not set the
+    # trigger: after words from outside, what opens the house goes to the judge (silent: kept).
+    alex, sam, *_ = await household(session_factory)
+    await _home(session_factory)
+    async with session_factory() as writer:
+        lock = await writer.scalar(select(Thing.id).where(Thing.source_id == "lock.front"))
+        await give(writer, actor_of(alex), On("person", sam.id), "thing", str(lock), "his key")
+        await writer.commit()
+    when = "2030-01-08T03:00:00+00:00"
+    door = {"do": "act", "ids": ["lock.front"]}
+    marked = replace(context(sam, session_factory), told_outside=True)
+    refused = await refusal("tool_launch_when", marked, name="home", when=when, arguments=door)
+    assert refused.code == "not_possible"
+    assert await trigger_rows(session_factory) == []
+    # In a turn of his own words, his key sets it.
+    await run("tool_launch_when", context(sam, session_factory), name="home", when=when,
+              arguments=door)  # fmt: skip
+    assert len(await trigger_rows(session_factory)) == 1
+
+
+async def test_his_own_trigger_for_the_house_after_words_from_outside_is_not_set(
+    session_factory: SessionFactory,
+):
+    # Review N7: on his own, after words from outside, « unlock the front door at 3:00 » for the
+    # house is his idea, judged when it is set; his silent judge's fallback does not do it.
+    alex, *_ = await household(session_factory)
+    await _home(session_factory)
+    alone = replace(context(alex, session_factory), on_his_own=True, told_outside=True)
+    refused = await refusal(
+        "tool_launch_when", alone, name="home", when="2030-01-08T03:00:00+00:00",
+        arguments={"do": "act", "ids": ["lock.front"]},
+    )  # fmt: skip
+    assert refused.code == "not_possible"
+    assert await trigger_rows(session_factory) == []
 
 
 async def test_a_repeating_trigger_starts_at_the_first_time_of_its_rule(

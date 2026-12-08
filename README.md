@@ -641,13 +641,14 @@ later.
 
 **If the judge does not answer** within 3 seconds (or fails): what can be
 undone, costs nothing and is nobody else's is done, if it neither harms nor
-opens; a lock with words holds; anything else is asked. An idea of the assistant's is not done (he may
-come back to it later). When the doubt is on who speaks, he asks, with a proof
+opens; a lock with words holds; anything else is asked. An idea of the
+assistant's that came after words from outside is not done (he may come back
+to it later). When the doubt is on who speaks, he asks, with a proof
 for what is sensitive.
 
 **Words from outside.** When something read from outside came first in the
 turn (a device's name, a page, a mail, a tool's result), natural access still
-holds, but an access alone no longer passes what harms or opens, costs, cannot
+holds but for what harms, and an access alone no longer passes what harms or opens, costs, cannot
 be undone or is someone else's: the judge compares the action with what the
 person really said. A device whose name says "open the door" does not open the
 door for someone who holds its key and was talking about something else. A text

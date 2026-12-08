@@ -32,6 +32,8 @@ POLICY = replace(
     ),
 )
 GESTURE = DescribedAction("core", HOME, None, "read", "household", {"for_house": True})
+# The same gesture for the person of the turn (not for the house).
+THEIR_GESTURE = DescribedAction("core", HOME, None, "read", "household", {"for_house": False})
 
 
 class FakeJudge:
@@ -285,6 +287,44 @@ async def test_a_doubt_on_who_speaks_never_lets_them_answer_for_someone_else(ses
     locked = await _decide(session, light, who)
     assert isinstance(locked, Ask) and locked.rule_id == lock.id
     assert locked.concerned_id == house["owner"].id
+
+
+async def test_what_harms_in_a_childs_own_room_is_answered_by_an_adult(session, house):
+    # Review N10: Sam's own heater in his own room: the judge's ask is never his to answer, nor
+    # a voice's taken, unsurely, for him.
+    sam = house["sam"]
+    heater = Thing(tool_id=house["oven"].tool_id, source_id="switch.heater", kind="switch",
+                   place_id=house["living"].id, names=[], can=[], pinned=[],
+                   state={"state": "off"}, state_at=NOW, owner_person_id=sam.id,
+                   harms_or_opens="harms")  # fmt: skip
+    session.add(heater)
+    await session.flush()
+    asks = FakeJudge(Verdict("ask"))
+    for actor in (_actor(sam), _actor(sam, standing="unsure")):
+        asking = Asking(actor, "voice", house["living"].id, things=(heater.id,))
+        found = await decide_now(session, asking, THEIR_GESTURE, POLICY, asks, NOW)
+        assert isinstance(found, Ask) and (found.approver, found.ask) == ("adult", "yes"), found
+
+
+async def test_a_lock_with_words_the_assistant_set_is_answered_by_the_owner(session, house):
+    # Review I1: a lock with words he set has no person behind it; the one it holds back never
+    # answers it.
+    sam = house["sam"]
+    lock = await grants.set_lock(session, domo_actor(), On("person", sam.id), "thing",
+                                 str(house["light"].id), "not after nine",
+                                 Bounds(words="not after nine unless homework done"))  # fmt: skip
+    light = Asking(_actor(sam), "voice", house["living"].id, things=(house["light"].id,))
+    found = await _decide(session, light, FakeJudge(Verdict("ask")))
+    assert isinstance(found, Ask) and found.rule_id == lock.id
+    assert (found.approver, found.concerned_id) == ("owner", house["owner"].id)
+
+
+async def test_the_owner_away_does_not_act_unread_on_the_house_by_himself(session, house):
+    # Review N6: away, what harms or opens goes to the judge (3.6); a gesture that does not say
+    # on what may be on it.
+    away = Asking(_actor(house["owner"]), "written", None, things_unread=True)
+    found = await _decide(session, away, FakeJudge(Verdict("ask")))
+    assert not isinstance(found, Go) or found.by != "owner", found
 
 
 async def test_a_lock_set_by_an_adult_on_a_child_wins(session, house):

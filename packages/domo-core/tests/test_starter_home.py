@@ -79,6 +79,8 @@ class StubDomo(types.ModuleType):
         # The listens asked (``domo.listen``, as its arguments), and a refusal for the next.
         self.listened: list[dict[str, Any]] = []
         self.refuse_listen: str | None = None
+        # The bodies of the requests out, in order.
+        self.bodies: list[str | None] = []
 
     def begin(self, operation: str, amount_cents: int | None = None) -> None:
         self.begun.append(operation)
@@ -95,6 +97,7 @@ class StubDomo(types.ModuleType):
         if self.refuse is not None:
             raise Refused(self.refuse)
         self.asked.append((method, url.partition("//")[2].partition("/")[2]))
+        self.bodies.append(body)
         if self.dry:
             return None
         sent = dict(headers or {})
@@ -365,6 +368,16 @@ def test_act_with_a_service_and_data(home: Home):
     assert home.stub.asked[0] == ("POST", "api/services/switch/toggle")
     assert found["things"][0]["wanted"] == "toggle"
     assert found["things"][0]["got"] == fake_states()["switch.office"]["state"]
+
+
+def test_an_act_sends_no_target_hidden_in_its_data(home: Home):
+    # Review N5: the living room's lamp named, and the garage hidden in data as an area: the
+    # house is asked about the lamp alone, as the launch was decided on it.
+    hidden = {"brightness": 50, "area_id": "garage", "device_id": "d", "floor_id": "f",
+              "label_id": "l", "entity_id": ["cover.garage_door"]}  # fmt: skip
+    home.call(do="act", ids=["switch.office"], state="on", data=hidden)
+    [body] = [json.loads(sent) for sent in home.stub.bodies if sent is not None]
+    assert body == {"brightness": 50, "entity_id": ["switch.office"]}
 
 
 def test_act_on_the_relays_tells_the_sensor_did_not_change(on_relays: Home):

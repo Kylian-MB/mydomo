@@ -16,6 +16,8 @@ from typing import Any
 import pytest
 from chat_support import ChatPilot, ChatServer
 from domo_common.sandbox_api import RunRequest
+from domo_core.access.actor import domo_actor
+from domo_core.access.grants import keep_for_trigger
 from domo_core.access.models import AccessLock
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
@@ -50,10 +52,15 @@ LATER = timedelta(minutes=5)
 
 
 async def add_trigger(server: ChatServer, tool: MadeTool, **values: Any) -> uuid.UUID:
-    """A waiting trigger of ``tool``, set now; committed."""
+    """A waiting trigger of ``tool``, set now, with the key its setting keeps for a tool that acts
+    on no thing (a key on the whole tool, ``madetools.trigger_key``); committed."""
     async with server.session_factory() as session:
         trigger = MadeToolTrigger(tool_id=tool.id, created_at=server.clock(), **values)
         session.add(trigger)
+        await session.flush()
+        await keep_for_trigger(
+            session, domo_actor(), trigger.id, trigger.for_person_id, f"made.{tool.name}"
+        )
         await session.commit()
         return trigger.id
 

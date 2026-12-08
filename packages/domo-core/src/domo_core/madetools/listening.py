@@ -85,6 +85,7 @@ from domo_core.madetools.program_actions import trigger_arguments
 from domo_core.madetools.risks import operations_of
 from domo_core.madetools.schema import schema_problem
 from domo_core.madetools.settings import told, value
+from domo_core.madetools.trigger_key import Setter, judged_key, keep_key
 from domo_core.outward.literal import is_an_address, literal_zone
 from domo_core.outward.service import account_for, open_for
 from domo_core.tools.context import InvalidArguments
@@ -251,13 +252,16 @@ async def event_trigger(
     match: JsonObject,
     for_person_id: uuid.UUID | None,
     arguments: JsonObject,
+    setter: Setter,
+    now: datetime,
 ) -> MadeToolTrigger:
     """A waiting ``event`` trigger of ``tool`` (its row locked by the caller) on the listen
     ``listen_id``, for the events whose fields equal ``match``, for ``for_person_id`` (``None``:
     the house), with ``arguments``; flushed. ``InvalidArguments`` as for a time trigger
     (``program_actions.time_trigger``): arguments that do not fit the tool (with the events it is
     given), too long or with the shape of a secret, or the tool waits with its
-    ``triggers_per_tool`` already."""
+    ``triggers_per_tool`` already. Its launch is decided now and kept as its key, as a time
+    trigger's (``trigger_key``, review N2)."""
     chars = await value(session, "trigger_argument_chars", tool)
     trigger_arguments(tool.parameters, arguments, chars)
     problem = schema_problem(tool.parameters, {**arguments, "events": []})
@@ -275,6 +279,7 @@ async def event_trigger(
             f"this tool waits with enough triggers already; {told('triggers_per_tool', most)}",
             setting=("triggers_per_tool", most),
         )
+    touched = await judged_key(session, tool, arguments, setter, now)
     trigger = MadeToolTrigger(
         tool_id=tool.id,
         kind="event",
@@ -285,10 +290,8 @@ async def event_trigger(
     )
     session.add(trigger)
     await session.flush()
-    # Judged now, as the program's gesture: each time it fires, level 0 alone reads this grant.
-    await keep_for_trigger(
-        session, domo_actor(), trigger.id, for_person_id, f"{MADE_PREFIX}{tool.name}"
-    )
+    # Each time it fires, level 0 alone reads this key.
+    await keep_key(session, setter, trigger.id, for_person_id, tool, touched)
     return trigger
 
 

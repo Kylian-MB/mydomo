@@ -42,7 +42,7 @@ from typing import Final, Literal
 from uuid import UUID
 
 from domo_core.access.marks import Danger
-from domo_core.actions.catalog import rights_type
+from domo_core.actions.catalog import PROGRAM_TYPES, rights_type
 
 Whose = Literal["person", "house", "other", "assistant"]
 WhoKind = Literal["person", "someone", "assistant"]
@@ -267,6 +267,11 @@ def _covers(rule: Rule, question: Question, thing: ThingFacts | None) -> bool:
         case "all":
             return True
         case "type":
+            if (thing is not None or question.things_unread) and rule.scope in PROGRAM_TYPES:
+                # A grant on a gesture of programs (every bundle holds ``program.begin``) says
+                # that programs may make it, never on what: the things are read as any call's
+                # (review N1).
+                return False
             # A type that follows another's rules (``actions.catalog.RIGHTS_OF``: giving an
             # invitation's link again follows inviting) is covered by a rule on that other type.
             return rule.scope in (question.action_type, rights_type(question.action_type))
@@ -468,7 +473,8 @@ def _one(question: Question, thing: ThingFacts | None) -> Answer:
         return NoRule(("the house is not sure who speaks",), doubt="who")
     theirs = None if thing is None else thing.whose()
     someone_elses = question.whose == "other" or (theirs is not None and theirs != who.person_id)
-    risky = any(thing.danger != "no" for thing in question.things)
+    # A gesture whose things are not known may be on what harms or opens (review N6).
+    risky = question.things_unread or any(thing.danger != "no" for thing in question.things)
     if who.owner and not someone_elses and (not risky or question.where.sure):
         # Away, or without a sure presence, what harms or opens goes to the judge (3.6, 3.7).
         return Yes("owner")

@@ -633,8 +633,9 @@ async def _judged(
         unknown_things=touched.unknown,
         things_unread=touched.unread,
         outside_before=outside_before,
-        # A tool launched within a trigger's run goes only by the trigger's key (part 3.8).
-        his_tools=not (cause == "tool" and trigger_id is not None),
+        # A trigger's launch, and any within its run, goes only by the trigger's key (part 3.8,
+        # review N7): his own tools go by themselves when he launches them, not when he set them.
+        his_tools=trigger_id is None,
     )
     if isinstance(decision, Allow) and decision.rule is None:
         return None

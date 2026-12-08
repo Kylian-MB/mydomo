@@ -452,10 +452,11 @@ def yes_judge(ctx: ToolContext, actor: Actor, says: str) -> Judge:
     return judge
 
 
-def program_judge(ctx: ToolContext, actor: Actor) -> "ProgramJudge":
+def program_judge(ctx: ToolContext, actor: Actor, *, idea: str | None = None) -> "ProgramJudge":
     """The judge of the turn of ``ctx`` for a program's gesture the code has no rule for
     (``madetools.access_of``): it reads the gesture with the turn's words, keeps its verdict
-    (``access.judge``) and commits it."""
+    (``access.judge``) and commits it. ``idea``: why it is the assistant's own idea, when it
+    is (his fallback then reads it as his)."""
 
     async def judge(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
         model = await _judge_model(ctx)
@@ -468,6 +469,7 @@ def program_judge(ctx: ToolContext, actor: Actor) -> "ProgramJudge":
                 words=_words(ctx),
                 memories=await _memories(session, sorted(ctx.memories_found)),
                 says=action.target or "",
+                idea=idea,
             )
             verdict = await AccessJudge(session, model, context, local, lesson=_lesson(ctx))(
                 question, why, action, "act"

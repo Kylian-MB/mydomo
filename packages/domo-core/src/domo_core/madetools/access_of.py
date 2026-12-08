@@ -28,7 +28,7 @@ from domo_core.access.actor import Actor
 from domo_core.access.decide import Ask, Go, Stop, Verdict, asked_first, from_verdict
 from domo_core.access.level0 import AskFirst, No, NoRule, Question, Yes, covering_grant, decide
 from domo_core.access.question import Asking, gather
-from domo_core.actions.catalog import PolicyTables, is_made
+from domo_core.actions.catalog import PROGRAM_BEGIN, PolicyTables, is_made
 from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.decisions import Allow, Decision, NeedsApproval, RefusalReason, Refuse
 from domo_core.household.settings import load_policy_settings
@@ -100,11 +100,13 @@ async def program_decision(
         case AskFirst():
             return _stop_for(await asked_first(session, answer, now))
         case NoRule():
-            if actor.subject == "domo" and is_made(action.action_type) and his_tools:
+            mine = is_made(action.action_type) or action.action_type == PROGRAM_BEGIN
+            if actor.subject == "domo" and mine and his_tools:
                 # The assistant's own tools are his: launched for the house, a tool of his goes
                 # once the base and the locks let it (ledger R35), as his rights opened every
-                # tool of his to him before. Not a tool a trigger's run launches: what its key
-                # does not cover does not go (design of step 3, part 3.8).
+                # tool of his to him before, and so does each operation its program begins (a
+                # grant on beginning covers no thing: review N1). Not within a trigger's run:
+                # what its key does not cover does not go (design of step 3, part 3.8).
                 return Allow()
             if judge is None:
                 return Allow(rule="yes")

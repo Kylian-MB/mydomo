@@ -1,0 +1,145 @@
+"""The key a trigger keeps, decided when it is set, whoever sets it (design of step 3, part 3.8;
+review C2, N2, N7, N9): a person's ``tool_launch_when`` in their turn, a program's ``later``,
+``when`` or ``tool.launch_when``, the trigger of a listen.
+
+The launch the trigger stands for is decided now, as if it were asked now
+(``access_of.program_decision``): the things its arguments name (``touched.touched_by``), for whom
+it will launch, with the words from outside that came before it, and the judge of the turn when
+there is one. What it may do is kept as a key on those things alone; a key on the whole tool only
+for a call that acts on no thing it names nor on things it does not say (``Touched.whole``). At
+each firing, level 0 reads that key with the locks of then, and nothing else
+(``launch._judged``): what the key does not cover does not go.
+
+What comes of the decision:
+- it goes: the key is kept;
+- it is refused, or it needs someone's yes the turn has not given: nothing is set
+  (``InvalidArguments`` ``not_possible``, said to whoever set it);
+- nobody can judge it now (no turn: a program run by a trigger or for later) and the code has no
+  rule: it is set with no key, and each firing is decided by level 0 alone.
+
+A launch for the house is the assistant's own: the base and the locks let it, his tools go
+(ledger R35), as long as no words from outside came before it. After them, or when it is his idea
+in a turn (``idea``), the judge reads it, his fallback included."""
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import TYPE_CHECKING, Final
+from uuid import UUID
+
+from domo_common.sandbox_api import JsonObject
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from domo_core.access.actor import Actor
+from domo_core.access.grants import keep_for_trigger, trigger_grant_ids
+from domo_core.actions.catalog import MADE_PREFIX
+from domo_core.actions.open_catalog import load_policy
+from domo_core.confirmations.decisions import Allow, Refuse
+from domo_core.madetools.access_of import ProgramJudge, program_decision
+from domo_core.madetools.models import MadeTool
+from domo_core.madetools.risks import operations_of
+from domo_core.madetools.touched import Touched, touched_by
+from domo_core.tools.context import InvalidArguments
+
+if TYPE_CHECKING:
+    from domo_core.actions.catalog import PolicyTables
+    from domo_core.madetools.means import LaunchScope
+
+# Why a trigger is not set: the launch it stands for is not theirs, or it needs a yes first
+# (review C2). Data for the model, never shown as is.
+NOT_THEIRS: Final = "the launch this trigger stands for is not theirs to make"
+NEEDS_A_YES: Final = (
+    "the launch this trigger stands for needs a yes first; ask it in words, then set it"
+)
+
+
+@dataclass(frozen=True)
+class Setter:
+    """Who sets a trigger and how it is judged: the launch's ``actor`` (the person, or the
+    assistant for the house), the turn's ``judge`` (``None`` outside a person's turn), whether
+    words from outside came before (``outside_before``), the grants that count (``grant_ids``:
+    within a trigger's launch, its own key) and the catalog's base (``policy_base``)."""
+
+    actor: Actor
+    judge: ProgramJudge | None
+    outside_before: bool
+    policy_base: "PolicyTables"
+    grant_ids: frozenset[UUID] | None = None
+    idea: bool = False
+
+
+async def setter_of(
+    session: AsyncSession, scope: "LaunchScope", policy_base: "PolicyTables"
+) -> Setter:
+    """How a trigger a program sets is judged (review N2): for whom its launch is, with the
+    turn's judge when it runs in a person's turn (none for the house's), the words from outside
+    its chain read, and within a trigger's launch that trigger's key alone."""
+    for_house = scope.actor.subject == "domo"
+    return Setter(
+        actor=scope.actor,
+        judge=None if for_house else scope.chain.judge,
+        outside_before=scope.chain.marked(),
+        policy_base=policy_base,
+        grant_ids=(
+            None if scope.trigger_id is None else await trigger_grant_ids(session, scope.trigger_id)
+        ),
+    )
+
+
+async def judged_key(
+    session: AsyncSession, tool: MadeTool, arguments: JsonObject, setter: Setter, now: datetime
+) -> Touched | None:
+    """The launch of ``tool`` with ``arguments`` that a trigger stands for, decided now (see the
+    module docstring): what it touches when a key is to be kept, ``None`` when it is set with no
+    key; ``InvalidArguments`` when it may not be set. Reads only, but for the judge's verdict."""
+    # Imported here: the launch reads the triggers this module keeps keys for.
+    from domo_core.madetools.launch import described
+
+    touched = await touched_by(session, tool.id, operations_of(tool.operations), arguments)
+    for_house = setter.actor.subject == "domo"
+    policy = await load_policy(session, setter.policy_base)
+    decision = await program_decision(
+        session,
+        setter.actor,
+        described(tool.name, for_house=for_house),
+        policy,
+        now,
+        judge=setter.judge,
+        things=touched.ids,
+        unknown_things=touched.unknown,
+        things_unread=touched.unread,
+        grant_ids=setter.grant_ids,
+        his_tools=for_house and not setter.outside_before and not setter.idea,
+        outside_before=setter.outside_before,
+    )
+    match decision:
+        case Allow(rule=None):
+            return touched
+        case Refuse():
+            raise InvalidArguments("not_possible", NOT_THEIRS)
+        case _ if setter.judge is None:
+            return None
+        case _:
+            raise InvalidArguments("not_possible", NEEDS_A_YES)
+
+
+async def keep_key(
+    session: AsyncSession,
+    setter: Setter,
+    trigger_id: UUID,
+    person_id: UUID | None,
+    tool: MadeTool,
+    touched: Touched | None,
+) -> None:
+    """Keep the key ``judged_key`` decided for the trigger ``trigger_id``: none when it said
+    none. Flushed."""
+    if touched is None:
+        return
+    await keep_for_trigger(
+        session,
+        setter.actor,
+        trigger_id,
+        person_id,
+        f"{MADE_PREFIX}{tool.name}",
+        things=touched.ids,
+        whole=touched.whole,
+    )

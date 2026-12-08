@@ -284,14 +284,18 @@ async def keep_for_trigger(
     action_type: str,
     *,
     things: Sequence[UUID] = (),
+    whole: bool = True,
 ) -> list[AccessGrant]:
     """The key a trigger keeps, written when it is set (design of step 3, part 3.8): its launch
     for the person it launches for (``person_id``; ``None``: the house, the assistant's), on the
     things its arguments name (``things``: a grant on each, review C2), else on its launch
-    (``action_type``, ``made.<name>``). The setting was decided as any call (``by``'s turn, or
-    the gesture of a program); these grants count for that trigger's launches alone
-    (``access.question.rules_of``) and go with it. Flushed."""
-    scopes = [("thing", str(one)) for one in dict.fromkeys(things)] or [("type", action_type)]
+    (``action_type``, ``made.<name>``) when ``whole`` says a key on the whole tool may stand for
+    it, else none (an act on things none of which was read when it was set covers none: review
+    N9). The setting was decided as any call (``madetools.trigger_key``); these grants count for
+    that trigger's launches alone (``access.question.rules_of``) and go with it. Flushed."""
+    scopes = [("thing", str(one)) for one in dict.fromkeys(things)]
+    if not scopes and whole:
+        scopes = [("type", action_type)]
     rows = [
         AccessGrant(
             subject_kind="assistant" if person_id is None else "person",

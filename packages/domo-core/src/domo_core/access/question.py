@@ -51,6 +51,7 @@ from domo_core.actions.catalog import (
     CLOSED_TO_DOMO,
     NOT_ON_HIS_OWN,
     OWNER_ONLY_ACTIONS,
+    PROGRAM_TYPES,
     PolicyTables,
     is_made,
     needs_the_judge,
@@ -462,11 +463,14 @@ def _person_of(label: str | None) -> UUID | None:
 def _counts(row: AccessGrant | AccessLock, grant_ids: frozenset[UUID] | None) -> bool:
     """Whether a grant or a lock in force counts: a lock always; a grant a trigger keeps only
     when named (its trigger's launch); a grant given to them themselves when no list is given or
-    it is named; any other grant always."""
+    it is named; any other grant always. A grant on a gesture of programs counts always: it says
+    that programs may make it, never on what (``level0._covers``, review N1)."""
     if not isinstance(row, AccessGrant):
         return True
     if row.trigger_id is not None:
         return grant_ids is not None and row.id in grant_ids
+    if row.scope_kind == "type" and row.scope in PROGRAM_TYPES:
+        return True
     return (
         grant_ids is None or row.subject_kind not in ("person", "assistant") or row.id in grant_ids
     )

@@ -95,9 +95,8 @@ from pydantic import JsonValue
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.access.actor import Actor, actor_label
+from domo_core.access.actor import Actor, actor_label, domo_actor
 from domo_core.access.gate import gate_of
-from domo_core.access.grants import keep_for_trigger
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
 from domo_core.actions.catalog import MADE_PREFIX
@@ -105,13 +104,11 @@ from domo_core.actions.described import DescribedAction
 from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.log import append_audit
 from domo_core.confirmations.asks import Asked
-from domo_core.confirmations.decisions import Allow, Refuse
 from domo_core.household.service import resolve_person
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools import settings
-from domo_core.madetools.access_of import program_decision
 from domo_core.madetools.checks import RULES, CheckDeps, dry_runs, refusal_of
-from domo_core.madetools.launch import SANDBOX_DOWN, described
+from domo_core.madetools.launch import SANDBOX_DOWN
 from domo_core.madetools.launches import figures, latest, versions_of
 from domo_core.madetools.models import (
     NAME_PATTERN,
@@ -141,7 +138,7 @@ from domo_core.madetools.service import (
     rewrite_build,
     tool_named,
 )
-from domo_core.madetools.touched import Touched, touched_by
+from domo_core.madetools.trigger_key import Setter, judged_key, keep_key
 from domo_core.memory.service import (
     refuses_secret_shapes,
     refuses_secrets_beside_thing_ids,
@@ -1730,14 +1727,6 @@ async def _first_time(repeat: str, now: datetime, zone: ZoneInfo) -> datetime:
     return due
 
 
-# Why a trigger for the person is not set: the launch it stands for is not theirs, or it needs a
-# yes first (review C2). Data for the model, never shown as is.
-_NOT_THEIRS_TO_SET: Final = "the launch this trigger stands for is not theirs to make"
-_NEEDS_A_YES_TO_SET: Final = (
-    "the launch this trigger stands for needs a yes first; ask it in words, then set it"
-)
-
-
 class MadeToolLaunchWhen:
     """Give a tool a time or an event to launch at, or cancel such a trigger."""
 
@@ -1860,35 +1849,23 @@ class MadeToolLaunchWhen:
         return _HOUSE_NEEDS_THE_OWNER if needs else None
 
     @staticmethod
-    async def _judged_now(
-        session: AsyncSession, ctx: ToolContext, name: str, touched: Touched, now: datetime
-    ) -> None:
-        """The launch a trigger for the person stands for, decided now as if they asked it in
-        this turn (``access_of.program_decision``, the turn's judge for what the code has no
-        rule for); ``InvalidArguments`` when it may not go, or needs a yes first (nothing is
-        set: the person may ask it again once they have it)."""
+    def _setter(ctx: ToolContext, house: bool) -> Setter:
+        """How the launch a trigger stands for is judged when it is set (``trigger_key``): for
+        the person, as if they asked it in this turn, with the turn's judge; for the house, as
+        the assistant's, his idea when he acts on his own (review N7). Words from outside in
+        the turn are carried (review N8)."""
         # Imported here: the turn's judge reads the conversation, which reads the tools.
         from domo_core.conversation.access_step import program_judge
 
-        policy = await load_policy(session, ctx.policy)
-        decision = await program_decision(
-            session,
-            ctx.actor,
-            described(name),
-            policy,
-            now,
-            judge=program_judge(ctx, ctx.actor),
-            things=touched.ids,
-            unknown_things=touched.unknown,
-            things_unread=touched.unread,
+        actor = domo_actor() if house else ctx.actor
+        idea = house and ctx.on_his_own
+        return Setter(
+            actor=actor,
+            judge=program_judge(ctx, actor, idea="his own idea" if idea else None),
+            outside_before=ctx.outside_text,
+            policy_base=ctx.policy,
+            idea=idea,
         )
-        match decision:
-            case Allow(rule=None):
-                return
-            case Refuse():
-                raise InvalidArguments("not_possible", _NOT_THEIRS_TO_SET)
-            case _:
-                raise InvalidArguments("not_possible", _NEEDS_A_YES_TO_SET)
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
         given = self._given(arguments, ctx)
@@ -1922,11 +1899,8 @@ class MadeToolLaunchWhen:
             # The right is judged now, when it is set (design of step 3, part 3.8, review C2):
             # this launch, these things, for this person, as if it were asked now. Its key
             # then holds those things alone.
-            touched = await touched_by(
-                session, tool.id, operations_of(tool.operations), given.arguments
-            )
-            if not given.house:
-                await self._judged_now(session, ctx, tool.name, touched, now)
+            setter = self._setter(ctx, given.house)
+            touched = await judged_key(session, tool, given.arguments, setter, now)
             zone = await household_zone(session)
             # Set now: an arrival trigger fires for the people who join from then on. It
             # launches its tool for the person of the turn, or for the house.
@@ -1960,14 +1934,7 @@ class MadeToolLaunchWhen:
             session.add(trigger)
             await session.flush()
             # Judged now, with this call: each time it fires, level 0 alone reads this grant.
-            await keep_for_trigger(
-                session,
-                ctx.actor,
-                trigger.id,
-                trigger.for_person_id,
-                f"{MADE_PREFIX}{tool.name}",
-                things=touched.ids,
-            )
+            await keep_key(session, setter, trigger.id, trigger.for_person_id, tool, touched)
             result: JsonObject = {
                 "id": str(trigger.id),
                 "kind": trigger.kind,

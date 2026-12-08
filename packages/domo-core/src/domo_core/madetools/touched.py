@@ -9,8 +9,9 @@ a room (``PLACE_ARGUMENT``), the things of that room something can be done to, a
 look by room finds them; when it names neither, every thing of the tool something can be done to
 (an act on the whole house). A call of an operation that acts in the house but declares no
 argument for its things is a gesture whose things are not known (``Touched.unread``): never
-natural access (level 0). A launch that names no operation is read at each begin of its
-program, where the operation is known."""
+natural access (level 0). So is a launch that names no operation of a tool of several when one
+of them acts in the house (review N3): which one it is, its program alone says, and the build
+does not hold a tool to the ``do`` convention."""
 
 import uuid
 from collections.abc import Mapping
@@ -40,13 +41,22 @@ ROOM_MOST: Final = 300
 @dataclass(frozen=True)
 class Touched:
     """What a call touches: the things (``ids``, in the order named), those the household's rules
-    name among them (``ruled``), whether it names one the world does not know (``unknown``), and
-    whether it acts in the house without saying on what (``unread``)."""
+    name among them (``ruled``), whether it names one the world does not know (``unknown``),
+    whether it acts in the house without saying on what (``unread``), and whether the operation
+    it calls declares an argument for its things (``targeted``: a key on the whole tool never
+    stands for them, ``access.grants.keep_for_trigger``)."""
 
     ids: tuple[uuid.UUID, ...] = ()
     ruled: tuple[str, ...] = ()
     unknown: bool = False
     unread: bool = False
+    targeted: bool = False
+
+    @property
+    def whole(self) -> bool:
+        """Whether a key on the whole tool may stand for this call: it acts on no thing it names,
+        nor on things it does not say (review N9)."""
+        return not (self.targeted or self.unread)
 
 
 # A call that touches no thing and says it acts on none.
@@ -66,8 +76,9 @@ def unread(operations: Mapping[str, Operation], arguments: JsonObject) -> bool:
     """Whether the call acts in the house without saying on what (see the module docstring)."""
     called = called_of(operations, arguments)
     if called is None:
-        # No operation named: each one its program begins is read at its begin (``means``).
-        return False
+        # No operation named: what its program begins is not known before it runs, so a tool
+        # one of whose operations acts in the house is a gesture whose things are not known.
+        return any(operation.risks.physical for operation in operations.values())
     operation = operations[called]
     return operation.risks.physical and operation.targets is None
 
@@ -130,4 +141,4 @@ async def touched_by(
     else:
         known = list(ids.values())
     unknown = any(source not in ids for source in named)
-    return Touched(tuple(uuid.UUID(one) for one in known), ruled, unknown)
+    return Touched(tuple(uuid.UUID(one) for one in known), ruled, unknown, targeted=True)

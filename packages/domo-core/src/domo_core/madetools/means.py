@@ -152,7 +152,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Final, cast
 
 from domo_common.gatekeeper_api import OpenAddress, OutMethod, OutRequest, OutResponse, Zone
@@ -164,6 +164,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor, actor_label
 from domo_core.access.decide import Verdict
+from domo_core.access.grants import trigger_grant_ids
 from domo_core.access.level0 import NoRule, Question
 from domo_core.accounts.actors import is_visiting
 from domo_core.actions.catalog import (
@@ -230,6 +231,7 @@ from domo_core.madetools.service import count_wake, tool_named
 from domo_core.madetools.settings import hit, span, starts, told, wait_for
 from domo_core.madetools.stops import Go, Judged, NeedsYes, answers, judge_under_yes
 from domo_core.madetools.touched import NOTHING, touched_by
+from domo_core.madetools.trigger_key import Setter, setter_of
 from domo_core.madetools.yes import (
     carried_over,
     declare,
@@ -695,7 +697,7 @@ class Means:
         self._ends = AsyncExitStack()
         # What the judge of the turn said of each kind of gesture of this launch, the code having
         # no rule for it: asked once per kind (``access_of``).
-        self._said: dict[tuple[str, bool], Verdict] = {}
+        self._said: dict[tuple[str, bool, tuple[str, ...], tuple[uuid.UUID, ...]], Verdict] = {}
 
     async def end(self) -> None:
         """What the run leaves behind is let go once it ended: a dry run's transaction of the tools'
@@ -884,9 +886,15 @@ class Means:
             return None
 
         async def once(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
-            # Once per kind of gesture, and again once words from outside came (I4): a "do"
-            # before them never covers what follows them.
-            key = (action.action_type, question.outside_before)
+            # Once per kind of gesture on the same things under the same locks, and again once
+            # words from outside came (I4): a "do" never covers what follows those words, nor
+            # another thing, nor a lock with words it did not read.
+            key = (
+                action.action_type,
+                question.outside_before,
+                tuple(sorted(str(thing.id) for thing in question.things)),
+                why.lock_ids,
+            )
             said = self._said.get(key)
             if said is None:
                 said = await judge(question, why, action)
@@ -894,6 +902,12 @@ class Means:
             return said
 
         return once
+
+    async def _setter(self, session: AsyncSession) -> Setter:
+        """How a trigger this launch sets is judged (``trigger_key``, review N2): with this
+        launch's judge, once per kind of gesture as its own gestures are."""
+        found = await setter_of(session, self._scope, self._deps.policy_base)
+        return replace(found, judge=self._judge())
 
     async def _judged(self, action: DescribedAction, ask: ProgramAsk) -> JsonObject | None:
         """Access's word on ``action`` for ``scope.actor``, turned into what comes of the request
@@ -1153,6 +1167,14 @@ class Means:
                 unknown_things=touched.unknown,
                 things_unread=touched.unread,
                 outside_before=self._scope.chain.marked(),
+                # Within a trigger's launch, its key is what covers the things (review N1).
+                grant_ids=(
+                    None
+                    if self._scope.trigger_id is None
+                    else await trigger_grant_ids(session, self._scope.trigger_id)
+                ),
+                # His own operations go by themselves, never after words from outside.
+                his_tools=self._scope.trigger_id is None and not self._scope.chain.marked(),
             )
             zone = (await load_policy_settings(session)).time_zone if spends else None
             # Settled: its cost was let through before, up to that amount, and still stands. One
@@ -1410,6 +1432,8 @@ class Means:
                     repeat=None,
                     for_person_id=None if person is None else person.id,
                     arguments=ask.arguments,
+                    setter=await self._setter(session),
+                    now=self._deps.clock(),
                 )
             except InvalidArguments as wrong:
                 return _refused(wrong.code, wrong.detail, wrong.setting)
@@ -1601,6 +1625,8 @@ class Means:
                     match=ask.match,
                     for_person_id=None if person is None else person.id,
                     arguments=ask.arguments,
+                    setter=await self._setter(session),
+                    now=self._deps.clock(),
                 )
             except InvalidArguments as wrong:
                 return _refused(wrong.code, wrong.detail, wrong.setting)

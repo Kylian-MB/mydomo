@@ -24,9 +24,9 @@ barrier applies first. Neither kind is ever a step of a chain (``NeverAStep``, r
 either opens on a yes only when it is the owner's own on that very request.
 
 **Accounts** are the person's to give (spec 5.8: "who gives an account opens the form
-themselves"): ``account_ask`` is judged as the person of the turn (a child asks for an account of
-their own, a guest for none; a house account is given by the owner or an adult), and as Domo on
-his own. Its account is described for good when it is asked (its name, whose, its hosts and its
+themselves"): ``account_ask`` is judged as the person of the turn, with no fixed rule for a child
+or a guest (natural access and the judge decide, as for any act of theirs), and as Domo on his
+own. Its account is described for good when it is asked (its name, whose, its hosts and its
 place: ``outward.service.ask_account``), the form shows its name, its hosts and where it is placed
 (a text Domo writes, ``chat.account.purpose.<kind>``, with the giver's form texts,
 ``llm.provider_keys.KeyForm``), and the form's request is made from the row, never from what a model
@@ -922,8 +922,8 @@ class AccountAsk:
             "name, and template with {value}, as Bearer {value}), a user name and a password sent "
             "as Basic (kind basic), or put in the body of a login request (kind login: its path, "
             "encoding form or json, user_field and password_field). Describe it for good: its "
-            "name, whose it is (for: me, the account of whoever gives it; house, the household's, "
-            "which a child does not give), the hosts it is sent to and where it is placed; this "
+            "name, whose it is (for: me, the account of whoever gives it; house, the "
+            "household's), the hosts it is sent to and where it is placed; this "
             "never changes afterwards, and an account given again with other hosts is another "
             "account. The person types it in a safe form shown to them once: it goes from them "
             "straight into the encrypted vault, you never see it, so never ask for it in the "

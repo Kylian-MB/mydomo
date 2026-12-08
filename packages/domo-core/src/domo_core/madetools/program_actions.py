@@ -25,9 +25,7 @@ from pydantic import JsonValue
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.access.actor import domo_actor
 from domo_core.access.gate import gate_of
-from domo_core.access.grants import keep_for_trigger
 from domo_core.actions.catalog import MADE_PREFIX
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.open_catalog import load_policy
@@ -35,6 +33,7 @@ from domo_core.madetools.models import NAME_PATTERN, MadeTool, MadeToolTrigger
 from domo_core.madetools.schema import schema_problem
 from domo_core.madetools.service import tool_named
 from domo_core.madetools.settings import told, value
+from domo_core.madetools.trigger_key import Setter, judged_key, keep_key, setter_of
 from domo_core.memory.service import refuses_secrets_beside_thing_ids
 from domo_core.plans.schedule import as_local, next_after
 from domo_core.tools.context import InvalidArguments
@@ -119,12 +118,15 @@ async def time_trigger(
     repeat: str | None,
     for_person_id: uuid.UUID | None,
     arguments: JsonObject,
+    setter: Setter,
+    now: datetime,
 ) -> MadeToolTrigger:
     """A waiting ``time`` trigger of ``tool`` (its row locked by the caller) at ``due_at``, by the
     rule ``repeat``, for ``for_person_id`` (``None``: the house), with ``arguments``; flushed.
-    ``InvalidArguments`` when the arguments are not right for the tool (``trigger_arguments``), or
+    ``InvalidArguments`` when the arguments are not right for the tool (``trigger_arguments``),
     when the tool waits with its ``triggers_per_tool`` already (``not_possible``, with the
-    setting)."""
+    setting), or when the launch it stands for may not be set (``trigger_key.judged_key``: decided
+    now, as ``setter`` would ask it, and kept as its key; review N2)."""
     chars = await value(session, "trigger_argument_chars", tool)
     trigger_arguments(tool.parameters, arguments, chars)
     waiting = await session.scalar(
@@ -139,6 +141,7 @@ async def time_trigger(
             f"{_TOO_MANY}; {told('triggers_per_tool', most)}",
             setting=("triggers_per_tool", most),
         )
+    touched = await judged_key(session, tool, arguments, setter, now)
     trigger = MadeToolTrigger(
         tool_id=tool.id,
         kind="time",
@@ -149,10 +152,8 @@ async def time_trigger(
     )
     session.add(trigger)
     await session.flush()
-    # Judged now, as the program's gesture: each time it fires, level 0 alone reads this grant.
-    await keep_for_trigger(
-        session, domo_actor(), trigger.id, for_person_id, f"{MADE_PREFIX}{tool.name}"
-    )
+    # Each time it fires, level 0 alone reads this key.
+    await keep_key(session, setter, trigger.id, for_person_id, tool, touched)
     return trigger
 
 
@@ -242,6 +243,8 @@ class LaunchWhen:
                 repeat=timed.repeat,
                 for_person_id=None if person is None else person.id,
                 arguments=timed.arguments,
+                setter=await setter_of(session, scope, deps.policy_base),
+                now=now,
             )
             told: JsonObject = {"id": str(trigger.id), "when": as_local(due, zone)}
             await session.commit()

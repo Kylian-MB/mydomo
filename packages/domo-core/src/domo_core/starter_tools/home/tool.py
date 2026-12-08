@@ -87,6 +87,8 @@ FAILED = "the house failed while answering: it may or may not have done it"
 # Up to this many ids are read one by one; more are read from the whole listing.
 ONE_BY_ONE = 5
 SERVICES = {"on": "turn_on", "off": "turn_off"}
+# The keys of a service's data Home Assistant reads as the things it acts on.
+TARGET_KEYS = ("entity_id", "device_id", "area_id", "floor_id", "label_id")
 # What can be done to a thing, by its domain; any other domain has nothing to do to it.
 CAN = {
     "light": ["turn_on", "turn_off", "toggle"],
@@ -473,7 +475,11 @@ def act(given, base):
             "things": [],
             "error": "say which things (ids) and a state (on or off) or a service",
         }
-    data = given.get("data") or {}
+    # What Home Assistant reads as more targets is never taken from data: the things an act is
+    # on are those it names, the ones its launch was decided on (review N5).
+    data = {
+        key: value for key, value in (given.get("data") or {}).items() if key not in TARGET_KEYS
+    }
     by_domain = {}
     for name in ids:
         # An id without a domain is no thing of Home Assistant's: nothing is sent for it.

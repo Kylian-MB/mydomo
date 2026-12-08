@@ -1,0 +1,322 @@
+"""The ways around the launch's decision the second review found (scoped re-review of step 3,
+N1, N2, N3, N7, N9, I4): a begin passed by the grant every bundle holds on beginning, a trigger a
+program sets with a key on the whole tool, a launch that names no operation, a trigger for the
+house that nobody judges at its fire, a key that falls back to the whole tool when no thing was
+read, and the judge's answer kept for a kind of gesture whatever it is on."""
+
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any, cast
+
+from access_support import people_of
+from domo_common.sandbox_api import JsonObject
+from domo_core.access.actor import domo_actor
+from domo_core.access.decide import Verdict
+from domo_core.access.grants import keep_for_trigger
+from domo_core.access.level0 import NoRule, Question
+from domo_core.access.models import AccessGrant
+from domo_core.accounts.actors import actor_of
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.open_catalog import load_policy
+from domo_core.confirmations.decisions import Allow
+from domo_core.madetools.access_of import program_decision
+from domo_core.madetools.launch import HOUSE, ForWhom, launch
+from domo_core.madetools.means import Chain, LaunchScope, Means
+from domo_core.madetools.models import MadeTool, MadeToolTrigger
+from domo_core.madetools.program_actions import time_trigger
+from domo_core.madetools.trigger_key import Setter
+from domo_core.world.models import Place, Thing
+from fakes import FakeAsk
+from sqlalchemy import select
+from test_access_launch_things import TARGETED, _house
+from test_madetools_handover import add_tool, by_program, deps_of
+
+NOW = datetime(2026, 12, 8, 12, tzinfo=UTC)
+LOCK: JsonObject = {"do": "act", "ids": ["lock.front"]}
+
+
+def _begins(operation: str) -> Any:
+    async def program(request: Any, ask: FakeAsk) -> None:
+        await ask({"do": "begin", "operation": operation})
+
+    return program
+
+
+def _on(thing: Any) -> Question:
+    """What the judge's cache reads of a question: its things and the words from outside."""
+    return cast(
+        Question, SimpleNamespace(outside_before=False, things=(SimpleNamespace(id=thing),))
+    )
+
+
+def _beginning() -> DescribedAction:
+    return DescribedAction(
+        connector="program",
+        action_type="program.begin",
+        target=None,
+        effect="program",
+        destination="household",
+    )
+
+
+async def _thing(session_factory: Any, source: str) -> Any:
+    async with session_factory() as reader:
+        found = await reader.scalar(select(Thing.id).where(Thing.source_id == source))
+    assert found is not None
+    return found
+
+
+async def _set_at(
+    session_factory: Any, tool: MadeTool, for_person: Any, arguments: dict[str, Any], setter: Setter
+) -> MadeToolTrigger:
+    async with session_factory() as session:
+        row = await session.get(MadeTool, tool.id, with_for_update=True)
+        assert row is not None
+        trigger = await time_trigger(
+            session, row, due_at=NOW + timedelta(hours=11), repeat=None,
+            for_person_id=None if for_person is None else for_person.id, arguments=arguments,
+            setter=setter, now=NOW,
+        )  # fmt: skip
+        await session.commit()
+        return trigger
+
+
+async def _keys(session_factory: Any, trigger: MadeToolTrigger) -> list[tuple[str, str]]:
+    async with session_factory() as reader:
+        rows = await reader.execute(
+            select(AccessGrant.scope_kind, AccessGrant.scope).where(
+                AccessGrant.trigger_id == trigger.id
+            )
+        )
+        return [(kind, scope) for kind, scope in rows.all()]
+
+
+# --- N1: the grant on beginning covers no thing ---------------------------------------------------
+
+
+async def test_the_grant_every_bundle_holds_on_beginning_never_covers_the_front_door(
+    session_factory,
+):
+    # Every starting bundle holds ``program.begin``: it says programs may begin, never on what.
+    # A child's begin on the front door, or on things the gesture does not say, is not granted.
+    people, _ = await _house(session_factory, TARGETED)
+    lock = await _thing(session_factory, "lock.front")
+    sam = actor_of(people["Sam"])
+    async with session_factory() as session:
+        on_the_door = await program_decision(
+            session, sam, _beginning(), DEFAULT_POLICY, NOW, judge=None, things=[lock]
+        )
+        unread = await program_decision(
+            session, sam, _beginning(), DEFAULT_POLICY, NOW, judge=None, things_unread=True
+        )
+        # What it does say it may begin: a gesture on nothing in the house.
+        plain = await program_decision(session, sam, _beginning(), DEFAULT_POLICY, NOW, judge=None)
+    assert on_the_door != Allow()
+    assert unread != Allow()
+    assert plain == Allow()
+
+
+# --- N3: a launch that names no operation ---------------------------------------------------------
+
+
+async def test_a_child_opens_no_garage_through_a_tool_whose_operation_is_an_argument(
+    session_factory, live_clock
+):
+    # Attack: he built a "garage" tool whose operations open and close are chosen by ``action``
+    # (not the ``do`` convention). A child says « ouvre le garage »: the launch names no
+    # operation, so its things are not known, and it is never natural access.
+    people = await people_of(session_factory, ("Alex", "owner"), ("Sam", "child"))
+    operations = {
+        "open": {"says": "opens the door", "risks": ["physical"]},
+        "close": {"says": "closes the door", "risks": ["physical"]},
+    }
+    tool = await add_tool(session_factory, "garage", operations)
+    sandbox = by_program(garage=_begins("open"))
+    deps = deps_of(session_factory, live_clock, sandbox, [])
+    fired = await launch(
+        deps,
+        tool.id,
+        arguments={"action": "open"},
+        for_whom=ForWhom(people["Sam"]),
+        cause="trigger",
+    )
+    assert fired.status == "refused"
+    assert sandbox.runs == []
+
+
+# --- N2: a trigger a program sets -----------------------------------------------------------------
+
+
+async def test_a_childs_door_at_eleven_set_by_a_program_never_opens(session_factory, live_clock):
+    # Attack: « à 23 h, déverrouille la porte d'entrée » by a child; the model writes a program
+    # that times the home tool on the lock (``domo.act("tool.launch_when")``, ``domo.later``).
+    # Decided when it is set: no key on the whole tool; at 23:00 nothing opens.
+    people, tool = await _house(session_factory, TARGETED)
+    async with session_factory() as session:
+        policy = await load_policy(session, DEFAULT_POLICY)
+    sam = actor_of(people["Sam"])
+    setter = Setter(actor=sam, judge=None, outside_before=False, policy_base=policy)
+    trigger = await _set_at(session_factory, tool, people["Sam"], LOCK, setter)
+    assert ("type", "made.home") not in await _keys(session_factory, trigger)
+    sandbox = by_program(home=_begins("act"))
+    deps = deps_of(session_factory, live_clock, sandbox, [])
+    fired = await launch(
+        deps, tool.id, arguments=LOCK, for_whom=ForWhom(people["Sam"]), cause="trigger",
+        trigger_id=trigger.id,
+    )  # fmt: skip
+    assert fired.status == "refused"
+    assert sandbox.runs == []
+
+
+async def test_a_program_s_trigger_in_a_turn_is_judged_by_that_turn(session_factory):
+    # In a person's turn, the turn's judge decides the launch a program times: his no sets
+    # nothing.
+    people, tool = await _house(session_factory, TARGETED)
+    asked: list[str] = []
+
+    async def judge(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
+        asked.append(action.action_type)
+        return Verdict("do_not", reason="not at night")
+
+    async with session_factory() as session:
+        policy = await load_policy(session, DEFAULT_POLICY)
+    setter = Setter(actor=actor_of(people["Dana"]), judge=judge, outside_before=False,
+                    policy_base=policy)  # fmt: skip
+    try:
+        await _set_at(session_factory, tool, people["Dana"], LOCK, setter)
+    except Exception as refused:
+        assert getattr(refused, "code", None) == "not_possible"
+    else:
+        raise AssertionError("set")
+    assert asked == ["made.home"]
+    async with session_factory() as reader:
+        assert list(await reader.scalars(select(MadeToolTrigger))) == []
+
+
+# --- N9: no thing read when it is set -------------------------------------------------------------
+
+
+async def test_a_trigger_on_a_room_not_known_yet_keeps_no_key_on_the_whole_tool(
+    session_factory, live_clock
+):
+    # Attack: a child's nightly « ouvre le garage » set before the garage exists in the world
+    # touches nothing; after the sync the room holds the garage door. Its key covers none.
+    people, tool = await _house(session_factory, TARGETED)
+    async with session_factory() as session:
+        policy = await load_policy(session, DEFAULT_POLICY)
+    sam = actor_of(people["Sam"])
+    garage: JsonObject = {"do": "act", "place": "Garage"}
+    setter = Setter(actor=sam, judge=None, outside_before=False, policy_base=policy)
+    trigger = await _set_at(session_factory, tool, people["Sam"], garage, setter)
+    assert await _keys(session_factory, trigger) == []
+    async with session_factory() as writer:
+        room = Place(name="Garage", names=[], pinned=[])
+        writer.add(room)
+        await writer.flush()
+        writer.add(
+            Thing(
+                tool_id=tool.id,
+                source_id="cover.garage_door",
+                kind="garage",
+                place_id=room.id,
+                names=[],
+                can=["open_cover"],
+                pinned=[],
+                state={"state": "closed"},
+            )  # fmt: skip
+        )
+        await writer.commit()
+    sandbox = by_program(home=_begins("act"))
+    deps = deps_of(session_factory, live_clock, sandbox, [])
+    fired = await launch(
+        deps, tool.id, arguments=garage, for_whom=ForWhom(people["Sam"]), cause="trigger",
+        trigger_id=trigger.id,
+    )  # fmt: skip
+    assert fired.status == "refused"
+    assert sandbox.runs == []
+
+
+# --- N7: a trigger for the house fires by its key alone -------------------------------------------
+
+
+async def test_a_house_trigger_fires_by_its_key_alone(session_factory, live_clock):
+    # Attack: a trigger for the house keeps a key on the lamp; its arguments then name the front
+    # door (a wake whose words came from outside had him set « unlock it at 3:00 »). At the fire,
+    # nobody judges: what the key does not cover does not go.
+    _, tool = await _house(session_factory, TARGETED)
+    lamp = await _thing(session_factory, "light.living")
+    async with session_factory() as writer:
+        trigger = MadeToolTrigger(tool_id=tool.id, kind="time", due_at=NOW, arguments=LOCK)
+        writer.add(trigger)
+        await writer.flush()
+        await keep_for_trigger(writer, domo_actor(), trigger.id, None, "made.home", things=[lamp])
+        await writer.commit()
+    sandbox = by_program(home=_begins("act"))
+    deps = deps_of(session_factory, live_clock, sandbox, [])
+    fired = await launch(
+        deps, tool.id, arguments=LOCK, for_whom=ForWhom(HOUSE.person), cause="trigger",
+        trigger_id=trigger.id,
+    )  # fmt: skip
+    assert fired.status == "refused"
+    assert sandbox.runs == []
+
+
+async def test_his_idea_of_a_house_trigger_after_words_from_outside_is_judged_when_set(
+    session_factory,
+):
+    # His own idea, after words from outside, to unlock the front door for the house: judged
+    # when it is set (his case of an idea); the judge silent, his fallback does not do it.
+    _, tool = await _house(session_factory, TARGETED)
+    async with session_factory() as session:
+        policy = await load_policy(session, DEFAULT_POLICY)
+    asked: list[bool] = []
+
+    async def judge(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
+        asked.append(question.outside_before)
+        return Verdict("do_not", reason="")
+
+    setter = Setter(actor=domo_actor(), judge=judge, outside_before=True, policy_base=policy,
+                    idea=True)  # fmt: skip
+    try:
+        await _set_at(session_factory, tool, None, LOCK, setter)
+    except Exception as refused:
+        assert getattr(refused, "code", None) == "not_possible"
+    else:
+        raise AssertionError("set")
+    assert asked == [True]
+
+
+# --- I4: the judge's answer is kept for what it read ----------------------------------------------
+
+
+async def test_a_do_on_the_lamp_never_answers_for_the_door(session_factory, live_clock):
+    people, tool = await _house(session_factory, TARGETED)
+    lamp = await _thing(session_factory, "light.living")
+    lock = await _thing(session_factory, "lock.front")
+    asked: list[object] = []
+
+    async def judge(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
+        asked.append(question.things)
+        return Verdict("do")
+
+    deps = deps_of(session_factory, live_clock, by_program(), [])
+    scope = LaunchScope(
+        tool_name="home", tool_id=tool.id, for_whom=ForWhom(people["Dana"]),
+        actor=actor_of(people["Dana"]), depth=0, chain=Chain(judge=judge), waited=True,
+        path=("home",),
+    )  # fmt: skip
+    once = Means(deps, scope)._judge()  # pyright: ignore[reportPrivateUsage]
+    assert once is not None
+    action = _beginning()
+    why = NoRule(("no grant covers it",))
+    on_lamp = cast(
+        Question, SimpleNamespace(outside_before=False, things=(SimpleNamespace(id=lamp),))
+    )
+    on_door = cast(
+        Question, SimpleNamespace(outside_before=False, things=(SimpleNamespace(id=lock),))
+    )
+    await once(on_lamp, why, action)
+    await once(on_lamp, why, action)
+    await once(on_door, why, action)
+    assert len(asked) == 2
