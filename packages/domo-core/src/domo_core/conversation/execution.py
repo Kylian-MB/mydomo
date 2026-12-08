@@ -116,6 +116,7 @@ from domo_common.timing import Steps, timing_logger
 from sqlalchemy import select
 
 from domo_core.access.actor import Actor, actor_label, domo_actor
+from domo_core.access.caps import count_done
 from domo_core.access.chain import ChainBasis
 from domo_core.access.decide import OWNER_FIRST_WHY, Approver, Go
 from domo_core.access.decide import Ask as AccessAsk
@@ -222,6 +223,8 @@ RISKY_ACTS_TOLD: Final = (
 
 # How long a tool may take to describe a call, and then to run it (see ``execute_allowed``).
 _TOOL_SECONDS: Final = 60.0
+# The longest counting an act done may take (``_count_done``).
+_COUNT_SECONDS: Final = 5.0
 # How long reading the person again before a call may take (see ``read_the_person_again``), and
 # reading the rights for the barrier's decision (see ``_decide_now``).
 _CHECK_SECONDS: Final = 15.0
@@ -350,7 +353,13 @@ def _timed_out(tool_name: str, action_type: str) -> ActionRecord:
 
 
 async def execute_allowed(
-    tool: InternalTool, tool_name: str, action_type: str, arguments: JsonObject, ctx: ToolContext
+    tool: InternalTool,
+    tool_name: str,
+    action_type: str,
+    arguments: JsonObject,
+    ctx: ToolContext,
+    *,
+    counted: DescribedAction | None = None,
 ) -> ActionRecord:
     """Run a call the barrier allowed. Whatever goes wrong becomes the action's status; a tool
     that does not answer within ``_TOOL_SECONDS`` is given up on (``failed``, reason
@@ -358,7 +367,9 @@ async def execute_allowed(
     that managed a pending request names it (``ToolOutcome.confirmation_id``): the record carries
     it, so that the request's card is shown under the reply. A tool whose call is stored under
     another type of action than its own says which (``ToolOutcome.recorded_as``: the rest of a
-    chain continued that runs at once is a chain that ran at once, ``chain.run``)."""
+    chain continued that runs at once is a chain that ran at once, ``chain.run``). A call done
+    for a person (``counted``, its described action) counts in the locks with a number of times
+    that cover it (``access.caps.count_done``, review W8)."""
     outcome: ToolOutcome | None = None
     seconds = math.inf if isinstance(tool, BoundsItsOwnSteps) else _TOOL_SECONDS
     with anyio.move_on_after(seconds):
@@ -398,6 +409,8 @@ async def execute_allowed(
         # words (``ToolOutcome.source``: else, "not known which").
         kind: OutsideKind = "program" if tool.action_type == PROGRAM_RUN else "tool"
         ctx.raise_outside_text(kind, outcome.source)
+    if outcome.status == "done" and counted is not None:
+        await _count_done(tool, arguments, ctx, counted)
     result: JsonObject = {"status": outcome.status}
     result.update((key, value) for key, value in outcome.model_result.items() if key != "status")
     return ActionRecord(
@@ -409,6 +422,26 @@ async def execute_allowed(
         card=outcome.card,
         card_once=outcome.card_once,
     )
+
+
+async def _count_done(
+    tool: InternalTool, arguments: JsonObject, ctx: ToolContext, action: DescribedAction
+) -> None:
+    """The act done counts for the person of the turn (``access.caps.count_done``); a count that
+    cannot be written is logged, the act being done."""
+    with anyio.move_on_after(_COUNT_SECONDS):
+        try:
+            things: tuple[uuid.UUID, ...] = ()
+            if isinstance(tool, access_step.TouchesThings):
+                things, _ = await tool.touched(arguments, ctx)
+            async with ctx.session_factory() as session:
+                await count_done(session, ctx.actor, action, ctx.policy, ctx.clock(), things)
+                await session.commit()
+            return
+        except Exception as error:
+            logger.error("An act done could not be counted (%s)", type(error).__name__)
+            return
+    logger.error("Counting an act done took too long")
 
 
 def _cut(idea_reason: str | None) -> str | None:
@@ -1570,15 +1603,18 @@ async def _through_access(
         # What it carries is judged inside it: Domo's raise goes to that judgement (F15).
         ctx.ask_more = raised
         try:
-            record = await execute_allowed(tool, tool_name, action.action_type, arguments, ctx)
+            record = await execute_allowed(
+                tool, tool_name, action.action_type, arguments, ctx, counted=action
+            )
         finally:
             ctx.ask_more = None
     elif is_made(action.action_type):
         # A launch of one of his tools runs on a copy of the context that says who it was
         # decided for: several launches of one answer run at the same time.
         record = await execute_allowed(
-            tool, tool_name, action.action_type, arguments, replace(ctx, judged_as=actor)
-        )
+            tool, tool_name, action.action_type, arguments, replace(ctx, judged_as=actor),
+            counted=action,
+        )  # fmt: skip
     else:
         run_ctx = (
             replace(ctx, described_action=action) if action.action_type in WARNED_FACTS else ctx
@@ -1586,7 +1622,9 @@ async def _through_access(
         # Who it was decided for, while it runs: whom the tool records as having acted.
         run_ctx.judged_as = actor
         try:
-            record = await execute_allowed(tool, tool_name, action.action_type, arguments, run_ctx)
+            record = await execute_allowed(
+                tool, tool_name, action.action_type, arguments, run_ctx, counted=action
+            )
         finally:
             run_ctx.judged_as = None
     steps.done("ran")
@@ -1663,7 +1701,9 @@ async def _their_cost_weighed(
             return await _recorded(ctx, reply_id, record, idea_reason=idea_reason)
         if held is None:
             run_ctx = replace(ctx, judged_as=actor) if is_made(action.action_type) else ctx
-            ran = await execute_allowed(tool, tool_name, action.action_type, arguments, run_ctx)
+            ran = await execute_allowed(
+                tool, tool_name, action.action_type, arguments, run_ctx, counted=action
+            )
             record = _told_after(ran, waiting_for.cost)
             stored = await _recorded(
                 ctx, reply_id, record, action=action, actor=actor, idea_reason=idea_reason

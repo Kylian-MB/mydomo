@@ -75,6 +75,8 @@ class Bounds:
     times: int | None = None
     per: Literal["day", "week", "month"] | None = None
     on_site: bool = False
+    # A lock's alone: it holds for a stay longer than that, or with no end (review W8).
+    stay_days_at_most: int | None = None
 
 
 NO_BOUNDS: Final = Bounds()
@@ -223,6 +225,10 @@ async def set_lock(
         reason=reason,
         set_by=actor_label(by),
         ask_first_of=by.person_id if ask_me_first else None,
+        times=bounds.times,
+        per=bounds.per,
+        amount_cents_at_most=bounds.amount_cents_at_most,
+        stay_days_at_most=bounds.stay_days_at_most,
         **_bounds(bounds),
     )
     session.add(row)

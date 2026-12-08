@@ -8,7 +8,10 @@
   model's key in the code. A grant on an operation (``<tool id>:<operation>``) is what was a
   standing agreement (design of step 3, part 3.8): that operation's cost passes without a yes.
 * ``access_locks``: what they may not do, with the same bounds; "ask me first" (``ask_first_of``)
-  is a lock the setter's yes opens.
+  is a lock the setter's yes opens. A lock may hold only past a cap, in code (review W8): a number
+  of times (in all, or per calendar day, week or month), an amount, a stay of so many days.
+* ``access_lock_uses``: each act a lock with a number of times covered and let go, for whom it
+  was done (the assistant's acts in their turn count with theirs).
 * ``person_roles``: the roles a person holds, several at once. A role is a named bundle of grants
   and locks (``people.models.MadeRole``, table ``roles``); the three starting ones are marked
   ``starting`` and never removed.
@@ -154,6 +157,11 @@ class AccessLock(_Rule, Base):
         ),
         Index("ix_access_locks_person_id", "person_id", postgresql_where=text("ended_at IS NULL")),
         Index("ix_access_locks_role_id", "role_id", postgresql_where=text("ended_at IS NULL")),
+        CheckConstraint("times >= 1", name="times_positive"),
+        CheckConstraint("per IN ('day', 'week', 'month')", name="per_values"),
+        CheckConstraint("per IS NULL OR times IS NOT NULL", name="per_needs_times"),
+        CheckConstraint("amount_cents_at_most >= 0", name="amount_positive"),
+        CheckConstraint("stay_days_at_most >= 0", name="stay_positive"),
     )
 
     # The setter of an "ask me first"; once removed, null: the lock stays, a plain one.
@@ -163,6 +171,28 @@ class AccessLock(_Rule, Base):
     # The name the person it is on had when they were forgotten (``people.forget``): the lock
     # stays with their emptied record, and this is how it is known again (decisions 0009, 0018).
     forgotten_name: Mapped[str | None]
+    # Caps (review W8): the lock holds once ``times`` acts it covers were done for the person, in
+    # all or in the calendar ``per`` of now (``access_lock_uses``); for a cost over
+    # ``amount_cents_at_most`` or not known; for a stay over ``stay_days_at_most`` days or with
+    # no end. With none, it always holds.
+    times: Mapped[int | None]
+    per: Mapped[str | None]
+    amount_cents_at_most: Mapped[int | None]
+    stay_days_at_most: Mapped[int | None]
+
+
+class AccessLockUse(Base):
+    """An act a lock with a number of times covered and let go, for ``person_id``."""
+
+    __tablename__ = "access_lock_uses"
+    __table_args__ = (
+        Index("ix_access_lock_uses_lock_id_person_id_at", "lock_id", "person_id", "at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=func.gen_random_uuid())
+    lock_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("access_locks.id", ondelete="CASCADE"))
+    person_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("persons.id", ondelete="CASCADE"))
+    at: Mapped[datetime]
 
 
 class PersonRole(Base):

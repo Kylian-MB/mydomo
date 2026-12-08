@@ -145,6 +145,8 @@ class Rule:
     ask_first_of: UUID | None = None
     on_site: bool = False
     set_by: UUID | None = None
+    # A lock's caps (review W8): it holds only past them (``_lock_holds``).
+    stay_days_at_most: int | None = None
 
 
 @dataclass(frozen=True)
@@ -175,6 +177,10 @@ class Question:
     directive_refused: bool = False
     told_irreversible: bool = False
     amount_cents: int | None = None
+    # The stay an act gives (an invitation, a role given): ``stay_days`` days, ``None`` with no
+    # end; nothing when ``gives_a_stay`` is false.
+    gives_a_stay: bool = False
+    stay_days: int | None = None
     now: datetime | None = None
     unknown_things: bool = False
     # A gesture in the house whose things are not known (an operation that declares none, a
@@ -294,7 +300,52 @@ def _lock_holds(rule: Rule, question: Question) -> bool:
         return True
     if not _in_time(rule, question.now):
         return False
-    return not (rule.present_person is not None and _present(rule, question))
+    if rule.present_person is not None and _present(rule, question):
+        return False
+    return _past_a_cap(rule, question)
+
+
+def _capped(rule: Rule) -> bool:
+    return (
+        rule.times is not None
+        or rule.amount_cents_at_most is not None
+        or rule.stay_days_at_most is not None
+    )
+
+
+def _past_a_cap(rule: Rule, question: Question) -> bool:
+    """Whether a lock with caps holds, in code (review W8): one cap passed is enough. A number of
+    times holds once that many were done (``used``, counted beforehand); an amount for a cost
+    over it or not known; a stay for one longer or with no end. A lock with none always holds."""
+    if not _capped(rule):
+        return True
+    if rule.times is not None and rule.used >= rule.times:
+        return True
+    cap = rule.amount_cents_at_most
+    costs = question.effect.costs or question.amount_cents is not None
+    if cap is not None and costs and (question.amount_cents is None or question.amount_cents > cap):
+        return True
+    stay = rule.stay_days_at_most
+    return (
+        stay is not None
+        and question.gives_a_stay
+        and (question.stay_days is None or question.stay_days > stay)
+    )
+
+
+def counted_locks(question: Question) -> tuple[UUID, ...]:
+    """The locks with a number of times that cover the act, on it or on one of its things, and
+    let it go: each counts one more act (``access.caps.count_done``)."""
+    found: list[UUID] = []
+    for rule in question.rules:
+        if rule.kind != "lock" or rule.times is None or rule.id in found:
+            continue
+        covered = _covers(rule, question, None) or any(
+            _covers(rule, question, thing) for thing in question.things
+        )
+        if covered and not _lock_holds(rule, question):
+            found.append(rule.id)
+    return tuple(found)
 
 
 def _grant_holds(rule: Rule, question: Question) -> bool:

@@ -45,7 +45,13 @@ from domo_core.access.level0 import (
     Whose,
 )
 from domo_core.access.marks import by_hand, danger
-from domo_core.access.models import STARTING_ROLES, AccessGrant, AccessLock, PersonRole
+from domo_core.access.models import (
+    STARTING_ROLES,
+    AccessGrant,
+    AccessLock,
+    AccessLockUse,
+    PersonRole,
+)
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import (
     CLOSED_TO_DOMO,
@@ -416,6 +422,25 @@ async def times_used(
     return found or 0
 
 
+async def lock_uses(
+    session: AsyncSession, row: AccessLock, person_id: UUID | None, local_now: datetime
+) -> int:
+    """How many acts the lock ``row`` covered and let go for ``person_id`` (``access_lock_uses``),
+    in all or in its calendar period of now; none for who is not a person. The code counts."""
+    if person_id is None:
+        return 0
+    found = await session.scalar(
+        select(func.count())
+        .select_from(AccessLockUse)
+        .where(
+            AccessLockUse.lock_id == row.id,
+            AccessLockUse.person_id == person_id,
+            *([] if row.per is None else [AccessLockUse.at >= period_start(row.per, local_now)]),
+        )
+    )
+    return found or 0
+
+
 def _as_rule(row: AccessGrant | AccessLock, used: int = 0) -> Rule:
     hours = (
         None if row.hours_from is None or row.hours_to is None else (row.hours_from, row.hours_to)
@@ -447,6 +472,10 @@ def _as_rule(row: AccessGrant | AccessLock, used: int = 0) -> Rule:
         kind="lock",
         ask_first_of=row.ask_first_of,
         set_by=_person_of(row.set_by),
+        times=row.times,
+        used=used,
+        amount_cents_at_most=row.amount_cents_at_most,
+        stay_days_at_most=row.stay_days_at_most,
         **common,  # type: ignore[arg-type]
     )
 
@@ -520,11 +549,18 @@ async def rules_of(
             if not _counts(row, grant_ids):
                 continue
             used = 0
+            at = local_now or datetime.now(UTC)
             if isinstance(row, AccessGrant):
-                at = local_now or datetime.now(UTC)
                 used = await times_used(session, row, at, not_counting)
+            elif row.times is not None:
+                used = await lock_uses(session, row, who.person_id, at)
             rules.append(_as_rule(row, used))
     return tuple(rules)
+
+
+def _days(value: object) -> int | None:
+    """A stay's days as a fact gives them; ``None`` for no end (or a fact not of its kind)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 async def told_irreversible(session: AsyncSession, who: Who, action_type: str) -> bool:
@@ -616,6 +652,8 @@ async def gather(
         told_irreversible=effect.irreversible
         and await told_irreversible(session, who, action.action_type),
         amount_cents=asking.amount_cents,
+        gives_a_stay="days" in action.facts,
+        stay_days=_days(action.facts.get("days")),
         # The household's local time.
         now=local_now,
         unknown_things=unknown,

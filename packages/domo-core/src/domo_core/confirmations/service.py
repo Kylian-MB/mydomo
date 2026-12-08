@@ -1276,6 +1276,7 @@ async def _run_and_settle(
                 said=None,
                 said_later=(),
             ),
+            counted=action,
         )
         record = replace(record, confirmation_id=c.id)
         outcome: Literal["executed", "failed"] = "executed" if record.status == "done" else "failed"

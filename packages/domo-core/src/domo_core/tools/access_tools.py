@@ -108,6 +108,12 @@ def _bounds(arguments: JsonObject) -> Bounds:
         raise InvalidArguments("invalid", "times is at least 1")
     if amount is not None and (not isinstance(amount, int) or amount < 0):
         raise InvalidArguments("invalid", "amount_cents is a whole number")
+    per = arguments.get("per")
+    if per is not None and (per not in ("day", "week", "month") or times is None):
+        raise InvalidArguments("invalid", "per is day, week or month, with times")
+    stay = arguments.get("stay_days")
+    if stay is not None and (not isinstance(stay, int) or isinstance(stay, bool) or stay < 0):
+        raise InvalidArguments("invalid", "stay_days is a whole number")
     # Told in hours, kept in minutes of the day (``access_grants.hours_from``, level 0).
     span = (
         None if hours is None else (cast(list[int], hours)[0] * 60, cast(list[int], hours)[1] * 60)
@@ -119,6 +125,8 @@ def _bounds(arguments: JsonObject) -> Bounds:
         words=_str(arguments, "their_words"),
         amount_cents_at_most=amount,
         times=times,
+        per=per,  # type: ignore[arg-type]
+        stay_days_at_most=stay,
     )
 
 
@@ -195,10 +203,14 @@ class _Write:
                 "type": "boolean",
                 "description": "The one who sets it is asked first instead",
             }
+            properties["per"] = {"enum": ["day", "week", "month"], "description": "times per"}
+            properties["stay_days"] = {"type": "integer", "minimum": 0}
             description = (
                 "Lock what someone (a person, a role, everyone, someone you do not recognise) may "
                 "not do, whatever else they hold: on a thing, a room, a kind, one of your actions "
-                "or everything, with an end, hours or days if said; or ask_me_first."
+                "or everything, with an end, hours or days if said; or ask_me_first. A cap makes "
+                "it hold only past it: times (per), amount_cents, stay_days (a stay longer or "
+                "endless)."
             )
         self.definition = ToolDefinition(
             name="access_give" if kind == "give" else "lock_set",
@@ -214,7 +226,7 @@ class _Write:
 
     def _check(self, arguments: JsonObject) -> None:
         allowed = set(_WHO) | set(_WHAT) | set(_BOUNDS) | set(_TEXTS)
-        allowed |= {"on_site"} if self._kind == "give" else {"ask_me_first"}
+        allowed |= {"on_site"} if self._kind == "give" else {"ask_me_first", "per", "stay_days"}
         if set(arguments) - allowed or _str(arguments, "reason") is None:
             raise InvalidArguments("invalid", "see the parameters; reason is required")
         if self._kind == "give" and (
@@ -395,6 +407,13 @@ def _shown(row: AccessGrant | AccessLock) -> JsonObject:
         shown["days"] = list(row.weekdays)
     if isinstance(row, AccessLock) and row.ask_first_of is not None:
         shown["ask_first"] = True
+    caps = {
+        "times": row.times,
+        "per": row.per,
+        "amount_cents": row.amount_cents_at_most,
+        "stay_days": row.stay_days_at_most if isinstance(row, AccessLock) else None,
+    }
+    shown.update((name, value) for name, value in caps.items() if value is not None)
     return shown
 
 

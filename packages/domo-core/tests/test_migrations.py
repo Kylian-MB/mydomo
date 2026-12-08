@@ -95,6 +95,7 @@ ALL_TABLES = {
     # Access: grants, locks, the roles a person holds, the judge's verdicts (0087).
     "access_grants",
     "access_locks",
+    "access_lock_uses",
     "person_roles",
     "access_verdicts",
 }
