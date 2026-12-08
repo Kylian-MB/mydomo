@@ -192,6 +192,18 @@ async def test_an_unsure_voice_proves_who_it_is_for_the_door(session, house):
     assert isinstance(outcome, Ask) and outcome.ask == "proof" and outcome.approver == "self"
 
 
+async def test_an_unsure_voice_that_invites_proves_who_it_is(session, house):
+    # B6 (R15, R77): an invitation opens the house: from a voice the house is not sure of, the
+    # judge's doubt on who speaks asks a proof, never a plain yes of the same voice.
+    judge = FakeJudge(Verdict("ask", doubt="who"))
+    unsure = _actor(house["alex"], standing="unsure")
+    invite = DescribedAction("core", "household.invite", "Tom", "write", "household", {})
+    outcome = await decide_now(
+        session, Asking(unsure, "voice", house["hall"].id), invite, POLICY, judge, NOW
+    )
+    assert isinstance(outcome, Ask) and (outcome.ask, outcome.approver) == ("proof", "self")
+
+
 async def test_someone_elses_room_asks_its_owner(session, house):
     judge = FakeJudge(Verdict("ask"))
     asking = Asking(_actor(house["alex"]), "voice", house["living"].id, things=(house["desk"].id,))

@@ -21,7 +21,7 @@ Five steps at most and one model call at most (part 7): each answer counts them.
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Literal
+from typing import Final, Literal
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -99,9 +99,18 @@ class _Count:
         self.seen.append(name)
 
 
+# What opens the house to someone (an invitation, bringing someone back, a role): from a voice the
+# house is not sure of, a proof (B6, ledger R15 and R77).
+_OPENS_THE_HOUSE: Final = frozenset(
+    {"household.invite", "household.invite_again", "household.bring_back", "household.change_role"}
+)
+
+
 def _sensitive(question: Question) -> bool:
     effect = question.effect
     if effect.costs or effect.irreversible or effect.outward or question.whose == "other":
+        return True
+    if effect.opens_rights or question.action_type in _OPENS_THE_HOUSE:
         return True
     return any(
         thing.danger != "no" or thing.whose() not in (None, question.who.person_id)
