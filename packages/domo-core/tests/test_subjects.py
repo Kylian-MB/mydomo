@@ -158,14 +158,13 @@ async def test_a_person_being_removed_does_not_answer_for_it(session: AsyncSessi
     assert await concerned_of(session, given, removal, NOW) == owner.id
 
 
-async def test_a_child_s_thing_under_an_adult_s_agreement_goes_to_the_owner(
-    session: AsyncSession,
-):
-    owner = await person(session, "Alex", "owner")
+async def test_a_child_s_thing_is_theirs_to_answer_whatever_its_type(session: AsyncSession):
+    # Review W6: no list of types puts an adult in a child's place; access decides who else says
+    # yes (``access.decide``).
+    await person(session, "Alex", "owner")
     paul = await person(session, "Paul", "child")
     given = Subject("invitee:sam", paul.id)
-    assert await concerned_of(session, given, action("household.invite"), NOW) == owner.id
-    # What no adult has to agree to for a child stays the child's.
+    assert await concerned_of(session, given, action("household.invite"), NOW) == paul.id
     assert await concerned_of(session, Subject("plan:1", paul.id), action("plan.set"), NOW) == (
         paul.id
     )

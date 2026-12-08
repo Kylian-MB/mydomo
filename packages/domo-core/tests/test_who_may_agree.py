@@ -12,7 +12,7 @@ from typing import Any
 import domo_core
 from access_support import yes_to
 from domo_core.access.actor import Actor, domo_actor
-from domo_core.actions.catalog import DEFAULT_POLICY, an_adult_agrees_for
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.chain import RestAsked
 from domo_core.confirmations.decisions import Allow
@@ -155,11 +155,9 @@ async def test_his_chain_sent_back_for_a_plain_yes_waits_for_the_owner(session_f
     assert may_decide(request, alex, LIVE) and not may_decide(request, dana, LIVE)
 
 
-def test_one_rule_says_when_an_adult_agrees_for_a_child():
-    assert an_adult_agrees_for(True, "household.invite")
-    assert not an_adult_agrees_for(True, "device.remove")
-    assert not an_adult_agrees_for(False, "household.invite")
-    # Neither level 0 nor who answers for a thing branch on a role's name for it.
+def test_no_rule_branches_on_a_role_for_who_agrees():
+    # Review W6: no list of types puts an adult in a child's place. Neither level 0 nor who
+    # answers for a thing branch on a role's name for it.
     for module in ("access/level0.py", "access/decide.py", "actions/subjects.py"):
         assert 'role == "child"' not in (SOURCE / module).read_text(encoding="utf-8"), module
 

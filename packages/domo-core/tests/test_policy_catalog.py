@@ -12,9 +12,9 @@ from uuid import uuid4
 import domo_core
 import pytest
 from domo_core.access.actor import ROLES, Actor, as_role
+from domo_core.actions import catalog
 from domo_core.actions.catalog import (
     ACTION_FACTS,
-    ADULT_AGREES_FOR_A_CHILD,
     ALLOWED_ACTIONS,
     CHANGES_NOTHING,
     DEFAULT_POLICY,
@@ -737,26 +737,10 @@ def test_a_silent_action_is_shown_only_while_it_waits_for_a_yes():  # Task 8
     assert shown("note.leave", "done") and shown("agreement.keep", "done")
 
 
-def test_a_child_needs_an_adult_for_the_same_types_as_before_and_their_keys():
-    assert {
-        "household.cancel_invitation",
-        "household.invite",
-        # A new link for an invitation is inviting (2026-11-16).
-        "household.invite_again",
-        "household.change_role",
-        "household.remove",
-        "household.leave",
-        "household.bring_back",
-        "model.rekey",
-        # A child adds, shares or limits a key of their own, or gives its admin key, with an
-        # adult's agreement (0.6.0).
-        "key.add",
-        "key.share",
-        "spending.limit",
-        "key.admin",
-    } == ADULT_AGREES_FOR_A_CHILD
-    assert ADULT_AGREES_FOR_A_CHILD.isdisjoint(OWNER_ONLY_ACTIONS)
-    assert ADULT_AGREES_FOR_A_CHILD <= KNOWN_ACTIONS
+def test_no_fixed_rule_says_an_adult_agrees_for_a_child():
+    # Review W6: who agrees for a child is access's to decide, never a list of types.
+    assert not hasattr(catalog, "ADULT_AGREES_FOR_A_CHILD")
+    assert not hasattr(catalog, "an_adult_agrees_for")
 
 
 # --- the choices of models (0.6.0) ---------------------------------------------------------------
@@ -779,7 +763,6 @@ def test_domo_s_choices_change_nothing_and_the_level_of_a_model_is_the_owners():
     assert dict(ACTION_FACTS["models.choose"]) == {"own_key": "boolean"}
     assert dict(ACTION_FACTS["models.step_up"]) == {}
     assert dict(ACTION_FACTS["models.set_level"]) == {}
-    assert not {"models.choose", "models.step_up", "models.set_level"} & ADULT_AGREES_FOR_A_CHILD
 
 
 def test_each_member_has_their_own_keys():
@@ -801,8 +784,6 @@ def test_each_member_has_their_own_keys():
     # A guest brings a key of their own, and takes it away, but shares none.
     assert {"key.add", "model.rekey", "key.remove"} <= ALLOWED_ACTIONS["guest"]
     assert "key.share" not in ALLOWED_ACTIONS["guest"]
-    # Removing one's own key needs nobody's agreement.
-    assert "key.remove" not in ADULT_AGREES_FOR_A_CHILD
 
 
 def test_the_house_rules_on_the_keys_are_the_owners_and_can_be_given():
@@ -814,11 +795,10 @@ def test_the_house_rules_on_the_keys_are_the_owners_and_can_be_given():
     assert action not in OWNER_ONLY_ACTIONS
     assert needs_the_judge(action)
     assert dict(ACTION_FACTS[action]) == {}
-    assert action not in ADULT_AGREES_FOR_A_CHILD
 
 
 def test_each_member_limits_their_own_keys():
-    # Every member's, a guest's too, judged; a child's waits for an adult's agreement.
+    # Every member's, a guest's too, judged.
     action = "spending.limit"
     for role in ("owner", "adult", "child", "guest"):
         assert action in ALLOWED_ACTIONS[role]
@@ -826,7 +806,6 @@ def test_each_member_limits_their_own_keys():
     assert needs_the_judge(action)
     # The key is told by its kind and its giver, for whoever says yes to it.
     assert dict(ACTION_FACTS[action]) == {"key_kind": "text", "key_of": "text"}
-    assert action in ADULT_AGREES_FOR_A_CHILD
 
 
 def test_what_domo_costs_is_everyone_s_and_the_admin_key_a_member_s():
@@ -838,11 +817,10 @@ def test_what_domo_costs_is_everyone_s_and_the_admin_key_a_member_s():
             assert action in ALLOWED_ACTIONS[role]
     assert "spending.show" in ALLOWED_ACTIONS["guest"]
     assert "models.refresh" not in ALLOWED_ACTIONS["guest"]
-    # The admin key of one's own key is judged, a member's (an adult agrees for a child), and
+    # The admin key of one's own key is judged, a member's, and
     # whoever says yes reads which key it is.
     assert needs_the_judge("key.admin")
     assert "key.admin" not in ALLOWED_ACTIONS["guest"]
-    assert "key.admin" in ADULT_AGREES_FOR_A_CHILD
     assert dict(ACTION_FACTS["key.admin"]) == {"key_kind": "text", "key_of": "text"}
 
 
@@ -856,7 +834,6 @@ def test_each_person_changes_their_own_texts_and_nobody_someone_elses():
         for role in ROLES:
             assert action in ALLOWED_ACTIONS[role]
         assert action not in OWNER_ONLY_ACTIONS
-        assert action not in ADULT_AGREES_FOR_A_CHILD
         assert needs_the_judge(action) is (action != "texts.find")
     for action in OWN_TEXT_ACTIONS - {"texts.language"}:
         assert dict(ACTION_FACTS[action]) == {}
@@ -938,7 +915,6 @@ def test_who_goes_out_and_handles_accounts_by_default():
         assert needs_the_judge(action_type), action_type
     # Sharing a house account is the owner's alone, whatever a right says.
     assert {action for action in every_outward if action in OWNER_ONLY_ACTIONS} == {"account.share"}
-    assert not every_outward & ADULT_AGREES_FOR_A_CHILD
 
 
 def test_the_voice_types_are_known_and_a_guest_may_stop_listening():  # voice, spec 6.2, 6.5, 6.9

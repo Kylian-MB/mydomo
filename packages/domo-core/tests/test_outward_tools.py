@@ -23,7 +23,7 @@ from domo_core.access.grants import NotAllowed
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import DEFAULT_POLICY, OWNER_ONLY_ACTIONS, is_silent
-from domo_core.actions.subjects import Subject, concerned_of, subject_of
+from domo_core.actions.subjects import HOUSE, Subject, concerned_of, subject_of
 from domo_core.audit.models import AuditEntry
 from domo_core.confirmations.service import decide_confirmation, requester_context
 from domo_core.conversation.execution import handle_tool_call
@@ -598,10 +598,10 @@ async def test_what_the_owner_removed_is_told_when_it_is_asked_again(
     alex, sam, _, _ = await household(session_factory)
     await run("account_ask", context(alex, session_factory), **ACCOUNT)
     removing = {"name": "lights", "for": "house"}
-    # Only whoever gave it, or the owner.
-    assert (await refused("account_remove", context(sam, session_factory), **removing)).code == (
-        "not_possible"
-    )
+    # Sam's removal of the house's is the house's thing: access asks the owner (review W6).
+    sams = context(sam, session_factory)
+    taken = await TOOLS["account_remove"].describe(removing, sams.actor, sams)
+    assert subject_of(taken, None, sam.id).belongs_to == HOUSE
     done = await run("account_remove", later(context(alex, session_factory), 1), **removing)
     assert done.card == {"key": "action.card.done.account.remove", "params": {"name": "lights"}}
     (entry,) = await audit(session_factory, "outward.account_removed")
@@ -629,9 +629,10 @@ async def test_the_owner_removes_someone_s_own_account(session_factory: SessionF
     mine = {**ACCOUNT, "for": "me"}
     await run("account_ask", context(dana, session_factory), **mine)
     of_dana = {"name": "lights", "for": "person", "of": "Dana"}
-    assert (await refused("account_remove", context(sam, session_factory), **of_dana)).code == (
-        "not_possible"
-    )
+    # Sam's removal of Dana's is Dana's thing: access asks her (review W6).
+    sams = context(sam, session_factory)
+    taken = await TOOLS["account_remove"].describe(of_dana, sams.actor, sams)
+    assert subject_of(taken, None, sam.id).belongs_to == dana.id
     await run("account_remove", later(context(alex, session_factory), 1), **of_dana)
     (entry,) = await audit(session_factory, "outward.account_removed")
     assert entry.details["of"] == str(dana.id) and entry.details["for_house"] is False
@@ -654,24 +655,22 @@ async def test_an_own_account_the_owner_removed_is_described_so_for_its_person_t
     await run_weighed("account_ask", later(context(dana, session_factory), 3), **mine)
 
 
-async def test_a_child_removes_an_account_of_their_own_and_no_other(
+async def test_a_child_removes_an_account_of_their_own_and_asks_for_another(
     session_factory: SessionFactory,
 ):
-    # Spec 13.4: whoever gave it removes it; a child, their own only.
+    # Spec 13.4 under natural access (review W6): no role refuses it. A child removes their own;
+    # the house's, or Alex's, is someone else's thing to access, which asks whom it belongs to.
     alex, _, dana, _ = await household(session_factory)
     assert "account_remove" in {d.name for d in tools_for(an_actor("child"), TOOLS, DEFAULT_POLICY)}
     await run("account_ask", context(alex, session_factory), **ACCOUNT)
     await run("account_ask", context(dana, session_factory), **{**ACCOUNT, "for": "me"})
-    house = {"name": "lights", "for": "house"}
-    assert (await refused("account_remove", context(dana, session_factory), **house)).code == (
-        "not_possible"
-    )
     await run("account_ask", context(alex, session_factory), **{**ACCOUNT, "for": "me"})
-    of_alex = {"name": "lights", "for": "person", "of": "Alex"}
-    assert (await refused("account_remove", context(dana, session_factory), **of_alex)).code == (
-        "not_possible"
-    )
-    await run("account_remove", context(dana, session_factory), **{"name": "lights", "for": "me"})
+    tool, ctx = TOOLS["account_remove"], context(dana, session_factory)
+    house = await tool.describe({"name": "lights", "for": "house"}, ctx.actor, ctx)
+    of_alex = await tool.describe({"name": "lights", "for": "person", "of": "Alex"}, ctx.actor, ctx)
+    assert subject_of(house, None, dana.id).belongs_to == HOUSE
+    assert subject_of(of_alex, None, dana.id).belongs_to == alex.id
+    await run("account_remove", ctx, **{"name": "lights", "for": "me"})
 
 
 async def test_sharing_a_house_account_is_the_owner_s_alone(

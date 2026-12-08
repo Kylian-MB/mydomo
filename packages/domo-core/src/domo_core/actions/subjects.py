@@ -22,13 +22,11 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.accounts.actors import is_child
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at, is_active
 from domo_core.actions.catalog import (
     MADE_PREFIX,
     THINGS_FACT,
-    an_adult_agrees_for,
     is_made,
 )
 from domo_core.actions.described import DescribedAction
@@ -494,23 +492,18 @@ async def concerned_of(
 ) -> UUID:
     """The person who answers for the thing ``subject`` stands for: whom it belongs to when that
     is a person who is in the household now and can answer (has an account), is not the one
-    ``action`` removes (``household.remove``, fact ``person``) and is not someone for whom an
-    adult agrees on this type (``catalog.an_adult_agrees_for``, the rule the barrier reads); the
-    owner of now otherwise, and for the house. Reads only."""
+    ``action`` removes (``household.remove``, fact ``person``); the owner of now otherwise, and for
+    the house. No fixed rule puts an adult in a child's place (review W6). Reads only."""
     belongs_to = subject.belongs_to
     if belongs_to != HOUSE:
         person = await session.get(Person, belongs_to)
         removed = action.action_type == "household.remove" and _text(action, "person") == str(
             belongs_to
         )
-        adult_agrees = person is not None and an_adult_agrees_for(
-            is_child(person), action.action_type
-        )
         if (
             person is not None
             and is_active(person, now)
             and not removed
-            and not adult_agrees
             and await reach.can_answer(session, person.id, now)
         ):
             return person.id

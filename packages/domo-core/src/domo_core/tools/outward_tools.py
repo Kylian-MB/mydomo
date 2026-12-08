@@ -186,7 +186,6 @@ _NOT_A_STEP: Final = (
 )
 _NOTE_SECRET: Final = "the note looks like it holds a secret: none goes in a note. Nothing was done"
 _NO_ACCOUNT: Final = "no account of this name is there for whom you said"
-_NOT_THEIRS: Final = "only whoever gave this account removes it, or the owner. Nothing was done"
 _NOBODY_S_OWN: Final = (
     'on your own, name the account by whose it is: for "house", or "person" with of'
 )
@@ -1179,18 +1178,18 @@ async def _account_named(
 
 
 async def _removable(session: AsyncSession, ctx: ToolContext, given: _Whose) -> ServiceAccount:
-    """The account to remove: whoever gave it, or the owner; on his own, Domo's act on any one
-    he names by whose it is (the owner, D8: one that no longer serves), judged with his own
-    rights like his other acts of his own, a doubt waiting for whom it belongs to."""
+    """The account to remove, whoever's it is (access asks whom it belongs to); on his own,
+    Domo's act on any one he names by whose it is (the owner, D8: one that no longer serves),
+    judged with his own rights like his other acts of his own, a doubt waiting for whom it
+    belongs to."""
     if ctx.on_his_own:
         if given.for_ == "me":
             raise InvalidArguments("invalid", _NOBODY_S_OWN)
         account, _ = await _account_named(session, ctx, given)
         return account
-    account, owner = await _account_named(session, ctx, given)
-    theirs = account.given_by == ctx.person.id or (owner is not None and owner.id == ctx.person.id)
-    if not theirs and ctx.person.role != "owner":
-        raise InvalidArguments("not_possible", _NOT_THEIRS)
+    # Whose it is, not a role, says who answers (review W6): someone else's, or the house's, is
+    # decided by access like any thing that is not theirs.
+    account, _ = await _account_named(session, ctx, given)
     return account
 
 

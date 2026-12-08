@@ -8,8 +8,8 @@ and refusing is the safe reading. Connector actions arrive in 1e and follow the 
 Whether a yes is asked before an action is not the catalog's: the yes-judge decides it
 (``confirmations.judge``), after the barrier. The catalog marks what changes nothing
 (``CHANGES_NOTHING``: the judge is not asked about it), what carries other actions and is judged
-inside (``JUDGED_WITHIN``), and the types for which an adult's agreement stays a right when a
-child asks (``ADULT_AGREES_FOR_A_CHILD``). No type asks the person who asked anything by default
+inside (``JUDGED_WITHIN``). No fixed rule says who agrees for a child or a guest: access
+decides (design of step 3, review W6). No type asks the person who asked anything by default
 (the owner's decision of 2026-11-15: what is asked for and understood is done): a yes before an
 action comes from the judge, from Domo, or from a rule the owner set himself in his rights.
 
@@ -1271,36 +1271,6 @@ def rights_type(action_type: str) -> str:
 
 # What carries other actions: they are judged inside, step by step, not as such.
 JUDGED_WITHIN: frozenset[str] = frozenset({"confirmation.amend", "chain.continue"})
-
-# The types for which a child's request needs an adult's agreement first (spec 4.4): those that
-# change the household, and a key of their own that they add, give again, share or limit, or whose
-# admin key they give (0.6.0: removing it needs nobody's), and are not the owner's alone. A right
-# can open each to a child, and the agreement of an adult then stays, unless that right says the
-# child agrees for themselves (``approver`` ``self``).
-ADULT_AGREES_FOR_A_CHILD: frozenset[str] = frozenset(
-    {
-        "household.cancel_invitation",
-        "household.invite",
-        "household.invite_again",
-        "household.change_role",
-        "household.remove",
-        "household.leave",
-        "household.bring_back",
-        "model.rekey",
-        "key.add",
-        "key.share",
-        "spending.limit",
-        "key.admin",
-    }
-)
-
-
-def an_adult_agrees_for(child: bool, action_type: str) -> bool:
-    """Whether an adult's agreement stands for that of a person on ``action_type`` by default (a
-    child, ``child``, on ``ADULT_AGREES_FOR_A_CHILD``): the single spot for this rule, read by
-    the barrier (whose agreement a request needs) and by who answers for a thing of theirs
-    (``actions.subjects.concerned_of``)."""
-    return child and action_type in ADULT_AGREES_FOR_A_CHILD
 
 
 def needs_the_judge(action_type: str) -> bool:
