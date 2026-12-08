@@ -507,6 +507,32 @@ def test_a_trigger_s_key_on_an_operation_never_passes_a_lock_on_a_thing_a_room_o
         assert not isinstance(decide(fired), Yes), lock
 
 
+def test_a_voice_nobody_knows_never_acts_on_things_not_read_or_not_known() -> None:
+    # Review-4 F6: the base's « does not open the house » reads what may open: a gesture that
+    # does not say on what, or a thing the world does not know, as the door itself.
+    for asked in (
+        _ask(SOMEONE, where=_in(HALL), things_unread=True),
+        _ask(SOMEONE, where=_in(HALL), unknown_things=True),
+    ):
+        answer = decide(asked)
+        assert isinstance(answer, No) and answer.reason == "base", answer
+
+
+def test_a_thing_the_world_does_not_know_is_risky() -> None:
+    # Review-4 F6: one meaning of risky; the judge's fallback never lets it go as free.
+    assert _ask(ALEX, unknown_things=True).risky
+    assert not _ask(ALEX).risky
+
+
+def test_an_unsure_voice_proves_who_it_is_for_a_gesture_not_read() -> None:
+    # Review-4 F6: the proof asked of a voice the house is not sure of reads ``risky``.
+    from domo_core.access.decide import _sensitive  # pyright: ignore[reportPrivateUsage]
+
+    unsure = Who("person", ALEX.person_id, adult=True, unsure=True)
+    assert _sensitive(_ask(unsure, where=_in(HALL), things_unread=True))
+    assert not _sensitive(_ask(unsure, LIVING_LIGHT, where=_in(LIVING)))
+
+
 # --- a lock on a type of programs (review-3 X1) ------------------------------------------------
 
 

@@ -201,10 +201,14 @@ class Question:
 
     @property
     def risky(self) -> bool:
-        """Whether the act may be on what harms or opens: a thing of it is marked, or it does not
-        say on what it acts (review N6, review-3 T1). One meaning, read by level 0, the judge's
-        fallback and whom the code asks."""
-        return self.things_unread or any(thing.danger != "no" for thing in self.things)
+        """Whether the act may be on what harms or opens: a thing of it is marked, it does not
+        say on what it acts, or it names one the world does not know (review N6, review-3 T1,
+        review-4 F6). One meaning, read by level 0, the judge's fallback and whom the code asks."""
+        return (
+            self.things_unread
+            or self.unknown_things
+            or any(thing.danger != "no" for thing in self.things)
+        )
 
 
 @dataclass(frozen=True)
@@ -393,7 +397,12 @@ def _base(question: Question) -> No | None:
     if who.kind == "someone":
         if not question.house_gesture:
             return No("base", said="a voice the house does not know may only use the house")
-        if any(thing.danger == "opens" for thing in question.things):
+        if (
+            question.things_unread
+            or question.unknown_things
+            or any(thing.danger == "opens" for thing in question.things)
+        ):
+            # What may open the house, its things not read (review-4 F6), as what does.
             return No("base", said="a voice the house does not know does not open the house")
     if question.owner_only and not who.owner:
         return No("base", said="it is the owner's alone")

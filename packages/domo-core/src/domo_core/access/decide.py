@@ -134,9 +134,9 @@ def _sensitive(question: Question) -> bool:
         # A voice the house is not sure of opening the house, or writing a fact that opens
         # rights, proves who it is (B6); a signed-in page the judge doubts says yes.
         return True
-    return any(
-        thing.danger != "no" or thing.whose() not in (None, question.who.person_id)
-        for thing in question.things
+    # What may harm or open, its things not read included (review-4 F6), or someone else's.
+    return question.risky or any(
+        thing.whose() not in (None, question.who.person_id) for thing in question.things
     )
 
 
