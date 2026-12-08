@@ -18,7 +18,7 @@ from domo_core.accounts.models import Person
 from domo_core.actions.catalog import DEFAULT_POLICY, OpenKind
 from domo_core.actions.described import DescribedAction
 from domo_core.household.settings import update_policy_setting
-from domo_core.madetools.models import MadeTool
+from domo_core.madetools.models import Listen, MadeTool
 from domo_core.world.models import Place, Presence, Thing
 from sqlalchemy import select
 
@@ -155,6 +155,59 @@ async def test_an_old_presence_of_the_house_gives_nothing(session, house):
     outcome = await _decide(session, asking, judge)
     assert isinstance(outcome, Ask) and outcome.model_calls == 1
     assert judge.asked[0][1].why == ("where they are is not known",)
+
+
+def _listen(house, *, state: str, last_event_at=None) -> Listen:
+    """A listen of the house's tool (the tool of every thing of ``house``)."""
+    return Listen(
+        tool_id=house["sensor"].tool_id, url="wss://home.example/api/websocket", opening=[],
+        keep={}, when={}, operation="watch", state=state, opened_at=NOW - timedelta(hours=3),
+        last_event_at=last_event_at,
+    )  # fmt: skip
+
+
+async def test_a_presence_that_does_not_change_is_read_while_its_tool_listens(session, house):
+    # Design 3.7 as amended: the last reading is not the last change. A sensor that saw Alex in
+    # the kitchen two hours ago and has said nothing since is still read: its tool listens.
+    alex = house["alex"]
+    house["sensor"].state_at = NOW - timedelta(hours=2)
+    session.add(_perceived(alex, house, NOW - timedelta(hours=2)))
+    session.add(_listen(house, state="open"))
+    await session.flush()
+    judge = FakeJudge(Verdict("ask"))
+    asking = Asking(_actor(alex), "written", things=(house["light"].id,))
+    outcome = await _decide(session, asking, judge)
+    assert isinstance(outcome, Go) and outcome.by == "natural" and judge.asked == []
+
+
+async def test_a_presence_is_fresh_a_quarter_of_an_hour_after_its_listen_stops(session, house):
+    alex = house["alex"]
+    house["sensor"].state_at = NOW - timedelta(hours=2)
+    session.add(_perceived(alex, house, NOW - timedelta(hours=2)))
+    listen = _listen(house, state="closed", last_event_at=NOW - timedelta(minutes=10))
+    session.add(listen)
+    await session.flush()
+    asking = Asking(_actor(alex), "written", things=(house["light"].id,))
+    outcome = await _decide(session, asking, FakeJudge(Verdict("ask")))
+    assert isinstance(outcome, Go) and outcome.by == "natural"
+    # Twenty minutes after the listen last heard something: no longer fresh.
+    listen.last_event_at = NOW - timedelta(minutes=20)
+    await session.flush()
+    judge = FakeJudge(Verdict("ask"))
+    outcome = await _decide(session, asking, judge)
+    assert isinstance(outcome, Ask) and judge.asked[0][1].why == ("where they are is not known",)
+
+
+async def test_a_thing_seen_at_its_tool_s_last_sync_is_read_then(session, house):
+    # A tool that does not listen: the thing is read at its tool's last sync (``seen_at``).
+    alex = house["alex"]
+    house["sensor"].state_at = NOW - timedelta(hours=2)
+    house["sensor"].seen_at = NOW - timedelta(minutes=5)
+    session.add(_perceived(alex, house, NOW - timedelta(hours=2)))
+    await session.flush()
+    asking = Asking(_actor(alex), "written", things=(house["light"].id,))
+    outcome = await _decide(session, asking, FakeJudge(Verdict("ask")))
+    assert isinstance(outcome, Go) and outcome.by == "natural"
 
 
 async def test_what_someone_said_never_places_a_person(session, house):

@@ -13,8 +13,11 @@ Where a person is, by the source of their presence (part 3.7, ledger R7 and R8):
 * a voice: the place of the microphone that heard this sentence (``heard_at``); a placed
   microphone and a sure voice make a sure presence, the one what harms or opens asks for;
 * otherwise, an open presence of the house system (``house_system``) is fresh when its thing is
-  not gone and not ``unavailable`` and the newest of its ``since`` and the thing's ``state_at``
-  is under ``FRESH`` old: enough for the gestures commanded by hand, never sure;
+  not gone and not ``unavailable`` and its last reading is under ``FRESH`` old: enough for the
+  gestures commanded by hand, never sure. The last reading is not the last change (a phone "at
+  home" for two hours is still there): a thing is read for as long as its tool's listen is open,
+  else at the last event that listen had, or its tool's last sync (``Thing.seen_at``), whichever is
+  newest (design, part 3.7);
 * what someone said (``told``) never gives natural access: it is context for the judge.
 
 Reads only.
@@ -55,7 +58,7 @@ from domo_core.actions.catalog import (
 )
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.subjects import HOUSE, NO_SUBJECT, SUBJECT_RULES, subject_of
-from domo_core.madetools.models import DeclaredSpending
+from domo_core.madetools.models import DeclaredSpending, Listen
 from domo_core.memory.models import Memory
 from domo_core.people.directives import refusal_for
 from domo_core.people.models import MadeRole
@@ -200,17 +203,49 @@ def whose_of(action: DescribedAction, actor: Actor) -> tuple[Whose, UUID | None]
 PERCEIVED_AT_LEAST: Final = 0.5
 
 
-def _fresh(presence: Presence, thing: Thing | None, now: datetime) -> bool:
-    """A presence of the house system that is fresh enough (ledger R7). A microphone's counts
-    only for the sentence it heard (``Asking.heard_at``), and what someone said never (R8)."""
+def _fresh(
+    presence: Presence,
+    thing: Thing | None,
+    now: datetime,
+    listened: dict[UUID, datetime | None],
+) -> bool:
+    """A presence of the house system that is fresh enough (ledger R7, design part 3.7). A
+    microphone's counts only for the sentence it heard (``Asking.heard_at``), and what someone
+    said never (R8). ``listened``: for each tool with a listen, ``None`` while one is open, else
+    when its listens last heard something."""
     if presence.source != "house_system" or round(presence.sure, 3) < PERCEIVED_AT_LEAST:
         return False
     if thing is None or thing.gone_at is not None:
         return False
     if (thing.state or {}).get("state") == "unavailable":
         return False
-    newest = max(presence.since, thing.state_at or presence.since)
+    if thing.tool_id in listened and listened[thing.tool_id] is None:
+        # Its tool listens: the thing is read now.
+        return True
+    read = [presence.since, thing.state_at, thing.seen_at, listened.get(thing.tool_id)]
+    newest = max(at for at in read if at is not None)
     return now - newest < FRESH
+
+
+async def _listened(session: AsyncSession, tool_ids: set[UUID]) -> dict[UUID, datetime | None]:
+    """For each of ``tool_ids`` with a listen: ``None`` while one is open, else the last time one
+    of its listens heard something (or opened)."""
+    if not tool_ids:
+        return {}
+    found: dict[UUID, datetime | None] = {}
+    rows = await session.execute(
+        select(Listen.tool_id, Listen.state, Listen.opened_at, Listen.last_event_at).where(
+            Listen.tool_id.in_(tool_ids)
+        )
+    )
+    for tool_id, state, opened_at, last_event_at in rows:
+        if state == "open":
+            found[tool_id] = None
+        elif tool_id not in found or found[tool_id] is not None:
+            last = last_event_at or opened_at
+            before = found.get(tool_id)
+            found[tool_id] = last if before is None else max(before, last)
+    return found
 
 
 async def _presences(
@@ -225,10 +260,13 @@ async def _presences(
     )
     if person_ids is not None:
         query = query.where(Presence.person_id.in_(person_ids))
-    rows = (await session.execute(query)).all()
+    rows: list[tuple[Presence, Thing | None]] = [
+        (presence, thing) for presence, thing in (await session.execute(query)).all()
+    ]
+    listened = await _listened(session, {thing.tool_id for _, thing in rows if thing is not None})
     found: list[tuple[UUID, UUID, str]] = []
     for presence, thing in rows:
-        if presence.person_id is not None and _fresh(presence, thing, now):
+        if presence.person_id is not None and _fresh(presence, thing, now, listened):
             found.append((presence.person_id, presence.place_id, presence.source))
     return found
 
