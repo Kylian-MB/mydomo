@@ -1094,11 +1094,13 @@ async def test_a_trigger_is_judged_when_it_is_set_and_keeps_its_things_alone(
 
 
 async def test_a_trigger_for_a_device_the_world_does_not_hold_keeps_its_key_on_the_operation(
-    session_factory: SessionFactory,
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
 ):
     # Review-3 X3: a tool he built for a device the world does not hold says no things; its
     # trigger is still judged when set, and keeps its key on that very operation, which covers
-    # its gesture at each firing (level 0's ``_granted``), never on the whole tool.
+    # its gesture at each firing (level 0's ``_granted``), never on the whole tool. The owner
+    # typing is no sure presence: the turn's judge reads it first (X2), and says do.
+    judged = _judge(monkeypatch, Verdict("do"))
     alex, *_ = await household(session_factory)
     tool_id = await _home(session_factory)
     async with session_factory() as writer:
@@ -1120,6 +1122,7 @@ async def test_a_trigger_for_a_device_the_world_does_not_hold_keeps_its_key_on_t
             )
         ).all()
     assert [tuple(key) for key in keys] == [("operation", f"{tool_id}:act")]
+    assert len(judged.asked) == 1
 
 
 async def test_a_trigger_that_names_no_operation_of_a_tool_acting_in_the_house_is_not_set(
@@ -1143,6 +1146,37 @@ async def test_a_trigger_that_names_no_operation_of_a_tool_acting_in_the_house_i
     )  # fmt: skip
     assert refused.code == "not_possible"
     assert "`do`" in (refused.detail or "")
+    assert await trigger_rows(session_factory) == []
+
+
+async def test_a_house_trigger_set_in_a_person_s_turn_reads_their_own_locks(
+    session_factory: SessionFactory,
+):
+    # Review-3 X2: Sam holds ``house.set`` and is locked from the front door. « Pour la maison,
+    # déverrouille la porte à 3 h » is decided for Sam first, as if he asked it now: not set.
+    alex, sam, *_ = await household(session_factory)
+    await _home(session_factory)
+    async with session_factory() as writer:
+        door = await writer.scalar(select(Thing.id).where(Thing.source_id == "lock.front"))
+        writer.add(
+            AccessGrant(
+                subject_kind="person", person_id=sam.id, scope_kind="type", scope="house.set",
+                reason="Sam sets things for the house.", set_by=f"person:{alex.id}",
+            )
+        )  # fmt: skip
+        writer.add(
+            AccessLock(
+                subject_kind="person", person_id=sam.id, scope_kind="thing", scope=str(door),
+                reason="not the door", set_by=f"person:{alex.id}",
+            )
+        )  # fmt: skip
+        await writer.commit()
+    refused = await refusal(
+        "tool_launch_when", context(sam, session_factory), name="home",
+        when="2030-01-08T03:00:00+00:00", arguments={"do": "act", "ids": ["lock.front"]},
+        **{"for": "house"},
+    )  # fmt: skip
+    assert refused.code == "not_possible"
     assert await trigger_rows(session_factory) == []
 
 

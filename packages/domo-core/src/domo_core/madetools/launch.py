@@ -521,7 +521,9 @@ async def _launched(
         sealed = within.sealed
     else:
         waits = ready.cause == "turn" if waited is None else waited
-        gathers, depth, path = chain or Chain(turn_waits=waits), 0, ()
+        # What a listen hands a run comes from outside the household: what it sets carries it
+        # (review-3 T3).
+        gathers, depth, path = chain or Chain(turn_waits=waits, read_outside=ready.heard), 0, ()
     scope = LaunchScope(
         tool_name=ready.name,
         tool_id=ready.tool_id,

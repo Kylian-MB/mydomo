@@ -465,14 +465,16 @@ def test_domo_builds_his_tool_and_it_serves_the_owner_and_the_house_without_a_tu
     )
     expect(reply_text(on)).to_have_text(made({"thing": "lamp", "state": "on"}), timeout=T)
 
-    # Timed for the house: it runs by itself, with no turn, on the house account.
+    # Timed for the house: it runs by itself, with no turn, on the house account. The owner
+    # typing is no sure presence and the tool does not say what it touches: the judge reads it
+    # when it is set (review-3 X2), and its key is kept on its operation (X3).
     timed = {
         "name": SET,
         "when": in_a_while(),
         "for": "house",
         "arguments": {"thing": "lamp", "state": "off"},
     }
-    set_at = send_and_wait(owner, tool_message("tool_launch_when", timed))
+    set_at = send_and_wait(owner, judged("do", tool_message("tool_launch_when", timed)))
     expect(reply_text(set_at)).to_have_text(TOOL_RESULT_PREFIX + "done", timeout=T)
     assert wait_for_launches(stack, SET, 2) == [
         "turn person true done",

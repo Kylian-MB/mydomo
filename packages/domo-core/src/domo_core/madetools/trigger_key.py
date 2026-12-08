@@ -24,7 +24,11 @@ What comes of the decision:
 
 A launch for the house is the assistant's own: the base and the locks let it, his tools go,
 as long as no words from outside came before it. After them, or when it is his idea
-in a turn (``idea``), the judge reads it, his fallback included."""
+in a turn (``idea``), the judge reads it, his fallback included. Inside a trigger's run his tools
+never go by themselves: what that trigger's key does not cover is set with no key, and level 0
+alone decides each firing (review-3 T3). Set in a person's turn (``asked_by``), the launch is
+first decided for that person, as if they asked it now: their locks, their natural access, the
+turn's judge (review-3 X2); then for the house."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -75,6 +79,8 @@ class Setter:
     policy_base: "PolicyTables"
     grant_ids: frozenset[UUID] | None = None
     idea: bool = False
+    # The person whose turn sets a trigger for the house (review-3 X2).
+    asked_by: Actor | None = None
 
 
 async def setter_of(
@@ -105,6 +111,22 @@ async def _decided(
     touched = await touched_by(session, tool.id, operations_of(tool.operations), arguments)
     for_house = setter.actor.subject == "domo"
     policy = await load_policy(session, setter.policy_base)
+    if for_house and setter.asked_by is not None:
+        theirs = await program_decision(
+            session,
+            setter.asked_by,
+            described(tool.name),
+            policy,
+            now,
+            judge=setter.judge,
+            things=touched.ids,
+            unknown_things=touched.unknown,
+            things_unread=touched.unread,
+            operation=touched.operation,
+            outside_before=setter.outside_before,
+        )
+        if not (isinstance(theirs, Allow) and theirs.rule is None):
+            return touched, theirs
     decision = await program_decision(
         session,
         setter.actor,
@@ -117,7 +139,10 @@ async def _decided(
         things_unread=touched.unread,
         operation=touched.operation,
         grant_ids=setter.grant_ids,
-        his_tools=for_house and not setter.outside_before and not setter.idea,
+        # Never inside a trigger's run (``grant_ids``): there, its key alone (review-3 T3).
+        his_tools=(
+            for_house and not setter.outside_before and not setter.idea and setter.grant_ids is None
+        ),
         outside_before=setter.outside_before,
     )
     return touched, decision

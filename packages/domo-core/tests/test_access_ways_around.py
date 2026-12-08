@@ -34,6 +34,7 @@ from test_madetools_handover import add_tool, by_program, deps_of
 
 NOW = datetime(2026, 12, 8, 12, tzinfo=UTC)
 LOCK: JsonObject = {"do": "act", "ids": ["lock.front"]}
+LAMP: JsonObject = {"do": "act", "ids": ["light.living"]}
 
 
 def _begins(operation: str) -> Any:
@@ -260,6 +261,67 @@ async def test_a_house_trigger_fires_by_its_key_alone(session_factory, live_cloc
     )  # fmt: skip
     assert fired.status == "refused"
     assert sandbox.runs == []
+
+
+async def test_a_house_trigger_set_inside_a_trigger_s_run_keeps_no_wider_key(
+    session_factory, live_clock
+):
+    # Review-3 T3: a house listen's run sets « later, unlock the front door » with the door's id
+    # taken from the event. Inside a trigger's run his tools never go by themselves: no key on
+    # the door is kept, and the firing is refused as the run's own begin would have been.
+    _, tool = await _house(session_factory, TARGETED)
+    async with session_factory() as session:
+        policy = await load_policy(session, DEFAULT_POLICY)
+    setter = Setter(actor=domo_actor(), judge=None, outside_before=False, policy_base=policy,
+                    grant_ids=frozenset())  # fmt: skip
+    trigger = await _set_at(session_factory, tool, None, LOCK, setter)
+    assert await _keys(session_factory, trigger) == []
+    sandbox = by_program(home=_begins("act"))
+    deps = deps_of(session_factory, live_clock, sandbox, [])
+    fired = await launch(
+        deps, tool.id, arguments=LOCK, for_whom=ForWhom(HOUSE.person), cause="trigger",
+        trigger_id=trigger.id,
+    )  # fmt: skip
+    assert fired.status == "refused"
+    assert sandbox.runs == []
+
+
+async def test_what_a_listen_hands_a_run_marks_its_chain_as_words_from_outside(
+    session_factory, live_clock, monkeypatch
+):
+    # Review-3 T3: the events a listen hands to a run come from outside the household; what the
+    # run sets is decided after words from outside.
+    import domo_core.madetools.means as means
+
+    _, tool = await _house(session_factory, TARGETED)
+    lamp = await _thing(session_factory, "light.living")
+    marked: list[bool] = []
+    real = means.setter_of
+
+    async def spying(session: Any, scope: Any, policy_base: Any) -> Setter:
+        marked.append(scope.chain.marked())
+        return await real(session, scope, policy_base)
+
+    monkeypatch.setattr(means, "setter_of", spying)
+
+    async def program(request: Any, ask: FakeAsk) -> None:
+        await ask({"do": "begin", "operation": "act"})
+        at = (live_clock() + timedelta(hours=1)).isoformat()
+        await ask({"do": "later", "at": at, "arguments": LAMP})
+
+    async with session_factory() as writer:
+        trigger = MadeToolTrigger(tool_id=tool.id, kind="time", due_at=NOW, arguments={})
+        writer.add(trigger)
+        await writer.flush()
+        await keep_for_trigger(writer, domo_actor(), trigger.id, None, "made.home", things=[lamp])
+        await writer.commit()
+    deps = deps_of(session_factory, live_clock, by_program(home=program), [])
+    fired = await launch(
+        deps, tool.id, arguments=LAMP, for_whom=ForWhom(HOUSE.person), cause="trigger",
+        trigger_id=trigger.id, heard=True,
+    )  # fmt: skip
+    assert fired.status == "done", fired
+    assert marked == [True]
 
 
 async def test_his_idea_of_a_house_trigger_after_words_from_outside_is_judged_when_set(

@@ -1866,12 +1866,19 @@ class MadeToolLaunchWhen:
 
         actor = domo_actor() if house else ctx.actor
         idea = house and ctx.on_his_own
+        # For the house in a person's turn: decided for them first (review-3 X2).
+        asked_by = ctx.actor if house and not ctx.on_his_own else None
         return Setter(
             actor=actor,
-            judge=program_judge(ctx, actor, idea="his own idea" if idea else None),
+            judge=program_judge(
+                ctx,
+                actor if asked_by is None else asked_by,
+                idea="his own idea" if idea else None,
+            ),
             outside_before=ctx.outside_text,
             policy_base=ctx.policy,
             idea=idea,
+            asked_by=asked_by,
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
