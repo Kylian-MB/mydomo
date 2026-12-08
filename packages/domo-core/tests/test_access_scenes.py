@@ -249,13 +249,9 @@ def test_a_grant_with_words_goes_to_the_judge_with_them() -> None:
 # --- what the presence says -------------------------------------------------------------------
 
 
-def test_an_old_presence_gives_nothing() -> None:
-    # ``access.question`` leaves a stale presence out: the request comes from nowhere.
-    answer = decide(_ask(ALEX, LIVING_LIGHT, where=Where()))
-    assert isinstance(answer, NoRule)
-
-
 def test_a_written_message_without_a_presence_goes_to_the_judge() -> None:
+    # A stale presence leaves the request from nowhere as well: that is gathered, not decided
+    # here (``test_access_decide``, the freshness of a presence).
     answer = decide(_ask(ALEX, LIVING_LIGHT, where=Where()))
     assert isinstance(answer, NoRule) and answer.why == ("where they are is not known",)
 

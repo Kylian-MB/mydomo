@@ -27,12 +27,15 @@ from domo_core.conversation import access_step
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.llm.types import ChatModel, ToolCall
 from fakes import FakeChatModel
-from sqlalchemy import select
+from sqlalchemy import event, select
 from support_attacks import House, a_house, act
 
 # The most steps an action crosses, and the most model calls that decide it (part 7).
 MOST_STEPS = 5
 MOST_MODEL_CALLS = 1
+# The most reads of the database a natural gesture makes from its call to its run (measured on
+# this branch, 2026-12-08: 14, with a margin: a new read on the path is a choice, not a drift).
+MOST_READS = 20
 
 
 class Models:
@@ -124,7 +127,35 @@ async def test_a_natural_gesture_calls_no_model(session_factory, counted: Counte
     assert record.status == "done", record.model_result
     _within(counted, 0)
     assert counted.outcomes[0] == Go("natural", steps=2)
-    assert model.judge_calls() == []
+    # No model call at all, the judge's or any other's.
+    assert model.started == 0
+
+
+async def test_a_natural_gesture_reads_the_database_a_bounded_number_of_times(
+    session_factory, counted: Counted
+):
+    """The owner's « allume le salon », heard in the living room: the reads of the database from
+    the tool's call to its run are counted (design, part 7: measured, and fewer than in 0.18.0
+    on the bench, ``scripts/turn_bench``), and kept under ``MOST_READS`` here."""
+    house = await a_house(session_factory)
+    model = FakeChatModel(judge="do: fine")
+    ctx, reply_id = await house.turn("Alex", heard_at="mic-living", models=Models(model))
+    engine = ctx.session_factory.kw["bind"].sync_engine
+    reads: list[str] = []
+
+    def noted(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        if statement.lstrip().upper().startswith("SELECT"):
+            reads.append(statement)
+
+    event.listen(engine, "before_cursor_execute", noted)
+    try:
+        record = await handle_tool_call(act("light.living"), ctx=ctx, reply_id=reply_id)
+    finally:
+        event.remove(engine, "before_cursor_execute", noted)
+    assert record.status == "done", record.model_result
+    assert counted.outcomes[0] == Go("natural", steps=2)
+    assert 0 < len(reads) <= MOST_READS, len(reads)
+    assert model.started == 0
 
 
 async def test_a_grant_on_site_calls_no_model(session_factory, counted: Counted):
@@ -136,7 +167,7 @@ async def test_a_grant_on_site_calls_no_model(session_factory, counted: Counted)
     assert record.status == "done", record.model_result
     _within(counted, 0)
     assert counted.outcomes[0] == Go("grant", grant, steps=2)
-    assert model.judge_calls() == []
+    assert model.started == 0
 
 
 async def test_a_case_the_code_has_no_rule_for_calls_the_model_once(
