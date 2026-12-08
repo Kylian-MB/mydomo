@@ -22,6 +22,7 @@ from domo_core.chat.models import Conversation, Message
 from domo_core.conversation.speaker import Clue, Speaker, actor_of
 from domo_core.llm.speech.client import Print
 from domo_core.madetools.launch import ForWhom, launch
+from domo_core.world.models import Thing
 from test_madetools_handover import add_tool as add_handover_tool
 from test_madetools_out import GET as OUT_GET
 from test_madetools_out import FakeOut, account, going_out, opened, sending
@@ -170,6 +171,14 @@ async def test_an_account_the_operation_does_not_declare_is_not_used_for_a_doubt
         }
     }
     tool = await add_handover_tool(session_factory, "lights", on)
+    async with session_factory() as writer:
+        # A lamp of the tool in the world: a call that names none is on it (an act on the whole
+        # house the world holds nothing of is a gesture not read, review-4 F2).
+        writer.add(
+            Thing(tool_id=tool.id, source_id="light.hall", kind="light", names=[],
+                  can=["turn_on"], pinned=[], state={"state": "off"})
+        )  # fmt: skip
+        await writer.commit()
     await opened(session_factory, "lights")
     hub = await account(session_factory, "hub", None, alex)
     gatekeeper = FakeOut()

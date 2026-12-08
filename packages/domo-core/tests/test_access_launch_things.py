@@ -161,6 +161,31 @@ async def test_a_room_or_house_gesture_carries_only_the_things_it_applies_to(
     assert opened.ids == (ids["lock.patio"],)
     # No gesture said: every thing something can be done to, as before.
     assert set(unsaid.ids) == {ids["light.living"], ids["lock.patio"]}
+    # A gesture no thing of the tool takes (a cover added to the house since the last sync, or
+    # a service in a sense of its own): read as no gesture said, never as no thing (review-4 F2).
+    async with session_factory() as reader:
+        covered = await touched_by(
+            reader, tool.id, operations, {"do": "act", "service": "open_cover"}
+        )
+        there = await touched_by(
+            reader,
+            tool.id,
+            operations,
+            {"do": "act", "place": "Living room", "service": "open_cover"},
+        )
+    assert set(covered.ids) == set(there.ids) == {ids["light.living"], ids["lock.patio"]}
+    assert not covered.unread
+
+
+async def test_the_whole_house_with_no_thing_in_the_world_is_a_gesture_not_read(session_factory):
+    # Review-4 F2: before the first sync the world holds no thing of the tool; « ouvre tout »
+    # would act on the house system's own list. Its things are not known: never natural.
+    tool = await add_tool(session_factory, "home", TARGETED)
+    async with session_factory() as reader:
+        everything = await touched_by(
+            reader, tool.id, operations_of(TARGETED), {"do": "act", "service": "open_cover"}
+        )
+    assert everything.unread and everything.ids == ()
 
 
 SEVERAL: dict[str, Any] = {

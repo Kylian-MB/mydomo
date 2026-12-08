@@ -143,12 +143,15 @@ async def touched_by(
     room = arguments.get(PLACE_ARGUMENT)
     touched = select(Thing.id).where(Thing.tool_id == tool_id, Thing.gone_at.is_(None))
     gesture = gesture_of(arguments)
-    # What can take the gesture, when it says one; else anything something can be done to.
-    can = (
-        Thing.can.contains([gesture])
-        if gesture is not None
-        else func.jsonb_array_length(Thing.can) > 0
+    # What can take the gesture, when it says one that a thing of the tool takes; else (none
+    # said, or a ``service`` in a sense of its own) anything something can be done to
+    # (review-4 F2).
+    taken = (
+        gesture is not None
+        and (await session.scalar(touched.where(Thing.can.contains([gesture])).limit(1)))
+        is not None
     )
+    can = Thing.can.contains([gesture]) if taken else func.jsonb_array_length(Thing.can) > 0
     if named:
         touched = touched.where(Thing.source_id.in_(set(named)))
     elif isinstance(room, str) and room.strip():
@@ -175,5 +178,9 @@ async def touched_by(
         known = list(dict.fromkeys(ids[source] for source in named if source in ids))
     else:
         known = list(ids.values())
+        if not known:
+            # The whole house and no thing the world holds takes it: what the program acts on
+            # is the house system's own list, never read here; judged (review-4 F2).
+            return Touched(unread=True, targeted=True)
     unknown = any(source not in ids for source in named)
     return Touched(tuple(uuid.UUID(one) for one in known), ruled, unknown, targeted=True)

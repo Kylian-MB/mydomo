@@ -434,16 +434,35 @@ def _in_place(given, service):
     return None, {"things": [], "error": "nothing there can take this gesture", "here": here}
 
 
+def _held_taking(service):
+    """The ids of the things the world holds of this tool that can take ``service``: an act on
+    the whole house is on those alone, the ones its launch was decided on; one the house added
+    since the last sync waits for the next."""
+    answer = _world({"do": "look", "can": service, "most": CHUNK})
+    if not isinstance(answer, dict) or answer.get("widened"):
+        return set()
+    return {
+        str(one["id"])
+        for one in answer.get("things") or []
+        if isinstance(one, dict) and "id" in one
+    }
+
+
 def _in_the_house(given, base, service, state):
-    """« Éteins tout »: the ids of every thing of the house that can take ``service`` (of the
-    kind given, when one is), not already in ``state``, read from the house at once,
-    ``ACT_MOST`` at most; and what to tell besides (how many were already so, how many more)."""
+    """« Éteins tout »: the ids of every thing of the house the world holds that can take
+    ``service`` (of the kind given, when one is), not already in ``state``, read from the house
+    at once, ``ACT_MOST`` at most; and what to tell besides (how many were already so, how many
+    more, how many the world does not hold yet)."""
+    held = _held_taking(service)
     listed = _get(base, "/api/states")
     kind = given.get("kind")
-    ids, already = [], 0
+    ids, already, not_held = [], 0, 0
     for one in listed if isinstance(listed, list) else []:
         thing = _thing(one)
         if service not in CAN.get(thing["kind"], []):
+            continue
+        if thing["id"] not in held:
+            not_held += 1
             continue
         if kind and kind not in (thing["kind"], thing["device_class"]):
             continue
@@ -452,6 +471,9 @@ def _in_the_house(given, base, service, state):
             continue
         ids.append(thing["id"])
     told = {"already": already} if already or not ids else {}
+    if not_held:
+        # Never left out without a word: a sync puts them in the world.
+        told["not_synced"] = not_held
     if len(ids) > ACT_MOST:
         told["more"] = len(ids) - ACT_MOST
     return ids[:ACT_MOST], told

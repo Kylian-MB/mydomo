@@ -1045,6 +1045,7 @@ def test_act_on_neither_ids_nor_place_acts_on_the_whole_house(home: Home):
     gesture and is not already in the state asked is acted on, a nameless switch as well as a
     named one (in the live bench, Domo's own pick left two nameless switches on)."""
     app.reset_house()
+    home.call(do="sync")
     switches = [name for name in fake_states() if name.startswith("switch.")]
     on = ["switch.kitchen", "switch.hall", "switch.r0007", "switch.r0031"]
     app.reset_house([name for name in switches if name not in on])
@@ -1072,8 +1073,22 @@ def test_act_on_neither_ids_nor_place_acts_on_the_whole_house(home: Home):
 
 def test_act_on_the_whole_house_is_bounded(home: Home):
     app.reset_house()
+    home.call(do="sync")
     found = home.call(do="act", service="toggle")
     assert len(found["things"]) == 50 and found["more"] == 14
+
+
+def test_act_on_the_whole_house_never_acts_on_what_the_world_does_not_hold(home: Home):
+    """Review-4 F2: the launch of « éteins tout » is decided on the things the world holds; a
+    thing the house added since the last sync is not acted on, and it is said."""
+    app.reset_house()
+    home.call(do="sync")
+    added = next(name for name in fake_states() if name.startswith("switch."))
+    del home.stub.things[added]
+    found = home.call(do="act", state="off")
+    assert added not in {one["id"] for one in found["things"]}
+    assert found["not_synced"] == 1
+    assert fake_states()[added]["state"] == "on"
 
 
 def test_sync_makes_one_request_to_the_house(home: Home):
