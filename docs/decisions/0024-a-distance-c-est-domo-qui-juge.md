@@ -1,6 +1,6 @@
 # À distance, c'est Domo qui juge
 
-Décidé le 2026-12-02. État : en vigueur, à construire (étape 3 de la restructuration).
+Décidé le 2026-12-02. État : en vigueur, construit à l'étape 3 de la restructuration (0.19.0).
 
 ## Tes mots
 
@@ -22,7 +22,9 @@ tient, Domo la fait.
 
 ## Où ça se voit
 
-- À construire : `docs/superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, partie 4.1.
+- `access/level0.py` : loin de la maison, l'accès naturel ne donne que ce qui est à soi, une clé
+  « sur place » ne vaut pas, et le reste va au juge (`access/judge.py`).
+- L'analyse : `docs/superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, partie 4.1.
 - Il faut d'abord savoir qui est où : la présence de l'étape 2,
   `docs/superpowers/specs/2026-12-05-etape-2-la-maison-et-la-bibliotheque-design.md`, partie 3.5.
 - La conception de l'étape : `docs/superpowers/specs/2026-12-06-etape-3-l-acces-naturel-design.md`, partie 3.6.

@@ -26,6 +26,7 @@ départ ni un rôle préparé pour quelqu'un d'attendu.
 
 ## Où ça se voit
 
-- `tools/role_tools.py`, `people/` (les rôles créés), `tools/rights_tools.py` (les droits, pour toi seul).
+- `tools/role_tools.py`, `people/` (les rôles créés), `tools/access_tools.py` et `access/grants.py`
+  (qui peut donner une clé ou poser un verrou : l'assistant, par des rôles seulement).
 - `docs/superpowers/specs/2026-12-06-etape-3-l-acces-naturel-design.md`, partie 3.5.
 - Les décisions voisines : 0018 (Domo crée les rôles), 0023 (clés, verrous, rôles).

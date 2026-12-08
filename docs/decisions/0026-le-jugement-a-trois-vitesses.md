@@ -1,7 +1,7 @@
 # Le jugement se fait à trois vitesses
 
-Décidé le 2026-12-02, précisé le 2026-12-06. État : en vigueur, à construire (le code et le juge : étape
-3 de la restructuration ; le réflexe : étape 4).
+Décidé le 2026-12-02, précisé le 2026-12-06. État : en vigueur ; le code et le juge : construits à
+l'étape 3 de la restructuration (0.19.0) ; le réflexe : à construire (étape 4).
 
 ## Tes mots
 
@@ -29,6 +29,8 @@ Aujourd'hui, six juges ou lecteurs différents se partagent ce travail, et le ju
 
 ## Où ça se voit
 
-- Aujourd'hui : `confirmations/judge.py`, `prompts/yes_judge.md`, `policy/decision.py`.
-- À construire : `docs/superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, partie 4.4.
+- `access/level0.py` (le code), `access/judge.py` et `prompts/judge.md` (le juge, et ce qui décide
+  quand il se tait), `access/decide.py` (l'entrée unique), la table `access_verdicts` (les exemples du
+  réflexe).
+- L'analyse : `docs/superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, partie 4.4.
 - La conception de l'étape : `docs/superpowers/specs/2026-12-06-etape-3-l-acces-naturel-design.md`, parties 3.2 et 3.4.

@@ -1,7 +1,7 @@
 # Les droits partent de ce que la personne peut déjà faire de ses mains
 
-Décidé le 2026-12-02, précisé le 2026-12-06. État : en vigueur, à construire (étape 3 de la
-restructuration).
+Décidé le 2026-12-02, précisé le 2026-12-06. État : en vigueur, construit à l'étape 3 de la
+restructuration (0.19.0).
 
 Précisée par : la décision 0030 (ce qui est « naturel » pour un enfant).
 
@@ -35,8 +35,9 @@ pouvez en créer.
 
 ## Où ça se voit
 
-- Aujourd'hui : `policy/` et `confirmations/` ; demain `access/` (`docs/architecture.md`, partie 7).
-- À construire : `docs/superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, parties 4.1
+- `access/level0.py` (le socle, les verrous, l'accès naturel, les clés), `access/question.py` (où est
+  la personne, les choses visées), `access/marks.py`, `access/grants.py`, `access/bundles.py`.
+- L'analyse : `docs/superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, parties 4.1
   à 4.3.
 - La conception de l'étape : `docs/superpowers/specs/2026-12-06-etape-3-l-acces-naturel-design.md`,
   parties 3.2, 3.3, 3.5 et 3.7.
