@@ -199,10 +199,12 @@ async def decide_now(
     *,
     local_now: datetime | None = None,
     emergency: bool = False,
+    tool: str | None = None,
 ) -> Outcome:
     """Whether the assistant does ``action`` now, asked as ``asking`` says (see the module
     docstring). What the code decided alone, with no model, is audited (``access.decision``,
-    ``audit_decision``); the judge's verdicts are audited where they are kept."""
+    ``audit_decision``, with the ``tool`` called); the judge's verdicts are audited where they
+    are kept."""
     outcome = await _decided_now(
         session, asking, action, policy, judge, now, local_now=local_now, emergency=emergency
     )
@@ -221,17 +223,24 @@ async def decide_now(
         # A grant given a number of times uses one each time it lets an act through.
         await use_grant(session, outcome.rule_id)
     if outcome.model_calls == 0:
-        await audit_decision(session, asking.actor, action, outcome)
+        await audit_decision(session, asking.actor, action, outcome, tool=tool)
     return outcome
 
 
 async def audit_decision(
-    session: AsyncSession, actor: Actor, action: DescribedAction, outcome: Outcome
+    session: AsyncSession,
+    actor: Actor,
+    action: DescribedAction,
+    outcome: Outcome,
+    *,
+    tool: str | None = None,
 ) -> None:
     """One audit entry ``access.decision`` for a decision of the code (B9, as the journal kept one
-    for each before): who asked, the type and target of the action, ``go``, ``ask`` or ``stop``,
-    by what, and the rule; never the call's arguments. Not committed."""
+    for each before): who asked, the tool called (``None`` when the caller does not know it: the
+    action type names a tool of the assistant's), the type and target of the action, ``go``,
+    ``ask`` or ``stop``, by what, and the rule; never the call's arguments. Not committed."""
     details: dict[str, JsonValue] = {
+        "tool": tool,
         "action_type": action.action_type,
         "target": action.target,
         "rule_id": None if outcome.rule_id is None else str(outcome.rule_id),

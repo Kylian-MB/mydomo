@@ -140,6 +140,17 @@ async def test_his_idea_in_someone_s_turn_is_held_back_by_their_lock(session_fac
     record = await handle_tool_call(take_back(people["Paul"]), ctx=ctx, reply_id=reply_id)
     assert (record.status, record.model_result["reason"]) == ("refused", "not_allowed")
     assert judged.asked == []
+    # Refused by the code before access was asked: audited all the same (B9).
+    from domo_core.audit.models import AuditEntry
+
+    async with session_factory() as reader:
+        found = await reader.scalars(
+            select(AuditEntry).where(AuditEntry.action == "access.decision")
+        )
+        [entry] = [one for one in found if one.details["tool"] == "take_back"]
+    assert (entry.details["tool"], entry.details["decision"], entry.details["reason"]) == (
+        "take_back", "stop", "lock",
+    )  # fmt: skip
 
 
 async def test_his_idea_on_someone_s_thing_asks_them_not_the_owner(session_factory, judged):

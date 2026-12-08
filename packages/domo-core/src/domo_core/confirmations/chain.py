@@ -108,7 +108,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.access.actor import Actor
 from domo_core.access.again import held_back
 from domo_core.access.chain import ChainBasis, judged_actor
-from domo_core.access.decide import Approver
+from domo_core.access.decide import Approver, Go, Stop, audit_decision
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import is_made, warned_since
@@ -597,7 +597,7 @@ class _Runner:
             # it. Nothing is done and nothing is asked; it may be asked again on its own.
             return await self._stop(position, step, NOT_WEIGHED)
         things, _ = await stored_things(current, step.tool_name, step.arguments)
-        decided = await self._decided(current.actor, action, basis, things)
+        decided = await self._decided(current.actor, action, basis, things, step.tool_name)
         if decided is None:
             return await self._stop(position, step, CHECK_FAILED)
         judged, decision = decided
@@ -770,6 +770,7 @@ class _Runner:
         action: DescribedAction,
         basis: ChainBasis | None,
         things: tuple[uuid.UUID, ...] = (),
+        tool_name: str | None = None,
     ) -> tuple[Actor, Allow | Refuse] | None:
         """Whether the step runs now, and the person as judged (``access.chain.judged_actor`` with
         ``basis``, else as they are now): the base and the locks read again
@@ -784,6 +785,12 @@ class _Runner:
                     held = await held_back(
                         session, judged, action, ctx.policy, ctx.clock(), things, since=self.since
                     )
+                    # Each step's decision is the code's: audited (B9).
+                    outcome: Go | Stop = Go("natural")
+                    if held is not None:
+                        outcome = Stop(held.reason, held.said, held.rule_id)
+                    await audit_decision(session, judged, action, outcome, tool=tool_name)
+                    await session.commit()
             except Exception as error:
                 logger.error(
                     "The facts could not be read for a step of a chain (%s)", type(error).__name__

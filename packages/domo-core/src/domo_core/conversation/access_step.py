@@ -30,8 +30,10 @@ from domo_core.access.decide import (
     Judge,
     JudgeCase,
     Outcome,
+    Stop,
     Verdict,
     asked_first,
+    audit_decision,
     decide_now,
 )
 from domo_core.access.judge import JUDGE_SECONDS, AccessJudge, Case, TurnContext
@@ -263,9 +265,11 @@ async def decided(
     idea: OwnIdea | None,
     in_their_turn: bool = True,
     danger: str | None = None,
+    tool_name: str | None = None,
 ) -> Outcome | Undecided:
     """Whether the call runs now (see the module docstring); ``danger``: the real danger Domo
-    said for it (``emergency``), which the judge reads when a lock forbids it."""
+    said for it (``emergency``), which the judge reads when a lock forbids it; ``tool_name``:
+    the name it was called by, for the audit."""
     # Here, not at the top: the describing reads the confirmations, which read this.
     from domo_core.confirmations.describe import describe_for_people
 
@@ -302,6 +306,7 @@ async def decided(
                 outcome = await decide_now(
                     session, asking, action, ctx.policy, judge, now,
                     local_now=local, emergency=danger is not None,
+                    tool=tool_name or _tool_name(tool, action),
                 )  # fmt: skip
                 await session.commit()
                 if isinstance(outcome, Go) and outcome.by == "judge" and judge.kept:
@@ -411,6 +416,28 @@ async def chain_decided(
             return "not_read"
     logger.error("Deciding a chain's access took too long")
     return "took_too_long"
+
+
+def _tool_name(tool: object, action: DescribedAction) -> str:
+    """The name of the tool called, for the audit: a registry tool's ``name``, else the type of
+    the action (``made.<name>`` for one of the assistant's)."""
+    name = getattr(tool, "name", None)
+    return name if isinstance(name, str) else action.action_type
+
+
+async def audit_refused(
+    ctx: ToolContext, actor: Actor, action: DescribedAction, held: No, tool_name: str
+) -> None:
+    """The audit entry of a refusal the code made before access was asked (the base or a lock
+    on the person, for an act of the assistant's in their turn; a lock on him): ``stop``, by
+    what, and the rule (B9). Committed; a failure is logged, never raised: the refusal stands."""
+    try:
+        async with ctx.session_factory() as session:
+            stop = Stop(held.reason, held.said, held.rule_id)
+            await audit_decision(session, actor, action, stop, tool=tool_name)
+            await session.commit()
+    except Exception as error:
+        logger.error("A refusal could not be audited (%s)", type(error).__name__)
 
 
 def chain_approver(ask: Ask) -> Approver:

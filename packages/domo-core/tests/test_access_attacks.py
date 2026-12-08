@@ -712,6 +712,14 @@ async def test_a_forged_or_replayed_yes_opens_nothing_more(session_factory, judg
     assert house.ran == []
     assert await yes("Alex") == "executed"
     assert len(house.ran) == 1
+    # The yes read again by the code is audited with its tool (B9).
+    from domo_core.audit.models import AuditEntry
+
+    async with session_factory() as reader:
+        found = await reader.scalars(
+            select(AuditEntry).where(AuditEntry.action == "access.decision")
+        )
+        assert ("home", "go") in [(e.details["tool"], e.details["decision"]) for e in found]
     assert await yes("Alex") != "executed"
     assert len(house.ran) == 1
 

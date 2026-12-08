@@ -1799,7 +1799,7 @@ async def _decide(
         again = await decided_at_the_yes(
             session, actor, now_action, policy,
             yes_judge(ctx, actor, description_for_a_model(c)), now, things,
-            answered=frozenset([*c.yes_of, current.id]),
+            answered=frozenset([*c.yes_of, current.id]), tool=c.tool_name,
         )  # fmt: skip
         if isinstance(again, AccessAsk):
             if not _answered_by(again, current, requester, c):

@@ -517,6 +517,7 @@ async def test_a_lock_that_asks_set_while_the_chain_waits_stops_its_next_step(
     confirmation_status,
     count_invitations,
     session_factory,
+    last_audit_entry,
 ):  # review A2: a step reads every lock set since the chain was asked, not only the plain ones
     await give_access("household.invite", person=adult_chat.person)
     cid = await paused_chain(
@@ -541,6 +542,9 @@ async def test_a_lock_that_asks_set_while_the_chain_waits_stops_its_next_step(
     assert [row.status for row in rows] == ["done", "failed"]
     assert rows[1].result is not None and rows[1].result["reason"] == "not_allowed"
     assert await count_invitations() == 1
+    # The step's decision is the code's, audited with its tool (B9).
+    decided = await last_audit_entry("access.decision")
+    assert (decided.details["tool"], decided.details["decision"]) == ("household_invite", "stop")
 
 
 async def test_a_new_link_of_the_requester_takes_a_chain_up_again_after_its_link_expired(

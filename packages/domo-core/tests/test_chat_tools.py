@@ -646,6 +646,8 @@ async def test_every_call_leaves_the_audit_whole_and_without_its_arguments(
         ("household.list", "stop"),
     ]
     assert decided[1]["reason"] == "lock"
+    # With the tool called, as the journal said it before (B9).
+    assert [d["tool"] for d in decided] == ["profile_rename", "household_list"]
     assert [e for e in entries if e.action == "judge.verdict"] == []
     # The arguments are not in the audit log.
     assert "Robin B" not in json.dumps([e.details for e in entries])

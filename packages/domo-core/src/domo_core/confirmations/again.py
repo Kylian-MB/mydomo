@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
 from domo_core.access.again import at_the_yes, held_back
-from domo_core.access.decide import Ask, Go, Judge, Stop
+from domo_core.access.decide import Ask, Go, Judge, Stop, audit_decision
 from domo_core.actions.catalog import PolicyTables
 from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.decisions import Allow, Decision, Refuse
@@ -42,13 +42,17 @@ async def decided_at_the_yes(
     things: Sequence[UUID] = (),
     *,
     answered: frozenset[UUID] = frozenset(),
+    tool: str | None = None,
 ) -> Decision | Ask:
     """A yes read with every lock on the act and its ``things`` (``access.again.at_the_yes``):
     ``Allow``, ``Refuse``, or the ``Ask`` it waits for next (an "ask me first" of someone who has
-    not said yes, the one who set a lock with words)."""
+    not said yes, the one who set a lock with words). What the code decided alone is audited,
+    with the ``tool`` called (B9); not committed."""
     outcome = await at_the_yes(
         session, actor, action, policy, judge, now, things, answered=answered
     )
+    if outcome.model_calls == 0:
+        await audit_decision(session, actor, action, outcome, tool=tool)
     match outcome:
         case Go():
             return Allow()

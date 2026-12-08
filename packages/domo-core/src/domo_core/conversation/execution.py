@@ -1465,6 +1465,7 @@ async def _through_access(
             # kept (review W8): proved, their word goes, as his for what is his.
             actor = ctx.actor
         elif held is not None:
+            await access_step.audit_refused(ctx, ctx.actor, action, held, tool_name)
             reason = _ACCESS_REFUSALS[held.reason]
             record = _refused(tool_name, action.action_type, reason, side="person")
             return await _recorded(
@@ -1476,6 +1477,7 @@ async def _through_access(
         return await _recorded(ctx, reply_id, record, idea_reason=idea_reason)
     if his is not None:
         # His own word in their turn: a lock on him stops it, whatever they may (B17, R29).
+        await access_step.audit_refused(ctx, domo_actor(), action, his, tool_name)
         record = _refused(tool_name, action.action_type, _ACCESS_REFUSALS[his.reason], side="domo")
         return await _recorded(
             ctx, reply_id, record, action=action, actor=domo_actor(), idea_reason=idea_reason
@@ -1489,6 +1491,7 @@ async def _through_access(
         idea=idea,
         in_their_turn=actor.subject != "domo" or ctx.on_his_own,
         danger=danger,
+        tool_name=tool_name,
     )
     steps.done("decided")
     if isinstance(outcome, Go) and outcome.tell_owner:
