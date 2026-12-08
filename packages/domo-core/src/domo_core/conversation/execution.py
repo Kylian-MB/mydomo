@@ -409,7 +409,8 @@ async def _count_done(
             if isinstance(tool, access_step.TouchesThings):
                 things, _ = await tool.touched(arguments, ctx)
             async with ctx.session_factory() as session:
-                await count_done(session, ctx.actor, action, ctx.policy, ctx.clock(), things)
+                # His own act on his own counts as his (review-3 X10).
+                await count_done(session, ctx.turn_subject, action, ctx.policy, ctx.clock(), things)
                 await session.commit()
             return
         except Exception as error:

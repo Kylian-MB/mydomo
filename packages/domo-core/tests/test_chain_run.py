@@ -241,6 +241,32 @@ async def test_cancelling_and_inviting_again_in_one_chain_makes_the_new_invitati
     assert new.id != old.id and new.role == "adult" and new.accepted_at is None
 
 
+async def test_an_invitation_a_chain_makes_counts_in_a_lock_with_a_number_of_times(
+    owner_chat, count_invitations, session_factory
+):
+    # Review-3 X10: one invitation a day for the owner, set on himself. A chain of two: the first
+    # is done and counted, the second is held by the lock, as two calls would be.
+    from domo_core.access.grants import Bounds, On, set_lock
+
+    owner = owner_chat.person
+    async with session_factory() as writer:
+        await set_lock(
+            writer, actor_of(owner), On("person", owner.id), "type", "household.invite",
+            "one a day", Bounds(times=1, per="day"),
+        )  # fmt: skip
+        await writer.commit()
+    reply = await owner_chat.say_with_tool(
+        TOOL,
+        chain(
+            ("household_invite", {"display_name": "Tom", "role": "guest", "guest_days": 1}),
+            ("household_invite", {"display_name": "Paul", "role": "guest", "guest_days": 1}),
+        ),
+    )
+    if reply.pending_confirmation_id is not None:
+        await owner_chat.confirm_last(reply)
+    assert await count_invitations() == 1
+
+
 async def test_a_chain_of_free_steps_runs_at_once_in_order(
     adult_chat, owner_member, child_member, stored_notes, count_confirmations, session_factory
 ):

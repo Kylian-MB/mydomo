@@ -426,15 +426,18 @@ async def lock_uses(
     session: AsyncSession, row: AccessLock, person_id: UUID | None, local_now: datetime
 ) -> int:
     """How many acts the lock ``row`` covered and let go for ``person_id`` (``access_lock_uses``),
-    in all or in its calendar period of now; none for who is not a person. The code counts."""
-    if person_id is None:
-        return 0
+    in all or in its calendar period of now; ``None``: the assistant's or a voice nobody knows,
+    counted with no person (review-3 X10). The code counts."""
     found = await session.scalar(
         select(func.count())
         .select_from(AccessLockUse)
         .where(
             AccessLockUse.lock_id == row.id,
-            AccessLockUse.person_id == person_id,
+            (
+                AccessLockUse.person_id.is_(None)
+                if person_id is None
+                else AccessLockUse.person_id == person_id
+            ),
             *([] if row.per is None else [AccessLockUse.at >= period_start(row.per, local_now)]),
         )
     )

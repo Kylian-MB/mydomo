@@ -182,7 +182,8 @@ class AccessLock(_Rule, Base):
 
 
 class AccessLockUse(Base):
-    """An act a lock with a number of times covered and let go, for ``person_id``."""
+    """An act a lock with a number of times covered and let go, for ``person_id`` (``None``: the
+    assistant for the house, or a voice the house does not know, review-3 X10)."""
 
     __tablename__ = "access_lock_uses"
     __table_args__ = (
@@ -191,7 +192,9 @@ class AccessLockUse(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=func.gen_random_uuid())
     lock_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("access_locks.id", ondelete="CASCADE"))
-    person_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("persons.id", ondelete="CASCADE"))
+    person_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("persons.id", ondelete="CASCADE")
+    )
     at: Mapped[datetime]
 
 

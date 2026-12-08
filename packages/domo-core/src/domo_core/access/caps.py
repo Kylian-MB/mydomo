@@ -31,10 +31,9 @@ async def count_done(
     things: Sequence[UUID] = (),
 ) -> None:
     """One more use of each lock with a number of times that covers ``action``, done for
-    ``actor`` (a person: nothing for the assistant on his own or a voice nobody knows). Reads the
-    locks only when one has a number of times. Flushed, not committed."""
-    if actor.subject != "person" or actor.standing == "unknown":
-        return
+    ``actor``: a person, the assistant on his own or a voice nobody knows (those two counted with
+    no person, review-3 X10). Reads the locks only when one has a number of times. Flushed, not
+    committed."""
     any_counted = await session.scalar(
         select(AccessLock.id)
         .where(AccessLock.times.is_not(None), AccessLock.ended_at.is_(None))
@@ -47,8 +46,10 @@ async def count_done(
 
     settings = await load_policy_settings(session)
     local = now.astimezone(settings.time_zone) if settings.time_zone else now
-    asking = Asking(actor, "written", things=tuple(things))
+    his = actor.subject == "domo"
+    asking = Asking(actor, "none" if his else "written", things=tuple(things))
     question = await gather(session, asking, action, policy, now, local_now=local)
+    person_id = None if his or actor.standing == "unknown" else actor.person_id
     for lock_id in counted_locks(question):
-        session.add(AccessLockUse(lock_id=lock_id, person_id=actor.person_id, at=now))
+        session.add(AccessLockUse(lock_id=lock_id, person_id=person_id, at=now))
     await session.flush()

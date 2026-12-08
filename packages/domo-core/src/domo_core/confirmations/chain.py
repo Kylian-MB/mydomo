@@ -624,6 +624,8 @@ class _Runner:
                 in_a_chain=True,
                 checked_first=first,
             ),
+            # A step done counts in the locks with a number of times, as a call does (X10).
+            counted=action,
         )
         if record.status != "done":
             return await self._stop(position, step, _reason_of(record), record=record)

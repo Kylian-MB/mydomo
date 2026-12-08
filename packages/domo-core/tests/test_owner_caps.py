@@ -119,6 +119,37 @@ async def test_a_daily_count_counts_the_assistant_s_acts_in_their_turn(
         assert await reader.scalar(select(func.count()).select_from(AccessLockUse)) == 1
 
 
+async def test_a_number_of_times_on_the_assistant_s_lock_counts_his_acts(
+    session_factory: Any,
+) -> None:
+    # Review-3 X10: the owner caps the assistant's own invitations; his acts for the house count,
+    # with no person, and the cap is read back for him.
+    from datetime import UTC, datetime
+
+    from domo_core.access.actor import domo_actor
+    from domo_core.access.caps import count_done
+    from domo_core.access.question import Asking, gather
+    from domo_core.actions.catalog import DEFAULT_POLICY
+    from domo_core.actions.described import DescribedAction
+
+    now = datetime(2026, 12, 8, 12, tzinfo=UTC)
+    async with session_factory() as writer:
+        lock = AccessLock(subject_kind="assistant", scope_kind="type", scope="household.invite",
+                          reason="the owner's cap", set_by="domo", times=1)  # fmt: skip
+        writer.add(lock)
+        await writer.commit()
+    action = DescribedAction(connector="core", action_type="household.invite", target=None,
+                             effect="other", destination="household")  # fmt: skip
+    async with session_factory() as session:
+        await count_done(session, domo_actor(), action, DEFAULT_POLICY, now)
+        await session.commit()
+    async with session_factory() as reader:
+        question = await gather(reader, Asking(domo_actor(), "none"), action, DEFAULT_POLICY, now)
+        [rule] = [rule for rule in question.rules if rule.id == lock.id]
+        assert rule.used == 1
+        assert decide(question) == No("lock", lock.id)
+
+
 async def test_a_cap_is_set_and_shown_by_the_lock_tool(session_factory: Any) -> None:
     people = await people_of(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     ctx, reply_id, _ = await turn_of(session_factory, people["Alex"])
