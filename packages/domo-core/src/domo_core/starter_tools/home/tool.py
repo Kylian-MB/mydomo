@@ -56,6 +56,12 @@ _OWN_NAME = "<its name in the household's language>"
 FIRST_NAMES = [
     {"place_name": "<a place above>", "names": [_OWN_NAME]},
     {"kind": "<a kind above>", "kind_names": [_OWN_NAME]},
+    # What can harm that the house gives as a plain switch: no kind says it (review W7).
+    {
+        "thing": "<one that can harm, world_look: an oven, a heater on a switch>",
+        "danger": "harms",
+        "why": "<a few words>",
+    },
 ]
 # How the place Domo judges meant is written in a call the result offers him.
 MEANT = "<the place it means, above>"

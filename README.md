@@ -553,9 +553,11 @@ decide. Two requests alike are judged alike.
   judges.
 - The list of what can harm is his to extend: told that a cabinet holds the
   knives, he marks it at once, with a few words of why that his judge reads,
-  and he can mark a whole kind. Taking a mark away gives a right, so it is
-  decided as one; a kind the house starts with (the oven, a lock) is loosened
-  thing by thing only.
+  and he can mark a whole kind. An oven or a space heater usually comes from
+  the house system as a plain switch: he marks it the same way, and his first
+  look at the house reminds him to. Taking a mark away gives a right, so it is
+  decided as one; a kind the house starts with (the water heater, a lock) is
+  loosened thing by thing only.
 - You, the owner, hold everything that is the house's. Away from home, or
   without a sure presence, what harms or opens still goes to the judge.
 

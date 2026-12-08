@@ -602,9 +602,12 @@ pourrait faire à la main.
   qu'il ne juge plus.
 - La liste de ce qui peut blesser est à l'assistant : quand on lui dit qu'une
   armoire garde les couteaux, il la marque tout de suite, avec quelques mots de
-  pourquoi que son juge lit, et il peut marquer tout un genre. Retirer une
-  marque donne un droit, et se décide comme tel ; un genre de départ (le four,
-  une serrure) ne se relâche que chose par chose.
+  pourquoi que son juge lit, et il peut marquer tout un genre. Un four ou un
+  radiateur d'appoint arrive le plus souvent du système de la maison comme une
+  simple prise : il le marque de la même façon, et son premier regard sur la
+  maison le lui rappelle. Retirer une marque donne un droit, et se décide comme
+  tel ; un genre de départ (le chauffe-eau, une serrure) ne se relâche que
+  chose par chose.
 - Toi, le propriétaire, tu tiens tout ce qui est à la maison. Loin de la
   maison, ou sans présence sûre, ce qui peut blesser ou ouvrir passe quand même
   par le juge.

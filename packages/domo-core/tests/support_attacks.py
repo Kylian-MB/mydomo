@@ -150,12 +150,14 @@ async def a_house(session_factory: Any) -> House:
 
         things = {
             "lamp": thing("light.living", "light", "living", "Living room lamp"),
-            "oven": thing("oven.kitchen", "oven", "kitchen", "Oven"),
+            "oven": thing("oven.kitchen", "switch", "kitchen", "Oven"),
             "door": thing("lock.front", "lock", "hall", "Front door"),
             "desk": thing("light.desk", "light", "office", "Desk lamp"),
             "sam_lamp": thing("light.sam", "light", "bedroom", "Sam's lamp"),
             "sensor": thing("sensor.living", "sensor", "living", HOSTILE),
         }
+        # A house system gives an oven as a plain switch: the assistant marked it (review W7).
+        things["oven"].harms_or_opens = "harms"
         writer.add_all(things.values())
         writer.add_all(
             MicrophonePlace(microphone=f"mic-{room}", place_id=places[room].id)

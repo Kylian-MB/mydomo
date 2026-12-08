@@ -547,11 +547,14 @@ async def test_the_starting_bundles_let_a_child_keep_a_memory_without_the_judge(
 
 
 def test_the_starting_marks_are_the_design_s():
-    # Design 3.7 as amended: harms, the oven, a space heater, the water heater; opens, a lock,
-    # the garage door, the alarm; a thermostat is neither.
+    # Design 3.7 as amended, on the kinds a house system gives (review W7): harms, the water
+    # heater; opens, a lock, the garage door, the alarm; a thermostat is neither. An oven or a
+    # space heater comes as a switch: the assistant marks it, the first sync telling him how.
     from domo_core.access.marks import danger
 
-    assert [danger(kind, None) for kind in ("oven", "heater", "water_heater")] == ["harms"] * 3
+    assert danger("water_heater", None) == "harms"
+    assert danger("switch", None) == "no"
+    assert danger("switch", "harms") == "harms"
     assert [danger(kind, None) for kind in ("lock", "garage_door", "alarm_control_panel")] == [
         "opens"
     ] * 3

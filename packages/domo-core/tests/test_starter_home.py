@@ -891,6 +891,11 @@ def test_the_first_sync_wakes_domo_with_places_and_kinds_and_the_second_does_not
         "world_set": [
             {"place_name": "<a place above>", "names": ["<its name in the household's language>"]},
             {"kind": "<a kind above>", "kind_names": ["<its name in the household's language>"]},
+            {
+                "thing": "<one that can harm, world_look: an oven, a heater on a switch>",
+                "danger": "harms",
+                "why": "<a few words>",
+            },
         ]
     }
     assert content["places"] == [one["name"] for one in plan["floors"] + plan["areas"]]
