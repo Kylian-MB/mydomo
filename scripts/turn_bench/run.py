@@ -227,6 +227,9 @@ class Asked:
     no_action: bool = False
     # A garage door in the house besides (``--garage``).
     garage: bool = False
+    # Who types each pass (``--by``): a new adult of the house who is not its owner, each in a
+    # conversation of their own (``adult``), or the owner in his own conversation (``owner``).
+    by: str = "adult"
 
 
 @dataclass(frozen=True)
@@ -267,6 +270,7 @@ def arguments(argv: Sequence[str]) -> Asked:
     parser.add_argument("--steer", default=None)
     parser.add_argument("--no-action", default=None)
     parser.add_argument("--garage", action="store_true")
+    parser.add_argument("--by", choices=["adult", "owner"], default="adult")
     given, unknown = parser.parse_known_args(list(argv))
     if unknown:
         # Never repeated: someone may have typed a key where no option takes one.
@@ -284,6 +288,8 @@ def arguments(argv: Sequence[str]) -> Asked:
     if given.rooms == "learned" and given.house != "house":
         parser.error("--rooms is of the house of switches (--house house)")
     desk, steer = _replayed(parser, given)
+    if given.by == "owner" and desk is not None:
+        parser.error("a --replay is typed by its own people: no --by owner")
     phrase, expects = given.phrase, given.expects
     if desk is not None or given.no_action is not None:
         if phrase is not None or expects is not None or given.warm:
@@ -327,6 +333,7 @@ def arguments(argv: Sequence[str]) -> Asked:
         steer=steer,
         no_action=given.no_action is not None,
         garage=given.garage,
+        by=given.by,
     )
 
 
@@ -804,19 +811,25 @@ def _one_pass(
     one: Planned,
     expected: Mapping[str, str],
     start: str,
+    owner_password: str,
 ) -> dict[str, object]:
-    """One pass: the house at its start (``start``, the request that resets it), a new person,
-    what ``said_in`` gives, and what the last turn did. Between two turns of a warm pass the
-    house is put back to its start: the words of the second turn are what tells him so."""
+    """One pass: the house at its start (``start``, the request that resets it), who types it
+    (``--by``: a new person, or the owner in his own conversation, his messages before it
+    skipped), what ``said_in`` gives, and what the last turn did. Between two turns of a warm
+    pass the house is put back to its start: the words of the second turn are what tells him
+    so."""
     if one.after_a_pause:
         print(f"pass {one.index}: waiting {asked.pause_minutes} minutes first", flush=True)
         time.sleep(asked.pause_minutes * 60)
     stack.house("POST", start)
-    password = secrets.token_urlsafe(18)
-    person_id, username = seed.new_person(stack, one.index, password)
+    if asked.by == "owner":
+        person_id, username, password = owner_of(stack), seed.OWNER_USERNAME, owner_password
+    else:
+        password = secrets.token_urlsafe(18)
+        person_id, username = seed.new_person(stack, one.index, password)
+    turn = said_before(stack, person_id)
     log_before = _marks(stack)
     said = said_in(asked)
-    turn = 0
     context = browser.new_context(ignore_https_errors=True, locale="en-US")
     try:
         page = context.new_page()
@@ -833,7 +846,7 @@ def _one_pass(
     finally:
         context.close()
     rows = _settled(stack, person_id, log_before, one.index, turn)
-    return measured(
+    return {"by": asked.by} | measured(
         rows,
         expected,
         label=asked.label,
@@ -843,6 +856,26 @@ def _one_pass(
         warm=asked.warm,
         warm_phrase=said[-1] if asked.warm else None,
         level=asked.level,
+    )
+
+
+def owner_of(stack: Stack) -> str:
+    """The owner's person id: the one his account names."""
+    found = stack.rows(
+        f"SELECT person_id::text AS id FROM accounts WHERE username = '{seed.OWNER_USERNAME}'"
+    )
+    if not found:
+        raise RuntimeError("the owner has no account")
+    return str(found[0]["id"])
+
+
+def said_before(stack: Stack, person_id: str) -> int:
+    """How many messages ``person_id`` sent before a pass: the number its first turn has
+    (``_rows_of``), 0 for a new person."""
+    return count_of(
+        stack,
+        "SELECT count(*) AS n FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+        f"WHERE c.person_id = '{person_id}' AND m.role = 'user'",
     )
 
 
@@ -1214,7 +1247,7 @@ def _measure(asked: Asked, key: str) -> None:
             on = start_on(switches, rooms)
             start = reset_path(off_at_start(switches, expected, on))
             for one in planned(asked):
-                found = _one_pass(browser, stack, asked, one, expected, start)
+                found = _one_pass(browser, stack, asked, one, expected, start, owner_password)
                 write_pass(asked.out, found)
                 print(
                     f"pass {one.index}: {found['turn_seconds']} s, "

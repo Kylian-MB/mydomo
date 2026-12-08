@@ -1862,3 +1862,48 @@ def test_the_report_tells_what_was_spent_and_what_a_pass_does_not_count():
     for module in (run, measure):
         doc = " ".join((module.__doc__ or "").split())
         assert "not counted" in doc
+
+
+# --- who types a pass (review S4) --------------------------------------------------------------
+
+
+class _Counting:
+    """A stack whose queries answer what a test gives, in turn, and are kept."""
+
+    def __init__(self, *answers: list[dict[str, object]]) -> None:
+        self.answers = list(answers)
+        self.queries: list[str] = []
+
+    def rows(self, query: str) -> list[dict[str, object]]:
+        self.queries.append(query)
+        return self.answers.pop(0)
+
+
+def test_a_pass_is_typed_by_an_adult_unless_the_owner_is_asked_for():
+    """By default a pass is typed by a new adult who is not the owner (the bench of 0.18.0 did
+    the same); ``--by owner`` has the owner type it in his own conversation. A replay says its
+    own people."""
+    phrase = ["--phrase", "allume le salon", "--expects", "living_room=on"]
+    assert series(*phrase).by == "adult"
+    assert series(*phrase, "--by", "owner").by == "owner"
+    with pytest.raises(SystemExit):
+        series(*phrase, "--by", "someone")
+    with pytest.raises(SystemExit):
+        run.arguments(
+            ["--checkout", ".", "--label", "after", "--passes", "1", "--level", "medium",
+             "--out", "o.jsonl", "--tool", "new", "--house", "relays", "--replay", "desk=r03",
+             "--by", "owner"]
+        )  # fmt: skip
+
+
+def test_the_owner_s_pass_begins_after_what_he_said_before():
+    """The owner's conversation holds what he said before (the connection, the teaching): his
+    pass's first turn is the message that follows them, never one of his own before it."""
+    stack = _Counting([{"id": "p-owner"}], [{"n": 3}])
+    owner = run.owner_of(stack)  # pyright: ignore[reportArgumentType]
+    assert owner == "p-owner"
+    assert run.said_before(stack, owner) == 3  # pyright: ignore[reportArgumentType]
+    assert "username = 'alex'" in stack.queries[0]
+    assert "person_id = 'p-owner'" in stack.queries[1] and "role = 'user'" in stack.queries[1]
+    with pytest.raises(RuntimeError):
+        run.owner_of(_Counting([]))  # pyright: ignore[reportArgumentType]
