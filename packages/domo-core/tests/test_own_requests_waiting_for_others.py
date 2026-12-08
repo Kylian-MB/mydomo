@@ -878,3 +878,26 @@ async def test_the_approvers_note_reaches_the_requesters_context(
         NOTE,
     )
     assert (await stored(session_factory, new)).approver_kind == "adult"
+
+
+async def test_a_changed_request_asks_the_adult_who_set_ask_me_first_not_the_owner(
+    child_chat, lock_access, adult_member, session_factory, count_invitations
+):
+    """Review B5: an adult's "ask me first" on Sam's invitations, set since Sam asked, is answered
+    by that adult once Sam changes the request: never by the owner in their place."""
+    reply = await sams_invite(child_chat)
+    rid = reply.pending_confirmation_id
+    await lock_access(
+        "household.invite", person=child_chat.person, by=adult_member.person, ask_me_first=True
+    )
+    changed = await child_chat.say_with_tool(
+        "confirmation_amend",
+        {"request_id": str(rid), "arguments": tom_for(3), "ask_again": False},
+    )
+    result = changed.model_results[0]
+    assert result.get("request_id"), result
+    row = await stored(session_factory, result["request_id"])
+    assert row.status == "pending"
+    assert (row.approver_kind, row.concerned_id) != ("owner", None)
+    assert row.concerned_id == adult_member.person.id
+    assert await count_invitations() == 0

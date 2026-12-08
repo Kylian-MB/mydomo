@@ -2587,6 +2587,12 @@ async def _amend(
             if c.concerned_id is None
             else await _placed_again(session, requester.id, action, decision, made_in, now)
         )
+        setter = _setter_asked(outcome, person.id)
+        if setter is not None:
+            # An "ask me first" (or a thing) of someone named: the changed request is asked of
+            # them, where they are, never of the owner in their place (review B5).
+            theirs = await ConversationStore(session).active_conversation(setter)
+            placed = _Placed("self", None, setter, theirs.id, True)
         if placed is not None:
             by_the_rights = not _answers(
                 placed,
@@ -3005,6 +3011,16 @@ class _Placed:
     concerned_id: uuid.UUID | None
     conversation_id: uuid.UUID
     elsewhere: bool
+
+
+def _setter_asked(outcome: object, changer: uuid.UUID) -> uuid.UUID | None:
+    """The person access names to answer a changed request (who set "ask me first", whose thing
+    it is), when it is neither the owner's to answer nor the one who changes it."""
+    if not isinstance(outcome, AccessAsk) or outcome.concerned_id is None:
+        return None
+    if outcome.approver == "owner" or outcome.concerned_id == changer:
+        return None
+    return outcome.concerned_id
 
 
 async def _placed_again(
