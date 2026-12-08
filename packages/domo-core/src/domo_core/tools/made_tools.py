@@ -96,7 +96,9 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor, actor_label, domo_actor
+from domo_core.access.decide import Verdict
 from domo_core.access.gate import gate_of
+from domo_core.access.level0 import NoRule, Question
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
 from domo_core.actions.catalog import MADE_PREFIX
@@ -208,6 +210,10 @@ _NO_TRIGGER: Final = "no trigger of this tool that waits has this id"
 _NO_RUN: Final = (
     "no program you ran by hand in this conversation has this id (one is kept for "
     "hand_runs_kept_days, a setting of yours): open the build without from_run"
+)
+_WAITS_ON_ITS_OWN: Final = (
+    "the launch this trigger stands for waits for a yes, which a chain does not ask: call it on "
+    "its own, and it waits for it. Nothing was done"
 )
 _HOUSE_NEEDS_THE_OWNER: Final = (
     "a tool launched for the house is timed at once by the owner, by whom the rights allow it, or "
@@ -1849,11 +1855,19 @@ class MadeToolLaunchWhen:
 
     async def never_a_step(self, arguments: JsonObject, ctx: ToolContext) -> str | None:
         """A trigger for the house that waits for the owner's yes is never a step of a chain
-        (``NeverAStep``): its call waits on its own."""
+        (``NeverAStep``): its call waits on its own. Nor is one whose launch waits for a yes
+        (review-3 X9): a chain neither asks it nor lets it go, so it would be refused when the
+        step runs; on its own it waits for its yes, judged once for the turn."""
         given = self._given(arguments, ctx)
         async with ctx.session_factory() as session:
-            needs = await self._needs_the_owner(session, ctx, given)
-        return _HOUSE_NEEDS_THE_OWNER if needs else None
+            if await self._needs_the_owner(session, ctx, given):
+                return _HOUSE_NEEDS_THE_OWNER
+            if given.cancel is not None:
+                return None
+            tool = await _reach_to_act(session, given.name, ctx)
+            setter = self._setter(ctx, given.house)
+            waits = await yes_it_waits_for(session, tool, given.arguments, setter, ctx.clock())
+        return None if waits is None else _WAITS_ON_ITS_OWN
 
     @staticmethod
     def _setter(ctx: ToolContext, house: bool) -> Setter:
@@ -1868,13 +1882,27 @@ class MadeToolLaunchWhen:
         idea = house and ctx.on_his_own
         # For the house in a person's turn: decided for them first (review-3 X2).
         asked_by = ctx.actor if house and not ctx.on_his_own else None
+        judge = program_judge(
+            ctx, actor if asked_by is None else asked_by, idea="his own idea" if idea else None
+        )
+
+        async def once(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
+            # What a call waits for and its setting are one judgement (review-3 X9): his
+            # verdict on this very launch is kept for the turn.
+            key = repr(
+                (question.who, action.action_type, question.things, question.things_unread,
+                 question.operation, question.outside_before, why.why, why.lock_ids)
+            )  # fmt: skip
+            kept = ctx.trigger_verdicts.get(key)
+            if isinstance(kept, Verdict):
+                return kept
+            verdict = await judge(question, why, action)
+            ctx.trigger_verdicts[key] = verdict
+            return verdict
+
         return Setter(
             actor=actor,
-            judge=program_judge(
-                ctx,
-                actor if asked_by is None else asked_by,
-                idea="his own idea" if idea else None,
-            ),
+            judge=once,
             outside_before=ctx.outside_text,
             policy_base=ctx.policy,
             idea=idea,

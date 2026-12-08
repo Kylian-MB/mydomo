@@ -68,6 +68,7 @@ from domo_core.tools.context import (
     AsksItsYes,
     InvalidArguments,
     NamesPeople,
+    NeverAStep,
     ToolContext,
 )
 from domo_core.tools.made_tools import _IN_PROGRESS_HOW
@@ -1206,6 +1207,42 @@ async def test_a_trigger_whose_launch_needs_a_yes_waits_for_it(session_factory: 
         ).all()
         door = await reader.scalar(select(Thing.id).where(Thing.source_id == "lock.front"))
     assert [tuple(key) for key in keys] == [("thing", str(door))]
+
+
+async def test_setting_a_trigger_reads_the_judge_once(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    # Review-3 X9: what it waits for and its setting are one judgement, kept for the turn: the
+    # judge is read once, and his "do" is what sets it.
+    judged = _judge(monkeypatch, Verdict("do"))
+    _, sam, *_ = await household(session_factory)
+    await _home(session_factory)
+    arguments = {"name": "home", "when": "2030-01-08T23:00:00+00:00",
+                 "arguments": {"do": "act", "ids": ["lock.front"]}}  # fmt: skip
+    tool = TOOLS["tool_launch_when"]
+    assert isinstance(tool, AsksItsYes)
+    ctx = context(sam, session_factory)
+    assert await tool.waits_for(arguments, ctx) is None
+    await run("tool_launch_when", ctx, **arguments)
+    assert len(await trigger_rows(session_factory)) == 1
+    assert len(judged.asked) == 1
+
+
+async def test_a_trigger_whose_launch_waits_for_a_yes_is_never_a_step(
+    session_factory: SessionFactory,
+):
+    # Review-3 X9: a chain neither asks its yes nor lets it go: it would be refused when the step
+    # runs. It is said when the chain is planned: call it on its own.
+    _, _, dana, _ = await household(session_factory)
+    await _home(session_factory)
+    tool = TOOLS["tool_launch_when"]
+    assert isinstance(tool, NeverAStep)
+    door = {"name": "home", "when": "2030-01-08T23:00:00+00:00",
+            "arguments": {"do": "act", "ids": ["lock.front"]}}  # fmt: skip
+    lamp = {**door, "arguments": {"do": "act", "ids": ["light.living"]}}
+    why = await tool.never_a_step(door, context(dana, session_factory))
+    assert why is not None and "on its own" in why
+    assert await tool.never_a_step(lamp, context(dana, session_factory)) is None
 
 
 async def test_a_trigger_set_after_words_from_outside_reads_them(session_factory: SessionFactory):

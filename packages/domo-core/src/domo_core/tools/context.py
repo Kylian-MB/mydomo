@@ -458,6 +458,11 @@ class ToolContext:
         default_factory=lambda: dict[str, ToolDefinition](), repr=False
     )
     in_review: bool = False
+    # The judge's verdicts on the launches triggers set in this turn stand for (review-3 X9): what
+    # a call waits for and its setting are one judgement. Shared by every copy of the context.
+    trigger_verdicts: dict[str, object] = field(
+        default_factory=lambda: dict[str, object](), repr=False
+    )
     record_listeners: RecordListeners = field(default_factory=RecordListeners, repr=False)
     # Never in a representation of the context (a log, an error): someone's own words.
     said: str | None = field(default=None, repr=False)
