@@ -33,6 +33,13 @@ CALLED_BY: Final = "do"
 # The argument by which a call of a tool that acts on things names a place instead of the things
 # it acts on (a convention of a tool's form, as ``do`` is): the things there are what it is about.
 PLACE_ARGUMENT: Final = "place"
+# The arguments by which a call of the house's form says its gesture (the convention ``home``
+# follows): the service, else the state wanted (``on``, ``off``); a call on a room or on the whole
+# house is about the things that take that gesture (``Thing.can``), as the program finds them
+# (review-3 question 1).
+SERVICE_ARGUMENT: Final = "service"
+STATE_ARGUMENT: Final = "state"
+SERVICE_OF_STATE: Final = {"on": "turn_on", "off": "turn_off"}
 # How many things of a room are read to find those an act there is about (the program's own look
 # by place reads as many, and acts on some of them at most).
 ROOM_MOST: Final = 300
@@ -70,6 +77,16 @@ def called_of(operations: Mapping[str, Operation], arguments: JsonObject) -> str
         return next(iter(operations))
     named = arguments.get(CALLED_BY)
     return named if isinstance(named, str) and named in operations else None
+
+
+def gesture_of(arguments: JsonObject) -> str | None:
+    """The service a call of the house's form asks for (``SERVICE_ARGUMENT``, else the one its
+    state means); ``None`` when it says none."""
+    service = arguments.get(SERVICE_ARGUMENT)
+    if isinstance(service, str) and service:
+        return service
+    state = arguments.get(STATE_ARGUMENT)
+    return SERVICE_OF_STATE.get(state) if isinstance(state, str) else None
 
 
 def unread(operations: Mapping[str, Operation], arguments: JsonObject) -> bool:
@@ -118,6 +135,13 @@ async def touched_by(
         named.extend(item for item in cast(list[object], given) if isinstance(item, str))
     room = arguments.get(PLACE_ARGUMENT)
     touched = select(Thing.id).where(Thing.tool_id == tool_id, Thing.gone_at.is_(None))
+    gesture = gesture_of(arguments)
+    # What can take the gesture, when it says one; else anything something can be done to.
+    can = (
+        Thing.can.contains([gesture])
+        if gesture is not None
+        else func.jsonb_array_length(Thing.can) > 0
+    )
     if named:
         touched = touched.where(Thing.source_id.in_(set(named)))
     elif isinstance(room, str) and room.strip():
@@ -126,13 +150,17 @@ async def touched_by(
         # done to; the program acts on some of these at most.
         looked = await world.look(session, room=room, tool_id=tool_id, most=ROOM_MOST)
         held = [] if looked.widened else [one.ref.partition(":")[2] for one in looked.things]
-        named = held
-        touched = touched.where(
-            Thing.source_id.in_(set(held)), func.jsonb_array_length(Thing.can) > 0
-        )
+        touched = touched.where(Thing.source_id.in_(set(held)), can)
+        # In the order the room's look gives them; what there does not take the gesture is not
+        # what the call is about, never a thing the world does not know.
+        rows = await session.execute(touched.add_columns(Thing.source_id))
+        ids = {source_id: str(thing_id) for thing_id, source_id in rows.all()}
+        known = list(dict.fromkeys(ids[source] for source in held if source in ids))
+        ruled = await _ruled(session, touched)
+        return Touched(tuple(uuid.UUID(one) for one in known), ruled, False, targeted=True)
     else:
-        # Neither: the whole house, every thing something can be done to.
-        touched = touched.where(func.jsonb_array_length(Thing.can) > 0)
+        # Neither: the whole house, every thing that takes the gesture.
+        touched = touched.where(can)
     rows = await session.execute(touched.add_columns(Thing.source_id))
     ids = {source_id: str(thing_id) for thing_id, source_id in rows.all()}
     ruled = await _ruled(session, touched)

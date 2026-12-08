@@ -11,8 +11,11 @@ from access_support import people_of
 from domo_core.llm.types import ToolCall
 from domo_core.madetools.launch import ForWhom, launch
 from domo_core.madetools.models import ActionKind
+from domo_core.madetools.risks import operations_of
+from domo_core.madetools.touched import touched_by
 from domo_core.world.models import Place, Thing
 from fakes import FakeAsk, FakeChatModel
+from sqlalchemy import select
 from test_madetools_handover import add_tool, by_program, deps_of
 
 TARGETED: dict[str, Any] = {
@@ -114,3 +117,47 @@ async def test_the_judge_s_do_on_a_launch_covers_its_begin_that_knows_no_more(
     assert [r["status"] for r in reply.model_results] == ["done"]
     assert len(chat_server.sandbox.runs) == 1
     assert len(model.judge_calls()) == 1
+
+
+async def test_a_room_or_house_gesture_carries_only_the_things_it_applies_to(
+    session_factory: Any, live_clock: Any
+):
+    # Review-3 question 1, V1: « allume le salon » is about what can be turned on there, not the
+    # lock of the same room; « éteins tout » about what can be turned off, not the locks nor the
+    # garage door. A gesture that names its service reads the things that take it.
+    tool = await add_tool(session_factory, "home", TARGETED)
+    async with session_factory() as writer:
+        living = Place(name="Living room", names=[], pinned=[])
+        writer.add(living)
+        await writer.flush()
+        for source, kind_of, can in (
+            ("light.living", "light", ["turn_on", "turn_off", "toggle"]),
+            ("lock.patio", "lock", ["lock", "unlock"]),
+            # A sensor: nothing can be done to it, and it is no thing the world does not know.
+            ("binary_sensor.door", "door", []),
+        ):
+            writer.add(
+                Thing(tool_id=tool.id, source_id=source, kind=kind_of, place_id=living.id,
+                      names=[], can=can, pinned=[], state={"state": "off"})
+            )  # fmt: skip
+        await writer.commit()
+        ids = {
+            source: thing_id
+            for thing_id, source in (await writer.execute(select(Thing.id, Thing.source_id))).all()
+        }
+    operations = operations_of(TARGETED)
+    async with session_factory() as reader:
+        lit = await touched_by(
+            reader, tool.id, operations, {"do": "act", "place": "Living room", "state": "on"}
+        )
+        dark = await touched_by(reader, tool.id, operations, {"do": "act", "state": "off"})
+        opened = await touched_by(
+            reader, tool.id, operations, {"do": "act", "place": "Living room", "service": "unlock"}
+        )
+        unsaid = await touched_by(reader, tool.id, operations, {"do": "act"})
+    assert lit.ids == (ids["light.living"],)
+    assert not lit.unknown and not opened.unknown
+    assert dark.ids == (ids["light.living"],)
+    assert opened.ids == (ids["lock.patio"],)
+    # No gesture said: every thing something can be done to, as before.
+    assert set(unsaid.ids) == {ids["light.living"], ids["lock.patio"]}
