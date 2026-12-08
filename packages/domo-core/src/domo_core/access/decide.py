@@ -21,7 +21,7 @@ Five steps at most and one model call at most (part 7): each answer counts them.
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Final, Literal
+from typing import Literal
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
 from domo_core.access.level0 import AskFirst, No, NoRule, Question, Yes, decide, setter_of
-from domo_core.access.question import Asking, gather
+from domo_core.access.question import OPENS_THE_HOUSE, Asking, gather
 from domo_core.actions.catalog import PolicyTables
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.subjects import owner_of_now
@@ -104,16 +104,13 @@ class _Count:
 
 # What opens the house to someone (an invitation, bringing someone back, a role): from a voice the
 # house is not sure of, a proof (B6, ledger R15 and R77).
-_OPENS_THE_HOUSE: Final = frozenset(
-    {"household.invite", "household.invite_again", "household.bring_back", "household.change_role"}
-)
-
-
 def _sensitive(question: Question) -> bool:
     effect = question.effect
     if effect.costs or effect.irreversible or effect.outward or question.whose == "other":
         return True
-    if effect.opens_rights or question.action_type in _OPENS_THE_HOUSE:
+    if question.who.unsure and (effect.opens_rights or question.action_type in OPENS_THE_HOUSE):
+        # A voice the house is not sure of opening the house, or writing a fact that opens
+        # rights, proves who it is (B6, R77); a signed-in page the judge doubts says yes.
         return True
     return any(
         thing.danger != "no" or thing.whose() not in (None, question.who.person_id)

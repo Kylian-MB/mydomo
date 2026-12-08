@@ -1586,26 +1586,26 @@ def a_doubted_request_then_a_typed_yes() -> FakeChatModel:
     )
 
 
-async def test_a_doubted_requester_is_asked_a_yes_met_by_a_sure_yes(
+async def test_a_doubted_requester_who_invites_is_asked_a_proof_words_do_not_give(
     house, heard, session_factory, owner, live_clock
 ):
-    # Case 10, at creation: the judge doubts only who asked (a voice too short to tell); for an
-    # act that is not sensitive access asks a plain yes of them, never a proof (part 3.4). The
-    # person then types "yes" at their own signed-in page: that is enough.
+    # Case 10, at creation: the judge doubts only who asked (a voice too short to tell); an
+    # invitation opens the house, so access asks a proof of them, never a plain yes of the same
+    # voice (B6, R77). A "yes" typed at their page is words: words never give a proof.
     h = house(a_doubted_request_then_a_typed_yes())
     page = h.page(MIC)
     heard.speaker = too_short(owner)
     await page.hears("Invite Robin as a guest.")
     async with session_factory() as reader:
         [c] = (await reader.execute(select(Confirmation))).scalars().all()
-    assert (c.status, c.ask, c.asked_by) == ("pending", "yes", "judge")
+    assert (c.status, c.ask, c.asked_by) == ("pending", "proof", "judge")
     typed = page_speaker(owner.id, live_clock())
     conversation = Conversation(h.deps.turn)
     _, reply = await conversation.say(owner, "yes", typed)
     assert reply is not None
     await conversation.answer(owner, reply.id, TurnRequest(typed, PAGE), Collected())
     await h.turns_over()
-    assert await status_of(session_factory, c) == "executed"
+    assert await status_of(session_factory, c) == "pending"
 
 
 def test_an_ordinary_sentence_is_a_copy_only_if_it_began_with_the_one_taken():

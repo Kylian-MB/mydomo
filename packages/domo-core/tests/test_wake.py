@@ -461,12 +461,12 @@ async def test_nothing_domo_does_in_a_wake_wakes_him_again(
     assert await count_notes() == 1
 
 
-async def test_what_domo_does_on_his_own_in_a_wake_is_not_done_when_the_judge_is_silent(
+async def test_what_domo_does_on_his_own_in_a_wake_follows_the_rule_when_the_judge_is_silent(
     adult_chat, child_member, chat_server, count_notes, session_factory
 ):
     # Review I2: a wake answers no message of the person. Nobody asked for what Domo does in
-    # it: it is an idea of his, the case says why he acts, and a judge silent on it means nothing
-    # is done and nobody is asked (the fallback of access's judge: an idea of his is not done);
+    # it: it is an idea of his, the case says why he acts, and a judge silent on it leaves it to
+    # the rule (B1a): a lock with words holds, nothing is done and the one who set it is asked;
     # and its reply is not his answer to them (review I1: the judge never reads it).
     # A note is natural access: a condition in words on the adult's notes sends it to the judge.
     await judged_for(session_factory, adult_chat.person, "note.leave")
@@ -485,9 +485,11 @@ async def test_what_domo_does_on_his_own_in_a_wake_is_not_done_when_the_judge_is
     assert case["idea"] == "a request was decided"
     assert planted not in case["idea"]
     async with session_factory() as reader:
-        assert (
-            await reader.execute(select(Confirmation).where(Confirmation.status == "pending"))
-        ).all() == []
+        pending = (
+            await reader.scalars(select(Confirmation).where(Confirmation.status == "pending"))
+        ).all()
+        # Asked of the one who set the lock: the adult, about their own notes.
+        assert [(request.ask, request.approver_kind) for request in pending] == [("yes", "self")]
         replies = (
             await reader.execute(
                 select(Message.content, Message.own_answer)

@@ -41,6 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.access.decide import Verdict
 from domo_core.access.level0 import NoRule, Question
 from domo_core.access.models import AccessVerdict
+from domo_core.access.question import OPENS_THE_HOUSE
 from domo_core.accounts.models import Person
 from domo_core.actions.catalog import WARNED_FACTS
 from domo_core.actions.described import DescribedAction
@@ -143,7 +144,11 @@ def fallback(question: Question, why: NoRule, case: Case, *, idea: bool) -> Verd
     # What writes a fact that gives a right (a key, a lock lifted, whose a thing is, its marks, a
     # presence, a microphone, a directive) is never free to him: it asks (A5); after words from
     # outside, so does what harms or opens.
-    if effect.opens_rights or (question.outside_before and risky):
+    if (
+        effect.opens_rights
+        or question.action_type in OPENS_THE_HOUSE
+        or (question.outside_before and risky)
+    ):
         return Verdict("ask", fallback=True)
     free = not (effect.costs or effect.irreversible or effect.outward)
     if free and theirs and not risky:

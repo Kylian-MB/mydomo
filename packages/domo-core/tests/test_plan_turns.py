@@ -421,7 +421,7 @@ async def requests_of(server: ChatServer) -> list[Confirmation]:
         return list((await session.scalars(select(Confirmation))).all())
 
 
-async def test_a_plan_domo_made_alone_does_not(
+async def test_a_plan_domo_made_alone_is_asked_first_when_the_judge_is_silent(
     adult_chat: ChatPilot, owner_member: Member, count_invitations: Any
 ):
     server = adult_chat.server
@@ -433,16 +433,16 @@ async def test_a_plan_domo_made_alone_does_not(
     server.clock.advance(LATER)
     await run_the_pass(server)
     # Their last messages are not what the judge reads: nobody asked for it. It is an idea of
-    # his, and a judge that stays silent on it means nothing is done and nobody is asked
-    # (design 3.4).
+    # his; nothing came from outside, so a silent judge leaves it to the owner's rule (B1a), and
+    # an invitation opens the house: it is never free to a silent judge, it is asked first.
     cases = [json.loads(str(call.messages[0].content)) for call in model.judge_calls()]
     assert [case["words"] for case in cases] == [[]]
     assert await count_invitations() == 0
-    assert await requests_of(server) == []
+    assert [request.status for request in await requests_of(server)] == ["pending"]
     reply = (await replies_of(server, adult_chat))[-1]
     async with server.session_factory() as session:
         [action] = await actions_of(session, reply.id)
-    assert action["status"] == "refused"
+    assert action["status"] == "waiting"
 
 
 async def test_a_plan_he_set_alone_is_judged_on_its_reason_not_asked_back(

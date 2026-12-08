@@ -1523,7 +1523,7 @@ async def test_through_a_wake_his_idea_is_judged_done_his_and_told(session_facto
     assert (stored.status, stored.by_domo) == ("done", True)
 
 
-async def test_through_a_wake_a_silent_judge_on_his_idea_does_nothing(session_factory, monkeypatch):
+async def test_through_a_wake_a_silent_judge_on_his_idea_asks_first(session_factory, monkeypatch):
     from domo_core.conversation.execution import handle_tool_call
 
     alex, dana = await alex_and_dana(session_factory)
@@ -1534,13 +1534,13 @@ async def test_through_a_wake_a_silent_judge_on_his_idea_does_nothing(session_fa
     record = await handle_tool_call(
         _erase({"since_minutes": None, "person": "Dana"}), ctx=ctx, reply_id=reply_id
     )
-    # Silent, an idea of his is not done (part 3.4): he comes back to it at his next wake.
+    # Silent, an idea of his with nothing from outside follows the rule (B1a): what is someone
+    # else's is never free to him, it is asked first and nothing is erased meanwhile.
     assert len(asked) == 1
-    assert record.status == "refused"
-    assert record.model_result["reason"] == "judge"
+    assert record.status == "waiting"
     assert len(await prints_of(session_factory)) == 4
     assert await words_left(session_factory, dana) == []
-    assert await requests_of(session_factory) == []
+    assert len(await requests_of(session_factory)) == 1
 
 
 async def test_through_a_wake_a_warn_asks_the_person_whose_voice_it_is(

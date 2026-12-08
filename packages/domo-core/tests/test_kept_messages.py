@@ -556,9 +556,9 @@ async def test_an_unsure_voice_joined_makes_the_turn_unsure(owner_chat, chat_ser
     await kept_from(
         owner_chat, model, "rename me", (unsure_voice(owner_chat.person.id, now), "invite Tom")
     )
-    # The silent judge's fallback asks a yes (a proof of who speaks is the judge's to ask, for
-    # what is sensitive: design of step 3, part 3.4).
-    assert await asked_of(chat_server) == [("yes", "judge", "pending")]
+    # The silent judge's fallback doubts who speaks, and an invitation from a voice the house is
+    # not sure of asks a proof (B6, R77).
+    assert await asked_of(chat_server) == [("proof", "judge", "pending")]
 
 
 async def test_a_voice_too_short_joined_makes_the_turn_unsure_for_the_sensitive(
@@ -569,9 +569,9 @@ async def test_a_voice_too_short_joined_makes_the_turn_unsure_for_the_sensitive(
     await kept_from(
         owner_chat, model, "rename me", (short_voice(owner_chat.person.id, now), "invite Tom")
     )
-    # The silent judge's fallback asks a yes (a proof of who speaks is the judge's to ask, for
-    # what is sensitive: design of step 3, part 3.4).
-    assert await asked_of(chat_server) == [("yes", "judge", "pending")]
+    # The silent judge's fallback doubts who speaks, and an invitation from a voice the house is
+    # not sure of asks a proof (B6, R77).
+    assert await asked_of(chat_server) == [("proof", "judge", "pending")]
 
 
 async def test_kept_words_answered_after_are_as_sure_as_the_least_sure_of_them(
@@ -587,6 +587,6 @@ async def test_kept_words_answered_after_are_as_sure_as_the_least_sure_of_them(
         (unsure_voice(owner_chat.person.id, now), "invite Tom"),
         (None, "and tell me when it is done"),
     )
-    # The silent judge's fallback asks a yes (a proof of who speaks is the judge's to ask, for
-    # what is sensitive: design of step 3, part 3.4).
-    assert await asked_of(chat_server) == [("yes", "judge", "pending")]
+    # The silent judge's fallback doubts who speaks, and an invitation from a voice the house is
+    # not sure of asks a proof (B6, R77).
+    assert await asked_of(chat_server) == [("proof", "judge", "pending")]

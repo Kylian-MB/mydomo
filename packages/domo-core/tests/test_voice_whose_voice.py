@@ -162,14 +162,14 @@ async def test_a_hoarse_page_person_carries_on_unsure_and_a_sensitive_ask_is_jud
     ]
     assert asked["last_minutes_ago"] == 0
     # In their own conversation, as an unsure speaker: the invitation went to the judge. Its
-    # "proof" is a doubt on who speaks, on an act that neither costs, nor cannot be undone, nor
-    # leaves the house, nor is someone else's: the person is asked a plain yes (ruling R15).
+    # "proof" is a doubt on who speaks, and an invitation opens the house: from a voice the house
+    # is not sure of, a proof, never a plain yes of the same voice (B6, R77).
     said = [m.content for m in await messages_of(session_factory, owner) if m.role == "user"]
     assert said == ["Turn on the light.", "And invite Tom as a guest."]
     assert await heard_unsure(session_factory, "And invite Tom as a guest.") is True
     async with session_factory() as reader:
         [c] = (await reader.execute(select(Confirmation))).scalars().all()
-    assert (c.status, c.ask, c.asked_by) == ("pending", "yes", "judge")
+    assert (c.status, c.ask, c.asked_by) == ("pending", "proof", "judge")
     # The judge was told the voice may not be the person's: the dossier of access says it in
     # ``person.unsure`` (the speaker's clues themselves are the code's, never the judge's).
     [judged] = h.model.judge_calls()

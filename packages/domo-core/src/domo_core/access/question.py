@@ -124,6 +124,11 @@ OPENS_RIGHTS: Final = "opens_rights"
 # The owner's directives on people, set or lifted: they open or close what people may do, so after
 # words from outside they are never his at once (A4 of the review wave): the judge reads them.
 _DIRECTIVES: Final = frozenset({"people.directive_set", "people.directive_lift"})
+# What lets someone into the house or changes what they may do in it (an invitation, a role): a
+# grant may pass it, but it is sensitive to an unsure voice (B6) and never free to a silent judge.
+OPENS_THE_HOUSE: Final = frozenset(
+    {"household.invite", "household.invite_again", "household.bring_back", "household.change_role"}
+)
 
 
 def effect_of(action: DescribedAction, policy: PolicyTables) -> Effect:
