@@ -1551,12 +1551,21 @@ def test_an_adult_says_yes_with_a_change_to_a_childs_request_in_their_own_chat(
     }
     changed = send_and_wait(alex, tool_message("confirmation_amend", change))
     expect(reply_text(changed)).to_have_text("Fake tool result: done")
+    # The request Alex changed is replaced by the changed one, which ran.
     status = f"SELECT status FROM confirmations WHERE id = '{rid}'"
-    assert database_text(stack, status) == "executed"
+    assert database_text(stack, status) == "replaced"
+    new = f"SELECT replaced_by FROM confirmations WHERE id = '{rid}'"
+    new_id = database_text(stack, new)
+    assert str(uuid.UUID(new_id)) == new_id
+    ran = f"SELECT status FROM confirmations WHERE id = '{new_id}'"
+    assert database_text(stack, ran) == "executed"
     days = "SELECT guest_days FROM invitations WHERE display_name = 'Tom'"
     assert database_text(stack, days) == "3"
-    noted = f"SELECT approver_note FROM confirmations WHERE id = '{rid}'"
-    assert database_text(stack, noted) == FIRM_NOTE
+    noted = (
+        "SELECT count(*) FROM confirmations WHERE approver_note = "
+        f"'{FIRM_NOTE.replace(chr(39), chr(39) * 2)}' AND id IN ('{rid}', '{new_id}')"
+    )
+    assert database_text(stack, noted) == "1"
 
     # Sam's open page hears from Domo, woken in his conversation. The link is nowhere on Alex's
     # page. (Sam's reply holds no card of the request, so no page shows him the link's button:
@@ -1565,7 +1574,7 @@ def test_an_adult_says_yes_with_a_change_to_a_childs_request_in_their_own_chat(
     expect(reply_text(heard)).to_have_text(DECIDED, timeout=T)
     alex.reload()
     expect(changed).to_be_visible(timeout=T)
-    on_alex_page = alex.locator(f'[data-confirmation-id="{rid}"] [data-action=show-link]')
+    on_alex_page = alex.locator(f'[data-confirmation-id="{new_id}"] [data-action=show-link]')
     expect(on_alex_page).to_have_count(0)
     expect(changed.locator("[data-action=show-link]")).to_have_count(0)
 
