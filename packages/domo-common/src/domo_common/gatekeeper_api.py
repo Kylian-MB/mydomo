@@ -472,9 +472,10 @@ class ListenNext(_Model):
 
 
 # Where a listen stands: connected, connecting (the first time or again after a drop), connected
-# again since the last batch (said once: the core then has the tool catch up on what it
-# missed), or given up.
-ListenState = Literal["open", "opening", "reopened", "closed"]
+# for the first time or again since the last batch (``opened``, ``reopened``: said once, the
+# core then has the tool catch up on what changed before the subscription held, or while it was
+# dropped), or given up.
+ListenState = Literal["open", "opening", "opened", "reopened", "closed"]
 
 
 class ListenBatch(_Model):

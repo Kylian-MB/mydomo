@@ -28,15 +28,18 @@ listen (``_Follower``):
   one runs waits and goes together to the next (``MOST_MERGED`` events at most, the oldest dropped
   and counted); events dropped, here or by the gatekeeper, and events handed to a run that did
   not end done, make the tool catch up (below);
-* a listen the gatekeeper reopened by itself (``reopened``), or no longer holds (``ListenLost``:
-  it restarted, and is held again at once), may have missed changes: its tool is launched with
+* a listen the gatekeeper says opened (``opened``, the first time: what changed before the
+  subscription held is missed, ledger R36) or reopened by itself (``reopened``) may have missed
+  changes: its tool is launched with
   ``{"do": catch_up}``, the operation it named when it asked to listen (``Listen.catch_up``),
   one at a time, ``CATCH_UPS_PER_HOUR`` an hour at most (one asked past it waits, and covers all
   those asked meanwhile); nothing when it named none. A catch-up done does not end the tool's
   failures in a row (``launch``'s ``catching_up``): a ``heard`` that keeps failing sets its tool
-  aside for its own failures, as any tool that keeps failing. Every listen found when the
-  supervisor starts catches up too: the core was not listening while it was stopped; and so
-  does one held again once its tool, set aside, is restored (it was not held meanwhile);
+  aside for its own failures, as any tool that keeps failing. So every listen held anew catches
+  up once the gatekeeper says it opened: one found when the supervisor starts (the core was not
+  listening while it was stopped), one the gatekeeper no longer holds (``ListenLost``: it
+  restarted, and the listen is held again at once), one followed again after its follower
+  failed, and one held again once its tool, set aside, is restored;
 * one audit line ``listen.heard`` (``HEARD``) per listen and per ``AUDIT_EVERY`` at most says what
   it heard since the last one: the events, the launches and what was dropped (by the gatekeeper,
   or here); never an event.
@@ -403,13 +406,10 @@ class _Follower:
     """One listen followed (see the module docstring): held in the gatekeeper, its batches handed
     to its triggers, caught up when it may have missed something."""
 
-    def __init__(
-        self, deps: LaunchDeps, way: ListenWay, held: _Held, *, catch_up_first: bool
-    ) -> None:
+    def __init__(self, deps: LaunchDeps, way: ListenWay, held: _Held) -> None:
         self.deps = deps
         self.way = way
         self.held = held
-        self.catch_up_first = catch_up_first
         self.closed_for_good = False
         # Whether a batch was handed over whole: a follower that did is no failure in a row.
         self.healthy = False
@@ -447,10 +447,10 @@ class _Follower:
 
     async def _follow(self) -> None:
         try:
+            # Caught up once the gatekeeper says it opened (``opened``): not before, or a change
+            # made before the subscription held would be missed (ledger R36).
             if not await self._opened():
                 return
-            if self.catch_up_first:
-                self._catch_up()
             after = 0
             wait = FIRST_RETRY_SECONDS
             while True:
@@ -461,7 +461,6 @@ class _Follower:
                     if not await self._opened():
                         return
                     after = 0
-                    self._catch_up()
                     continue
                 except GatekeeperError:
                     # Out of reach: asked again, waiting longer each time.
@@ -478,7 +477,7 @@ class _Follower:
                     # goes on (asking the gatekeeper to hold it again would reconnect it).
                     logger.error("A batch of a listen was lost (%s)", type(error).__name__)
                     self._catch_up()
-                if batch.state == "reopened":
+                if batch.state in ("opened", "reopened"):
                     self._catch_up()
                 elif batch.state == "closed":
                     await self._closed(batch.reason or "closed")
@@ -799,12 +798,8 @@ async def listen_supervisor(
     anew, one no longer open (or whose tool is no longer ready) is closed in the gatekeeper. Never
     raises but for its cancellation."""
     followers: dict[uuid.UUID, _Follower] = {}
-    # The listens dropped while still open (their tool set aside), as they were asked: held again
-    # (the tool restored), they catch up on what was not heard meanwhile.
-    dropped: dict[uuid.UUID, datetime] = {}
     # A listen whose follower failed: how many times in a row, and when it may be followed again.
     failed: dict[uuid.UUID, tuple[int, float]] = {}
-    first = True
     try:
         while not stop.is_set():
             try:
@@ -817,10 +812,9 @@ async def listen_supervisor(
                     same = found is not None and found.held.opened_at == one.opened_at
                     if same and found is not None and not found.done:
                         continue
-                    catch_up_first = first
                     if same:
                         # Its follower failed: followed again later each time (asking the
-                        # gatekeeper to hold it again sends the token again), and caught up.
+                        # gatekeeper to hold it again sends the token again).
                         # One that handed a batch over whole before it failed starts again from
                         # the first wait: a failure once a week never waits a minute.
                         times, not_before = (
@@ -831,14 +825,11 @@ async def listen_supervisor(
                         if time.monotonic() < not_before:
                             continue
                         failed[one.id] = (times + 1, time.monotonic() + restart_wait(times))
-                        catch_up_first = True
                     else:
                         failed.pop(one.id, None)
-                        if dropped.pop(one.id, None) == one.opened_at:
-                            catch_up_first = True
                     if found is not None:
                         await found.stop()
-                    follower = _Follower(deps, gatekeeper, one, catch_up_first=catch_up_first)
+                    follower = _Follower(deps, gatekeeper, one)
                     followers[one.id] = follower
                     follower.start()
                 wanted = {one.id for one in held}
@@ -847,10 +838,8 @@ async def listen_supervisor(
                     follower = followers.pop(gone)
                     await follower.stop()
                     if not follower.closed_for_good:
-                        dropped[gone] = follower.held.opened_at
                         with suppress(GatekeeperError):
                             await gatekeeper.close_listen(str(gone))
-                first = False
             with suppress(TimeoutError):
                 async with asyncio.timeout(every):
                     await stop.wait()

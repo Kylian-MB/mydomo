@@ -41,7 +41,9 @@ one and each one reopened):
 A connection that drops is reopened by itself, after 1, 2, 4 … ``LONGEST_BACKOFF_SECONDS``
 seconds (back to 1 only after a connection that stayed open ``STEADY_SECONDS``: a far side
 that takes the opening and closes at once never gets the token every second), and the next
-batch says ``reopened``: the core then has the tool catch up on what it missed. A listen asked
+batch says ``reopened``: the core then has the tool catch up on what it missed. The first
+opening is said too (``opened``, once the opening's last step passed: the subscription holds),
+for what changed before it held is missed as well (ledger R36). A listen asked
 again under its id replaces the one held: its events are numbered on from that one's (a number
 of the replaced listen, asked late, acknowledges nothing new), and what that one heard that the
 core never took is counted dropped (the core then has the tool catch up). A listen
@@ -325,6 +327,7 @@ class _Listen:
         self._reason: str | None = None
         self._ever_open = False
         self._reopened = False
+        self._first_opened = False
         self._second_started = -math.inf
         self._this_second = 0
         self._opened_at = -math.inf
@@ -370,6 +373,8 @@ class _Listen:
         if state == "open":
             if self._reopened:
                 state, self._reopened = "reopened", False
+            elif self._first_opened:
+                state, self._first_opened, reason = "opened", False, None
             else:
                 reason = None
         dropped, self._dropped = self._dropped, 0
@@ -381,7 +386,9 @@ class _Listen:
             after = 0
         while self._waiting and self._waiting[0][0] <= after:
             self._waiting.popleft()
-        if not self._waiting and self._state != "closed" and not self._reopened:
+        # News waits for the core only while the listen is open (said in that batch).
+        news = self._state == "open" and (self._reopened or self._first_opened)
+        if not self._waiting and self._state != "closed" and not news:
             self._changed.clear()
             with suppress(TimeoutError):
                 async with asyncio.timeout(NEXT_SECONDS):
@@ -428,12 +435,15 @@ class _Listen:
                 await connection.send(json.dumps(sent, ensure_ascii=False))
 
     def _opened(self) -> None:
-        # A first opening wakes nobody: the core waits for events. A reopening is news.
+        # Every opening is news, said once: a reopening (``reopened``), and the first one
+        # (``opened``), after which the core catches up on what changed before it held.
         if self._ever_open:
-            self._reopened = True
-            self._changed.set()
+            # A first opening not yet said is said as this reopening.
+            self._reopened, self._first_opened = True, False
         else:
             self._reason = None
+            self._first_opened = True
+        self._changed.set()
         self._ever_open = True
         self._state = "open"
         self._opened_at = time.monotonic()

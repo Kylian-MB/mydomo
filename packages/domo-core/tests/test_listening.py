@@ -93,13 +93,19 @@ class FakeListens:
         self._queues: dict[str, asyncio.Queue[ListenBatch | str]] = {}
         self._numbered: dict[str, int] = {}
         self.nexts = 0
+        # Whether each opening is said (``opened``); off, the subscription never held yet.
+        self.says_opened = True
 
     def _queue(self, listen_id: str) -> "asyncio.Queue[ListenBatch | str]":
         return self._queues.setdefault(listen_id, asyncio.Queue())
 
     async def open_listen(self, ask: ListenOpen) -> None:
         self.opened.append(ask)
-        self._queue(ask.id)
+        if self.says_opened:
+            # As the gatekeeper does once the subscription holds: the opening is news (R36).
+            self.hear(ask.id, [], state="opened")
+        else:
+            self._queue(ask.id)
 
     async def listen_next(self, listen_id: str, after: int) -> ListenBatch:
         self.nexts += 1
@@ -582,11 +588,36 @@ async def test_two_heard_runs_of_one_listen_never_overlap(session_factory, live_
     assert len(ran_with(sandbox, "heard")) < 12
 
 
+async def test_a_new_listen_catches_up_once_its_opening_is_said_never_before(
+    session_factory, live_clock, alex
+):
+    # Ledger R36: what changed between the sync's reading and the subscription holding is missed
+    # unless the tool catches up after the gatekeeper says the listen opened.
+    tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
+    await opened(session_factory, "house")
+    await house_account(session_factory, alex)
+    gatekeeper = FakeListens()
+    gatekeeper.says_opened = False
+    sandbox = by_program(house=by_do(sync=answered(SYNC_BEGIN, LISTEN)))
+    deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
+    async with supervising(deps, gatekeeper):
+        await asyncio.sleep(0.2)  # the supervisor's first reading is past: this listen is new
+        listen_id = await listened(deps, tool)
+        await until(lambda: asyncio.sleep(0, gatekeeper.opened))
+        await asyncio.sleep(0.3)
+        assert ran_with(sandbox, "sync") == []  # not before the subscription holds
+        gatekeeper.hear(listen_id, [], state="opened")
+        await until(lambda: asyncio.sleep(0, ran_with(sandbox, "sync")))
+        await asyncio.sleep(0.3)
+    assert ran_with(sandbox, "sync") == [{"do": "sync"}]
+
+
 async def test_a_reopened_listen_runs_sync(session_factory, live_clock, alex):
     tool = await add_tool(session_factory, "house", HOME_SHEET["operations"])
     await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
+    gatekeeper.says_opened = False  # the reopening alone
     sandbox = by_program(house=by_do(sync=answered(SYNC_BEGIN, LISTEN)))
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with supervising(deps, gatekeeper):
@@ -645,13 +676,15 @@ async def test_a_tool_set_aside_then_restored_catches_up_on_what_it_missed(
     async with supervising(deps, gatekeeper):
         listen_id = await listened(deps, tool)
         await until(lambda: asyncio.sleep(0, gatekeeper.opened))
+        # Caught up once its first opening is said (R36).
+        await until(lambda: asyncio.sleep(0, ran_with(sandbox, "sync")))
         await tool_state(session_factory, tool, "set_aside")
         await until(lambda: asyncio.sleep(0, listen_id in gatekeeper.closed))
-        assert ran_with(sandbox, "sync") == []
+        assert ran_with(sandbox, "sync") == [{"do": "sync"}]
         await tool_state(session_factory, tool, "ready")
-        await until(lambda: asyncio.sleep(0, ran_with(sandbox, "sync")))
+        await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "sync")) >= 2))
     assert [one.id for one in gatekeeper.opened] == [listen_id, listen_id]
-    assert ran_with(sandbox, "sync") == [{"do": "sync"}]
+    assert ran_with(sandbox, "sync") == [{"do": "sync"}] * 2
 
 
 # A tool of the assistant's own that is not ``home``: its listen names the operation that catches
@@ -679,6 +712,7 @@ async def test_a_reopened_listen_relaunches_the_operation_its_tool_named(
     tool = await add_tool(session_factory, "bell", BELL_OPERATIONS)
     await opened(session_factory, "bell")
     gatekeeper = FakeListens()
+    gatekeeper.says_opened = False  # the reopening alone
     sandbox = by_program(
         bell=by_do(start=answered(WATCH_BEGIN, {**BELL_LISTEN, "catch_up": "refresh"}))
     )
@@ -745,6 +779,7 @@ async def test_a_closed_listen_is_never_opened_again(session_factory, live_clock
     await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
+    gatekeeper.says_opened = False  # closed before its subscription held
     sandbox = by_program(house=by_do())
     woken: list[Any] = []
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, woken)
@@ -784,6 +819,11 @@ class BrokenListens(FakeListens):
     """A gatekeeper whose ``next`` fails in a way the follower does not expect, every time (as
     a database that fails under it would): its follower ends."""
 
+    def __init__(self) -> None:
+        super().__init__()
+        # Broken before anything is said: the catch-up waits for an opening said (R36).
+        self.says_opened = False
+
     async def listen_next(self, listen_id: str, after: int) -> ListenBatch:
         await asyncio.sleep(0.01)
         raise RuntimeError("broken")
@@ -801,7 +841,7 @@ class StillClock:
         return self.now
 
 
-async def test_a_listen_that_keeps_failing_is_followed_again_later_each_time_and_synced(
+async def test_a_listen_that_keeps_failing_is_followed_again_later_each_time(
     session_factory, live_clock, alex, monkeypatch: pytest.MonkeyPatch
 ):
     clock = StillClock()
@@ -829,15 +869,13 @@ async def test_a_listen_that_keeps_failing_is_followed_again_later_each_time_and
     async with supervising(deps, gatekeeper):
         await listened(deps, tool)
         await until(lambda: asyncio.sleep(0, len(gatekeeper.opened) >= 2))
-        # Followed again once, synced (what it heard meanwhile is lost), then it waits: the token
-        # is not sent again at every reading of the listens, however many pass.
-        await until(lambda: asyncio.sleep(0, ran_with(sandbox, "sync")))
+        # Followed again once, then it waits: the token is not sent again at every reading of
+        # the listens, however many pass. (It catches up once an opening is said, R36.)
         await readings_pass(5)
         assert len(gatekeeper.opened) == 2
-        # Once its wait has passed, followed once more, and synced again; then it waits longer.
+        # Once its wait has passed, followed once more; then it waits longer.
         clock.now += restart_wait(0)
         await until(lambda: asyncio.sleep(0, len(gatekeeper.opened) >= 3))
-        await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "sync")) >= 2))
         await readings_pass(5)
         assert len(gatekeeper.opened) == 3
         clock.now += restart_wait(0)
@@ -970,8 +1008,9 @@ async def test_event_launches_do_not_use_up_the_day_s_launches(session_factory, 
         row = await reader.get(MadeTool, tool.id)
         assert row is not None
     assert len(ran_with(sandbox, "heard")) == 6
-    # Only the launch that listened was counted; the tool is still ready.
-    assert (row.state, row.launches_today) == ("ready", 1)
+    # Only the launch that listened and its catch-up once the listen opened (R36) were counted;
+    # the tool is still ready.
+    assert (row.state, row.launches_today) == ("ready", 2)
 
 
 async def heard_lines(session_factory) -> list[AuditEntry]:
