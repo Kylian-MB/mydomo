@@ -145,9 +145,9 @@ from domo_core.access.chain import (
 )
 from domo_core.access.decide import Approver, Go, Stop
 from domo_core.access.decide import Ask as AccessAsk
-from domo_core.access.level0 import Answer, No, holds_back
+from domo_core.access.level0 import Answer, No, Question, holds_back
 from domo_core.access.level0 import Effect as AccessEffect
-from domo_core.access.question import gather
+from domo_core.access.question import OPENS_THE_HOUSE, gather
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
 from domo_core.actions.catalog import (
@@ -483,6 +483,15 @@ def _invited_by(done: Sequence[DescribedAction]) -> frozenset[str]:
         if action.action_type == "household.invite"
         and isinstance(name := action.facts.get("display_name"), str)
     )
+
+
+def _step_effect(asked: Question) -> AccessEffect:
+    """What a step does, as the chain counts it: a step that opens the house counts as one that
+    opens rights, so that from a voice the house is not sure of the chain asks a proof, as the
+    step alone would (B6, R15 and R77)."""
+    if asked.action_type in OPENS_THE_HOUSE:
+        return replace(asked.effect, opens_rights=True)
+    return asked.effect
 
 
 async def _with_whole_names(
@@ -848,7 +857,7 @@ class DoInOrder:
                         local_now=local,
                     )  # fmt: skip
                 answers.append(answer)
-                effects.append(asked.effect)
+                effects.append(_step_effect(asked))
                 numbers.append(number)
                 continue
             if isinstance(step.tool, NeverAStep):
@@ -861,7 +870,7 @@ class DoInOrder:
                 asked, answer = await step_answer(
                     session, step_asking, action, ctx.policy, now, local_now=local
                 )
-            effects.append(asked.effect)
+            effects.append(_step_effect(asked))
             described.append(action)
             touched_so_far |= touched(action)
             planned.append(

@@ -181,9 +181,9 @@ async def test_an_unsure_voices_chain_is_judged_once_with_the_doubt(
     assert record.status == "waiting", record.model_result
     [(question, why, _)] = judged.asked
     assert question.who.unsure and why.doubt == "who"
-    # The same voice is asked (a single invite asks it a proof; a chain of them only a yes).
+    # The same voice is asked a proof, as for a single invite (B6, R15 and R77).
     [request] = await requests_of(session_factory)
-    assert request.approver_kind == "self"
+    assert (request.approver_kind, request.ask) == ("self", "proof")
 
 
 async def test_a_sure_owners_chain_of_invites_goes_with_no_judge(
