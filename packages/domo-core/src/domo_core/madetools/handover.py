@@ -306,6 +306,7 @@ async def launch_in_a_turn(
     asked_by: Actor | None = None,
     judge: "ProgramJudge | None" = None,
     outside: Callable[[], bool] | None = None,
+    judged: bool | None = None,
 ) -> Launched:
     """Launch ``tool`` for the turn of ``for_person`` (``None``: for the house, in a turn Domo
     acts in on his own, or a yes the owner gave to a stop of the house's; ``judged_as_domo``
@@ -323,8 +324,9 @@ async def launch_in_a_turn(
     them travels with the launch (``ForWhom.standing``), for the launches made from inside it.
     ``judge``: the judge of the person's turn, for a gesture the code has no rule for
     (``madetools.access_of``); ``outside``: whether words from outside came before in the turn,
-    read when each gesture is judged (review I4)."""
-    chain = Chain(turn_waits=True, judge=judge, outside=outside)
+    read when each gesture is judged (review I4); ``judged``: the judge of the turn let this very
+    launch go, with words from outside before it or not (``Chain.judged``)."""
+    chain = Chain(turn_waits=True, judge=judge, outside=outside, judged=judged)
     whom: WakeFor = None if for_person is None else for_person.id
     wakes = deps.wakes
     if wakes is None:

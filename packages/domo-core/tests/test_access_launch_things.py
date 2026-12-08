@@ -6,10 +6,11 @@ natural access."""
 from typing import Any
 
 from access_support import people_of
+from domo_core.llm.types import ToolCall
 from domo_core.madetools.launch import ForWhom, launch
 from domo_core.madetools.models import ActionKind
 from domo_core.world.models import Place, Thing
-from fakes import FakeAsk
+from fakes import FakeAsk, FakeChatModel
 from test_madetools_handover import add_tool, by_program, deps_of
 
 TARGETED: dict[str, Any] = {
@@ -74,3 +75,27 @@ async def test_a_gesture_that_does_not_say_on_what_is_never_natural(session_fact
     )
     assert fired.status == "refused"
     assert sandbox.runs == []
+
+
+async def test_the_judge_s_do_on_a_launch_covers_its_begin_that_knows_no_more(
+    adult_chat: Any, chat_server: Any, session_factory: Any
+):
+    # « allume le salon », said by an adult: the launch does not say on what it acts, so the
+    # judge of the turn reads it and lets it go. The operation its program then begins names no
+    # thing either, under no lock and with no words from outside since: his "do" covers it, he is
+    # not asked again (one model call, not two).
+    await add_tool(session_factory, "home", UNTARGETED)
+    async with session_factory() as writer:
+        kind = await writer.get(ActionKind, "made.home")
+        assert kind is not None
+        kind.physical = True
+        await writer.commit()
+    chat_server.sandbox = by_program(home=_begins)
+    model = FakeChatModel(tool_script=[ToolCall("h1", "t_home", "{}"), "Done."], judge="do")
+    adult_chat.use_model(model)
+
+    reply = await adult_chat.say("allume le salon")
+
+    assert [r["status"] for r in reply.model_results] == ["done"]
+    assert len(chat_server.sandbox.runs) == 1
+    assert len(model.judge_calls()) == 1

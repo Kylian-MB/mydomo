@@ -1588,9 +1588,11 @@ async def _through_access(
     elif is_made(action.action_type):
         # A launch of one of his tools runs on a copy of the context that says who it was
         # decided for: several launches of one answer run at the same time.
+        # The judge's "do" on the launch goes with it, for the begin that knows no more.
+        judged = outcome.by == "judge"
         record = await execute_allowed(
-            tool, tool_name, action.action_type, arguments, replace(ctx, judged_as=actor),
-            counted=action,
+            tool, tool_name, action.action_type, arguments,
+            replace(ctx, judged_as=actor, launch_judged=judged), counted=action,
         )  # fmt: skip
     else:
         run_ctx = (

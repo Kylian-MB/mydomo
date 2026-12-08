@@ -347,6 +347,9 @@ class MadeToolOffer:
             judge=None if ctx.on_his_own else program_judge(ctx, ctx.actor),
             # Words from outside in the turn mark the program's gestures too (I4).
             outside=lambda: ctx.outside_text,
+            # The judge of the turn let this very launch go, with the words from outside it read
+            # then: his "do" covers its begin that knows no more (``Chain.judged``).
+            judged=ctx.outside_text if ctx.launch_judged and yes is None else None,
         )
         return said_by(outcome_of(launched), launched, self._name, self._reaches)
 

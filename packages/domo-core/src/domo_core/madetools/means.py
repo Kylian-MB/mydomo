@@ -304,6 +304,10 @@ class Chain:
     # Whether a run of the chain read an answer from outside the household: its later gestures
     # carry the mark (design of step 3, parts 3.2 and 3.8, review I4).
     read_outside: bool = False
+    # Whether the judge of the turn let the chain's first launch go: ``None`` when he did not
+    # read it, else whether words from outside came before it then. His "do" covers the begin
+    # of that launch that knows no more than he read (``Means._judge``).
+    judged: bool | None = None
 
     def marked(self) -> bool:
         """Whether the chain's gestures follow words from outside (see above)."""
@@ -449,6 +453,10 @@ class LaunchScope:
         """The value of the setting ``key`` for this launch."""
         return self.settings[key]
 
+
+# What the begin of a launch the judge of the turn let go is answered with, when it knows no
+# more than he read (``Means._launch_covers``): his own "do", never asked again.
+LAUNCH_JUDGED: Final = Verdict("do", reason="the judge let this launch go in the turn")
 
 # What a program running for someone the code is not sure of is told when a request out names an
 # account its operation does not declare (ruling T22, round 4): its launch was judged ordinary on
@@ -889,6 +897,8 @@ class Means:
             # Once per kind of gesture on the same things under the same locks, and again once
             # words from outside came (I4): a "do" never covers what follows those words, nor
             # another thing, nor a lock with words it did not read.
+            if self._launch_covers(question, why, action):
+                return LAUNCH_JUDGED
             key = (
                 action.action_type,
                 question.outside_before,
@@ -902,6 +912,22 @@ class Means:
             return said
 
         return once
+
+    def _launch_covers(self, question: Question, why: NoRule, action: DescribedAction) -> bool:
+        """Whether the judge's "do" on this launch, in the turn, covers ``action``: a begin of
+        the chain's first launch (no yes relaunched it) that names no thing, under no lock, with
+        the same words from outside before it as when he read the launch. It knows no more than
+        what he let go: asking him again would only cost a call."""
+        scope = self._scope
+        return (
+            action.action_type == PROGRAM_BEGIN
+            and scope.depth == 0
+            and scope.yes is None
+            and scope.chain.judged is not None
+            and question.outside_before == scope.chain.judged
+            and not question.things
+            and not why.lock_ids
+        )
 
     async def _setter(self, session: AsyncSession) -> Setter:
         """How a trigger this launch sets is judged (``trigger_key``, review N2): with this
