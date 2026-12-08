@@ -152,10 +152,10 @@ async def _owner_now(session: AsyncSession, now: datetime) -> UUID | None:
 async def _whom(
     session: AsyncSession, question: Question, doubt: Literal["thing", "who"], now: datetime
 ) -> tuple[Literal["yes", "proof"], Approver, UUID | None]:
-    """Whom to ask, and what (part 3.4)."""
+    """Whom to ask, and what (part 3.4). A doubt on who speaks asks them a proof only where
+    their own yes would do: a child's gesture still waits for an adult, someone else's thing for
+    its owner (the one who would answer it otherwise vouches for both)."""
     who = question.who
-    if doubt == "who" and who.kind == "person":
-        return ("proof" if _sensitive(question) else "yes"), "self", None
     things_of_others = {
         theirs
         for thing in question.things
@@ -164,6 +164,8 @@ async def _whom(
     other = question.belongs_to if question.whose == "other" else None
     if other is None and len(things_of_others) == 1:
         other = next(iter(things_of_others))
+    if doubt == "who" and who.kind == "person" and not who.child and other is None:
+        return ("proof" if _sensitive(question) else "yes"), "self", None
     owner = await _owner_now(session, now)
     if other is not None:
         return "yes", ("owner" if other == owner else "adult"), other
@@ -357,10 +359,10 @@ async def from_verdict(
         return Go("judge", reason=verdict.reason)
     if verdict.verdict == "do_not":
         return Stop("judge", verdict.reason)
-    setter = setter_of(question, why) if verdict.doubt == "thing" else None
+    setter = setter_of(question, why)
     if setter is not None:
         # A lock with words the judge does not see met, or did not read: it holds, and the one
-        # who set it is asked (their yes is their exception to it).
+        # who set it is asked (their yes is their exception to it), whatever the doubt.
         owner = await _owner_now(session, now)
         approver: Approver = "owner" if setter == owner else "adult"
         return Ask("yes", approver, setter, why.why, verdict.reason, rule_id=why.lock_ids[0])

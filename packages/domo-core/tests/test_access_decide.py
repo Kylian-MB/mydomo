@@ -265,6 +265,28 @@ async def test_someone_elses_room_asks_its_owner(session, house):
     assert isinstance(outcome, Ask) and outcome.concerned_id == house["owner"].id
 
 
+async def test_a_doubt_on_who_speaks_never_lets_them_answer_for_someone_else(session, house):
+    # The judge's "ask who" asks a proof of the speaker only where their own yes would do: a
+    # child's gesture still waits for an adult (a child who proves who he is does not turn the
+    # oven on: the live evaluation), someone else's thing for its owner, a lock with words for
+    # the one who set it.
+    alex, sam = house["alex"], house["sam"]
+    who = FakeJudge(Verdict("ask", doubt="who"))
+    oven = Asking(_actor(sam), "voice", house["kitchen"].id, things=(house["oven"].id,))
+    child = await _decide(session, oven, who)
+    assert isinstance(child, Ask) and (child.approver, child.ask) == ("adult", "yes")
+    desk = Asking(_actor(alex), "voice", house["living"].id, things=(house["desk"].id,))
+    theirs = await _decide(session, desk, who)
+    assert isinstance(theirs, Ask) and theirs.concerned_id == house["owner"].id
+    lock = await grants.set_lock(session, _actor(house["owner"]), On("person", alex.id), "thing",
+                                 str(house["light"].id), "not after ten",
+                                 Bounds(words="not after ten unless Dana agrees"))  # fmt: skip
+    light = Asking(_actor(alex), "voice", house["living"].id, things=(house["light"].id,))
+    locked = await _decide(session, light, who)
+    assert isinstance(locked, Ask) and locked.rule_id == lock.id
+    assert locked.concerned_id == house["owner"].id
+
+
 async def test_a_lock_set_by_an_adult_on_a_child_wins(session, house):
     alex, sam = house["alex"], house["sam"]
     lock = await grants.set_lock(session, _actor(alex), On("person", sam.id), "thing",
