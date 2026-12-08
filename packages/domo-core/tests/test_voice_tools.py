@@ -713,13 +713,14 @@ async def test_through_a_turn_the_owners_removal_of_danas_phrase_is_judged(
     assert vault.removed == []
     [request] = await requests_of(session_factory)
     assert (request.ask, request.asked_by) == ("yes", "judge")
-    # A judge that doubts who speaks: a proof of Alex is asked (it is sensitive).
+    # A judge that doubts who speaks: it is Dana's phrase, so Dana is asked, never a proof of
+    # the one who asked (they would answer for someone else: the live evaluation).
     judge_with(monkeypatch, Verdict("ask", doubt="who", reason="say it is you"))
     record = await handle_tool_call(call_it, ctx=ctx, reply_id=reply_id)
     assert record.status == "waiting", record.model_result
     assert vault.removed == []
-    proof = next(r for r in await requests_of(session_factory) if r.id != request.id)
-    assert (proof.ask, proof.asked_by) == ("proof", "judge")
+    theirs = next(r for r in await requests_of(session_factory) if r.id != request.id)
+    assert (theirs.ask, theirs.asked_by, theirs.concerned_id) == ("yes", "judge", dana.id)
     # The judge was told whose phrase and how the asker stands to them.
     seeing = judge_seeing(monkeypatch, Verdict("do_not", reason="she may not know"))
     refused = await handle_tool_call(call_it, ctx=ctx, reply_id=reply_id)

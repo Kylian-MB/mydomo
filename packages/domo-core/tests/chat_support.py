@@ -696,7 +696,9 @@ class Card:
 # (step 3: ``emergency``, 243 characters: a lock yields only when he says a danger, and in a danger
 # no family is opened first). Raised by 300 again at the end of step 3: the emergency tool weighs
 # 354 characters whole, not the 243 of its words, and the family list names access and locks.
-CORE_WEIGHT_BUDGET = 44_100
+# Raised by 300 for the list of what can harm (the owner, 2026-12-08): world_set's danger gives
+# the test question and takes a whole kind, with a few words of why (166 characters over).
+CORE_WEIGHT_BUDGET = 44_400
 
 
 def dump(item: HistoryItem) -> dict[str, Any]:
