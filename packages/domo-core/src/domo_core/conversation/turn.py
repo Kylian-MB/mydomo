@@ -2036,6 +2036,8 @@ class Turn:
         # are unclear and the requests wait for their buttons. A phrase the code knows, that says
         # all there is to say of the one request shown, needs none.
         model = await self._models.model_for("judge") if reader_needed(answer.text, told) else None
+        # When the reader is silent, the turn's own model reads the reply (B7).
+        in_context = None if model is None else await self._models.model_for(self._models.main_task)
         speaker = self._ctx.speaker
         readings = await read_replies(
             answer.text,
@@ -2043,6 +2045,7 @@ class Turn:
             speaker=None if speaker is None else speaker.as_json(self._ctx.clock()),
             before=self._said_since(shown),
             model=model,
+            in_context=in_context,
         )
         if any(reading.verdict == "change" for reading in readings):
             if len(shown) == 1:
