@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from access_support import people_of as _people
 from domo_core.access.actor import domo_actor
 from domo_core.access.decide import Verdict
-from domo_core.access.grants import On, keep_for_trigger, set_lock, trigger_grant_ids
+from domo_core.access.grants import On, give, keep_for_trigger, set_lock, trigger_grant_ids
 from domo_core.access.level0 import NoRule, Question
 from domo_core.accounts.actors import actor_of
 from domo_core.actions.catalog import DEFAULT_POLICY, OpenKind
@@ -15,6 +15,7 @@ from domo_core.actions.described import DescribedAction
 from domo_core.actions.open_catalog import add_kind, load_policy
 from domo_core.confirmations.decisions import Allow, Refuse
 from domo_core.madetools.access_of import program_decision
+from domo_core.madetools.means import Chain
 from domo_core.madetools.models import MadeTool, MadeToolTrigger
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -112,3 +113,43 @@ async def test_a_trigger_s_grant_counts_for_its_launches_alone(session_factory):
         )
         without = await program_decision(session, actor_of(dana), launch, policy, NOW, judge=None)
         assert (with_it, without) == (Allow(), Allow(rule="yes"))
+
+
+async def test_a_programs_gesture_after_words_from_outside_goes_to_the_judge(session_factory):
+    # Review I4: a program's gestures carry the outside mark (a marked turn, or an answer from
+    # outside its chain read): a grant no longer passes what costs, the judge reads it.
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
+    dana = actor_of(people["Dana"])
+    asked: list[bool] = []
+
+    async def judge(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
+        asked.append(question.outside_before)
+        return Verdict("ask")
+
+    async with session_factory() as session:
+        shop = OpenKind("made.shop", True, False, False, False, {}, "Buy things.")
+        await add_kind(session, shop, now=NOW)
+        await give(
+            session, actor_of(people["Alex"]), On("person", people["Dana"].id), "type",
+            "made.shop", "she shops for the house",
+        )  # fmt: skip
+        policy = await load_policy(session, DEFAULT_POLICY)
+        plain = await program_decision(
+            session, dana, _gesture("made.shop"), policy, NOW, judge=judge
+        )
+        assert plain == Allow() and asked == []
+        marked = await program_decision(
+            session, dana, _gesture("made.shop"), policy, NOW, judge=judge, outside_before=True
+        )
+        assert marked != Allow() and asked == [True]
+
+
+def test_a_chain_is_marked_by_its_turn_or_by_what_it_read_from_outside():
+    turn = [False]
+    chain = Chain(outside=lambda: turn[0])
+    assert not chain.marked()
+    turn[0] = True
+    assert chain.marked()
+    read = Chain()
+    read.read_outside = True
+    assert read.marked()

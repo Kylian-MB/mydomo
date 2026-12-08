@@ -38,7 +38,7 @@ tries); never a content."""
 import asyncio
 import logging
 import uuid
-from collections.abc import Coroutine, Iterable, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -305,6 +305,7 @@ async def launch_in_a_turn(
     judged_as_domo: bool = False,
     asked_by: Actor | None = None,
     judge: "ProgramJudge | None" = None,
+    outside: Callable[[], bool] | None = None,
 ) -> Launched:
     """Launch ``tool`` for the turn of ``for_person`` (``None``: for the house, in a turn Domo
     acts in on his own, or a yes the owner gave to a stop of the house's; ``judged_as_domo``
@@ -321,8 +322,9 @@ async def launch_in_a_turn(
     ``asked_by``: who asked it in the turn, as the barrier saw them: how sure the code was of
     them travels with the launch (``ForWhom.standing``), for the launches made from inside it.
     ``judge``: the judge of the person's turn, for a gesture the code has no rule for
-    (``madetools.access_of``)."""
-    chain = Chain(turn_waits=True, judge=judge)
+    (``madetools.access_of``); ``outside``: whether words from outside came before in the turn,
+    read when each gesture is judged (review I4)."""
+    chain = Chain(turn_waits=True, judge=judge, outside=outside)
     whom: WakeFor = None if for_person is None else for_person.id
     wakes = deps.wakes
     if wakes is None:

@@ -366,6 +366,8 @@ class MadeToolOffer:
             asked_by=ctx.actor,
             # The judge of a person's turn, for a gesture the code has no rule for.
             judge=None if ctx.on_his_own else program_judge(ctx, ctx.actor),
+            # Words from outside in the turn mark the program's gestures too (I4).
+            outside=lambda: ctx.outside_text,
         )
         return said_by(outcome_of(launched), launched, self._name, self._reaches)
 

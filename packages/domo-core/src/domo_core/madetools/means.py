@@ -150,7 +150,7 @@ import logging
 import math
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Final, cast
@@ -296,6 +296,16 @@ class Chain:
     # The judge of the person's turn the chain runs in, for a gesture the code has no rule for
     # (``access_of``); ``None`` outside a person's turn.
     judge: ProgramJudge | None = None
+    # Whether words from outside came before in the person's turn, read when a gesture is
+    # judged (the turn may read some while the chain runs); ``None`` outside a turn.
+    outside: Callable[[], bool] | None = None
+    # Whether a run of the chain read an answer from outside the household: its later gestures
+    # carry the mark (design of step 3, parts 3.2 and 3.8, review I4).
+    read_outside: bool = False
+
+    def marked(self) -> bool:
+        """Whether the chain's gestures follow words from outside (see above)."""
+        return self.read_outside or (self.outside is not None and self.outside())
 
 
 @dataclass(frozen=True)
@@ -685,7 +695,7 @@ class Means:
         self._ends = AsyncExitStack()
         # What the judge of the turn said of each kind of gesture of this launch, the code having
         # no rule for it: asked once per kind (``access_of``).
-        self._said: dict[str, Verdict] = {}
+        self._said: dict[tuple[str, bool], Verdict] = {}
 
     async def end(self) -> None:
         """What the run leaves behind is let go once it ended: a dry run's transaction of the tools'
@@ -778,7 +788,11 @@ class Means:
             case ToolAsk():
                 return await self._tool(ask)
             case OutAsk():
-                return await self._out(ask)
+                answered = await self._out(ask)
+                if "ok" in answered:
+                    # What came back is from outside the household: what follows carries it.
+                    self._scope.chain.read_outside = True
+                return answered
             case WorldAsk():
                 return await self._world(ask)
             case ListenAsk():
@@ -870,10 +884,13 @@ class Means:
             return None
 
         async def once(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
-            said = self._said.get(action.action_type)
+            # Once per kind of gesture, and again once words from outside came (I4): a "do"
+            # before them never covers what follows them.
+            key = (action.action_type, question.outside_before)
+            said = self._said.get(key)
             if said is None:
                 said = await judge(question, why, action)
-                self._said[action.action_type] = said
+                self._said[key] = said
             return said
 
         return once
@@ -885,7 +902,13 @@ class Means:
         async with self._deps.session_factory() as session:
             policy = await self._catalog(session)
             decision = await program_decision(
-                session, self._scope.actor, action, policy, self._deps.clock(), judge=self._judge()
+                session,
+                self._scope.actor,
+                action,
+                policy,
+                self._deps.clock(),
+                judge=self._judge(),
+                outside_before=self._scope.chain.marked(),
             )
             judged = judge_under_yes(
                 decision,
@@ -1129,6 +1152,7 @@ class Means:
                 things=touched.ids,
                 unknown_things=touched.unknown,
                 things_unread=touched.unread,
+                outside_before=self._scope.chain.marked(),
             )
             zone = (await load_policy_settings(session)).time_zone if spends else None
             # Settled: its cost was let through before, up to that amount, and still stands. One

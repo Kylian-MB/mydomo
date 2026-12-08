@@ -68,18 +68,21 @@ async def program_decision(
     amount_cents: int | None = None,
     grant_ids: frozenset[UUID] | None = None,
     his_tools: bool = True,
+    outside_before: bool = False,
 ) -> Decision:
     """Access's word on ``action`` for ``actor`` (see the module docstring), as a ``Decision``.
-    ``grant_ids``: the grants that count, when only some do (a trigger's own). ``things``: what
-    the gesture touches (``unknown_things``: it names one the world does not know;
-    ``things_unread``: it acts in the house without saying on what). Reads only, but
-    for the judge's verdict, which it keeps. ``his_tools``: whether a tool of the assistant's
-    launched for the house goes when level 0 has no rule (not one a trigger's run launches)."""
+    ``grant_ids``: the grants that count, when only some do (a trigger's own). ``things``: what the
+    gesture touches (``unknown_things``: it names one the world does not know; ``things_unread``: it
+    acts in the house without saying on what). ``outside_before``: words from outside came before
+    it, in the turn or in what the chain's programs read (I4). Reads only, but for the judge's
+    verdict, which it keeps. ``his_tools``: whether a tool of the assistant's launched for the house
+    goes when level 0 has no rule (not one a trigger's run launches)."""
     settings = await load_policy_settings(session)
     local = now.astimezone(settings.time_zone) if settings.time_zone else now
     asking = Asking(
         actor,
         "none" if actor.subject == "domo" else "written",
+        outside_before=outside_before,
         in_their_turn=judge is not None,
         things=tuple(things),
         unknown_things=unknown_things,

@@ -453,6 +453,7 @@ async def launch(
             catching_up=catching_up,
             judge=None if within is None else within.chain.judge,
             trigger_id=trigger_id,
+            outside_before=within is not None and within.chain.marked(),
         )
         steps.done("judged")
         if isinstance(ready, Launched):
@@ -605,6 +606,7 @@ async def _judged(
     judge: "ProgramJudge | None" = None,
     trigger_id: uuid.UUID | None = None,
     touched: Touched = NOTHING,
+    outside_before: bool = False,
 ) -> Launched | None:
     """Access's word on launching the tool ``name`` for ``who`` (``access_of.program_decision``),
     thing by thing: the things its arguments name (``touched``, ``madetools.touched``), as a
@@ -630,6 +632,7 @@ async def _judged(
         things=touched.ids,
         unknown_things=touched.unknown,
         things_unread=touched.unread,
+        outside_before=outside_before,
         # A tool launched within a trigger's run goes only by the trigger's key (part 3.8).
         his_tools=not (cause == "tool" and trigger_id is not None),
     )
@@ -705,6 +708,7 @@ async def _judged_and_counted(
     catching_up: bool = False,
     judge: "ProgramJudge | None" = None,
     trigger_id: uuid.UUID | None = None,
+    outside_before: bool = False,
 ) -> "_Ready | Launched":
     """The launch, judged and counted, ready to run, in one transaction; or what came of it when
     it may not run. ``heard``: not counted; ``catching_up``: see ``launch``."""
@@ -750,6 +754,7 @@ async def _judged_and_counted(
                 touched=await touched_by(
                     session, tool.id, operations_of(tool.operations), arguments
                 ),
+                outside_before=outside_before,
             )
             if refused is not None:
                 return refused
