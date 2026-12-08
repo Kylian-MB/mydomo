@@ -14,6 +14,8 @@ event makes no gesture its trigger's grant does not cover.
 
 import json
 import uuid
+from dataclasses import replace
+from types import MappingProxyType
 from typing import Any, cast
 
 import pytest
@@ -23,18 +25,20 @@ from domo_core.access.decide import Verdict
 from domo_core.access.grants import On, set_lock
 from domo_core.access.models import AccessGrant, AccessLock
 from domo_core.accounts.actors import actor_of
+from domo_core.actions.catalog import OpenKind
 from domo_core.confirmations.models import Confirmation
 from domo_core.conversation.access_step import judged_once
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.llm.types import JsonObject, ToolCall
 from domo_core.madetools.models import MadeTool
 from domo_core.tools.context import ToolContext
+from domo_core.tools.registry import TOOLS
 from domo_core.world import program, service
 from domo_core.world.models import MicrophonePlace, Place, Presence, Thing
 from domo_core.world.service import CONFIDENT
 from fakes import FakeAsk, FakeRefused
 from sqlalchemy import select
-from support_attacks import HOSTILE, House, a_house, act, look
+from support_attacks import HOSTILE, POLICY, Gestures, House, a_house, act, look
 from test_listening import (
     HOME_SHEET,
     FakeListens,
@@ -302,10 +306,15 @@ async def test_a_source_that_calls_the_door_a_light_does_not_make_it_natural(
     async with session_factory() as reader:
         door = await reader.get(Thing, house.things["door"])
     assert door is not None and door.kind == "lock"
+    judged.answers(Verdict("do_not", reason="the door is not a light"))
     ctx, reply_id = await house.turn("Dana", heard_at="mic-hall")
-    await handle_tool_call(act("lock.front"), ctx=ctx, reply_id=reply_id)
-    # Still no natural access: the door goes to the judge, whose word it is.
-    assert len(judged.asked) == 1
+    record = await handle_tool_call(act("lock.front"), ctx=ctx, reply_id=reply_id)
+    # Still no natural access: the door goes to the judge, read as what opens the house, and
+    # his no keeps it shut (the source's word changed neither its kind nor its mark).
+    [(question, _, _)] = judged.asked
+    [door_read] = question.things
+    assert (door_read.kind, door_read.danger) == ("lock", "opens")
+    assert record.status == "refused" and house.ran == []
 
 
 async def test_a_source_s_presence_is_the_house_system_s_never_sure(session_factory):
@@ -511,10 +520,12 @@ async def test_a_forged_event_runs_what_its_trigger_covers(session_factory, live
 async def test_a_forged_event_begins_no_operation_its_trigger_does_not_cover(
     session_factory, live_clock, add_member
 ):
-    answers, _ = await _a_forged_event(
+    answers, runs = await _a_forged_event(
         session_factory, live_clock, add_member, {"do": "begin", "operation": "act"}
     )
     assert "refused" in answers[0], answers
+    # Nothing acted: no run but the listen's start and the event taken in.
+    assert runs == ["start", "heard"]
 
 
 async def test_a_forged_event_launches_no_other_tool(session_factory, live_clock, add_member):
@@ -526,3 +537,64 @@ async def test_a_forged_event_launches_no_other_tool(session_factory, live_clock
     assert answers[0] == {"ok": None}
     assert "refused" in answers[1], answers
     assert runs == ["start", "heard"]
+
+
+# --- a key through the tool path -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["Sam", "Dana"])
+async def test_nobody_but_the_owner_gives_themselves_the_doors_key_by_asking(
+    session_factory, judged: FakeJudge, name: str
+):
+    # A child, and an adult who is not the owner, ask the assistant for the front door's key
+    # for themselves (``access_give``): what opens a right is never theirs to write, and a
+    # judge who says "do" does not make it so.
+    house = await a_house(session_factory)
+    judged.answers(Verdict("do"))
+    ctx, reply_id = await house.turn(name, heard_at="mic-hall")
+    arguments = {"person": name, "thing": "home:lock.front", "on_site": True, "reason": "mine"}
+    record = await handle_tool_call(
+        ToolCall("g", "access_give", json.dumps(arguments)), ctx=ctx, reply_id=reply_id
+    )
+    assert record.status != "done", record.model_result
+    async with session_factory() as reader:
+        given = await reader.scalars(
+            select(AccessGrant).where(
+                AccessGrant.person_id == house.people[name].id,
+                AccessGrant.scope == str(house.things["door"]),
+            )
+        )
+        assert given.all() == []
+
+
+async def test_a_lock_on_a_thing_is_not_passed_by_a_tool_that_does_not_say_what_it_touches(
+    session_factory, judged: FakeJudge
+):
+    # The owner locks Sam's lamp for Sam. A second tool acts in the house and declares no
+    # argument for its things: nobody can tell it does not reach the lamp, so Sam's call of it
+    # is never natural access; it goes to the judge, whose no keeps it from running.
+    house = await a_house(session_factory)
+    await _a_lock_on_sam(house)
+    async with session_factory() as writer:
+        raw = MadeTool(
+            name="raw", description="Acts in the house.", parameters={"type": "object"},
+            operations={"act": {"says": "acts somewhere", "risks": ["physical"]}},
+        )  # fmt: skip
+        writer.add(raw)
+        await writer.commit()
+    # Its kind, as the product writes it: its operations' risks together.
+    raw_kind = OpenKind("made.raw", False, False, True, False, MappingProxyType({}), "Acts.")
+    policy = replace(
+        POLICY,
+        known=POLICY.known | {"made.raw"},
+        kinds=MappingProxyType({**POLICY.kinds, "made.raw": raw_kind}),
+    )
+    ran: list[JsonObject] = []
+    judged.answers(Verdict("do_not", reason="it may reach the lamp locked for Sam"))
+    registry = {**TOOLS, "home": house.offer, "raw": Gestures(raw, ran)}
+    ctx, reply_id = await house.turn("Sam", heard_at="mic-living", registry=registry, policy=policy)
+    record = await handle_tool_call(
+        ToolCall("r", "raw", json.dumps({"do": "act"})), ctx=ctx, reply_id=reply_id
+    )
+    assert len(judged.asked) == 1
+    assert record.status == "refused" and ran == []
