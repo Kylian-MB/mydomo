@@ -177,14 +177,26 @@ def _effect(question: Question) -> dict[str, JsonValue]:
     }
 
 
+# The longest text of a fact the judge is given (a fact is a name, an id, a day: never a free
+# text, but a tool's own words are cut all the same).
+_FACT_LENGTH: Final = 120
+
+
 def _action(action: DescribedAction, says: str) -> dict[str, JsonValue]:
-    """The action as the judge reads it: its type, what it does, and the facts he must weigh
-    before it runs (``catalog.WARNED_FACTS``: removing the last key, say), which the code alone
-    knows and would otherwise never reach him."""
+    """The action as the judge reads it: its type, what it does, and its facts, written by its
+    tool (names, ids, numbers, days: the owner closed it and when, say, B15), with those he must
+    weigh before it runs always said (``catalog.WARNED_FACTS``: removing the last key, say), which
+    the code alone knows and would otherwise never reach him."""
     told: dict[str, JsonValue] = {"type": action.action_type, "says": says}
-    warned = WARNED_FACTS.get(action.action_type)
-    if warned:
-        told["facts"] = {name: action.facts.get(name) is True for name in sorted(warned)}
+    facts: dict[str, JsonValue] = {
+        name: value[:_FACT_LENGTH] if isinstance(value, str) else value
+        for name, value in sorted(action.facts.items())
+        if isinstance(value, bool | int | float | str)
+    }
+    for name in sorted(WARNED_FACTS.get(action.action_type, ())):
+        facts[name] = action.facts.get(name) is True
+    if facts:
+        told["facts"] = facts
     return told
 
 

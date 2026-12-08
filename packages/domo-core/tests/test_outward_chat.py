@@ -209,11 +209,6 @@ async def test_in_an_adult_s_turn_what_the_owner_closed_is_reopened_on_domo_s_ju
     assert last["turn_of"] == f"person:{adult_chat.person.id}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ledger B15: the judge's dossier carries no facts of the action, so the owner's "
-    "closing (closed_by_owner, closed_on) the tool describes never reaches the judge",
-)
 async def test_the_judge_of_a_reopening_is_told_the_owner_closed_it_and_when(
     owner_chat: ChatPilot, adult_chat: ChatPilot
 ):
@@ -417,7 +412,6 @@ async def test_an_opening_that_takes_the_owner_s_yes_runs_only_on_his_real_yes(
     # his own, or as a step of a chain, nothing opens; his yes on that very request does.
     from dataclasses import replace
 
-    import pytest
     from domo_core.actions.catalog import DEFAULT_POLICY
     from domo_core.tools.context import InvalidArguments
     from domo_core.tools.registry import TOOLS
