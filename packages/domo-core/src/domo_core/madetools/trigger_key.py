@@ -105,7 +105,7 @@ async def setter_of(
     return Setter(
         actor=scope.actor,
         judge=scope.chain.judge,
-        outside_before=scope.chain.marked(),
+        outside_before=scope.chain.sets_marked(),
         policy_base=policy_base,
         grant_ids=(
             None if scope.trigger_id is None else await trigger_grant_ids(session, scope.trigger_id)

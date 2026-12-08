@@ -317,6 +317,10 @@ class Chain:
     # Whether a run of the chain read an answer from outside the household: its later gestures
     # carry the mark (design of step 3, parts 3.2 and 3.8, review I4).
     read_outside: bool = False
+    # Whether the chain is a run of what a listen heard: the events it hands come from outside
+    # the household, so what the run *sets* carries the mark; its own gestures still go by the
+    # key its trigger fires by (review-4 F1).
+    heard: bool = False
     # What the judge of the turn read when he let the chain's first launch go; ``None`` when he
     # did not. His "do" covers the begin of that launch that knows no more (``Means._judge``).
     judged: JudgedLaunch | None = None
@@ -324,6 +328,11 @@ class Chain:
     def marked(self) -> bool:
         """Whether the chain's gestures follow words from outside (see above)."""
         return self.read_outside or (self.outside is not None and self.outside())
+
+    def sets_marked(self) -> bool:
+        """Whether what the chain sets follows words from outside: its gestures' mark, or the
+        events of a listen it runs on (review-4 F1)."""
+        return self.heard or self.marked()
 
 
 @dataclass(frozen=True)

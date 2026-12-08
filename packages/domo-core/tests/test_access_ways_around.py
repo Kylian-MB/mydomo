@@ -324,7 +324,7 @@ async def test_what_a_listen_hands_a_run_marks_its_chain_as_words_from_outside(
     real = means.setter_of
 
     async def spying(session: Any, scope: Any, policy_base: Any) -> Setter:
-        marked.append(scope.chain.marked())
+        marked.append(scope.chain.sets_marked())
         return await real(session, scope, policy_base)
 
     monkeypatch.setattr(means, "setter_of", spying)
@@ -347,6 +347,28 @@ async def test_what_a_listen_hands_a_run_marks_its_chain_as_words_from_outside(
     )  # fmt: skip
     assert fired.status == "done", fired
     assert marked == [True]
+
+
+async def test_a_listen_s_run_keyed_on_the_front_door_fires_by_its_key(session_factory, live_clock):
+    # Review-4 F1: « when the smoke alarm rings, unlock the front door » was judged and keyed when
+    # set. What the listen hands the run marks what it sets, never the key it fires by: the run
+    # begins on the door.
+    _, tool = await _house(session_factory, TARGETED)
+    door = await _thing(session_factory, "lock.front")
+    async with session_factory() as writer:
+        trigger = MadeToolTrigger(tool_id=tool.id, kind="time", due_at=NOW, arguments=LOCK)
+        writer.add(trigger)
+        await writer.flush()
+        await keep_for_trigger(writer, domo_actor(), trigger.id, None, "made.home", things=[door])
+        await writer.commit()
+    sandbox = by_program(home=_begins("act"))
+    deps = deps_of(session_factory, live_clock, sandbox, [])
+    fired = await launch(
+        deps, tool.id, arguments=LOCK, for_whom=ForWhom(HOUSE.person), cause="trigger",
+        trigger_id=trigger.id, heard=True,
+    )  # fmt: skip
+    assert fired.status == "done", fired
+    assert len(sandbox.runs) == 1
 
 
 async def test_his_idea_of_a_house_trigger_after_words_from_outside_is_judged_when_set(
