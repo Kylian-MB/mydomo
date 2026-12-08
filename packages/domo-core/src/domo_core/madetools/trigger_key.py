@@ -44,7 +44,7 @@ from domo_core.actions.catalog import MADE_PREFIX
 from domo_core.actions.open_catalog import load_policy
 from domo_core.confirmations.asks import Asked
 from domo_core.confirmations.decisions import Allow, Decision, NeedsApproval, Refuse
-from domo_core.madetools.access_of import ProgramJudge, program_decision
+from domo_core.madetools.access_of import ProgramJudge, audit_program_decision, program_decision
 from domo_core.madetools.models import MadeTool
 from domo_core.madetools.risks import operations_of
 from domo_core.madetools.touched import Touched, touched_by
@@ -179,6 +179,14 @@ async def judged_key(
     waited for (``yes_it_waits_for``), which answers all but a refusal. Reads only, but for the
     judge's verdict."""
     touched, decision = await _decided(session, tool, arguments, setter, now)
+    # One entry for the key's decision when it is set (ruling 2 of the third check): kept with the
+    # trigger, gone with a refusal nothing commits.
+    from domo_core.madetools.launch import described
+
+    who = setter.actor if setter.asked_by is None else setter.asked_by
+    await audit_program_decision(
+        session, who, described(tool.name), decision, tool=tool.name, when="trigger"
+    )
     if touched.unread and touched.operation is None and not isinstance(decision, Refuse):
         raise InvalidArguments("not_possible", NOT_SAID)
     match decision:

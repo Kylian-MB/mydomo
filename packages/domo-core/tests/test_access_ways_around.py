@@ -20,6 +20,7 @@ from domo_core.accounts.actors import actor_of
 from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.actions.described import DescribedAction
 from domo_core.actions.open_catalog import load_policy
+from domo_core.audit.models import AuditEntry
 from domo_core.confirmations.decisions import Allow
 from domo_core.madetools.access_of import program_decision
 from domo_core.madetools.launch import HOUSE, ForWhom, launch
@@ -285,6 +286,29 @@ async def test_a_house_trigger_set_inside_a_trigger_s_run_keeps_no_wider_key(
     )  # fmt: skip
     assert fired.status == "refused"
     assert sandbox.runs == []
+
+
+async def test_a_launch_s_decision_is_audited_once(session_factory, live_clock):
+    # Ruling 2 of the third check (B9): a launch's decision leaves one ``access.decision``
+    # entry: here access asks a yes nobody can give outside a turn, and the launch is refused.
+    _, tool = await _house(session_factory, TARGETED)
+    async with session_factory() as session:
+        policy = await load_policy(session, DEFAULT_POLICY)
+    setter = Setter(actor=domo_actor(), judge=None, outside_before=False, policy_base=policy,
+                    grant_ids=frozenset())  # fmt: skip
+    trigger = await _set_at(session_factory, tool, None, LOCK, setter)
+    deps = deps_of(session_factory, live_clock, by_program(home=_begins("act")), [])
+    await launch(
+        deps, tool.id, arguments=LOCK, for_whom=ForWhom(HOUSE.person), cause="trigger",
+        trigger_id=trigger.id,
+    )  # fmt: skip
+    async with session_factory() as reader:
+        entries = (
+            await reader.scalars(select(AuditEntry).where(AuditEntry.action == "access.decision"))
+        ).all()
+    decided = [entry.details for entry in entries if entry.details.get("when") == "launch"]
+    assert len(decided) == 1
+    assert decided[0]["decision"] == "ask" and decided[0]["tool"] == tool.name
 
 
 async def test_what_a_listen_hands_a_run_marks_its_chain_as_words_from_outside(

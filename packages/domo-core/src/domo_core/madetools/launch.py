@@ -117,7 +117,7 @@ from domo_core.db import SessionFactory
 from domo_core.household.settings import load_policy_settings
 from domo_core.learning.models import WentWrong
 from domo_core.learning.record import note_went_wrong, reason_code
-from domo_core.madetools.access_of import program_decision
+from domo_core.madetools.access_of import audit_program_decision, program_decision
 from domo_core.madetools.launches import record
 from domo_core.madetools.models import (
     HandRun,
@@ -607,6 +607,8 @@ async def _judged(
         # review N7): his own tools go by themselves when he launches them, not when he set them.
         his_tools=trigger_id is None,
     )
+    # One entry for the launch's decision, committed with it (ruling 2 of the third check).
+    await audit_program_decision(session, who, action, decision, tool=name, when="launch")
     if isinstance(decision, Allow) and decision.rule is None:
         return None
     # Nobody can be asked here: a doubt on who asks needs someone's word, as an agreement does.

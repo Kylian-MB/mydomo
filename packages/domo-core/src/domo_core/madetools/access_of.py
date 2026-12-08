@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import Final
 from uuid import UUID
 
+from pydantic import JsonValue
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor
@@ -39,6 +40,7 @@ from domo_core.access.level0 import (
 from domo_core.access.question import Asking, gather
 from domo_core.actions.catalog import PROGRAM_BEGIN, PolicyTables, is_made
 from domo_core.actions.described import DescribedAction
+from domo_core.audit.log import append_audit
 from domo_core.confirmations.decisions import Allow, Decision, NeedsApproval, RefusalReason, Refuse
 from domo_core.household.settings import load_policy_settings
 
@@ -61,6 +63,39 @@ def _stop_for(ask: Ask) -> Decision:
     if ask.approver == "self" and ask.concerned_id is None:
         return Allow(rule="proof" if ask.ask == "proof" else "yes")
     return NeedsApproval("owner" if ask.approver == "owner" or ask.concerned_id else "adult")
+
+
+async def audit_program_decision(
+    session: AsyncSession,
+    actor: Actor,
+    action: DescribedAction,
+    decision: Decision,
+    *,
+    tool: str,
+    when: str,
+) -> None:
+    """One audit entry ``access.decision`` for a decision on a made tool (ruling 2 of the third
+    check, B9): a launch's (``when`` "launch") or a trigger's key when set (``when`` "trigger"),
+    as ``access.decide.audit_decision`` writes one for a direct call: who, the tool, ``go``,
+    ``ask`` or ``stop``; never the call's arguments. Not committed."""
+    details: dict[str, JsonValue] = {
+        "tool": tool,
+        "when": when,
+        "action_type": action.action_type,
+        "target": action.target,
+        "rule_id": None,
+    }
+    match decision:
+        case Allow(rule=None):
+            details |= {"decision": "go", "by": "code"}
+        case Allow(rule=ask):
+            details |= {"decision": "ask", "ask": ask, "approver": "self"}
+        case NeedsApproval(approver=approver):
+            details |= {"decision": "ask", "ask": "yes", "approver": approver}
+        case Refuse(reason=reason):
+            details |= {"decision": "stop", "reason": reason}
+    label = "domo" if actor.subject == "domo" else f"person:{actor.person_id}"
+    await append_audit(session, actor=label, action="access.decision", details=details)
 
 
 async def program_decision(

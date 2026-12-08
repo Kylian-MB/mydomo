@@ -1126,6 +1126,29 @@ async def test_a_trigger_for_a_device_the_world_does_not_hold_keeps_its_key_on_t
     assert len(judged.asked) == 1
 
 
+async def test_a_trigger_s_key_when_set_is_audited_once(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    # Ruling 2 of the third check (B9): the key's decision when a trigger is set leaves one
+    # ``access.decision`` entry, with the tool and never its arguments.
+    _judge(monkeypatch, Verdict("do"))
+    alex, *_ = await household(session_factory)
+    await _home(session_factory)
+    await run(
+        "tool_launch_when", context(alex, session_factory), name="home",
+        when="2030-01-08T23:00:00+00:00", arguments={"do": "act", "ids": ["light.living"]},
+        **{"for": "house"},
+    )  # fmt: skip
+    async with session_factory() as reader:
+        entries = (
+            await reader.scalars(select(AuditEntry).where(AuditEntry.action == "access.decision"))
+        ).all()
+    decided = [entry.details for entry in entries if entry.details.get("when") == "trigger"]
+    assert len(decided) == 1
+    assert decided[0]["tool"] == "home" and decided[0]["decision"] == "go"
+    assert "light.living" not in json.dumps(decided[0])
+
+
 async def test_a_trigger_that_names_no_operation_of_a_tool_acting_in_the_house_is_not_set(
     session_factory: SessionFactory,
 ):
