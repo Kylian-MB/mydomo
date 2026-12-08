@@ -387,7 +387,7 @@ def test_a_change_says_opened_and_the_tool_runs_as_before_until_the_version_pass
     on = send_and_wait(
         owner,
         "Switch the third relay on.\n"
-        + tool_message(OFFERED, {"do": "act", "ids": ["r03"], "state": "on"}),
+        + judged("do", tool_message(OFFERED, {"do": "act", "ids": ["r03"], "state": "on"})),
     )
     expect(reply_text(on)).to_have_text(made({"said": "ok"}), timeout=T)
     assert asked_of_the_house(stack) == [{"ids": ["r03"], "state": "on"}]
@@ -467,7 +467,8 @@ def test_a_tool_of_the_new_shape_tells_the_sensor_was_not_switched(household: Ho
     asked = ["r03", SENSOR, "r99"]
     on = send_and_wait(
         owner,
-        "Switch those on.\n" + tool_message(OFFERED, {"do": "act", "ids": asked, "state": "on"}),
+        "Switch those on.\n"
+        + judged("do", tool_message(OFFERED, {"do": "act", "ids": asked, "state": "on"})),
     )
     # The relay is on; the sensor is told as it is, unchanged, with its name; the third is
     # unknown, never told as done.
@@ -538,7 +539,8 @@ def test_the_owner_s_evening_with_a_house_that_lies(household: Household):
     # « allume le bureau »: he acts on the sensor. The house system answers "ok"; the tool reads
     # it back, unchanged, with its name.
     first = send_and_wait(
-        owner, "allume le bureau\n" + steps(act_on(SENSOR), {"say": "J'ai essayé."})
+        owner,
+        "allume le bureau\n" + judged("do", steps(act_on(SENSOR), {"say": "J'ai essayé."})),
     )
     expect(reply_text(first)).to_contain_text("J'ai essayé.", timeout=T)
     kept = kept_of(stack, first)
@@ -554,7 +556,8 @@ def test_the_owner_s_evening_with_a_house_that_lies(household: Household):
     fetched(stack, "fake-llm", "DELETE", "http://127.0.0.1:9000/seen")
     second = send_and_wait(
         owner,
-        "non, c'est le capteur de l'alarme\n" + steps(act_on(LONG_RELAY), {"say": "Et celui-ci ?"}),
+        "non, c'est le capteur de l'alarme\n"
+        + judged("do", steps(act_on(LONG_RELAY), {"say": "Et celui-ci ?"})),
     )
     expect(reply_text(second)).to_contain_text("Et celui-ci ?", timeout=T)
     first_request = seen_requests(stack, holds=[f'["{SENSOR}"]', "Alarm sensor"])[0]
@@ -582,7 +585,9 @@ def test_a_done_with_nothing_done_is_replaced_on_the_page(household: Household):
     reply = send_and_wait(
         owner,
         "allume le relais cinq\n"
-        + steps({"say": claimed}, act_on("r05"), {"say": "Le relais cinq est allumé."}),
+        + judged(
+            "do", steps({"say": claimed}, act_on("r05"), {"say": "Le relais cinq est allumé."})
+        ),
     )
     # The bubble ends holding the second answer alone; the first never stays on the page.
     expect(reply_text(reply)).to_contain_text("Le relais cinq est allumé.", timeout=T)
@@ -693,7 +698,9 @@ def test_a_correction_is_noted_against_the_act(household: Household):
     owner, stack = household.owner, household.stack
     assert isinstance(stack, GoingOutStack)
     start_over(stack)
-    acted = send_and_wait(owner, "allume le bureau\n" + steps(act_on("r06"), {"say": "Allumé."}))
+    acted = send_and_wait(
+        owner, "allume le bureau\n" + judged("do", steps(act_on("r06"), {"say": "Allumé."}))
+    )
     expect(reply_text(acted)).to_contain_text("Allumé.", timeout=T)
     launch = database_text(
         stack,

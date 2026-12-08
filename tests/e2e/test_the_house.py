@@ -47,7 +47,6 @@ from playwright.sync_api import Browser, expect
 
 from tests.fakes.fake_device.app import SWITCHES_TEMPLATE
 from tests.fakes.fake_llm.app import (
-    DECIDED_PREFIX,
     STEPS_PREFIX,
     SUBMIT_MARKER,
     TOOL_RESULT_PREFIX,
@@ -506,17 +505,11 @@ def test_connecting_home_assistant_in_the_conversation(household: Household):
         expect(woken).to_have_count(1, timeout=WOKEN_S * 1000)
     finally:
         wake_script(stack)
-    # The name came after the words of a tool: it opens rights (design of step 3, part 3.7), so
-    # it is not his at once, even for the owner; the judge reads it and asks (the fake's default),
-    # and the request waits for the owner's own yes, on the card of the reply that woke.
+    # The name came after the words of a tool: a name opens no right (review S2), so it is his at
+    # once, with no judge and no card.
     named = "SELECT names::text FROM places WHERE name = 'Living room' AND gone_at IS NULL"
-    assert database_text(stack, named) == "[]"
-    expect(woken.locator(".confirmation-card")).to_have_attribute(
-        "data-confirmation-status", "pending", timeout=T
-    )
-    yes = send_and_wait(owner, "oui")
-    expect(reply_text(yes)).to_have_text(DECIDED_PREFIX + "executed", timeout=T)
-    wait_for(stack, named, json.dumps([SALON]), WOKEN_S)
+    assert database_text(stack, named) == json.dumps([SALON])
+    expect(woken.locator(".confirmation-card")).to_have_count(0)
 
 
 # --- 2. "allume le salon" -----------------------------------------------------------------------

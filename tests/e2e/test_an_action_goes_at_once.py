@@ -267,6 +267,10 @@ def calls(*made: tuple[str, dict[str, Any]]) -> dict[str, Any]:
     return {"calls": [{"name": name, "arguments": arguments} for name, arguments in made]}
 
 
+# The fake judge's do for the owner's acts on things the house has not read (review N6).
+JUDGED_DO = judged("do", "")
+
+
 def act(thing: str) -> tuple[str, dict[str, Any]]:
     return f"t_{HOUSE}", {"do": "act", "id": thing, "state": "off"}
 
@@ -320,9 +324,12 @@ def test_switch_everything_off_never_sends_the_house_to_the_model(household: Hou
     start_over(stack)
     model_calls_before = len(log_lines(stack, "model call: task=conversation "))
 
+    # Typed, the owner is no sure presence and an act that names no thing the house knows is
+    # read by the judge (review N6): the fake judge lets it through, as the real one would.
     reply = send_and_wait(
         owner,
-        steps(
+        JUDGED_DO
+        + steps(
             calls((f"t_{HOUSE}", {"do": "list_all"})),
             calls(("shelf_look", {"id": "r1", "where": {"state": "on"}, "contains": "switch."})),
             calls(*(act(thing) for thing in SIX)),
@@ -397,7 +404,8 @@ def test_a_ninth_call_waits_for_the_next_round(household: Household):
     start_over(stack)
 
     reply = send_and_wait(
-        owner, steps(calls(*(act(thing) for thing in NINE)), {"say": "Eight switched off."})
+        owner,
+        JUDGED_DO + steps(calls(*(act(thing) for thing in NINE)), {"say": "Eight switched off."}),
     )
     expect(reply_text(reply)).to_have_text("Eight switched off.", timeout=T)
 
