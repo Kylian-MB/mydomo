@@ -8,6 +8,7 @@ batches a test makes it hear); the sandbox is a ``FakeSandbox`` whose programs a
 for the ``heard`` of the first test, which is the real ``home`` tool's code run against the core's
 answers. Nothing in this path asks a model: nobody is woken, no wake is asked."""
 
+import ast
 import asyncio
 import dataclasses
 import json
@@ -50,6 +51,7 @@ OPENING: list[JsonObject] = [
     {"send": {"type": "auth", "access_token": "$secret"}},
     {"expect": {"type": "auth_ok"}},
     {"send": {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}},
+    {"expect": {"id": 1, "type": "result", "success": True}},
 ]
 KEEP: dict[str, str] = {
     "id": "event.data.entity_id",
@@ -1169,3 +1171,16 @@ async def test_catch_ups_are_bounded_by_the_hour_and_none_is_lost(
     [wait] = waits
     assert wait.actor == "domo"
     assert wait.details == {"tool": "house", "listen": listen_id, "per_hour": 2}
+
+
+def test_the_tests_opening_is_the_home_tools_own():
+    """The opening these tests play against the fake gatekeeper is the one the starter ``home``
+    really sends and waits for, its last answer included (the subscription's result)."""
+    tree = ast.parse(HOME_CODE)
+    [found] = [
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "OPENING" for t in node.targets)
+    ]
+    assert ast.literal_eval(found) == OPENING

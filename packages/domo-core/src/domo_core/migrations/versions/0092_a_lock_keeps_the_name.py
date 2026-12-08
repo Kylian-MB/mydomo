@@ -2,9 +2,11 @@
 
 ``access_locks.forgotten_name``: the name a person had when they were forgotten ("forget me"),
 written on each lock in force on them that forgetting keeps with their emptied record (decisions
-0009 and 0018: a rule written on a person stays, with their name). What was ``policy_rights``'s
-column before step 3 (0079) is the lock's now. A grant on someone forgotten goes with them, so it
-keeps no name. Going back down drops the column: those locks are kept with no name again.
+0009 and 0018: a rule written on a person stays, with their name). Before step 3 the name was
+kept on ``policy_rights`` (0079); 0091 dropped that table and converted nothing (the assistant is
+not installed anywhere yet), so the names it held are dropped with it, not moved here: every lock
+starts with none. A grant on someone forgotten goes with them, so it keeps no name. Going back
+down drops the column: those locks are kept with no name again.
 
 Revision ID: 0092
 Revises: 0091
