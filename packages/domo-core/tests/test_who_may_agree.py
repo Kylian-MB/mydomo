@@ -22,7 +22,7 @@ from domo_core.conversation.execution import handle_tool_call
 from domo_core.llm.types import JsonObject, ToolCall, ToolDefinition
 from domo_core.tools.chain import _the_rest_waits
 from domo_core.tools.context import ToolContext, ToolOutcome
-from test_concerned_person import DOUBT, _judge, _people, _requests, _turn
+from test_concerned_person import DOUBT, _judge, _paul_changes, _people, _requests, _turn
 from test_own_idea import LIVE
 
 SOURCE = Path(domo_core.__file__).parent
@@ -179,4 +179,22 @@ async def test_an_adult_s_ask_me_first_on_a_child_s_rename_runs_at_the_adult_s_y
     # The one who set "ask me first" answers for it, though the name is Paul's: her yes is never
     # read as the yes of someone the thing no longer concerns.
     outcome, ran = await yes_to(ctx, request.id, dana)
+    assert outcome == "executed", ran
+
+
+async def test_an_adult_s_change_of_what_her_ask_me_first_holds_is_her_yes(
+    session_factory, lock_access
+):
+    # A change by the one who set "ask me first" gives the plain yes it asks: it runs, and is
+    # never sent on to the owner (R40 is for what more is asked of it).
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "child"))
+    dana, paul = people["Dana"], people["Paul"]
+    await lock_access("profile.rename", person=paul, by=dana, ask_me_first=True)
+    ctx, reply_id, _ = await _turn(session_factory, paul)
+    rename = ToolCall("r", "profile_rename", json.dumps({"name": "Paulo"}))
+    record = await handle_tool_call(rename, ctx=ctx, reply_id=reply_id)
+    assert record.status == "waiting", record.model_result
+    [request] = await _requests(session_factory)
+    assert request.concerned_id == dana.id
+    outcome, ran, _ = await _paul_changes(session_factory, dana, request, name="Paolo")
     assert outcome == "executed", ran

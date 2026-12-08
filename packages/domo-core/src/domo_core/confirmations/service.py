@@ -2459,6 +2459,14 @@ async def _amend(
                 requester.id,
                 for_the_house=about_the_house(c),
             )
+        if (
+            isinstance(outcome, AccessAsk)
+            and outcome.concerned_id == person.id
+            and outcome.approver != "owner"
+        ):
+            # The one access names (who set "ask me first", whose thing it is) changes it: the
+            # change is their own yes. Only what more is asked of it goes to the owner (R40).
+            by_the_rights = for_others
         await _mark_decided(
             session,
             c,
