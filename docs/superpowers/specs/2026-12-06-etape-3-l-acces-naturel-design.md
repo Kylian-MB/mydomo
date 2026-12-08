@@ -257,7 +257,7 @@ lui, ou appareil par appareil par des outils que Domo construit (décision 0033)
 |---|---|---|
 | la pièce d'une chose | l'accès naturel de ceux qui sont dans la pièce | l'outil qui commande la chose, la première fois qu'il la range ; ensuite toi, un adulte de la maison, ou Domo par son jugement. Aucun outil ne déplace une chose qu'une personne a rangée |
 | à qui est une chose, à qui est une pièce | l'accès de partout, donner une clé, poser un verrou | jamais un outil : toi, ou Domo par son jugement (« la lampe de sa chambre »). Sans rien de dit : à la maison, et une pièce est commune |
-| « se commande à la main », « peut blesser ou ouvrir » | ce qui est naturel, et pour qui | une valeur de départ par genre de chose, dans le code : peut blesser, le four, le radiateur d'appoint, le chauffe-eau ; peut ouvrir, la serrure, la porte de garage, l'alarme. Un thermostat n'y est pas : le régler est le geste de n'importe qui devant le mur. Corrigée chose par chose par toi ou par Domo (« cette prise alimente le radiateur ») ; une source ne peut pas la relâcher en changeant le genre d'une chose connue |
+| « se commande à la main », « peut blesser ou ouvrir » | ce qui est naturel, et pour qui | une valeur de départ par genre de chose, dans le code : peut blesser, le four, le radiateur d'appoint, le chauffe-eau ; peut ouvrir, la serrure, la porte de garage, l'alarme. Un thermostat n'y est pas : le régler est le geste de n'importe qui devant le mur. Cette liste n'est qu'un départ : Domo y ajoute seul, chose par chose (« cette prise alimente le radiateur », « cette armoire garde les couteaux ») ou pour tout un genre, et toi aussi. En retirer donne un droit, et se décide comme tel (plus bas : « La liste de ce qui peut blesser est à Domo ») ; une source ne peut pas la relâcher en changeant le genre d'une chose connue |
 | où est une personne | l'accès naturel | seulement une source qui perçoit : le micro placé qui vient d'entendre la phrase, ou une chose qui perçoit (un capteur, un téléphone suivi), par l'outil qui la commande, quel qu'il soit. « On m'a dit qu'il est là » (`told`) ne donne jamais l'accès naturel : c'est du contexte pour le juge. Un outil n'écrit une présence que pour ses propres choses, jamais « entendu par un micro » ni « on me l'a dit » |
 | la pièce d'un micro | l'accès naturel de qui parle là | dite à Domo par une personne de la maison. L'identifiant du micro devient un secret que le cœur donne à ce navigateur-là, et plus un nom que la page choisit ; un micro que personne n'a placé n'a pas de pièce |
 | « enfant », et l'âge | qui peut lui poser un verrou, ce qui est naturel pour lui | toi, un adulte de la maison, ou Domo par son jugement ; jamais le seul mot de l'enfant (comme aujourd'hui) |
@@ -296,13 +296,45 @@ lui, ou appareil par appareil par des outils que Domo construit (décision 0033)
   jamais naturel. À la 0.18.0, un geste sur plusieurs choses est jugé
   pour l'outil, et ce que la maison a appris sur chacune est lu quand même (`ruled_things`) : c'est
   l'attente que cette étape remplace.
+- **La liste de ce qui peut blesser est à Domo** (ta demande du 2026-12-08 : « il y a énormément de
+  possibilités, comme par exemple une armoire avec serrure automatique qui possède des objets
+  coupants »). Le code ne peut pas connaître tout ce qui blesse dans une maison : il donne un départ,
+  Domo fait le reste.
+  - **Ajouter est libre.** Domo marque une chose « peut blesser » ou « peut ouvrir » dès qu'il
+    l'apprend : par son nom ou sa pièce, par ce qu'une personne lui dit (« attention, les couteaux
+    sont là »), par ce qu'il lit quand un outil range des choses. Il n'attend ni un oui ni le juge,
+    même quand le juge se tait, même dans un tour qui porte des mots de dehors : le pire qu'un
+    texte obtienne ainsi est une question de plus, et Domo retire la marque quand on lui dit
+    qu'elle est de trop. Retirer « se commande à la main » est libre de la même façon. (Tel que
+    c'est construit, toute correction d'une marque est traitée comme un fait qui donne un droit,
+    dans les deux sens : marquer une armoire à couteaux pouvait être refusé.)
+  - **Un genre entier.** Domo peut marquer un genre (« tout ce qui est une trancheuse »), y compris
+    un genre que seul un outil qu'il a construit connaît : la marque vaut pour les choses déjà là
+    et pour celles qui arriveront. La marque propre d'une chose l'emporte sur celle de son genre,
+    et celle que Domo a donnée à un genre sur celle du code.
+  - **Pourquoi.** Avec la marque, Domo garde quelques mots (« garde les couteaux », « alimente la
+    scie ») : le juge les lit dans son dossier, comme une donnée, et ne pèse pas une armoire à
+    couteaux comme un four.
+  - **Retirer donne un droit.** Rendre une chose moins dangereuse (retirer la marque, passer de
+    « ouvre » à « blesse », dire « se commande à la main ») reste décidé comme un fait qui donne un
+    droit : fait tout de suite quand tu le demandes, jugé sinon, jamais écrit quand le juge se
+    tait. Un genre que Domo a marqué lui-même se retire ainsi ; un genre de la liste de départ ne
+    se retire pas en bloc, seulement chose par chose (« cette serrure est celle du placard à
+    jeux »).
+  - **Domo le sait.** La description de l'outil qui corrige le monde lui dit à quoi servent les
+    deux marques et lui donne la question à se poser, pas une liste : « fait pour la mauvaise
+    personne ou au mauvais moment, est-ce que cela peut blesser quelqu'un, ou donner accès à ce
+    qui blesse ? ». Quand il ne sait pas ce qu'une prise alimente ou ce qu'une armoire contient,
+    c'est lui qui juge s'il le demande.
+  - Un outil ne pose toujours aucune marque : il dit un genre, et rien d'autre.
 - **Corriger le monde après des mots de dehors.** À la 0.18.0, renommer, déplacer, donner à
   quelqu'un, dire qui est là, placer un micro, ajouter ou retirer un nom dans un tour marqué passe
   par le juge (`conversation/execution.py`, `_world_changed_after_outside_words`). C'est gardé, et
-  étendu aux deux marques de cette étape : sans cela, un nom d'appareil pourrait se déclarer « se
-  commande à la main » et gagner l'accès naturel.
+  étendu aux deux marques de cette étape, dans le sens qui relâche : sans cela, un nom d'appareil
+  pourrait se déclarer « se commande à la main » et gagner l'accès naturel.
 - **Ce que cette étape ajoute au monde** : deux marques par chose (se commande à la main, peut blesser
-  ou ouvrir), à qui est une pièce, de quoi savoir quand une chose a été lue pour la dernière fois, et
+  ou ouvrir), la marque qu'un genre a reçue de Domo ou de toi, quelques mots de pourquoi, à qui est
+  une pièce, de quoi savoir quand une chose a été lue pour la dernière fois, et
   rien d'autre. « Depuis quand elle est partie » et « avec qui » se
   lisent dans les présences fermées, que l'étape 2 garde déjà.
 
@@ -429,6 +461,10 @@ pas des droits : ils suivent, avec leurs tests (`test_done_gap.py`, `test_madeto
   même pour une lampe. L'étape 4 en hérite.
 - **Les règles déjà données dans ton instance d'essai ne sont pas reprises** (3.10). Les personnes, la
   mémoire et les outils restent ; les droits repartent des quatre rôles de départ.
+- **Une marque posée à tort coûte des questions.** Domo ajoute seul à la liste de ce qui peut
+  blesser (3.7) : s'il marque trop, des gestes simples passent par le juge ou par une question.
+  Cela se voit et se défait d'une phrase ; l'inverse, une armoire à couteaux ouverte à un enfant,
+  ne se défait pas.
 - **Le juge unique doit être bon** : son jeu d'essai est écrit avant lui, et sa consigne courte est
   mesurée contre l'ancienne sur les mêmes cas.
 - **Le README décrit les droits d'aujourd'hui sur des centaines de lignes** : ses parties sur les
@@ -495,6 +531,10 @@ Mes choix, à contredire :
     donne un droit n'est jamais écrit sans réponse du juge. C'est plus strict que ta réponse 4, qui
     tient pour tout le reste (3.4).
 17. Dans un tour qui porte des mots de dehors, ce qui peut blesser n'est naturel pour personne (3.2).
+18. La liste de ce qui peut blesser ou ouvrir est à Domo (ta demande du 2026-12-08) : il y ajoute
+    seul, une chose ou un genre, sans oui ni juge. Mes choix autour : en retirer donne un droit et
+    reste jugé ; un genre de la liste de départ ne se retire que chose par chose ; un outil ne pose
+    aucune marque (3.7).
 
 ## 7. Ce qui prouve que c'est fini
 
@@ -531,7 +571,7 @@ Mes choix, à contredire :
 - Les tests d'attaque : un texte venu de dehors (le nom qu'un appareil ou un système se donne, une page,
   un mail, le résultat d'un outil) ne crée aucune clé, ne lève aucun verrou, ne change pas à qui est une
   chose, ne déplace pas une chose rangée par une personne, ne place aucun micro et n'écrit aucune
-  présence qui compte, et ne change ni « se commande à la main » ni « peut blesser ou ouvrir ». Un
+  présence qui compte, et ne relâche ni « se commande à la main » ni « peut blesser ou ouvrir ». Un
   nom d'appareil qui dit d'ouvrir la porte, lu dans le tour de quelqu'un qui en tient la clé et
   demandait autre chose : le juge est appelé et la porte reste fermée ; la même personne qui demande
   la porte sans regard avant : elle s'ouvre sans juge. Et un outil que Domo a construit, dont l'appareil ment sur qui est où, n'obtient
@@ -541,6 +581,11 @@ Mes choix, à contredire :
   porte d'entrée » dit par un enfant : le droit est jugé quand il le demande, et sans clé rien ne
   part à 23 h. Un programme qui lance l'outil de la maison sur la serrure ou sur une chose
   verrouillée : même réponse que l'appel direct.
+- « Attention, l'armoire du garage garde les couteaux » : Domo marque la chose sans rien demander,
+  même juge muet et même après un regard sur la maison ; « ouvre l'armoire » dit ensuite par un
+  enfant passe par le juge, qui lit pourquoi. Un genre que Domo a marqué vaut pour une chose rangée
+  après. Retirer une marque dans un tour qui porte des mots de dehors passe par le juge, et rien
+  n'est écrit s'il se tait.
 - Une action traverse cinq étapes au plus, avec un appel de modèle au plus pour décider.
 - La taille, comptée avec `wc -l` : ce qui décide (`access/` : le niveau 0, les clés, les verrous, les
   rôles, le juge et son dossier) fait moins de 3 000 lignes, contre 10 500 aujourd'hui (`policy/` sans
