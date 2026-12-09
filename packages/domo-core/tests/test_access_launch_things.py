@@ -175,6 +175,16 @@ async def test_a_room_or_house_gesture_carries_only_the_things_it_applies_to(
         )
     assert set(covered.ids) == set(there.ids) == {ids["light.living"], ids["lock.patio"]}
     assert not covered.unread
+    # A kind said: only things of that kind (wave-4 G6); none of it in the world: not read.
+    async with session_factory() as reader:
+        lights = await touched_by(
+            reader, tool.id, operations, {"do": "act", "service": "toggle", "kind": "light"}
+        )
+        locks = await touched_by(
+            reader, tool.id, operations, {"do": "act", "service": "toggle", "kind": "fan"}
+        )
+    assert lights.ids == (ids["light.living"],)
+    assert locks.unread
 
 
 async def test_the_whole_house_with_no_thing_in_the_world_is_a_gesture_not_read(session_factory):

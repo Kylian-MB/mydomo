@@ -39,6 +39,8 @@ PLACE_ARGUMENT: Final = "place"
 # (review-3 question 1).
 SERVICE_ARGUMENT: Final = "service"
 STATE_ARGUMENT: Final = "state"
+# The argument by which such a call keeps only things of a kind (``light``).
+KIND_ARGUMENT: Final = "kind"
 SERVICE_OF_STATE: Final = {"on": "turn_on", "off": "turn_off"}
 # How many things of a room are read to find those an act there is about (the program's own look
 # by place reads as many, and acts on some of them at most).
@@ -167,6 +169,11 @@ async def touched_by(
         is not None
     )
     can = Thing.can.contains([gesture]) if taken else func.jsonb_array_length(Thing.can) > 0
+    kind = arguments.get(KIND_ARGUMENT)
+    if isinstance(kind, str) and kind:
+        # Of that kind only, as the program keeps them (its kind, or its id's domain): « éteins
+        # les lumières » is never read on every switch (wave-4 G6).
+        can = can & ((Thing.kind == kind) | Thing.source_id.startswith(f"{kind}."))
     if named:
         touched = touched.where(Thing.source_id.in_(set(named)))
     elif isinstance(room, str) and room.strip():
