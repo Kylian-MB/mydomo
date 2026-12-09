@@ -325,11 +325,21 @@ async def test_what_a_listen_hands_a_run_marks_its_chain_as_words_from_outside(
     answers: list[Any] = []
 
     async def program(request: Any, ask: FakeAsk) -> None:
-        answers.append(await ask({"do": "begin", "operation": "act"}))
-        at = (live_clock() + timedelta(hours=1)).isoformat()
-        answers.append(await ask({"do": "later", "at": at, "arguments": LOCK}))
+        for asked in (
+            {"do": "begin", "operation": "act"},
+            {"do": "later", "at": (live_clock() + timedelta(hours=1)).isoformat(),
+             "arguments": LOCK},
+        ):  # fmt: skip
+            try:
+                await ask(asked)
+                answers.append("ok")
+            except Exception as error:
+                answers.append(f"refused: {error}")
 
     async with session_factory() as writer:
+        front = await writer.get(Thing, door)
+        assert front is not None
+        front.harms_or_opens = "opens"
         trigger = MadeToolTrigger(tool_id=tool.id, kind="time", due_at=NOW, arguments={})
         writer.add(trigger)
         await writer.flush()
@@ -343,8 +353,16 @@ async def test_what_a_listen_hands_a_run_marks_its_chain_as_words_from_outside(
         trigger_id=trigger.id, heard=True,
     )  # fmt: skip
     assert fired.status == "done", fired
-    assert "ok" in answers[0], answers
-    assert "refused" in answers[1], answers
+    # It began by its key; the launch it set for later on the door got no key: it will be
+    # decided when it fires, never by what the listen handed this run.
+    assert answers == ["ok", "ok"], answers
+    async with session_factory() as reader:
+        later = await reader.scalar(
+            select(MadeToolTrigger.id).where(MadeToolTrigger.id != trigger.id)
+        )
+        assert later is not None
+        kept = await reader.scalars(select(AccessGrant.id).where(AccessGrant.trigger_id == later))
+        assert list(kept) == []
 
 
 async def test_a_listen_s_run_keyed_on_the_front_door_fires_by_its_key(session_factory, live_clock):
@@ -683,7 +701,8 @@ async def test_a_trigger_s_firing_counts_in_a_lock_of_a_number_of_times(
 
 def _begins_told(operation: str, answers: list[Any]) -> Any:
     async def program(request: Any, ask: FakeAsk) -> None:
-        answers.append(await ask({"do": "begin", "operation": operation}))
+        await ask({"do": "begin", "operation": operation})
+        answers.append("ok")
 
     return program
 
@@ -727,7 +746,7 @@ async def test_a_counted_firing_is_not_stopped_by_its_own_count(
         for _ in range(2)
     ]
     assert [one.status for one in fired] == ["done", "refused"], fired
-    assert len(answers) == 1 and "ok" in answers[0], answers
+    assert answers == ["ok"], answers
     async with session_factory() as reader:
         assert len(list(await reader.scalars(select(AccessLockUse)))) == 1
 
@@ -750,6 +769,7 @@ async def test_a_counted_launch_inside_a_program_is_not_stopped_by_its_own_count
     begun: list[Any] = []
 
     async def outer(request: Any, ask: FakeAsk) -> None:
+        await ask({"do": "begin", "operation": "run"})
         launched.append(await ask({"do": "tool", "name": "home", "arguments": LAMP}))
 
     sandbox = by_program(outer=outer, home=_begins_told("act", begun))
@@ -761,7 +781,7 @@ async def test_a_counted_launch_inside_a_program_is_not_stopped_by_its_own_count
         for_whom=ForWhom(HOUSE.person), cause="turn",
     )  # fmt: skip
     assert done.status == "done", done
-    assert len(begun) == 1 and "ok" in begun[0], (launched, begun)
+    assert begun == ["ok"], (launched, begun)
     async with session_factory() as reader:
         assert len(list(await reader.scalars(select(AccessLockUse)))) == 1
 
