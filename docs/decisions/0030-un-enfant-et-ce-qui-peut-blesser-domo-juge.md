@@ -3,7 +3,8 @@
 Décidé le 2026-12-06, complété le même jour. État : en vigueur, construit à l'étape 3 de la
 restructuration (0.19.0).
 
-Précise : la décision 0023 (ce qui est « naturel » pour un enfant). Remplace : « les protections d'un
+Précise : la décision 0023 (ce qui est « naturel » pour un enfant). Précisée par : la décision 0034 (la
+liste de ce qui peut blesser est à Domo). Remplace : « les protections d'un
 enfant quel que soit son rôle », gardées dans le socle par la décision 0018.
 
 ## Tes mots

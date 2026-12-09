@@ -45,3 +45,5 @@ une seule page, avec une ligne « Remplace ». Les pages 0031 et 0032 ont été 
 | [0031](0031-domo-donne-des-acces-par-des-roles.md) | Domo donne des accès par des rôles | 2026-11-24 | en vigueur |
 | [0032](0032-rien-n-est-converti-tant-que-rien-n-est-installe.md) | Tant que rien n'est installé pour de vrai, rien n'est converti | 2026-11-03 | en vigueur, jusqu'à ta première installation réelle |
 | [0033](0033-le-projet-livre-des-moyens-domo-cree-ses-connexions.md) | Le projet livre des moyens, Domo crée ses connexions | 2026-12-06 | en vigueur ; le début construit à l'étape 2 (0.18.0), le chantier après ton essai ; les outils partagés : plus tard |
+| [0034](0034-la-liste-de-ce-qui-peut-blesser-est-a-domo.md) | La liste de ce qui peut blesser est à Domo | 2026-12-08 | en vigueur, construit à l'étape 3 de la restructuration (0.19.0) |
+| [0035](0035-ce-qui-ouvre-la-maison-suit-la-maison.md) | Ce qui ouvre la maison suit la maison | 2026-12-08 | en vigueur ; la clé « sur place » construite à l'étape 3 (0.19.0), la question posée une fois : étape 4 |

@@ -3,7 +3,8 @@
 Décidé le 2026-12-02, précisé le 2026-12-06. État : en vigueur, construit à l'étape 3 de la
 restructuration (0.19.0).
 
-Précisée par : la décision 0030 (ce qui est « naturel » pour un enfant).
+Précisée par : la décision 0030 (ce qui est « naturel » pour un enfant) et la décision 0035 (ce qui
+ouvre la maison).
 
 ## Tes mots
 
