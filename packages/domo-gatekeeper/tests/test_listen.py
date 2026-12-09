@@ -220,9 +220,12 @@ async def test_the_opening_is_sent_with_the_secret_put_in_and_events_come_projec
     # Only the kept paths, under the names the core gave them.
     assert events == [{"entity": "light.kitchen", "state": "on"}]
     # The first opening is said once (R36), in the batch that brings the event or before it;
-    # every other batch is open (review W9: no state but these two, and never twice opened).
+    # every batch after it is open (review W9: never twice opened). A loaded runner may ask
+    # before the subscription holds: those batches are still opening.
     states = [batch.state for batch in batches]
-    assert states.count("opened") == 1 and set(states) <= {"open", "opened"}
+    assert states.count("opened") == 1
+    first = states.index("opened")
+    assert set(states[:first]) <= {"opening"} and set(states[first + 1 :]) <= {"open"}
     assert batches[-1].dropped == 0
 
 

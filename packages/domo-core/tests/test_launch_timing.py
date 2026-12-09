@@ -22,6 +22,8 @@ from test_madetools_in_turn import EACH, LUNCH, add_tool, answers, done
 from test_madetools_out import OPERATIONS, FakeOut, account, going_out, launched, opened, sending
 
 TIMING = "domo_core.timing"
+# A time is told with one decimal: an amount with three can never be one of them.
+OWN_LUNCH = {**LUNCH, "amount": 42.125}
 
 
 @pytest.fixture
@@ -65,7 +67,7 @@ async def test_a_call_of_a_tool_in_a_turn_tells_the_times_of_its_steps(
     chat_server.sandbox = FakeSandbox(answers(done(EACH)))
     tool_id = await add_tool(session_factory, "split")
     with caplog.at_level(logging.DEBUG, logger=TIMING):
-        reply = await adult_chat.say_with_tool("t_split", LUNCH)
+        reply = await adult_chat.say_with_tool("t_split", OWN_LUNCH)
     assert reply.actions == [{"tool": "t_split", "status": "done"}]
     lines = timed(caplog)
     # Access's side of the call, under the reply's id: no yes-judge, no weighing any more.
@@ -83,7 +85,7 @@ async def test_a_call_of_a_tool_in_a_turn_tells_the_times_of_its_steps(
     # Nothing of what was said, asked or answered, nor a name.
     told = text_of(caplog)
     name = adult_chat.person.display_name
-    for words in ("harbour", "42.5", EACH, "split", name, json.dumps(LUNCH)):
+    for words in ("harbour", "42.125", EACH, "split", name, json.dumps(OWN_LUNCH)):
         assert words not in told
 
 

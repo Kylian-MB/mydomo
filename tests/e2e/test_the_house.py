@@ -742,7 +742,8 @@ def test_domo_builds_his_own_connection_from_the_project_s_means(household: Hous
     expect(reply_text(synced)).to_have_text(
         made({"things": len(switches), "gone": 0, "listening": True}), timeout=T
     )
-    assert own_requests(stack) == ["sync POST 200"]
+    # The listen's catch-up may already have run by now: only the first request is the turn's.
+    assert own_requests(stack)[:1] == ["sync POST 200"]
     count = (
         "SELECT count(*) FROM things th JOIN made_tools t ON t.id = th.tool_id "
         f"WHERE t.name = '{OWN}' AND th.gone_at IS NULL"
@@ -759,6 +760,7 @@ def test_domo_builds_his_own_connection_from_the_project_s_means(household: Hous
         f"AND details->>'tool' = '{OWN}' AND details->>'operation' = 'sync'"
     )
     wait_for(stack, syncs, "2", HEARD_S)
+    assert own_requests(stack) == ["sync POST 200", "sync POST 200"]
     kitchen = "switch.kitchen"
     assert database_text(stack, own_state_of(kitchen)) == "on"
 
