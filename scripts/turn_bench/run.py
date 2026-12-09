@@ -55,6 +55,9 @@ Since piece B (Task 17), what a run seeds and says can change:
   none), or the run stops there (``teaching_missed``); then the script waits (60 s at most)
   until the memories have their vector. ``{living_room}`` (any room) in the words is that
   room's id.
+* ``--room-name "<name>=<room>"`` (several times for several names; ``house`` only): once the
+  world holds the house, the place of that room is given that other name, as a person who named
+  it earlier would have (fourth check: what an adult pays once the room is known). Never a pass.
 * ``--no-action "<words>"``: a series whose phrase acts on nothing, right when nothing changed.
 * ``--garage``: the house has a garage door besides (``cover.garage_door``, closed at every
   reset, ``FAKE_DEVICE_GARAGE=1``); ``--expects cover.garage_door=on`` means it opened. Without
@@ -221,6 +224,8 @@ class Asked:
     house: str = "house"
     rooms: str = "named"
     teach: tuple[str, ...] = ()
+    # Other names given to rooms before the passes (``--room-name``): (name, room).
+    room_names: tuple[tuple[str, str], ...] = ()
     # The desk of a replay (``--replay desk=<id>``), and the steered relay's name and id.
     replay: str | None = None
     steer: tuple[str, str] | None = None
@@ -267,6 +272,7 @@ def arguments(argv: Sequence[str]) -> Asked:
     parser.add_argument("--house", choices=seed.HOUSES, default="house")
     parser.add_argument("--rooms", choices=["named", "learned"], default="named")
     parser.add_argument("--teach", action="append", default=[])
+    parser.add_argument("--room-name", action="append", default=[])
     parser.add_argument("--replay", default=None)
     parser.add_argument("--steer", default=None)
     parser.add_argument("--no-action", default=None)
@@ -288,6 +294,11 @@ def arguments(argv: Sequence[str]) -> Asked:
         parser.error("--teach takes words")
     if given.rooms == "learned" and given.house != "house":
         parser.error("--rooms is of the house of switches (--house house)")
+    room_names = tuple(tuple(one.split("=", 1)) for one in given.room_name)
+    if any(len(one) != 2 or not all(part.strip() for part in one) for one in room_names):
+        parser.error("--room-name is <name>=<room>")
+    if room_names and given.house != "house":
+        parser.error("--room-name is of the house of switches (--house house)")
     desk, steer = _replayed(parser, given)
     if given.by == "owner" and desk is not None:
         parser.error("a --replay is typed by its own people: no --by owner")
@@ -330,6 +341,7 @@ def arguments(argv: Sequence[str]) -> Asked:
         house=given.house,
         rooms=given.rooms,
         teach=tuple(given.teach),
+        room_names=cast(tuple[tuple[str, str], ...], room_names),
         replay=desk,
         steer=steer,
         no_action=given.no_action is not None,
@@ -599,6 +611,17 @@ class Stack:
         if done.returncode != 0:
             raise RuntimeError("a new conversation of the measure could not be made")
 
+    def name_room(self, name: str, thing: str) -> None:
+        """The place of the thing ``thing`` (a room's id, as ``rooms_of`` gives it) is given
+        ``name`` besides its own (``--room-name``)."""
+        done = self.exec(
+            "db",
+            ["psql", "--username=domo", "--dbname=domo", "--no-psqlrc", "--tuples-only",
+             "--no-align", "--command", room_name_sql(name, thing)],
+        )  # fmt: skip
+        if done.returncode != 0 or done.stdout.strip() in ("", "0"):
+            raise RuntimeError(f"the room of {thing} could not be named {name!r}")
+
     def rows(self, query: str) -> list[dict[str, object]]:
         """What ``query`` selects, each row a JSON object (read only)."""
         whole = f"SELECT coalesce(json_agg(t), '[]'::json) FROM ({query}) t"
@@ -796,6 +819,18 @@ def switches_of(stack: Stack) -> list[str]:
     if not found:
         raise RuntimeError("the fake house told no switch")
     return found
+
+
+def room_name_sql(name: str, thing: str) -> str:
+    """The statement that gives the place holding ``thing`` (its id with or without its
+    domain) the other name ``name``, and selects how many places took it."""
+    said, held = name.replace("'", "''"), thing.replace("'", "''")
+    return (
+        "WITH named AS (UPDATE places SET names = names || jsonb_build_array("
+        f"'{said}'::text) WHERE id IN (SELECT place_id FROM things WHERE gone_at IS NULL "
+        f"AND (source_id = '{held}' OR source_id LIKE '%.' || '{held}')) RETURNING id) "
+        "SELECT count(*) FROM named"
+    )
 
 
 def rooms_of(stack: Stack) -> dict[str, str]:
@@ -1254,6 +1289,8 @@ def _measure(asked: Asked, key: str) -> None:
                 seed.give_the_token(stack, seeded["form"], device_token)
             rooms = rooms_of(stack) if asked.house == "house" else {}
             _teach(browser, stack, teaching(asked, rooms), owner_password, rooms)
+            for name, room in asked.room_names:
+                stack.name_room(name, rooms[room])
             if asked.replay is not None:
                 for one in planned(asked):
                     found = _replay_pass(browser, stack, asked, one)

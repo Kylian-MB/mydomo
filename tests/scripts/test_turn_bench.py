@@ -1118,6 +1118,20 @@ def test_the_teaching_words_are_never_measured(capsys):
     assert "pass 0: « p » said once" in out
 
 
+def test_a_room_s_other_name_is_given_before_the_passes():
+    """Fourth check: the adult's « allume le salon » once the room is known as « salon »."""
+    asked = series(
+        "--phrase", "allume le salon", "--expects", "living_room=on", "--rooms", "learned",
+        "--room-name", "salon=living_room",
+    )  # fmt: skip
+    assert asked.room_names == (("salon", "living_room"),)
+    sql = run.room_name_sql("l'entrée", "zone_10_channel_1411")
+    assert "jsonb_build_array('l''entrée'::text)" in sql
+    assert "source_id LIKE '%.' || 'zone_10_channel_1411'" in sql
+    with pytest.raises(SystemExit):
+        series("--phrase", "p", "--expects", "switch.office=on", "--room-name", "salon")
+
+
 def test_a_pass_that_listed_first_is_counted_apart():
     listing = kept(
         begins=[
