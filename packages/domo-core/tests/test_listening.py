@@ -549,12 +549,16 @@ async def test_what_a_heard_run_that_failed_was_handed_is_caught_up(
     await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
+    # The opening unsaid: its own catch-up could otherwise be the sync waited for, before the
+    # heard run has even begun.
+    gatekeeper.says_opened = False
     sandbox = by_program(house=by_do(heard=failing, sync=answered(SYNC_BEGIN, LISTEN)))
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with supervising(deps, gatekeeper):
         listen_id = await listened(deps, tool)
         gatekeeper.hear(listen_id, [event("light.a", "on")])
         await until(lambda: asyncio.sleep(0, ran_with(sandbox, "sync")))
+        await asyncio.sleep(0.3)  # time for a second catch-up, were there one
     assert len(ran_with(sandbox, "heard")) == 1
     assert ran_with(sandbox, "sync") == [{"do": "sync"}]
 
@@ -1050,6 +1054,9 @@ async def test_the_journal_has_one_line_a_minute_per_listen(session_factory, liv
     await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
+    # The opening unsaid: its catch-up's line could land before or after the lines counted once
+    # the tool listened.
+    gatekeeper.says_opened = False
     sandbox = by_program(house=by_do())
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with session_factory() as reader:
@@ -1067,6 +1074,16 @@ async def test_the_journal_has_one_line_a_minute_per_listen(session_factory, liv
         gatekeeper.hear(listen_id, [event("light.z", "on")])
         await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "heard")) == 6))
         await until(lambda: heard_lines_more_than(session_factory, 1))
+
+        async def a_line_a_sync() -> bool:
+            # A sync that began may not have written its line yet: waited for while the listen
+            # runs, not raced.
+            syncs = len(ran_with(sandbox, "sync"))
+            async with session_factory() as reader:
+                after = len((await reader.scalars(select(AuditEntry))).all())
+            return after - listened_lines == 2 + syncs
+
+        await until(a_line_a_sync)
     lines = await heard_lines(session_factory)
     assert len(lines) == 2
     assert all(line.actor == "domo" for line in lines)
@@ -1079,11 +1096,7 @@ async def test_the_journal_has_one_line_a_minute_per_listen(session_factory, liv
     # Nothing else of the event launches is written: not one line a launch. The events dropped
     # on the way had the tool catch up: those runs of its sync are launches like any other, each
     # with its line (access keeps no line of its own: level 0 decides them).
-    syncs = len(ran_with(sandbox, "sync"))
-    assert syncs >= 1
-    async with session_factory() as reader:
-        after = len((await reader.scalars(select(AuditEntry))).all())
-    assert after - listened_lines == 2 + syncs
+    assert ran_with(sandbox, "sync")
     assert listened_lines > before
 
 
@@ -1123,12 +1136,16 @@ async def test_a_heard_that_keeps_failing_sets_its_tool_aside_though_each_catch_
     await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
+    # The opening unsaid: its catch-up could be the sync waited for, and the next event then
+    # merged with one whose run has not begun.
+    gatekeeper.says_opened = False
     sandbox = by_program(house=by_do(heard=failing, sync=answered(SYNC_BEGIN, LISTEN)))
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with supervising(deps, gatekeeper):
         listen_id = await listened(deps, tool)
         for number in range(1, 3):
             gatekeeper.hear(listen_id, [event(f"light.l{number}", "on")])
+            await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "heard")) >= number))  # noqa: B023
             await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "sync")) >= number))  # noqa: B023
         twice = await until(lambda: _failed_twice(session_factory, tool))
         assert twice is not None and twice.state == "ready"
@@ -1163,12 +1180,16 @@ async def test_catch_ups_are_bounded_by_the_hour_and_none_is_lost(
     await opened(session_factory, "house")
     await house_account(session_factory, alex)
     gatekeeper = FakeListens()
+    # The opening unsaid: its catch-up would take one of the hour's two, and could be the sync
+    # waited for while the next batch merges with one whose run has not begun.
+    gatekeeper.says_opened = False
     sandbox = by_program(house=by_do(sync=answered(SYNC_BEGIN, LISTEN)))
     deps = deps_with(session_factory, live_clock, sandbox, gatekeeper, [])
     async with supervising(deps, gatekeeper):
         listen_id = await listened(deps, tool)
         for number in range(1, 3):
             gatekeeper.hear(listen_id, [event(f"light.l{number}", "on")], dropped=5)
+            await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "heard")) >= number))  # noqa: B023
             await until(lambda: asyncio.sleep(0, len(ran_with(sandbox, "sync")) >= number))  # noqa: B023
         for number in range(3, 6):
             gatekeeper.hear(listen_id, [event(f"light.l{number}", "on")], dropped=5)
