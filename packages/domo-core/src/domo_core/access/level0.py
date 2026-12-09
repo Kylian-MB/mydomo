@@ -65,6 +65,9 @@ class Effect:
     # It writes a fact that opens rights (part 3.7): a thing's marks, whose a thing or a room is,
     # where a thing, a microphone or someone is, a name.
     opens_rights: bool = False
+    # It writes words that are not the person's own, after words from outside (a mark's why, wave-4
+    # G4): nothing natural lets it go, the judge reads them; undone, so a silent judge lets it go.
+    words_from_outside: bool = False
 
     @property
     def irreversible(self) -> bool:
@@ -515,7 +518,7 @@ def _natural(question: Question) -> bool:
     if question.things_unread:
         # A gesture in the house that does not say on what is never natural (3.7, C1).
         return False
-    if question.action_type == WORLD_SET and not effect.opens_rights:
+    if question.action_type == WORLD_SET and not (effect.opens_rights or effect.words_from_outside):
         # A name, the house's words for a kind, a mark made more careful: no right is given
         # (review S2), whoever of the house writes it, a guest too.
         return True
@@ -529,6 +532,8 @@ def _sensitive(question: Question, thing: ThingFacts | None) -> bool:
     """What a grant alone no longer passes after words from outside (part 3.2)."""
     effect = question.effect
     if effect.costs or effect.irreversible or effect.opens_rights or question.whose == "other":
+        return True
+    if effect.words_from_outside:
         return True
     if question.things_unread or question.unknown_things:
         # What it acts on is not read: it may harm or open (wave-4 G1).

@@ -35,7 +35,7 @@ from domo_core.access.actor import Actor
 from domo_core.access.marks import DANGERS, WHY_MOST, Danger, kind_danger, loosens
 from domo_core.access.marks import by_hand as by_hand_of
 from domo_core.access.marks import danger as danger_of
-from domo_core.access.question import OPENS_RIGHTS
+from domo_core.access.question import OPENS_RIGHTS, WORDS_FROM_OUTSIDE
 from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.household.service import resolve_person
@@ -88,8 +88,6 @@ _MARKS: Final = ("by_hand", "danger")
 # What names a thing or a place: free, but judged after words from outside (review-3 X5). The
 # house's words for a kind give nothing to anyone: never judged.
 _NAMING: Final = ("name", "names", "drop_names")
-# Why a mark's words of why were not kept: data for the model, never shown as is (review-3 X6).
-_WHY_NOT_KEPT: Final = "not kept: words from outside came before it in the turn"
 # A thing's two marks (``access.marks``), as the model says them: "kind" puts back its kind's.
 _BY_HAND: Final[dict[str, bool | Literal["kind"]]] = {"yes": True, "no": False, "kind": "kind"}
 _DANGERS: Final[tuple[str, ...]] = (*DANGERS, "kind")
@@ -307,7 +305,6 @@ async def _opens(arguments: JsonObject, ctx: ToolContext) -> bool:
             and any(arguments.get(name) is not None for name in _NAMING)
             and not _their_own_room_names(arguments, ctx)
         )
-        or _why_from_outside(arguments, ctx)
     )
 
 
@@ -455,7 +452,7 @@ class WorldSet:
         # no right), nor the house's words for a kind, nor a mark that makes it more careful;
         # words of why come only with a mark (``_form``). After words from outside, a name is
         # judged as before: a device that names itself must not get a lock its name (review-3
-        # X5); a why is then not kept unless the judge read the call (``execute``, X6).
+        # X5); a why not made of the person's own words is then read by the judge (wave-4 G4).
         opens = await _opens(arguments, ctx)
         why = arguments.get("why") if _why_from_outside(arguments, ctx) else None
         return DescribedAction(
@@ -464,32 +461,20 @@ class WorldSet:
             target=None,
             effect="self_profile",
             destination="household",
-            facts=(
-                # What he judges of a why from outside is its words (wave-4 G4).
-                {OPENS_RIGHTS: True, **({"why": why} if isinstance(why, str) else {})}
-                if opens
-                else {}
-            ),
+            facts={
+                **({OPENS_RIGHTS: True} if opens else {}),
+                # A why from outside: the judge reads its words (wave-4 G4).
+                **({WORDS_FROM_OUTSIDE: True, "why": why} if isinstance(why, str) else {}),
+            },
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
         _form(arguments)
-        unkept = (
-            arguments.get("why") is not None
-            and ctx.outside_text
-            and not await _opens(arguments, ctx)
-        )
-        if unkept:
-            # A mark made more careful is written at once, even after words from outside; its
-            # words of why, which the judge reads of every gesture on it, are not: nobody judged
-            # them (review-3 X6).
-            arguments = {name: value for name, value in arguments.items() if name != "why"}
+        # A why from outside reached here through the judge, who read it (wave-4 G4): kept.
         try:
             target = _target(arguments)
             async with ctx.session_factory() as session:
                 result = await self._set(session, target, arguments, ctx)
-                if unkept:
-                    result = {**result, "why": _WHY_NOT_KEPT}
                 # Last, before the commit: what was corrected, never a name or a place.
                 await append_audit(
                     session,

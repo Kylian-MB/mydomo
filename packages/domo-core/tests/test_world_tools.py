@@ -278,7 +278,7 @@ async def test_in_a_turn_marked_by_words_from_outside_a_name_is_judged_and_a_why
     # A why that is not the person's own words is read by the judge, its words with it; never
     # dropped in silence (wave-4 G4).
     assert (await tool.describe(why, ctx.actor, ctx)).facts == {
-        "opens_rights": True,
+        "words_from_outside": True,
         "why": "it opens the garden gate",
     }
     # Their own words of this turn are theirs: kept, unjudged.
@@ -288,7 +288,7 @@ async def test_in_a_turn_marked_by_words_from_outside_a_name_is_judged_and_a_why
     assert theirs.outside_text
     assert (await tool.describe(why, theirs.actor, theirs)).facts == {}
     done = await TOOLS["world_set"].execute(why, theirs)
-    assert "why" not in done.model_result or done.model_result["why"] == why["why"]
+    assert "not kept" not in json.dumps(done.model_result)
 
 
 async def test_bad_arguments_are_the_model_s_form(ctx: ToolContext):

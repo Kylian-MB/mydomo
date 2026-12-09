@@ -136,6 +136,9 @@ def who_of(actor: Actor, roles: Iterable[UUID] = ()) -> Who:
 
 # The fact a tool sets on a call that writes a fact opening rights (``tools.world_tools``).
 OPENS_RIGHTS: Final = "opens_rights"
+# The fact a tool sets on a call that writes words not the person's own after words from outside
+# (a mark's why: ``tools.world_tools``, wave-4 G4).
+WORDS_FROM_OUTSIDE: Final = "words_from_outside"
 # The owner's directives on people, set or lifted: they open or close what people may do, so after
 # words from outside they are never his at once (A4 of the review wave): the judge reads them.
 _DIRECTIVES: Final = frozenset({"people.directive_set", "people.directive_lift"})
@@ -158,6 +161,7 @@ def effect_of(action: DescribedAction, policy: PolicyTables) -> Effect:
         costs=risks.costs,
         outward=outward,
         opens_rights=action.facts.get(OPENS_RIGHTS) is True or action.action_type in _DIRECTIVES,
+        words_from_outside=action.facts.get(WORDS_FROM_OUTSIDE) is True,
     )
 
 

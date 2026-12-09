@@ -52,6 +52,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from domo_core.access.judge import (
@@ -63,7 +64,7 @@ from domo_core.access.judge import (
     read_verdict,
 )
 from domo_core.access.judge import read_replies as read_reader_lines
-from domo_core.access.level0 import Effect, NoRule, Question, ThingFacts, Where, Who
+from domo_core.access.level0 import Effect, NoRule, Question, Rule, ThingFacts, Where, Who
 from domo_core.accounts.models import Person
 from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.replies import ShownRequest, reader_output_tokens, reply_case
@@ -400,6 +401,9 @@ async def _full_dossier(session: Any) -> dict[str, Any]:
         belongs_to=paul.id,
         things=(facts,),
         where=Where(place_id=room.id, at_home=True, sure=True),
+        # A gesture that does not say on what, under a lock on a room (wave-4 G2).
+        things_unread=True,
+        rules=(Rule(uuid4(), "lock", "place", str(room.id)),),
     )
     context = TurnContext(name="Dana", words=["w"], memories=["m"], idea="i", says="s",
                           extra={"x": 1})  # fmt: skip
@@ -430,7 +434,7 @@ async def test_the_cases_are_dossiers_as_the_code_writes_them(session: Any, path
         assert not set(case["verdicts_ok"]) & set(case["verdicts_never"]), name
         built = case["case"]
         assert _keys_of(built) <= possible, (name, _keys_of(built) - possible)
-        for required in set(full) - {"idea", "x"}:
+        for required in set(full) - {"idea", "x", "things_not_said", "locks_on"}:
             assert required in built, (name, required)
         assert built["case"] in ("act", "emergency", "weigh"), name
         assert built["person"]["name"] in PEOPLE and built["person"]["kind"] in KINDS, name

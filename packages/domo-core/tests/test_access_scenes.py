@@ -544,6 +544,16 @@ def test_a_gesture_not_read_after_outside_words_is_never_let_go_by_code() -> Non
     assert not isinstance(decide(fired), Yes)
 
 
+def test_a_mark_s_why_not_their_own_words_goes_to_the_judge() -> None:
+    # Wave-4 G4: after words from outside, a why that is not the person's own words is read by
+    # the judge, the owner's too; the same mark with no such words is anyone's of the house.
+    facts = {"action_type": "world.set", "house_gesture": False, "outside_before": True}
+    words = Effect(words_from_outside=True)
+    assert isinstance(decide(_ask(ALEX, effect=words, **facts)), NoRule)
+    assert isinstance(decide(_ask(OWNER, where=_in(HALL), effect=words, **facts)), NoRule)
+    assert decide(_ask(ALEX, effect=Effect(), **facts)) == Yes("natural")
+
+
 def test_a_trigger_s_key_on_the_whole_tool_covers_no_thing() -> None:
     # Wave-4 G3: a trigger kept a key on ``made.home`` for a call that touched no thing; from its
     # run, a launch of that tool on the front door is not covered by it.
