@@ -10,20 +10,21 @@ from importlib import resources
 
 from domo_common.i18n import t
 from domo_common.meanings import holes
+from domo_core.access.actor import DOMO_LABEL
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import KNOWN_ACTIONS, OpenKind
+from domo_core.actions.open_catalog import add_kind
 from domo_core.household import routes
 from domo_core.household.models import Invitation
 from domo_core.household.routes import label_key
 from domo_core.memory.models import Memory
+from domo_core.people import made_roles
 from domo_core.people.models import (
     AccessPromise,
     MadeRole,
     OwnerDirective,
     PersonAct,
-    RoleAccess,
 )
-from domo_core.policy.catalog import KNOWN_ACTIONS, OpenKind
-from domo_core.policy.open_catalog import add_kind
 from domo_core.texts.view import CatalogTexts
 from sqlalchemy import select
 from web_support import in_words
@@ -111,12 +112,13 @@ async def test_the_page_shows_records_with_and_without_an_account(
     cook = MadeRole(name="Cook", name_key="cook", base="guest", created_by="domo", reason="cooks")
     session.add(cook)
     await session.flush()
-    session.add_all(
-        [
-            RoleAccess(role_id=cook.id, action_type="plan.set", access="allow"),
-            RoleAccess(role_id=cook.id, action_type="made.recipes", access="allow"),
-            RoleAccess(role_id=cook.id, action_type="plan.cancel", access="deny"),
-        ]
+    # A made role is a bundle of access: a grant on the role for what it adds, a lock for what
+    # it removes.
+    await made_roles.bundle(
+        session,
+        cook.id,
+        {"plan.set": "allow", "made.recipes": "allow", "plan.cancel": "deny"},
+        set_by=DOMO_LABEL,
     )
     await add_kind(
         session,
@@ -127,7 +129,6 @@ async def test_the_page_shows_records_with_and_without_an_account(
             physical=False,
             outward=False,
             facts={},
-            default_roles=frozenset(),
             description="Find a recipe in the house's notebook.",
         ),
         now=now(),
@@ -449,11 +450,11 @@ async def test_a_made_role_s_rights_are_said_in_words(owner_client, session, add
     )
     session.add(helper)
     await session.flush()
-    session.add_all(
-        [
-            RoleAccess(role_id=helper.id, action_type="household.invite", access="allow"),
-            RoleAccess(role_id=helper.id, action_type="people.look", access="deny"),
-        ]
+    await made_roles.bundle(
+        session,
+        helper.id,
+        {"household.invite": "allow", "people.look": "deny"},
+        set_by=DOMO_LABEL,
     )
     dana = await add_person("Dana", "adult", made_role_id=helper.id)
     page = (await owner_client.get("/household")).text

@@ -28,7 +28,7 @@ from domo_core.llm.tasks import PROTECTED, TASKS, TaskKind
 from domo_core.llm.types import ChatChunk, ChatMessage, ChatModel, ChatUsage, ToolCall
 from fakes import FakeChatModel, fake_factory
 from sqlalchemy import select
-from test_picker import add_key, picker_on
+from support_batch1 import add_key, picker_on
 
 
 class Models:
@@ -254,7 +254,7 @@ async def test_the_call_is_counted_on_the_key_like_any_call_on_its_medium_model(
     add_member, session_factory, clock
 ):
     owner = await add_member("Owner", "owner")
-    key = await add_key(session_factory, owner.id)
+    key = await add_key(session_factory, owner.id, general=True)
     model = FakeChatModel(["yes"])
     factory = fake_factory(model)
     picker = picker_on(key, session_factory, clock, factory)

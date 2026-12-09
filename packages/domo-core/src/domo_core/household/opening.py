@@ -6,9 +6,10 @@ weighs ONE small question, apart from any turn (``covered``): does the owner's e
 words, cover this person, from what the house wrote and only that (``Opening``: the owner's words,
 the invitation, who asked for it and the assistant's own reasons, the record it is for and its
 links, each said by whom). Nothing the visitor types is part of it: the question is asked when the
-page is opened, before anything is typed. It answers one word (``covered`` or ``not_covered``), on
-the task ``judge`` (a protected one: never a model under ``medium``), on the owner's keys and under
-his limits (the caller's ``ModelOf``), in ``OPENING_SECONDS`` at most.
+page is opened, before anything is typed. It is the one judge of access (``access.judge``, its
+case ``opening``, design of step 3, part 3.8): ``do`` when the exception holds, anything else
+not; on the task ``judge`` (a protected one: never a model under ``medium``), on the owner's keys
+and under his limits (the caller's ``ModelOf``), in ``OPENING_SECONDS`` at most.
 
 One judgement per link, per making or giving again of it (``household.service.link_made_at``),
 never per opening (``at_the_page``): under the lock of the link (``service.lock_link``) an act
@@ -23,7 +24,7 @@ preview that hangs up still ends with the verdict written and the owner told); a
 core's stop lost is told by the upkeep (``tell_of_lost_weighings``) once ``WEIGHING_HELD`` passed.
 "Covered" lets in only when what stops the link is still exactly the owner's words weighed, as he
 said them; a closed link tells nothing; one outcome is told for a link.
-Anything else — "not_covered", a model that is slow, silent, failing or absent, a spending limit
+Anything else — "ask", "do_not", a model that is slow, silent, failing or absent, a spending limit
 reached, any error — is the page of a link that cannot be used, as before this question: the owner
 is told, and the assistant may invite the person again.
 
@@ -49,7 +50,10 @@ from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from domo_core.access.actor import DOMO_LABEL
+from domo_core.access.judge import judge_prompt, read_verdict
 from domo_core.accounts.models import Person
+from domo_core.actions.subjects import owner_of_now
 from domo_core.db import SessionFactory
 from domo_core.household.models import Invitation
 from domo_core.household.service import (
@@ -71,25 +75,19 @@ from domo_core.llm.types import (
 from domo_core.people.acts import note_act, tell_owner_of
 from domo_core.people.directives import in_force, note_exceptions
 from domo_core.people.models import OwnerDirective, PersonAct, PersonLink
-from domo_core.policy.roles import DOMO_LABEL
-from domo_core.policy.subjects import owner_of_now
-from domo_core.prompts import exception_at_opening_prompt
 from domo_core.text import first_name_key
 
 logger = logging.getLogger(__name__)
 
 # The longest the page waits for the question, the choice of the model included.
 OPENING_SECONDS: Final = 5.0
-# The longest answer asked of the model, in tokens: one word.
-OPENING_OUTPUT_TOKENS: Final = 8
+# The longest answer asked of the model, in tokens: the verdict and a few words.
+OPENING_OUTPUT_TOKENS: Final = 48
 # A claim younger than this, with no verdict yet, is a judgement under way: a page opened then
 # is stopped and tells nobody (the judgement will). Older, it was lost (the core stopped during
 # the call): the link stays stopped, and the owner is told, by the next opening or by the upkeep
 # (``tell_of_lost_weighings``). A judgement ends within ``OPENING_SECONDS`` and a few reads.
 WEIGHING_HELD: Final = timedelta(seconds=20)
-_COVERED: Final = "covered"
-# What is trimmed around the one word: spaces, plain punctuation and markup.
-_AROUND: Final = " \t\r\n.,;:!?\"'`*_~#()[]<>"
 
 # The owner's model for the question: his id gives the model of the task ``judge`` on a key he may
 # use, counted for him (``None`` when there is none).
@@ -120,8 +118,10 @@ class Opening:
         return f"Opening(rules={len(self.rules)}, links={len(self.links)})"
 
     def as_json(self) -> JsonObject:
+        """The case the judge reads: the owner's rules are its ``rule_words``."""
         return {
-            "owner_rules": list(self.rules),
+            "case": "opening",
+            "rule_words": list(self.rules),
             "invitation": self.invitation,
             "record": self.record,
             "links": list(self.links),
@@ -131,10 +131,10 @@ class Opening:
 
 
 def read_answer(answer: str) -> bool:
-    """Whether the model's ``answer`` is the word ``covered`` alone, once spaces, plain
-    punctuation and markup around it are trimmed; anything else ("not covered", "covered or
-    not_covered", a sentence) is not."""
-    return answer.strip(_AROUND).lower() == _COVERED
+    """Whether the judge's ``answer`` lets the person in: its verdict is ``do``; ``ask``,
+    ``do_not`` or an answer that says no verdict do not."""
+    read = read_verdict(answer)
+    return read is not None and read[0].verdict == "do"
 
 
 async def covered(model_of: ModelOf, owner_id: UUID, opening: Opening) -> bool:
@@ -150,7 +150,7 @@ async def covered(model_of: ModelOf, owner_id: UUID, opening: Opening) -> bool:
             if model is None:
                 return False
             stream = model.stream(
-                system=exception_at_opening_prompt(),
+                system=judge_prompt(),
                 messages=[ChatMessage("user", given)],
                 max_output_tokens=OPENING_OUTPUT_TOKENS,
                 think=False,
@@ -218,16 +218,16 @@ async def _refusals(session: AsyncSession, name: str, now: datetime) -> tuple[Js
 
 
 async def _kept(session: AsyncSession, name: str, now: datetime) -> tuple[JsonObject, ...]:
-    """The owner's rights kept for someone forgotten of the first name of ``name`` (a deny, or a
-    condition that holds them back: ``forget.kept_for_the_name``): the name, the rule in plain
-    words and his own words."""
+    """The owner's locks kept for someone forgotten of the first name of ``name``
+    (``forget.kept_for_the_name``): the name, the rule in plain words (its reason) and its
+    condition in words, if any."""
     # Not at the top: ``people.forget`` reads the household, which this module reads.
     from domo_core.people.forget import kept_for_the_name
 
     return tuple(
         {"name": row["name"], "said": row["said"], "words": row["words"]}
         for row in await kept_for_the_name(session, name, now)
-        if row["kind"] in ("deny", "condition")
+        if row["kind"] == "lock"
     )
 
 

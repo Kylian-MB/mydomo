@@ -35,7 +35,7 @@ from domo_common.text_rules import language_tag
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.policy.settings import load_policy_settings
+from domo_core.household.settings import load_policy_settings
 from domo_core.texts.models import WrittenText
 from domo_core.texts.store import languages_written_since
 

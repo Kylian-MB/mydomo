@@ -46,19 +46,21 @@ from domo_core.llm.types import (
     ToolDefinition,
 )
 from domo_core.notes.models import Note
-from domo_core.policy.models import PolicyRight
 from domo_core.texts import cards
 from domo_core.texts.card_heads import head_facts_of
 from domo_core.texts.cards import CardOf, head_of
 from domo_core.texts.formatting import local_date
 from domo_core.texts.models import CardText
 from fakes import FakeCall, FakeChatModel
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, select, update
+from support_batch1 import ASK, judged_for, judged_in_access_words, the_owner_asks_first
 from web_support import in_language, reads_in
 
 ROBIN_FOR_TWO_DAYS = {"display_name": "Robin", "role": "guest", "guest_days": 2}
 # How the request of Robin's invitation reads, in English.
 INVITE_ROBIN = "Invite “Robin” to join the household as a guest, for 2 days."
+# The reason of the judge's "ask" the pilots give by default.
+WAITS = ASK.removeprefix("ask: ")
 
 
 def marked(key: str, meaning: str, for_whom: Any) -> str:
@@ -114,10 +116,28 @@ def one_card(page: str) -> str:
     return card
 
 
+# What each person asks for in this file, which natural access would do at once: held by the
+# judge instead (a condition in words on them), so that a request waits for a yes and has heads.
+# The judge's verdicts are then said in its own words (``judged_in_access_words``).
+HELD = ("household.invite", "note.leave", "profile.rename", "successors.set")
+
+
 @pytest.fixture
-async def alex_invites(grant, adult_member) -> None:
-    """Alex may invite (an adult may not by default): a right of the owner."""
-    await grant("household.invite", person=adult_member.person, access="allow")
+async def adult_chat(adult_chat, session_factory):
+    await judged_for(session_factory, adult_chat.person, *HELD)
+    return judged_in_access_words(adult_chat)
+
+
+@pytest.fixture
+async def owner_chat(owner_chat, session_factory):
+    await judged_for(session_factory, owner_chat.person, *HELD)
+    return judged_in_access_words(owner_chat)
+
+
+@pytest.fixture
+async def alex_invites(give_access, adult_member) -> None:
+    """Alex may invite: a grant of the owner (his invitations still go to the judge, held)."""
+    await give_access("household.invite", person=adult_member.person)
 
 
 def test_the_fixed_values_are_the_plans():
@@ -125,10 +145,10 @@ def test_the_fixed_values_are_the_plans():
 
 
 async def test_each_reader_has_their_own_head(
-    adult_chat, owner_member, live_owner_client, grant, chat_server, session_factory
+    adult_chat, owner_member, live_owner_client, lock_access, chat_server, session_factory
 ):  # scenario 7
     model = writes_heads(chat_server)
-    await grant("household.invite", person=adult_chat.person, access="allow", approver="owner")
+    await the_owner_asks_first(lock_access, adult_chat.person, "household.invite")
     reply = await adult_chat.say_with_tool("household_invite", ROBIN_FOR_TWO_DAYS, judge="do")
     card_id = reply.pending_confirmation_id
     assert card_id is not None
@@ -208,12 +228,16 @@ async def test_a_slow_writer_leaves_the_recueil_head(
     # The card went out with the texts' parts: what it does, who asks, how to answer.
     assert "confirmation-head" not in card and "[Alex]" not in card
     assert f'<p class="confirmation-what">{INVITE_ROBIN}</p>' in card
-    assert t("confirmation.hint.natural", "en") in card
+    # An invitation is the house's: Alex's waits for the owner's yes, so his card says whom it
+    # asks and gives him no way to answer it.
+    assert t("confirmation.asked.domo.yes.others", "en", to_whom="the owner", reason=WAITS) in card
+    assert t("confirmation.hint.natural", "en") not in card
     # The head the writer gave later is kept: the next display shows it.
     await adult_chat.texts_idle()
     assert reply.pending_confirmation_id is not None
     heads = await heads_of(session_factory, reply.pending_confirmation_id)
-    assert list(heads) == [adult_chat.person.id]
+    # Alex's head, and the owner's whose yes it waits for.
+    assert adult_chat.person.id in heads and len(heads) == 2
     page = (await adult_chat.get("/chat")).text
     assert "[Alex]" in one_card(page)
     # Waiting longer than the turn does is no refusal: the journal says none (R25).
@@ -230,10 +254,10 @@ def misleading(key: str, meaning: str, for_whom: Any) -> str:
 
 
 async def test_the_yes_runs_the_exact_action_whatever_the_head(
-    adult_chat, live_owner_client, grant, chat_server, session_factory
+    adult_chat, live_owner_client, lock_access, chat_server, session_factory
 ):  # scenario 9
     chat_server.text_model = FakeChatModel(writer=misleading, usage=ChatUsage(0, 0))
-    await grant("household.invite", person=adult_chat.person, access="allow", approver="owner")
+    await the_owner_asks_first(lock_access, adult_chat.person, "household.invite")
     reply = await adult_chat.say_with_tool("household_invite", ROBIN_FOR_TWO_DAYS, judge="do")
     card_id = reply.pending_confirmation_id
     await adult_chat.texts_idle()
@@ -249,10 +273,10 @@ async def test_the_yes_runs_the_exact_action_whatever_the_head(
 
 
 async def test_a_head_is_kept_and_shown_again(
-    adult_chat, owner_member, live_owner_client, grant, chat_server, session_factory
+    adult_chat, owner_member, live_owner_client, lock_access, chat_server, session_factory
 ):
     model = writes_heads(chat_server)
-    await grant("household.invite", person=adult_chat.person, access="allow", approver="owner")
+    await the_owner_asks_first(lock_access, adult_chat.person, "household.invite")
     reply = await adult_chat.say_with_tool("household_invite", ROBIN_FOR_TWO_DAYS, judge="do")
     await adult_chat.texts_idle()
     streamed = one_card(reply.cards_html)
@@ -302,10 +326,13 @@ async def test_the_judges_reason_is_placed_by_the_code(adult_chat, alex_invites,
     await adult_chat.texts_idle()
     card = one_card(reply.cards_html)
     assert "[Alex]" in card
-    assert t("confirmation.asked.domo.yes", "en", reason=reason) in card
-    [written] = head_calls(model.writer_calls())
-    assert "{reason}" in asked_of(written)["texts"]["head"]["meaning"]
-    assert asked_of(written)["texts"]["head"]["holes"] == ["reason"]
+    assert t("confirmation.asked.domo.yes.others", "en", to_whom="the owner", reason=reason) in card
+    # One head per reader (Alex, and the owner whose yes it waits for), each with the hole.
+    written = head_calls(model.writer_calls())
+    assert len(written) == 2
+    for call in written:
+        assert "{reason}" in asked_of(call)["texts"]["head"]["meaning"]
+        assert asked_of(call)["texts"]["head"]["holes"] == ["reason"]
     for call in [*model.writer_calls(), *model.checker_calls()]:
         assert "first guest this year" not in json.dumps(dump(call.messages[0]))
 
@@ -374,12 +401,10 @@ async def test_a_reader_without_a_key_gets_no_head(
     owner_member,
     live_adult_client,
     live_owner_client,
-    grant,
     chat_server,
     session_factory,
 ):
     model = writes_heads(chat_server)
-    await grant("note.leave", role="child", approver="adult")
     # Alex may not use the general key, and has no key of his own.
     async with session_factory() as writer:
         writer.add(
@@ -392,7 +417,10 @@ async def test_a_reader_without_a_key_gets_no_head(
             )
         )
         await writer.commit()
-    reply = await child_chat.say_with_tool("note_leave", {"recipient": "Owner", "text": "park?"})
+    # Sam's invitation, a child's act on the house the judge holds, waits for an adult's yes.
+    reply = await child_chat.say_with_tool(
+        "household_invite", ROBIN_FOR_TWO_DAYS, judge="ask: a child invites"
+    )
     card_id = reply.pending_confirmation_id
     assert card_id is not None
     await child_chat.texts_idle()
@@ -431,10 +459,13 @@ async def test_a_head_refused_twice_shows_the_parts_and_is_journaled(
     assert "confirmation-head" not in card and "confirmation-what" in card
     assert reply.pending_confirmation_id is not None
     assert await heads_of(session_factory, reply.pending_confirmation_id) == {}
-    assert len(head_calls(model.writer_calls())) == 2  # written again once, with why
-    assert await audited(session_factory, "texts.refused") == [
-        {"key": "card.head", "why": "it says more"}
-    ]
+    # Two readers (Alex, and the owner whose yes it waits for): each head written again once,
+    # with why.
+    assert len(head_calls(model.writer_calls())) == 4
+    assert (
+        await audited(session_factory, "texts.refused")
+        == [{"key": "card.head", "why": "it says more"}] * 2
+    )
     written = await audited(session_factory, "texts.written")
     assert [line for line in written if line["group"] == "card"] == []
 
@@ -554,66 +585,12 @@ async def test_a_writer_that_fails_journals_no_refusal(
     chat_server.text_model = failing  # type: ignore[assignment]
     reply = await adult_chat.say_with_tool("household_invite", ROBIN_FOR_TWO_DAYS)
     await adult_chat.texts_idle()
-    assert failing.failed == 1
+    # One writing asked per reader: Alex's, and the owner's whose yes it waits for.
+    assert failing.failed == 2
     assert "confirmation-head" not in one_card(reply.cards_html)
     assert reply.pending_confirmation_id is not None
     assert await heads_of(session_factory, reply.pending_confirmation_id) == {}
     assert await audited(session_factory, "texts.refused") == []
-
-
-async def test_a_request_that_waits_for_another_yes_gets_its_heads_without_a_tool_call(
-    adult_chat, owner_member, live_owner_client, grant, chat_server, session_factory
-):  # the new approver's head is written as soon as the request waits for them (spec 4.4)
-    model = writes_heads(chat_server)
-    reply = await adult_chat.say_with_tool("note_leave", {"recipient": "Owner", "text": "x"})
-    card_id = reply.pending_confirmation_id
-    assert card_id is not None
-    assert list(await heads_of(session_factory, card_id)) == [adult_chat.person.id]
-    # The owner takes the yes of notes meanwhile: Alex's "oui" is not his to give any more.
-    await grant("note.leave", role="adult", approver="owner")
-    adult_chat.use_model(FakeChatModel(["Il faut l'accord du propriétaire."]))
-    answer = await adult_chat.say("oui")
-    assert answer.actions == []  # no tool was called
-    await adult_chat.texts_idle()
-    assert set(await heads_of(session_factory, card_id)) == {
-        adult_chat.person.id,
-        owner_member.person.id,
-    }
-    assert "[Owner]" in one_card((await live_owner_client.get("/approvals")).text)
-    # Alex's head was written again, for what the request asks now: the owner's yes.
-    alex = one_card((await adult_chat.get("/chat")).text)
-    assert "[Alex]" in alex
-    the_owner = t("confirmation.asked.to.owner", "en")
-    assert t("confirmation.asked.domo.yes.others.plain", "en", to_whom=the_owner) in plain(alex)
-    written = {asked_of(call)["for_whom"]["name"] for call in head_calls(model.writer_calls())}
-    assert written == {"Alex", "Owner"}
-
-
-async def test_a_request_that_comes_back_after_a_button_gets_its_heads_again(
-    adult_chat, owner_member, live_owner_client, grant, chat_server, session_factory
-):  # approver_changed by a button: the one who asked has a head for what it asks now
-    writes_heads(chat_server)
-    right = await grant(
-        "note.leave", person=adult_chat.person, limit='"ask_owner"', summary="Alex asks first."
-    )
-    reply = await adult_chat.say_with_tool("note_leave", {"recipient": "Owner", "text": "x"})
-    card_id = reply.pending_confirmation_id
-    assert card_id is not None
-    await adult_chat.texts_idle()
-    assert set(await heads_of(session_factory, card_id)) == {
-        adult_chat.person.id,
-        owner_member.person.id,
-    }
-    async with session_factory() as writer:
-        await writer.execute(
-            update(PolicyRight).where(PolicyRight.id == right.id).values(revoked_at=func.now())
-        )
-        await writer.commit()
-    answer = await live_owner_client.post(f"/confirmations/{card_id}/approve")
-    assert 'data-outcome="approver_changed"' in answer.text
-    await adult_chat.texts_idle()
-    alex = one_card((await adult_chat.get("/chat")).text)
-    assert "[Alex]" in alex and 'data-action="confirm"' in alex
 
 
 async def test_a_writing_from_newer_facts_is_kept_last(adult_chat, chat_server, session_factory):

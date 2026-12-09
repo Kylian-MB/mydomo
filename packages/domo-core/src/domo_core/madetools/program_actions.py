@@ -1,5 +1,5 @@
 """The actions of the catalog a running program may do itself (``act``, spec 5.2 "Action"), by type
-(``PROGRAM_HANDLERS``: the code's ``policy.catalog.PROGRAM_ACTIONS``).
+(``PROGRAM_HANDLERS``: the code's ``actions.catalog.PROGRAM_ACTIONS``).
 
 Each one describes what it would do for the barrier (``describe``, from its arguments alone) and
 does it once it is let through (``run``), for whom the launch is made (``LaunchScope.for_whom``,
@@ -16,6 +16,7 @@ import json
 import re
 import uuid
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Final, Protocol, cast
 
@@ -25,16 +26,17 @@ from pydantic import JsonValue
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.gate import gate_of
+from domo_core.actions.catalog import MADE_PREFIX
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.open_catalog import load_policy
 from domo_core.madetools.models import NAME_PATTERN, MadeTool, MadeToolTrigger
 from domo_core.madetools.schema import schema_problem
 from domo_core.madetools.service import tool_named
 from domo_core.madetools.settings import told, value
+from domo_core.madetools.trigger_key import Setter, judged_key, keep_key, setter_of
 from domo_core.memory.service import refuses_secrets_beside_thing_ids
 from domo_core.plans.schedule import as_local, next_after
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import MADE_PREFIX
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.rights import load_rights
 from domo_core.tools.context import InvalidArguments
 from domo_core.tools.plan_tools import household_zone, in_zone, parse_repeat, parse_when
 
@@ -117,12 +119,15 @@ async def time_trigger(
     repeat: str | None,
     for_person_id: uuid.UUID | None,
     arguments: JsonObject,
+    setter: Setter,
+    now: datetime,
 ) -> MadeToolTrigger:
     """A waiting ``time`` trigger of ``tool`` (its row locked by the caller) at ``due_at``, by the
     rule ``repeat``, for ``for_person_id`` (``None``: the house), with ``arguments``; flushed.
-    ``InvalidArguments`` when the arguments are not right for the tool (``trigger_arguments``), or
+    ``InvalidArguments`` when the arguments are not right for the tool (``trigger_arguments``),
     when the tool waits with its ``triggers_per_tool`` already (``not_possible``, with the
-    setting)."""
+    setting), or when the launch it stands for may not be set (``trigger_key.judged_key``: decided
+    now, as ``setter`` would ask it, and kept as its key; review N2)."""
     chars = await value(session, "trigger_argument_chars", tool)
     trigger_arguments(tool.parameters, arguments, chars)
     waiting = await session.scalar(
@@ -137,6 +142,7 @@ async def time_trigger(
             f"{_TOO_MANY}; {told('triggers_per_tool', most)}",
             setting=("triggers_per_tool", most),
         )
+    touched = await judged_key(session, tool, arguments, setter, now)
     trigger = MadeToolTrigger(
         tool_id=tool.id,
         kind="time",
@@ -147,6 +153,8 @@ async def time_trigger(
     )
     session.add(trigger)
     await session.flush()
+    # Each time it fires, level 0 alone reads this key.
+    await keep_key(session, setter, trigger.id, for_person_id, tool, touched)
     return trigger
 
 
@@ -215,10 +223,10 @@ class LaunchWhen:
             tool = await tool_named(session, timed.tool)
             if tool is None:
                 raise InvalidArguments("not_found", _NO_TOOL)
-            # Who may not launch a tool may not have it timed either (the owner closed it).
+            # Who may not launch a tool may not have it timed either (a lock on it, or the base).
             policy = await load_policy(session, deps.policy_base)
-            rights = await load_rights(session)
-            if not rights.resolve(scope.actor, f"{MADE_PREFIX}{tool.name}", policy).allowed:
+            gate = await gate_of(session, scope.actor, policy, now)
+            if not gate.open(f"{MADE_PREFIX}{tool.name}"):
                 raise InvalidArguments("not_possible", _CLOSED)
             await session.refresh(tool, with_for_update=True)
             zone = await household_zone(session)
@@ -236,11 +244,17 @@ class LaunchWhen:
                 repeat=timed.repeat,
                 for_person_id=None if person is None else person.id,
                 arguments=timed.arguments,
+                # Told to the judge: he judges a launch then, not now (review-3 X13).
+                setter=replace(
+                    await setter_of(session, scope, deps.policy_base),
+                    fires=f"repeated: {timed.repeat}" if timed.repeat else f"at {due.isoformat()}",
+                ),
+                now=now,
             )
             told: JsonObject = {"id": str(trigger.id), "when": as_local(due, zone)}
             await session.commit()
         return told
 
 
-# The actions a program may do, by type: those of ``policy.catalog.PROGRAM_ACTIONS``.
+# The actions a program may do, by type: those of ``actions.catalog.PROGRAM_ACTIONS``.
 PROGRAM_HANDLERS: Final[Mapping[str, ProgramAction]] = {"tool.launch_when": LaunchWhen()}

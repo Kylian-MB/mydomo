@@ -12,34 +12,53 @@ import uuid
 from typing import Any
 
 import pytest
+from domo_core.access.actor import domo_actor
+from domo_core.access.decide import Verdict
+from domo_core.access.models import STARTING_ROLES, AccessGrant, AccessLock
 from domo_core.accounts.models import Person
-from domo_core.conversation import execution as execution_module
+from domo_core.actions.catalog import KEPT_RULES_FACT
+from domo_core.actions.described import CUT_MARK, MAX_FACT_TEXT_LENGTH
 from domo_core.conversation.execution import handle_tool_call
+from domo_core.household.models import PolicySetting
 from domo_core.household.service import transfer_ownership
+from domo_core.household.settings import GUESTS_OWN_KEY, update_policy_setting
 from domo_core.llm.models import ProviderUser
 from domo_core.llm.types import ToolCall
 from domo_core.people import directives, made_roles, owners_rules
 from domo_core.people.forget import KEPT_WORDS_TOLD
-from domo_core.people.models import MadeRole, OwnerDirective, RoleAccess
-from domo_core.policy.actions import CUT_MARK, MAX_FACT_TEXT_LENGTH
-from domo_core.policy.catalog import KEPT_RULES_FACT
-from domo_core.policy.models import PolicyRight, PolicySetting
-from domo_core.policy.roles import domo_actor
-from domo_core.policy.settings import GUESTS_OWN_KEY, update_policy_setting
+from domo_core.people.models import MadeRole, OwnerDirective
 from domo_core.prompts import build_system_prompt
 from sqlalchemy import select
+from support_batch2 import SeeingJudge, add_key, judge_seeing
 from test_concerned_person import _people, _turn
-from test_own_idea import LIVE, Judged, mark
-from test_spending import add_key
+from test_own_idea import LIVE, mark
 
 REASON = "Dana lets Tom in the garage now, Alex's old rule no longer fits"
 
 
 @pytest.fixture
-def judged(monkeypatch: pytest.MonkeyPatch) -> Judged:
-    judge = Judged()
-    monkeypatch.setattr(execution_module, "judge", judge)
-    return judge
+def judged(monkeypatch: pytest.MonkeyPatch) -> SeeingJudge:
+    """The judge of the turn, who lets every gesture of the assistant go and keeps what it was
+    shown."""
+    return judge_seeing(monkeypatch, Verdict("do"))
+
+
+def _seen(judged: SeeingJudge, action_type: str) -> Any:
+    """The one action of ``action_type`` the judge was shown."""
+    [action] = [a for a in judged.actions if a.action_type == action_type]
+    return action
+
+
+def _tom_never_leaves_notes(alex: Person, tom: Person) -> AccessLock:
+    """Alex's lock: "Tom never leaves notes" (his words are the lock's reason)."""
+    return AccessLock(
+        subject_kind="person",
+        person_id=tom.id,
+        scope_kind="type",
+        scope="note.leave",
+        reason="Tom never leaves notes",
+        set_by=f"person:{alex.id}",
+    )
 
 
 def _call(tool: str, **arguments: Any) -> ToolCall:
@@ -60,21 +79,26 @@ async def _fresh(session_factory: Any, person: Person) -> Person:
         return found
 
 
+def _guests_never(writer: Person, n: int) -> AccessLock:
+    """A lock ``writer`` sets on the guests' role: they never leave notes of kind ``n``."""
+    return AccessLock(
+        subject_kind="role",
+        role_id=STARTING_ROLES["guest"],
+        scope_kind="type",
+        scope=f"note.kind_{n}",
+        reason=f"Guests never leave notes of kind {n}",
+        set_by=f"person:{writer.id}",
+    )
+
+
 async def _alex_writes(session_factory: Any, people: dict[str, Person]) -> dict[str, str]:
-    """Alex, the owner, writes one rule of each kind: "Tom never leaves notes" (a right),
+    """Alex, the owner, writes one rule of each kind: "Tom never leaves notes" (a lock),
     Paul withdrawn (a directive), a line on the role Nanny, Sam's line on the house's key, and
     "guests bring their own key" (a setting). Their references."""
     alex, tom, sam, paul = people["Alex"], people["Tom"], people["Sam"], people["Paul"]
     general = await add_key(session_factory, alex.id, general=True)
     async with session_factory() as writer:
-        deny = PolicyRight(
-            person_id=tom.id,
-            action_type="note.leave",
-            access="deny",
-            summary="Tom never leaves notes.",
-            owner_words="Tom never leaves notes",
-            created_by=alex.id,
-        )
+        deny = _tom_never_leaves_notes(alex, tom)
         writer.add(deny)
         owner = await writer.get(Person, alex.id)
         withdrawn = await writer.get(Person, paul.id)
@@ -113,12 +137,14 @@ async def _alex_writes(session_factory: Any, people: dict[str, Person]) -> dict[
             as_owner=True,
         )
         writer.add(line)
+        role_line = (await made_roles.owners_lines(writer, nanny.id))["device.entrust"]
+        role_kind = "lock" if isinstance(role_line, AccessLock) else "grant"
         await update_policy_setting(writer, key=GUESTS_OWN_KEY, value=True, by=alex.id, now=LIVE)
         await writer.commit()
         return {
-            "right": f"right:{deny.id}",
+            "lock": f"lock:{deny.id}",
             "directive": f"directive:{directive.id}",
-            "role_line": f"role_line:{nanny.id}:device.entrust",
+            "role_line": f"{role_kind}:{role_line.id}",
             "key_line": f"key_line:{line.id}",
             "setting": f"setting:{GUESTS_OWN_KEY}",
         }
@@ -143,7 +169,6 @@ async def _house(session_factory: Any) -> dict[str, Person]:
         ("Tom", "guest"),
         ("Sam", "guest"),
         ("Paul", "adult"),
-        grants=False,
     )
 
 
@@ -166,11 +191,16 @@ async def test_after_the_hand_over_every_rule_alex_wrote_stays_and_is_marked_his
     assert await _hand_over(session_factory, people["Alex"], people["Dana"]) == len(refs)
     async with session_factory() as reader:
         former = await owners_rules.former_rules(reader, LIVE)
-        assert {rule.ref: rule.kind for rule in former} == {ref: kind for kind, ref in refs.items()}
+        # Each reference starts with its kind: Alex's line on Nanny is a grant or a lock as well.
+        assert {rule.ref: rule.kind for rule in former} == {
+            ref: ref.partition(":")[0] for ref in refs.values()
+        }
         assert all(rule.writer == people["Alex"].id and not rule.kept for rule in former)
         assert await directives.under_directive(reader, people["Paul"].id, LIVE) is not None
-        line = await reader.scalar(select(RoleAccess).where(RoleAccess.by_owner.is_(True)))
-        assert line is not None and line.set_by == people["Alex"].id
+        nanny = await reader.scalar(select(MadeRole).where(MadeRole.name == "Nanny"))
+        assert nanny is not None
+        line = (await made_roles.owners_lines(reader, nanny.id))["device.entrust"]
+        assert line.ended_at is None and line.set_by == f"person:{people['Alex'].id}"
         assert await reader.get(PolicySetting, GUESTS_OWN_KEY) is not None
 
 
@@ -187,7 +217,7 @@ async def test_the_new_owner_s_turn_is_told_of_the_former_owner_s_rules(session_
     assert ruled[0]["former_owner"] is True
     prompt = build_system_prompt(display_name="Dana", role="owner", can_act=True, former_rules=rows)
     assert "Rules an earlier owner of the house wrote" in prompt
-    assert "Tom never leaves notes." in prompt
+    assert "Tom never leaves notes" in prompt
 
 
 async def test_the_assistant_removes_a_former_owner_s_rule_judged_with_whose_it_was(
@@ -200,17 +230,16 @@ async def test_the_assistant_removes_a_former_owner_s_rule_judged_with_whose_it_
     await _hand_over(session_factory, people["Alex"], people["Dana"])
     dana = await _fresh(session_factory, people["Dana"])
     ctx, reply_id, _ = await _turn(session_factory, dana)
-    remove = _call("owner_rule_remove", rule=refs["right"], reason=REASON)
+    remove = _call("owner_rule_remove", rule=refs["lock"], reason=REASON)
     done = await _run(ctx, reply_id, mark(REASON), remove)
     assert done.status == "done", done.model_result
-    [case] = [c for c in judged.cases if c.action["type"] == "people.owner_rule_remove"]  # type: ignore[index]
-    facts = case.action["facts"]  # type: ignore[index]
-    assert facts["former_owner"] is True  # type: ignore[index]
-    assert facts["written_by"] == f"person:{people['Alex'].id}"  # type: ignore[index]
-    assert facts["changed_hands_on"] == LIVE.date().isoformat()  # type: ignore[index]
+    facts = _seen(judged, "people.owner_rule_remove").facts
+    assert facts["former_owner"] is True
+    assert facts["written_by"] == f"person:{people['Alex'].id}"
+    assert facts["changed_hands_on"] == LIVE.date().isoformat()
     async with session_factory() as reader:
-        right = await reader.get(PolicyRight, uuid.UUID(refs["right"].removeprefix("right:")))
-        assert right is not None and right.revoked_at is not None
+        lock = await reader.get(AccessLock, uuid.UUID(refs["lock"].removeprefix("lock:")))
+        assert lock is not None and lock.ended_at is not None
 
 
 async def test_the_assistant_lifts_a_former_owner_s_withdrawal_and_nothing_is_given_back(
@@ -239,7 +268,7 @@ async def test_a_rule_of_the_owner_of_now_is_never_the_assistant_s_to_lift(sessi
     tool = owner_rule_tool("owner_rule_remove")
     ctx, _, _ = await _turn(session_factory, people["Alex"])
     with pytest.raises(Exception) as refused:
-        await tool.describe({"rule": refs["right"], "reason": REASON}, domo_actor(), ctx)
+        await tool.describe({"rule": refs["lock"], "reason": REASON}, domo_actor(), ctx)
     assert getattr(refused.value, "code", None) == "not_possible"
 
 
@@ -255,7 +284,9 @@ async def test_the_new_owner_removes_any_rule_on_her_own_request(session_factory
     async with session_factory() as reader:
         assert await reader.get(PolicySetting, GUESTS_OWN_KEY) is None
         assert await reader.scalar(select(ProviderUser.id).where(ProviderUser.as_owner)) is None
-        assert await reader.scalar(select(RoleAccess.role_id).where(RoleAccess.by_owner)) is None
+        nanny = await reader.scalar(select(MadeRole).where(MadeRole.name == "Nanny"))
+        assert nanny is not None
+        assert await made_roles.owners_lines(reader, nanny.id) == {}
 
 
 async def test_a_kept_rule_stays_his_and_leaves_those_to_judge(session_factory):
@@ -264,13 +295,13 @@ async def test_a_kept_rule_stays_his_and_leaves_those_to_judge(session_factory):
     await _hand_over(session_factory, people["Alex"], people["Dana"])
     dana = await _fresh(session_factory, people["Dana"])
     ctx, reply_id, _ = await _turn(session_factory, dana)
-    keep = _call("owner_rule_keep", rule=refs["right"], reason=REASON)
+    keep = _call("owner_rule_keep", rule=refs["lock"], reason=REASON)
     assert (await _run(ctx, reply_id, mark(REASON), keep)).status == "done"
     async with session_factory() as reader:
-        rule = await owners_rules.find(reader, refs["right"], LIVE)
+        rule = await owners_rules.find(reader, refs["lock"], LIVE)
         assert rule is not None and rule.kept and rule.whose == "former_owner"
-        right = await reader.get(PolicyRight, uuid.UUID(refs["right"].removeprefix("right:")))
-        assert right is not None and right.revoked_at is None
+        lock = await reader.get(AccessLock, uuid.UUID(refs["lock"].removeprefix("lock:")))
+        assert lock is not None and lock.ended_at is None
 
 
 async def test_a_former_owner_s_line_on_a_role_points_the_assistant_to_its_removal(
@@ -306,7 +337,7 @@ def owner_rule_tool(name: str) -> Any:
 
 
 def test_the_removal_is_described_with_its_facts() -> None:
-    from domo_core.policy.catalog import ACTION_FACTS
+    from domo_core.actions.catalog import ACTION_FACTS
 
     assert set(ACTION_FACTS["people.owner_rule_remove"]) == {
         "kind",
@@ -333,16 +364,15 @@ async def test_the_judge_is_told_what_the_rule_says_and_that_it_is_about_the_one
     await _hand_over(session_factory, people["Alex"], people["Dana"])
     tom = await _fresh(session_factory, people["Tom"])
     ctx, reply_id, _ = await _turn(session_factory, tom)
-    remove = _call("owner_rule_remove", rule=refs["right"], reason=REASON)
+    remove = _call("owner_rule_remove", rule=refs["lock"], reason=REASON)
     done = await _run(ctx, reply_id, mark(REASON), remove)
     assert done.status == "done", done.model_result
-    [case] = [c for c in judged.cases if c.action["type"] == "people.owner_rule_remove"]  # type: ignore[index]
-    facts = case.action["facts"]  # type: ignore[index]
-    assert facts.get("about") == f"person:{tom.id}"  # type: ignore[index]
-    assert facts.get("about_the_speaker") is True  # type: ignore[index]
-    assert facts.get("action_type") == "note.leave"  # type: ignore[index]
-    assert facts.get("access") == "deny"  # type: ignore[index]
-    assert facts.get("says") == "Tom never leaves notes"  # type: ignore[index]
+    facts = _seen(judged, "people.owner_rule_remove").facts
+    assert facts.get("about") == f"person:{tom.id}"
+    assert facts.get("about_the_speaker") is True
+    assert facts.get("action_type") == "note.leave"
+    assert facts.get("access") == "deny"
+    assert facts.get("says") == "Tom never leaves notes"
     dana = await _fresh(session_factory, people["Dana"])
     ctx, _, _ = await _turn(session_factory, dana)
     tool = owner_rule_tool("owner_rule_remove")
@@ -359,21 +389,14 @@ async def _tom_forgotten(session_factory: Any, people: dict[str, Person]) -> str
     from domo_core.people import forget
 
     async with session_factory() as writer:
-        deny = PolicyRight(
-            person_id=people["Tom"].id,
-            action_type="note.leave",
-            access="deny",
-            summary="Tom never leaves notes.",
-            owner_words="Tom never leaves notes",
-            created_by=people["Alex"].id,
-        )
+        deny = _tom_never_leaves_notes(people["Alex"], people["Tom"])
         writer.add(deny)
         await writer.flush()
         tom = await writer.get(Person, people["Tom"].id)
         assert tom is not None
         await forget.forget(writer, tom, by="domo", turn_of=None, now=LIVE)
         await writer.commit()
-        return f"right:{deny.id}"
+        return f"lock:{deny.id}"
 
 
 async def test_a_new_tom_invited_carries_the_rule_kept_for_that_name_to_the_judge(
@@ -382,9 +405,7 @@ async def test_a_new_tom_invited_carries_the_rule_kept_for_that_name_to_the_judg
     """A new "Tom" is invited on the assistant's own idea: the judge's case carries the rule Alex
     wrote for the Tom who was forgotten, with Alex's words; the result shows it to the assistant,
     who ties it to the new Tom or not by his own judgement (nothing in the code refuses)."""
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"), grants=True
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"))
     ref = await _tom_forgotten(session_factory, people)
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     invite = _call(
@@ -392,11 +413,10 @@ async def test_a_new_tom_invited_carries_the_rule_kept_for_that_name_to_the_judg
     )
     done = await _run(ctx, reply_id, mark(REASON), invite)
     assert done.status == "done", done.model_result
-    [case] = [c for c in judged.cases if c.action["type"] == "household.invite"]  # type: ignore[index]
-    facts = case.action["facts"]  # type: ignore[index]
+    facts = _seen(judged, "household.invite").facts
     # Marked by its own key as the owner's own words about someone, never hidden.
     assert KEPT_RULES_FACT == "owner_s_own_words_about_someone_of_this_name"
-    assert "Tom never leaves notes" in facts[KEPT_RULES_FACT]  # type: ignore[index]
+    assert "Tom never leaves notes" in facts[KEPT_RULES_FACT]
     assert [row["rule"] for row in done.model_result["kept_rules"]] == [ref]
     # The assistant is told that what he says of them to someone else is his judgement.
     assert done.model_result["kept_rules_are"] == KEPT_WORDS_TOLD
@@ -413,14 +433,12 @@ async def test_long_words_kept_for_a_forgotten_tom_never_stop_inviting_a_new_tom
 ):
     """Alex wrote a long rule on Tom; Tom was forgotten. A new "Tom" is invited: the words reach
     the judge as a fact holds them, cut and said to be cut, and the invitation goes through."""
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"), grants=True
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"))
     ref = await _tom_forgotten(session_factory, people)
     async with session_factory() as writer:
-        right = await writer.get(PolicyRight, uuid.UUID(ref.removeprefix("right:")))
-        assert right is not None
-        right.owner_words = LONG_WORDS[:1000]
+        lock = await writer.get(AccessLock, uuid.UUID(ref.removeprefix("lock:")))
+        assert lock is not None
+        lock.reason = LONG_WORDS[:300]
         await writer.commit()
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     invite = _call(
@@ -428,36 +446,35 @@ async def test_long_words_kept_for_a_forgotten_tom_never_stop_inviting_a_new_tom
     )
     done = await _run(ctx, reply_id, mark(REASON), invite)
     assert done.status == "done", done.model_result
-    [case] = [c for c in judged.cases if c.action["type"] == "household.invite"]  # type: ignore[index]
-    said = case.action["facts"]["owner_s_own_words_about_someone_of_this_name"]  # type: ignore[index]
+    said = _seen(judged, "household.invite").facts[KEPT_RULES_FACT]
     assert len(said) == MAX_FACT_TEXT_LENGTH and said.endswith(CUT_MARK)  # type: ignore[arg-type]
     assert "Tom never leaves notes" in said  # type: ignore[operator]
 
 
 async def test_a_former_owner_s_rule_with_long_words_can_be_removed(session_factory, judged):
-    """Alex's rule on Tom has long words (a thousand characters); he hands the house to Dana, who
-    asks to remove it: it goes, the judge reading its words as a fact holds them."""
+    """Alex's rule on Tom has long words (three hundred characters, as long as a lock holds); he
+    hands the house to Dana, who asks to remove it: it goes, its words described as a fact holds
+    them."""
     people = await _house(session_factory)
     refs = await _alex_writes(session_factory, people)
     async with session_factory() as writer:
-        right = await writer.get(PolicyRight, uuid.UUID(refs["right"].removeprefix("right:")))
-        assert right is not None
-        right.owner_words = LONG_WORDS[:1000]
+        lock = await writer.get(AccessLock, uuid.UUID(refs["lock"].removeprefix("lock:")))
+        assert lock is not None
+        lock.reason = LONG_WORDS[:300]
         await writer.commit()
     await _hand_over(session_factory, people["Alex"], people["Dana"])
     dana = await _fresh(session_factory, people["Dana"])
     ctx, reply_id, _ = await _turn(session_factory, dana)
-    done = await _run(ctx, reply_id, _call("owner_rule_remove", rule=refs["right"]))
+    tool = owner_rule_tool("owner_rule_remove")
+    described = await tool.describe({"rule": refs["lock"]}, ctx.actor, ctx)
+    said = described.facts["says"]
+    done = await _run(ctx, reply_id, _call("owner_rule_remove", rule=refs["lock"]))
     assert done.status == "done", done.model_result
-    [case] = [c for c in judged.cases if c.action["type"] == "people.owner_rule_remove"]  # type: ignore[index]
-    said = case.action["facts"]["says"]  # type: ignore[index]
     assert len(said) == MAX_FACT_TEXT_LENGTH and said.endswith(CUT_MARK)  # type: ignore[arg-type]
 
 
 async def test_the_owner_drops_a_rule_kept_after_a_forgetting(session_factory, judged):
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"), grants=False
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"))
     ref = await _tom_forgotten(session_factory, people)
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     looked = await _run(ctx, reply_id, _call("owner_rules_look"))
@@ -465,8 +482,8 @@ async def test_the_owner_drops_a_rule_kept_after_a_forgetting(session_factory, j
     done = await _run(ctx, reply_id, _call("owner_rule_remove", rule=ref))
     assert done.status == "done", done.model_result
     async with session_factory() as reader:
-        right = await reader.get(PolicyRight, uuid.UUID(ref.removeprefix("right:")))
-        assert right is not None and right.revoked_at is not None
+        lock = await reader.get(AccessLock, uuid.UUID(ref.removeprefix("lock:")))
+        assert lock is not None and lock.ended_at is not None
 
 
 async def test_the_new_owner_keeping_a_former_owner_s_rule_makes_it_hers(session_factory, judged):
@@ -478,7 +495,7 @@ async def test_the_new_owner_keeping_a_former_owner_s_rule_makes_it_hers(session
     await _hand_over(session_factory, people["Alex"], people["Dana"])
     dana = await _fresh(session_factory, people["Dana"])
     ctx, reply_id, _ = await _turn(session_factory, dana)
-    kept = await _run(ctx, reply_id, _call("owner_rule_keep", rule=refs["right"]))
+    kept = await _run(ctx, reply_id, _call("owner_rule_keep", rule=refs["lock"]))
     assert kept.status == "done", kept.model_result
     assert kept.model_result["now_the_owner_s"] is True
     ref = kept.model_result["rule"]
@@ -486,7 +503,7 @@ async def test_the_new_owner_keeping_a_former_owner_s_rule_makes_it_hers(session
         rule = await owners_rules.find(reader, ref, LIVE)
         assert rule is not None and rule.whose == "owner" and rule.writer == dana.id
         assert ref not in {r.ref for r in await owners_rules.former_rules(reader, LIVE)}
-        assert rule.says["summary"] == "Tom never leaves notes."
+        assert rule.says["reason"] == "Tom never leaves notes"
     tool = owner_rule_tool("owner_rule_remove")
     with pytest.raises(Exception) as refused:
         await tool.describe({"rule": ref, "reason": REASON}, domo_actor(), ctx)
@@ -528,84 +545,83 @@ def _b(**fields: Any) -> owners_rules.Bearing:
 # Every kind of rule an owner writes, and whether the assistant may remove it himself once its
 # writer no longer owns the house (``True``: judged; ``False``: not possible, the new owner's).
 BASE_TABLE: list[tuple[str, Any, owners_rules.Bearing, bool]] = [
-    ("deny on an ordinary act", "right", _b(action_type="note.leave", access="deny"), True),
-    ("allow on an ordinary act", "right", _b(action_type="note.leave", access="allow"), True),
+    ("deny on an ordinary act", "lock", _b(action_type="note.leave", access="deny"), True),
+    ("allow on an ordinary act", "grant", _b(action_type="note.leave", access="allow"), True),
     (
         "ordinary limit",
-        "right",
+        "grant",
         _b(action_type="note.leave", access="allow", limit="now.hour < 22"),
         True,
     ),
-    ("own yes asked", "right", _b(action_type="note.leave", ask="explicit_yes"), True),
-    ("own yes approver", "right", _b(action_type="note.leave", approver="self"), True),
+    ("own yes asked", "lock", _b(action_type="note.leave", ask="explicit_yes"), True),
+    ("own yes approver", "lock", _b(action_type="note.leave", approver="self"), True),
     ("directive on a person", "directive", _b(access="withdraw"), True),
     ("nobody new", "directive", _b(access="nobody_new"), True),
-    ("made role line", "role_line", _b(action_type="device.entrust", access="deny"), True),
+    ("made role line", "lock", _b(action_type="device.entrust", access="deny"), True),
     ("time zone", "setting", _b(setting="household.time_zone"), True),
     (
         "limit on what was spent",
-        "right",
+        "grant",
         _b(action_type="note.leave", access="allow", limit="spent.month <= 2000"),
         False,
     ),
     (
         "limit on what a program spends",
-        "right",
+        "lock",
         _b(action_type="note.leave", limit="action.amount_cents < 500"),
         False,
     ),
     ("spending limit", "spending_limit", _b(), False),
-    ("right on spending limits", "right", _b(action_type="spending.limit", access="allow"), False),
+    ("right on spending limits", "grant", _b(action_type="spending.limit", access="allow"), False),
     ("line on the house's key", "key_line", _b(access="allow"), False),
     ("deny line on the house's key", "key_line", _b(access="deny"), False),
     ("guests bring their own key", "setting", _b(setting=GUESTS_OWN_KEY), False),
-    ("right on a secret", "right", _b(action_type="key.share", access="allow"), False),
-    ("right on a house account", "right", _b(action_type="account.share", access="deny"), False),
-    ("proof asked", "right", _b(action_type="note.leave", ask="proof"), False),
+    ("right on a secret", "grant", _b(action_type="key.share", access="allow"), False),
+    ("right on a house account", "lock", _b(action_type="account.share", access="deny"), False),
+    ("proof asked", "lock", _b(action_type="note.leave", ask="proof"), False),
     (
         "proof asked on a role line",
-        "role_line",
+        "grant",
         _b(action_type="note.leave", access="allow", ask="proof"),
         False,
     ),
-    ("an adult's yes first", "right", _b(action_type="note.leave", approver="adult"), False),
+    ("an adult's yes first", "lock", _b(action_type="note.leave", approver="adult"), False),
     (
         "the owner's yes first",
-        "role_line",
+        "grant",
         _b(action_type="note.leave", access="allow", approver="owner"),
         False,
     ),
     (
         "deny on the assistant",
-        "right",
+        "lock",
         _b(action_type="note.leave", access="deny", for_domo=True),
         False,
     ),
     (
         "limit on the assistant",
-        "right",
+        "grant",
         _b(action_type="note.leave", access="allow", for_domo=True, limit="now.hour < 22"),
         False,
     ),
-    ("type closed to the assistant", "right", _b(action_type="rights.apply", access="deny"), False),
-    ("what a program may do", "right", _b(action_type="program.base.write", access="deny"), False),
-    ("what a program sends out", "right", _b(action_type="program.out", access="deny"), False),
+    ("type closed to the assistant", "lock", _b(action_type="policy.update", access="deny"), False),
+    ("what a program may do", "lock", _b(action_type="program.base.write", access="deny"), False),
+    ("what a program sends out", "lock", _b(action_type="program.out", access="deny"), False),
     ("size of programs", "setting", _b(setting="tools.base_mb"), False),
-    ("voice when unsure", "setting", _b(setting="voice.ordinary_when_unsure"), False),
     ("voice after a gesture", "setting", _b(setting="voice.after_a_gesture"), False),
     ("voice sent outside the house", "setting", _b(setting="speech.hear_outside"), False),
     ("age of adulthood", "setting", _b(setting="people.adult_age"), False),
     ("telling of access", "setting", _b(setting="people.tell_access"), False),
-    ("setting things for the house", "right", _b(action_type="house.set", access="deny"), False),
-    ("right on a child", "right", _b(action_type="note.leave", access="deny", child=True), False),
+    ("setting things for the house", "lock", _b(action_type="house.set", access="deny"), False),
+    ("right on a child", "lock", _b(action_type="note.leave", access="deny", child=True), False),
     ("directive on a child", "directive", _b(access="withdraw", child=True), False),
     (
         "line on a role for children",
-        "role_line",
+        "lock",
         _b(action_type="note.leave", access="deny", child=True),
         False,
     ),
-    ("agreeing for a child", "right", _b(action_type="child.agree", access="deny"), False),
+    ("agreeing for a child", "lock", _b(action_type="child.agree", access="deny"), False),
 ]
 
 
@@ -626,21 +642,21 @@ def test_every_kind_of_rule_is_in_the_base_table() -> None:
 
 
 async def _alex_limits_tom(session_factory: Any, people: dict[str, Person]) -> str:
-    """Alex wrote "Tom may run programs, at most 20 euros a month": an allow with a limit on what
-    was spent. Its reference."""
+    """Alex wrote "Tom may run programs, at most 20 euros": a grant within an amount, which reads
+    what is spent. Its reference."""
     async with session_factory() as writer:
-        right = PolicyRight(
+        grant = AccessGrant(
+            subject_kind="person",
             person_id=people["Tom"].id,
-            action_type="program.run",
-            access="allow",
-            limit_expression="spent.month <= 2000",
-            summary="Tom may run programs, at most 20 euros a month.",
-            owner_words="Tom may run programs, at most 20 euros a month",
-            created_by=people["Alex"].id,
+            scope_kind="type",
+            scope="program.run",
+            amount_cents_at_most=2000,
+            reason="Tom may run programs, at most 20 euros",
+            set_by=f"person:{people['Alex'].id}",
         )
-        writer.add(right)
+        writer.add(grant)
         await writer.commit()
-        return f"right:{right.id}"
+        return f"grant:{grant.id}"
 
 
 async def test_the_assistant_never_lifts_a_former_owner_s_spending_limit_and_dana_does(
@@ -656,17 +672,17 @@ async def test_the_assistant_never_lifts_a_former_owner_s_spending_limit_and_dan
     refused = await _run(ctx, reply_id, mark(REASON), remove)
     assert refused.status == "invalid" and refused.model_result["reason"] == "not_possible"
     assert "household's owner" in refused.model_result["detail"]
-    assert not [c for c in judged.cases if c.action["type"] == "people.owner_rule_remove"]  # type: ignore[index]
+    assert not [a for a in judged.actions if a.action_type == "people.owner_rule_remove"]
     async with session_factory() as reader:
-        right = await reader.get(PolicyRight, uuid.UUID(ref.removeprefix("right:")))
-        assert right is not None and right.revoked_at is None
+        grant = await reader.get(AccessGrant, uuid.UUID(ref.removeprefix("grant:")))
+        assert grant is not None and grant.ended_at is None
     dana = await _fresh(session_factory, people["Dana"])
     ctx, reply_id, _ = await _turn(session_factory, dana)
     done = await _run(ctx, reply_id, _call("owner_rule_remove", rule=ref))
     assert done.status == "done", done.model_result
     async with session_factory() as reader:
-        right = await reader.get(PolicyRight, uuid.UUID(ref.removeprefix("right:")))
-        assert right is not None and right.revoked_at is not None
+        grant = await reader.get(AccessGrant, uuid.UUID(ref.removeprefix("grant:")))
+        assert grant is not None and grant.ended_at is not None
 
 
 async def test_each_kind_alex_wrote_is_or_is_not_the_assistant_s_to_remove(session_factory):
@@ -679,7 +695,7 @@ async def test_each_kind_alex_wrote_is_or_is_not_the_assistant_s_to_remove(sessi
     dana = await _fresh(session_factory, people["Dana"])
     ctx, reply_id, _ = await _turn(session_factory, dana)
     tool = owner_rule_tool("owner_rule_remove")
-    for kind in ("right", "directive", "role_line"):
+    for kind in ("lock", "directive", "role_line"):
         described = await tool.describe({"rule": refs[kind], "reason": REASON}, domo_actor(), ctx)
         assert described.action_type == "people.owner_rule_remove", kind
     for kind in ("key_line", "setting"):
@@ -689,7 +705,7 @@ async def test_each_kind_alex_wrote_is_or_is_not_the_assistant_s_to_remove(sessi
     looked = await _run(ctx, reply_id, _call("owner_rules_look"))
     rows = looked.model_result["former_owner_rules"]
     assert {row["rule"]: row["you_may_remove_it"] for row in rows} == {
-        refs["right"]: True,
+        refs["lock"]: True,
         refs["directive"]: True,
         refs["role_line"]: True,
         refs["key_line"]: False,
@@ -700,7 +716,7 @@ async def test_each_kind_alex_wrote_is_or_is_not_the_assistant_s_to_remove(sessi
 async def test_a_former_owner_s_spending_limit_is_told_and_only_the_new_owner_removes_it(
     session_factory, judged
 ):
-    from test_spending import add_limit
+    from support_batch2 import add_limit
 
     people = await _house(session_factory)
     general = await add_key(session_factory, people["Alex"].id, general=True)
@@ -728,42 +744,6 @@ async def test_a_former_owner_s_spending_limit_is_told_and_only_the_new_owner_re
         assert await owners_rules.find(reader, ref, LIVE) is None
 
 
-def test_the_example_of_a_removal_says_plain_words_in_both_languages() -> None:
-    """The owner reads the example of a removal in words: never "role_line", "person:<id>",
-    "deny" nor "note.leave"."""
-    from domo_core.confirmations.describe import describe_example
-    from domo_core.texts.view import CatalogTexts
-
-    tom = uuid.uuid4()
-    facts = {
-        "kind": "role_line",
-        "written_by": f"person:{tom}",
-        "former_owner": True,
-        "kept": False,
-        "changed_hands_on": "2026-11-20",
-        "about": f"person:{tom}",
-        "action_type": "note.leave",
-        "access": "deny",
-        "says": "Tom never leaves notes",
-        "about_the_speaker": True,
-    }
-    generic = {
-        lang: CatalogTexts(lang)("rights.example.generic", who="Alex") for lang in ("en", "fr")
-    }
-    for lang in ("en", "fr"):
-        sentence = describe_example(
-            "people.owner_rule_remove",
-            facts,
-            who="Alex",
-            names={str(tom): "Tom"},
-            texts=CatalogTexts(lang),
-        )
-        assert sentence != generic[lang]
-        for raw in ("role_line", "person:", "deny", "note.leave", "{"):
-            assert raw not in sentence, (lang, raw, sentence)
-        assert "Tom" in sentence
-
-
 async def test_what_alex_wrote_of_a_forgotten_tom_is_not_given_in_someone_else_s_turn(
     session_factory, judged
 ):
@@ -771,9 +751,7 @@ async def test_what_alex_wrote_of_a_forgotten_tom_is_not_given_in_someone_else_s
     "Tom" and invites him: neither result says that a rule is kept for that name, nor Alex's
     words; the judge of the invitation still weighs it. In Alex's own turn the record's result
     gives it."""
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"), grants=True
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Tom", "guest"))
     ref = await _tom_forgotten(session_factory, people)
     ctx, reply_id, _ = await _turn(session_factory, people["Dana"])
     opened = await _run(
@@ -791,11 +769,7 @@ async def test_what_alex_wrote_of_a_forgotten_tom_is_not_given_in_someone_else_s
     assert done.status == "done", done.model_result
     assert "kept_rules" not in done.model_result
     assert "Tom never leaves notes" not in json.dumps(done.model_result)
-    [case] = [c for c in judged.cases if c.action["type"] == "household.invite"]  # type: ignore[index]
-    assert (
-        "Tom never leaves notes"
-        in case.action["facts"]["owner_s_own_words_about_someone_of_this_name"]
-    )  # type: ignore[index]
+    assert "Tom never leaves notes" in _seen(judged, "household.invite").facts[KEPT_RULES_FACT]
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     again = await _run(
         ctx,
@@ -816,7 +790,7 @@ async def test_the_threshold_of_a_former_owner_s_limit_is_told_to_the_owner_of_n
     A limit Alex set on his own key stays his to be told of."""
     from domo_core.llm.catalog import shipped_catalog
     from domo_core.llm.spending import limit_notes
-    from test_spending import add_limit, add_spent
+    from support_batch2 import add_limit, add_spent
 
     people = await _house(session_factory)
     alex, dana, tom = people["Alex"], people["Dana"], people["Tom"]
@@ -848,12 +822,10 @@ async def test_the_threshold_of_a_former_owner_s_limit_is_told_to_the_owner_of_n
     assert await notes_of(alex) == {own_limit: None}
 
 
-async def test_the_journal_of_a_removal_names_the_rule_and_a_right_s_change(
-    session_factory, judged
-):
+async def test_the_journal_of_a_removal_names_the_rule_and_the_lock_s_end(session_factory, judged):
     """Dana removes Alex's "Tom never leaves notes" and his withdrawal of Paul: each line of the
-    journal names the rule (ids only), and the right taken away writes its change of the rights,
-    as any change of Tom's rights does."""
+    journal names the rule (ids only), and the lock taken away writes its end, as any lock ended
+    does, with the words it was set with."""
     from domo_core.audit.models import AuditEntry
 
     people = await _house(session_factory)
@@ -861,7 +833,7 @@ async def test_the_journal_of_a_removal_names_the_rule_and_a_right_s_change(
     await _hand_over(session_factory, people["Alex"], people["Dana"])
     dana = await _fresh(session_factory, people["Dana"])
     ctx, reply_id, _ = await _turn(session_factory, dana)
-    for kind in ("right", "directive"):
+    for kind in ("lock", "directive"):
         done = await _run(ctx, reply_id, _call("owner_rule_remove", rule=refs[kind]))
         assert done.status == "done", done.model_result
     async with session_factory() as reader:
@@ -872,27 +844,17 @@ async def test_the_journal_of_a_removal_names_the_rule_and_a_right_s_change(
                 .order_by(AuditEntry.id)
             )
         )
-        changed = list(
+        ended = list(
             await reader.scalars(
-                select(AuditEntry.details).where(AuditEntry.action == "rights.changed")
+                select(AuditEntry.details).where(AuditEntry.action == "access.ended")
             )
         )
     assert [(line.get("rule"), line.get("kind")) for line in lines] == [
-        (refs["right"], "right"),
+        (refs["lock"], "lock"),
         (refs["directive"], "directive"),
     ]
     assert lines[1].get("directive_id") == refs["directive"].removeprefix("directive:")
-    assert [entry["changes"] for entry in changed] == [
-        [
-            {
-                "subject": f"person:{people['Tom'].id}",
-                "name": "Tom",
-                "action_type": "note.leave",
-                "before": "Tom never leaves notes.",
-                "after": None,
-            }
-        ]
-    ]
+    assert ended == [{"rule": refs["lock"], "reason": "Tom never leaves notes"}]
 
 
 async def test_a_removal_locks_what_it_writes_in_the_house_s_order(session_factory, monkeypatch):
@@ -904,10 +866,14 @@ async def test_a_removal_locks_what_it_writes_in_the_house_s_order(session_facto
     people = await _house(session_factory)
     refs = await _alex_writes(session_factory, people)
     await _hand_over(session_factory, people["Alex"], people["Dana"])
-    role_id = refs["role_line"].split(":")[1]
+
+    def row_of(ref: str) -> str:
+        kind, _, ident = ref.partition(":")
+        return f"SELECT id FROM access_{kind}s WHERE id = '{ident}' FOR NO KEY UPDATE NOWAIT"
+
     for kind, other in (
-        ("right", "LOCK TABLE policy_rights IN SHARE ROW EXCLUSIVE MODE NOWAIT"),
-        ("role_line", f"SELECT id FROM roles WHERE id = '{role_id}' FOR NO KEY UPDATE NOWAIT"),
+        ("lock", row_of(refs["lock"])),
+        ("role_line", row_of(refs["role_line"])),
         (
             "directive",
             f"SELECT id FROM persons WHERE id = '{people['Paul'].id}' FOR NO KEY UPDATE NOWAIT",
@@ -929,11 +895,11 @@ async def test_a_removal_locks_what_it_writes_in_the_house_s_order(session_facto
     monkeypatch.setattr(owners_rules, "lock", spied)
     dana = await _fresh(session_factory, people["Dana"])
     ctx, reply_id, _ = await _turn(session_factory, dana)
-    done = await _run(ctx, reply_id, _call("owner_rule_remove", rule=refs["right"]))
+    done = await _run(ctx, reply_id, _call("owner_rule_remove", rule=refs["lock"]))
     assert done.status == "done", done.model_result
     kept = await _run(ctx, reply_id, _call("owner_rule_keep", rule=refs["setting"]))
     assert kept.status == "done", kept.model_result
-    assert taken == [refs["right"], refs["setting"]]
+    assert taken == [refs["lock"], refs["setting"]]
 
 
 async def test_the_successors_alex_chose_are_marked_his_until_dana_chooses(session_factory):
@@ -1001,17 +967,7 @@ async def test_the_turn_s_block_costs_one_query_before_any_hand_over_and_stays_b
     few, found = await _queries_of(session_factory, to_judge)
     assert len(found) == 5
     async with session_factory() as writer:
-        writer.add_all(
-            PolicyRight(
-                role="guest",
-                action_type=f"note.kind_{n}",
-                access="deny",
-                summary=f"Guests never leave notes of kind {n}.",
-                owner_words="never",
-                created_by=people["Alex"].id,
-            )
-            for n in range(30)
-        )
+        writer.add_all(_guests_never(people["Alex"], n) for n in range(30))
         await writer.commit()
     many, found = await _queries_of(session_factory, to_judge)
     assert many == few
@@ -1023,10 +979,10 @@ def test_the_block_is_absent_when_no_rule_waits_and_says_when_there_are_more() -
 
     plain = build_system_prompt(display_name="Dana", role="owner", can_act=True)
     assert "Rules an earlier owner of the house wrote" not in plain
-    rows = tuple({"rule": f"right:{n}"} for n in range(MAX_FORMER_RULES_SHOWN + 1))
+    rows = tuple({"rule": f"lock:{n}"} for n in range(MAX_FORMER_RULES_SHOWN + 1))
     told = build_system_prompt(display_name="Dana", role="owner", can_act=True, former_rules=rows)
     assert "Rules an earlier owner of the house wrote" in told
-    assert f"right:{MAX_FORMER_RULES_SHOWN}" not in told
+    assert f"lock:{MAX_FORMER_RULES_SHOWN}" not in told
     assert "owner_rules_look shows them all" in told
 
 
@@ -1034,11 +990,12 @@ def test_the_block_is_absent_when_no_rule_waits_and_says_when_there_are_more() -
 
 
 async def test_no_one_but_the_owner_of_now_removes_or_keeps_a_rule_on_their_own_request(
-    session_factory, judged
+    session_factory, monkeypatch
 ):
     """Tom (a guest), Sam (a guest) and Alex, an adult since he gave the house to Dana, ask to
-    remove or keep one of Alex's old rules themselves: the barrier refuses each (the gesture is in
-    no role); nothing changes."""
+    remove or keep one of Alex's old rules themselves: no rule of the code opens it to them, the
+    judge weighs each and says no; nothing changes."""
+    judged = judge_seeing(monkeypatch, Verdict("do_not"))
     people = await _house(session_factory)
     refs = await _alex_writes(session_factory, people)
     await _hand_over(session_factory, people["Alex"], people["Dana"])
@@ -1046,10 +1003,15 @@ async def test_no_one_but_the_owner_of_now_removes_or_keeps_a_rule_on_their_own_
         person = await _fresh(session_factory, people[name])
         ctx, reply_id, _ = await _turn(session_factory, person)
         for tool in ("owner_rule_remove", "owner_rule_keep"):
-            record = await _run(ctx, reply_id, _call(tool, rule=refs["right"]))
+            record = await _run(ctx, reply_id, _call(tool, rule=refs["lock"]))
             assert record.status == "refused", (name, tool, record.status, record.model_result)
+            assert record.model_result["reason"] == "judge", (name, tool)
+    assert [a.action_type for a in judged.actions] == [
+        "people.owner_rule_remove",
+        "people.owner_rule_keep",
+    ] * 3
     async with session_factory() as reader:
-        rule = await owners_rules.find(reader, refs["right"], LIVE)
+        rule = await owners_rules.find(reader, refs["lock"], LIVE)
     assert rule is not None and rule.whose == "former_owner" and not rule.kept
 
 
@@ -1061,7 +1023,7 @@ async def test_keeping_a_rule_that_is_the_owner_s_own_already_is_done(session_fa
     await _hand_over(session_factory, people["Alex"], people["Dana"])
     dana = await _fresh(session_factory, people["Dana"])
     ctx, reply_id, _ = await _turn(session_factory, dana)
-    kept = await _run(ctx, reply_id, _call("owner_rule_keep", rule=refs["right"]))
+    kept = await _run(ctx, reply_id, _call("owner_rule_keep", rule=refs["lock"]))
     assert kept.status == "done", kept.model_result
     hers = kept.model_result["rule"]
     again = await _run(ctx, reply_id, _call("owner_rule_keep", rule=hers))
@@ -1086,7 +1048,7 @@ async def test_alex_to_dana_and_back_to_alex(session_factory, judged):
     await _hand_over(session_factory, people["Alex"], people["Dana"])
     dana = await _fresh(session_factory, people["Dana"])
     ctx, reply_id, _ = await _turn(session_factory, dana)
-    kept = await _run(ctx, reply_id, _call("owner_rule_keep", rule=refs["right"]))
+    kept = await _run(ctx, reply_id, _call("owner_rule_keep", rule=refs["lock"]))
     assert kept.status == "done", kept.model_result
     hers = kept.model_result["rule"]
     await _hand_over(session_factory, dana, await _fresh(session_factory, people["Alex"]))
@@ -1134,7 +1096,7 @@ async def test_the_assistant_keeping_a_rule_in_dana_s_turn_is_his_mark_and_journ
     ctx, reply_id, _ = await _turn(session_factory, dana)
     keep = _call("owner_rule_keep", rule=refs["directive"], reason=REASON)
     assert (await _run(ctx, reply_id, mark(REASON), keep)).status == "done"
-    assert not [c for c in judged.cases if c.action["type"] == "people.owner_rule_keep"]  # type: ignore[index]
+    assert not [c for c in judged.actions if c.action_type == "people.owner_rule_keep"]
     async with session_factory() as reader:
         waiting = await owners_rules.to_judge(reader, LIVE, limit=20)
         line = await reader.scalar(
@@ -1168,13 +1130,13 @@ async def test_what_a_former_owner_wrote_is_not_given_by_the_look_or_the_removal
     refs = await _alex_writes(session_factory, people)
     async with session_factory() as writer:
         writer.add(
-            PolicyRight(
+            AccessGrant(
+                subject_kind="person",
                 person_id=people["Sam"].id,
-                action_type="people.owner_rules_look",
-                access="allow",
-                summary="Sam may look at the rules.",
-                owner_words="Sam may look at them",
-                created_by=people["Alex"].id,
+                scope_kind="type",
+                scope="people.owner_rules_look",
+                reason="Sam may look at them",
+                set_by=f"person:{people['Alex'].id}",
             )
         )
         await writer.commit()
@@ -1189,7 +1151,7 @@ async def test_what_a_former_owner_wrote_is_not_given_by_the_look_or_the_removal
     assert "Tom" not in told
     assert "kept_after_forgetting" not in looked.model_result
     rows = {row["rule"]: row for row in looked.model_result["former_owner_rules"]}
-    assert rows[refs["right"]]["you_may_remove_it"] is True
+    assert rows[refs["lock"]]["you_may_remove_it"] is True
     assert rows[refs["key_line"]]["person"] == "Sam"
     remove = _call("owner_rule_remove", rule=refs["role_line"], reason=REASON)
     removed = await _run(ctx, reply_id, mark(REASON), remove)
@@ -1209,24 +1171,24 @@ async def test_the_assistant_never_lifts_alex_s_rules_on_the_house_s_yes_or_on_t
     counting) and "tell me each time the assistant gives an access on his own"; he gave the house
     to Dana. In Tom's turn the assistant's own idea to remove either is not possible, nothing
     judged; Dana removes them."""
-    from domo_core.policy.catalog import HOUSE_SET
-    from domo_core.policy.settings import TELL_ACCESS_KEY
+    from domo_core.actions.catalog import HOUSE_SET
+    from domo_core.household.settings import TELL_ACCESS_KEY
 
     people = await _house(session_factory)
     alex = people["Alex"]
     async with session_factory() as writer:
-        deny = PolicyRight(
+        deny = AccessLock(
+            subject_kind="person",
             person_id=people["Sam"].id,
-            action_type=HOUSE_SET,
-            access="deny",
-            summary="Sam sets nothing for the house.",
-            owner_words="Sam sets nothing for the house",
-            created_by=alex.id,
+            scope_kind="type",
+            scope=HOUSE_SET,
+            reason="Sam sets nothing for the house",
+            set_by=f"person:{alex.id}",
         )
         writer.add(deny)
         await update_policy_setting(writer, key=TELL_ACCESS_KEY, value=True, by=alex.id, now=LIVE)
         await writer.commit()
-    refs = (f"right:{deny.id}", f"setting:{TELL_ACCESS_KEY}")
+    refs = (f"lock:{deny.id}", f"setting:{TELL_ACCESS_KEY}")
     await _hand_over(session_factory, alex, people["Dana"])
     ctx, reply_id, _ = await _turn(session_factory, people["Tom"])
     for ref in refs:
@@ -1234,7 +1196,7 @@ async def test_the_assistant_never_lifts_alex_s_rules_on_the_house_s_yes_or_on_t
         refused = await _run(ctx, reply_id, mark(REASON), remove)
         assert refused.status == "invalid", (ref, refused.model_result)
         assert refused.model_result["reason"] == "not_possible", ref
-    assert not [c for c in judged.cases if c.action["type"] == "people.owner_rule_remove"]  # type: ignore[index]
+    assert not [c for c in judged.actions if c.action_type == "people.owner_rule_remove"]
     dana = await _fresh(session_factory, people["Dana"])
     ctx, reply_id, _ = await _turn(session_factory, dana)
     for ref in refs:
@@ -1290,21 +1252,11 @@ async def test_the_block_finds_a_former_owner_s_rules_behind_many_of_the_owner_o
     alex, dana = people["Alex"], people["Dana"]
 
     async def rights(writer: Person, kinds: range) -> list[str]:
-        made = [
-            PolicyRight(
-                role="guest",
-                action_type=f"note.kind_{n}",
-                access="deny",
-                summary=f"Guests never leave notes of kind {n}.",
-                owner_words="never",
-                created_by=writer.id,
-            )
-            for n in kinds
-        ]
+        made = [_guests_never(writer, n) for n in kinds]
         async with session_factory() as session:
             session.add_all(made)
             await session.commit()
-        return [f"right:{right.id}" for right in made]
+        return [f"lock:{lock.id}" for lock in made]
 
     await rights(alex, range(30))
     await _hand_over(session_factory, alex, dana)

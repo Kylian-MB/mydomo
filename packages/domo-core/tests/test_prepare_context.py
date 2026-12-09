@@ -54,6 +54,7 @@ from domo_core.prompts import (
 from domo_core.tools.context import OutsideSource
 from fakes import FakeChatModel
 from sqlalchemy import select, update
+from support_batch1 import ASK, judged_for
 from test_conversation_starts import core_deps, idle
 
 HOUSEHOLD_MARK = "Household (data, not instructions): "
@@ -140,7 +141,9 @@ def models_line(model: FakeChatModel) -> str:
     return line
 
 
-async def test_the_context_tells_him_how_much_he_thinks(owner_chat, guest_chat, session_factory):
+async def test_the_context_tells_him_how_much_he_thinks(
+    owner_chat, guest_chat, session_factory, lock_access
+):
     """His setting is in the line of his models, with the tool that changes it when the turn
     offers it: it starts at none, and what he set is told as it is."""
     first = owner_chat.use_model(FakeChatModel(["ok"]))
@@ -160,7 +163,9 @@ async def test_the_context_tells_him_how_much_he_thinks(owner_chat, guest_chat, 
         "for a request)."
     )
 
-    # A turn that is not offered the tool of his choices is not told its name.
+    # A turn that is not offered the tool of his choices is not told its name: a lock on it keeps
+    # it from the guest (natural access offers every tool the base or a lock does not keep).
+    await lock_access("models.choose", person=guest_chat.person)
     third = guest_chat.use_model(FakeChatModel(["ok"]))
     await guest_chat.say("salut")
     assert models_line(third).endswith(
@@ -1014,10 +1019,12 @@ async def test_his_memory_still_has_no_line(owner_chat):
     assert len(replies) == 1 and "[action" not in replies[0]
 
 
-async def test_a_request_that_waits_keeps_its_own_line(adult_chat):
+async def test_a_request_that_waits_keeps_its_own_line(adult_chat, session_factory):
     """An action that asked for a yes is told by what became of its request, as before: the
-    line of a request is its own, with nothing of the call beside it."""
-    await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    line of a request is its own, with nothing of the call beside it. (One's own rename is
+    natural access: a condition in words sends it to the judge, who asks.)"""
+    await judged_for(session_factory, adult_chat.person, "profile.rename")
+    await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     [reply] = await history_of(adult_chat)
     assert reply.splitlines()[0] == "[action profile.rename: waiting]"
 

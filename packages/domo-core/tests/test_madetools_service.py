@@ -285,7 +285,6 @@ async def test_an_action_kind_is_kept_with_its_risks(session):
             action_type="made.say_hello",
             costs=False,
             facts={"what": "text"},
-            default_roles=["owner"],
             description="says hello",
         )
     )

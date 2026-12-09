@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from domo_common.gatekeeper_api import OpenAddress
 from domo_common.sandbox_api import Machine, RunRequest, RunResult, ScanFinding
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.db import SessionFactory
 from domo_core.llm.types import ChatMessage, ChatModel
 from domo_core.madetools.build_writes import UNSETTLED
@@ -34,7 +35,6 @@ from domo_core.madetools.launch import LaunchDeps
 from domo_core.madetools.models import MadeTool
 from domo_core.madetools.risks import read_operations
 from domo_core.madetools.settings import starts
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel, FakeRefused, FakeSandbox
 

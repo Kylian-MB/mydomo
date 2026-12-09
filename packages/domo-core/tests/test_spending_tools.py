@@ -20,13 +20,13 @@ from domo_common.gatekeeper_api import ProviderRoute, SecretRequestCreate
 from domo_common.i18n import t
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY, needs_the_judge
 from domo_core.llm.models import Provider, ProviderModel, ProviderUser
 from domo_core.llm.picker import ModelPicker
 from domo_core.llm.provider_keys import binding_for
 from domo_core.llm.real_spend import ANTHROPIC_VERSION, correct_factor, real_spend_supported
 from domo_core.llm.refresh import CATALOG_ROUTE, RATES_ROUTE
 from domo_core.llm.spending_models import ExchangeRate, ModelCall, RealSpend
-from domo_core.policy.catalog import DEFAULT_POLICY, needs_the_judge
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS, InvalidArguments
 from fakes import LISTED_MODELS, FakeChatModel, FakeModelLister, fake_factory
@@ -367,7 +367,9 @@ async def test_an_admin_key_reads_the_real_anthropic_spend(adult_chat, gk_mock, 
     assert 'data-key-status="checked"' in again.text and len(report.calls) == 2
 
 
-async def test_a_child_s_admin_key_is_opened_from_their_card_once(child_chat, adult_chat, gk_mock):
+async def test_a_child_s_admin_key_is_opened_for_them_at_once(child_chat, gk_mock):
+    # Their own key is theirs: nothing in code asks an adult's yes for a child any more (design
+    # of step 3, part 3.8), and the form opens for them in their answer, as for an adult.
     key = await add_key(
         child_chat.server.session_factory,
         child_chat.person.id,
@@ -375,17 +377,7 @@ async def test_a_child_s_admin_key_is_opened_from_their_card_once(child_chat, ad
         base_url="https://api.openai.com/v1",
     )
     reply = await child_chat.say_with_tool("key_admin", {"key": key.id})
-    assert reply.actions == [{"tool": "key_admin", "status": "waiting"}]
-    cid = reply.pending_confirmation_id
-    answer = await adult_chat.post(f"/confirmations/{cid}/approve")
-    assert 'data-outcome="executed"' in answer.text
-    # The form is the child's: nothing is asked of the vault until they press the button.
-    assert not gk_mock.secret_requests.called and "/vault/r/" not in answer.text
-    page = (await child_chat.get("/chat")).text
-    button = f"/chat/key/{key.id}/admin/form?confirmation={cid}"
-    assert f'hx-post="{button}"' in page.replace("&amp;", "&")
-    form = await child_chat.post(button)
-    assert form.status_code == 200 and 'src="/vault/r/token-req1"' in form.text
+    assert reply.actions == [{"tool": "key_admin", "status": "done"}]
     assert (
         SecretRequestCreate.model_validate_json(
             gk_mock.secret_requests.calls.last.request.content
@@ -410,7 +402,7 @@ async def test_a_child_s_admin_key_is_opened_from_their_card_once(child_chat, ad
         )
 
     report = gk_mock.router.get(f"/llm/{key.id}-admin/organization/costs").mock(side_effect=costs)
-    status_url = Card(uuid.uuid4(), "", form.text).status_url_after_fulfilment(gk_mock)
+    status_url = Card(uuid.uuid4(), "", reply.cards_html).status_url_after_fulfilment(gk_mock)
     checked = await child_chat.get(status_url)
     assert 'data-key-status="checked"' in checked.text
     asked = report.calls[0].request
@@ -421,8 +413,6 @@ async def test_a_child_s_admin_key_is_opened_from_their_card_once(child_chat, ad
             await reader.execute(select(RealSpend.usd).where(RealSpend.provider_id == key.id))
         ).scalars()
         assert usd == Decimal("0.06")
-    # One yes, one admin key: the key is saved, so the button opens nothing more.
-    assert (await child_chat.post(button)).status_code == 403
 
 
 async def test_google_has_no_real_spend(adult_chat, gk_mock):

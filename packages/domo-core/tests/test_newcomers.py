@@ -15,7 +15,7 @@ from domo_core.llm.newcomers import (
 )
 from domo_core.llm.spending_models import ExchangeRate, KeyNewcomer, ModelCall
 from sqlalchemy import delete, func, select, text
-from test_spending import add_key
+from support_batch2 import add_key
 
 
 async def add_person(

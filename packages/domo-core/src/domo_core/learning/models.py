@@ -8,7 +8,7 @@ holds no judgement of anyone: ``by_person_id`` is who refused, undid or complain
 says the judge or the assistant himself did, both empty is the code (an expiry, a failure).
 ``of_domo`` says the thing that went wrong was his idea, act, request or verdict;
 ``about_person_id`` whose request or turn it was. ``subject_key`` is what the action was about
-(``policy.subjects``), ``reason`` a short plain line (300 characters at most, never a secret) and
+(``actions.subjects``), ``reason`` a short plain line (300 characters at most, never a secret) and
 ``asked_why_at`` when someone was asked why (never twice).
 
 A person's deletion takes the facts about them and only empties the place of whoever else acted.

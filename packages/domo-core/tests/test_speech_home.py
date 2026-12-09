@@ -8,6 +8,7 @@ from typing import Any, cast
 import pytest
 from domo_core.accounts.models import Person
 from domo_core.channels.voice.deps import MeteredSpeechOpener
+from domo_core.household.settings import PolicySettings
 from domo_core.llm import choice, router
 from domo_core.llm.catalog import UNKNOWN_PRICES, shipped_catalog
 from domo_core.llm.models import Provider, ProviderModel, ProviderUser
@@ -26,7 +27,6 @@ from domo_core.llm.speech.home import (
 )
 from domo_core.llm.speech.metered import MeteredSpeech
 from domo_core.llm.speech.routes import speech_route
-from domo_core.policy.settings import PolicySettings
 from fakes import FakeModelLister
 from sqlalchemy import func, select
 

@@ -17,9 +17,9 @@ import pytest
 from api_support import ApiPilot
 from chat_support import ChatPilot
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.roles import Actor
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.prompts import build_system_prompt
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.registry import TOOLS

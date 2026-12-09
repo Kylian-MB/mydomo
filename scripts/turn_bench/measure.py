@@ -95,7 +95,9 @@ class Rows:
     of a turn). ``begins`` are the operations the programs began (``tool``, ``operation``,
     ``at``: the audit's own lines, names only) and ``reply`` the words of the turn (``None``:
     not read). ``other_logs`` are the logs of the pass of the other services that time their
-    steps, by service."""
+    steps, by service. ``verdicts`` are the judge's verdicts kept in the pass (``case``,
+    ``verdict``, ``reason``, ``fallback``, ``action_type``, ``at``), and an action's ``seen``
+    what its call was on (``conversation.seen``: short values only)."""
 
     asked_at: float
     ended_at: float | None
@@ -108,6 +110,7 @@ class Rows:
     begins: Sequence[Row] = ()
     reply: str | None = None
     other_logs: Mapping[str, str] = field(default_factory=dict[str, str])
+    verdicts: Sequence[Row] = ()
 
 
 def expected_of(text: str) -> dict[str, str]:
@@ -566,6 +569,8 @@ def measured(
                 "tool": action.get("tool"),
                 "status": action.get("status"),
                 "at": round(_number(action, "at") - rows.asked_at, 3),
+                # What the call was on (third check V4): the bench's own house, nobody real.
+                "seen": action.get("seen"),
             }
             for action in sorted(rows.actions, key=lambda action: _number(action, "at"))
         ],
@@ -573,6 +578,18 @@ def measured(
         # pass did not act is read there, as in a replay turn (``run.turn_read``).
         "reply": reply_shown(rows.reply),
         "operations": operations_of(rows),
+        # Each verdict of the judge in the pass, with its why (third check V4).
+        "verdicts": [
+            {
+                "case": verdict.get("case_kind"),
+                "verdict": verdict.get("verdict"),
+                "reason": verdict.get("reason"),
+                "fallback": verdict.get("fallback"),
+                "action_type": verdict.get("action_type"),
+                "at": round(_number(verdict, "at") - rows.asked_at, 3),
+            }
+            for verdict in rows.verdicts
+        ],
         "timings": [
             *read_timings(rows.log, "core"),
             *(

@@ -13,6 +13,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Request
 
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import PolicyTables
 from domo_core.config import CoreSettings
 from domo_core.conversation.prepare import TurnDeps, made_tool_finder
 from domo_core.conversation.service import Conversation
@@ -20,7 +21,6 @@ from domo_core.gatekeeper_client import GatekeeperClient
 from domo_core.llm.factory import ModelFactory
 from domo_core.llm.listing import ModelLister
 from domo_core.memory.embedder import NO_EMBEDDER
-from domo_core.policy.catalog import PolicyTables
 from domo_core.texts.card_heads import card_head_writing
 from domo_core.texts.scheduler import TextWriting
 from domo_core.tools.registry import InternalTool

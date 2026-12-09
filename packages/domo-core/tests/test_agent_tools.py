@@ -14,6 +14,7 @@ from typing import cast
 import anyio
 import domo_core
 import pytest
+from domo_core.actions.catalog import OWNER_ONLY_ACTIONS, PEOPLE_GESTURES
 from domo_core.chat.agent import (
     MAX_CALLS_PER_ANSWER,
     TOGETHER_AT_ONCE,
@@ -38,7 +39,6 @@ from domo_core.llm.types import (
     ToolResult,
 )
 from domo_core.people import whose
-from domo_core.policy.catalog import OWNER_ONLY_ACTIONS, PEOPLE_GESTURES
 from domo_core.tools.people_tools import BETWEEN_PEOPLE
 from domo_core.tools.registry import TOOLS as REGISTRY
 from fakes import DEFAULT_USAGE, FakeChatModel, FixedModels

@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from domo_common.sandbox_api import RunRequest, RunResult
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.madetools import starters as starters_module
 from domo_core.madetools.checks import CheckDeps
 from domo_core.madetools.handover import wake_for as real_wake_for
@@ -28,7 +29,6 @@ from domo_core.madetools.starters import (
     starters_pass,
     take_starter,
 )
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.prompts import ToolWake
 from domo_core.sandbox_client import SandboxUnavailable
 from fakes import FakeChatModel, FakeModelFactory, FakeSandbox

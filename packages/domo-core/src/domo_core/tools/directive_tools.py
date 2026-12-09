@@ -23,13 +23,13 @@ from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import directives, made_roles, records, whose
 from domo_core.people.acts import note_act
 from domo_core.people.models import OwnerDirective
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.roles import Actor
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH, InvalidDisplayName
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.people_tools import record_named

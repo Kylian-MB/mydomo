@@ -85,6 +85,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from domo_common.gatekeeper_api import OpenAddress
+from domo_core.actions.catalog import NO_RISK
 from domo_core.chat.agent import ActionRecord, TextDelta, run_turn
 from domo_core.conversation.prepare import PLAN_MARKER, TOOL_MARKER
 from domo_core.llm.catalog import UNKNOWN_PRICES, Prices
@@ -117,7 +118,6 @@ from domo_core.madetools.risks import (
 )
 from domo_core.madetools.schema import schema_problem, unsupported
 from domo_core.madetools.settings import starts
-from domo_core.policy.catalog import NO_RISK
 from domo_core.prompts import (
     BeingBuilt,
     DuePlan,

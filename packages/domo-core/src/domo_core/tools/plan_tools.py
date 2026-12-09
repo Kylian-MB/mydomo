@@ -6,7 +6,7 @@ turn). Each tool sees and changes that person's own plans only: someone else's p
 of a plan that no longer waits, is ``not_found``.
 
 They are everyone's, a guest's too, and nothing about them is judged or shown
-(``policy.catalog.SILENT_ACTIONS``): setting a plan changes nothing by itself, and what Domo does
+(``actions.catalog.SILENT_ACTIONS``): setting a plan changes nothing by itself, and what Domo does
 once it is due is checked then, with the rights of that day (spec 6.9). The model reads the result
 of each call, or why it was refused, in the turn.
 
@@ -46,9 +46,12 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools.models import ToolBuild
 from domo_core.memory.service import (
@@ -73,15 +76,12 @@ from domo_core.plans.service import (
     make,
     waiting_plan_of,
 )
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import load_policy_settings
 from domo_core.text import is_plain_line
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome, acts_alone
 from domo_core.tools.notes import MAX_NOTE_LENGTH, exact_text_in
 
 # What a call leaves under the reply: a card nobody reads (the plans are never shown,
-# ``policy.catalog.SILENT_ACTIONS``).
+# ``actions.catalog.SILENT_ACTIONS``).
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 _UTC: Final = ZoneInfo("UTC")
 SECRET_REFUSED: Final = (

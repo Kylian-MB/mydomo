@@ -6,23 +6,23 @@ import json
 from dataclasses import replace
 from typing import Any
 
+from access_support import reply_in
+from domo_core.access.actor import Actor
+from domo_core.access.decide import Verdict
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.chat.models import MessageAction
-from domo_core.confirmations.judge import Judgement
 from domo_core.confirmations.service import decide_confirmation, requester_context
 from domo_core.conversation import execution as execution_module
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.learning import undone as undone_module
 from domo_core.learning.models import WentWrong
 from domo_core.llm.types import JsonObject, ToolCall, ToolDefinition
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.models import PolicyRight
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import ToolContext, ToolOutcome
 from sqlalchemy import select
-from test_concerned_person import _conversation_of, _judge, _people, _reply_in, _turn
-from test_memory_tools import BOILER
+from support_batch3 import BOILER
+from test_concerned_person import _conversation_of, _judge, _people, _turn
 from test_own_idea import invite
 
 UNDOES = "undoes"
@@ -67,7 +67,7 @@ async def his_plan(session_factory: Any, alex: Person) -> str:
 
 
 async def test_cancelling_a_plan_he_set_alone_tells_him_and_notes_it(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     plan_id = await his_plan(session_factory, alex)
     plan_set = await action_of(session_factory, "plan.set")
     assert (plan_set.by_domo, plan_set.idea_reason) == (False, HIS_REASON)
@@ -92,7 +92,7 @@ async def test_cancelling_a_plan_he_set_alone_tells_him_and_notes_it(session_fac
 
 
 async def test_his_own_undoing_is_not_a_mistake(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     plan_id = await his_plan(session_factory, alex)
     ctx, reply_id, _ = await _turn(
         session_factory, alex, reply_message_id=None, turn_reason="the trip was called off"
@@ -109,7 +109,7 @@ async def test_his_own_undoing_is_not_a_mistake(session_factory):
 
 
 async def test_forgetting_a_memory_a_person_asked_him_to_keep_is_nothing(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     ctx, reply_id, _ = await _turn(session_factory, alex, said="Remember the boiler whistles.")
     kept = await handle_tool_call(
         call("memory_keep", BOILER),
@@ -159,7 +159,7 @@ class _Close:
 
 async def opened_by_him_for(session_factory: Any, person: Person) -> MessageAction:
     """An address the assistant opened as his own act, in ``person``'s conversation."""
-    reply_id = await _reply_in(session_factory, await _conversation_of(session_factory, person))
+    reply_id = await reply_in(session_factory, await _conversation_of(session_factory, person))
     async with session_factory() as writer:
         opened = MessageAction(
             message_id=reply_id,
@@ -176,7 +176,7 @@ async def opened_by_him_for(session_factory: Any, person: Person) -> MessageActi
 
 
 async def test_closing_an_address_he_opened_is_noted_under_the_address(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), ("Sam", "guest"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Sam", "guest"))
     alex, sam = people["Alex"], people["Sam"]
     opened = await opened_by_him_for(session_factory, sam)
     ctx, reply_id, _ = await _turn(session_factory, alex, said="Close the box, please.")
@@ -197,7 +197,7 @@ async def test_closing_an_address_he_opened_is_noted_under_the_address(session_f
 
 
 async def test_an_undoing_that_fails_undoes_nothing(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"))
     alex = people["Alex"]
     await opened_by_him_for(session_factory, alex)
     ctx, reply_id, _ = await _turn(session_factory, alex, said="Close the box, please.")
@@ -225,8 +225,8 @@ class _Open(_Close):
 async def test_an_undoing_counts_once_against_the_latest_thing_done(session_factory, monkeypatch):
     # R54: he opens it, Alex closes it (his undone), Alex opens it again himself, then closes it
     # again: the second close undoes Alex's own opening, not his.
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
-    _judge(monkeypatch, Judgement("do", "their own box"))
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
+    _judge(monkeypatch, Verdict("do", reason="their own box"))
     opened = await opened_by_him_for(session_factory, alex)
     tools = {"close_it": _Close(), "open_it": _Open()}
     record = None
@@ -241,7 +241,7 @@ async def test_an_undoing_counts_once_against_the_latest_thing_done(session_fact
 
 
 async def test_a_plan_he_set_that_the_person_changed_is_theirs_to_cancel(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     plan_id = await his_plan(session_factory, alex)
     ctx, reply_id, _ = await _turn(session_factory, alex, said="Make it about the tickets.")
     changed = await handle_tool_call(
@@ -269,22 +269,6 @@ async def _invited_by(session_factory: Any, person: Person) -> MessageAction:
     return invited
 
 
-async def _may_invite(session_factory: Any, owner: Person, person: Person) -> None:
-    """The owner opens inviting to ``person`` (in no role: ruling 14)."""
-    async with session_factory() as writer:
-        writer.add(
-            PolicyRight(
-                person_id=person.id,
-                action_type="household.invite",
-                access="allow",
-                summary="Dana may invite.",
-                owner_words="Dana may invite",
-                created_by=owner.id,
-            )
-        )
-        await writer.commit()
-
-
 async def _cancelled_by(session_factory: Any, person: Person) -> Any:
     ctx, reply_id, _ = await _turn(session_factory, person, said="Tom is not coming after all.")
     record = await handle_tool_call(
@@ -296,44 +280,31 @@ async def _cancelled_by(session_factory: Any, person: Person) -> Any:
 
 async def test_changing_one_s_own_mind_is_no_mistake_of_his(session_factory, monkeypatch):
     # R53: the person's own request, let through by the judge, undone by the same person.
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
-    _judge(monkeypatch, Judgement("do", "they invite friends often"))
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
+    _judge(monkeypatch, Verdict("do", reason="they invite friends often"))
     await _invited_by(session_factory, alex)
     record = await _cancelled_by(session_factory, alex)
     assert UNDOES not in record.model_result
     assert await facts(session_factory) == []
 
 
-async def test_someone_else_undoing_what_the_judge_let_through_is_a_wrong_verdict(
+async def test_a_judged_act_someone_else_undoes_marks_the_verdict_undone(
     session_factory, monkeypatch
 ):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
-    alex, dana = people["Alex"], people["Dana"]
-    await _may_invite(session_factory, alex, dana)
-    _judge(monkeypatch, Judgement("do", "Dana invites friends often"))
-    invited = await _invited_by(session_factory, dana)
-    record = await _cancelled_by(session_factory, alex)
-    told = str(record.model_result[UNDOES])
-    assert told.startswith("this undoes what your judge had let through on ")
-    assert told.endswith(": household.invite") and "Dana" not in told
-    [fact] = await facts(session_factory)
-    assert (fact.kind, fact.action_id, fact.subject_key) == (
-        "wrong_verdict",
-        invited.id,
-        "invitee:tom",
-    )
-    assert (fact.by_person_id, fact.about_person_id, fact.of_domo) == (alex.id, dana.id, False)
+    # Review C2 (minor): what came of the verdict is kept with it (``AccessVerdict.outcome``):
+    # Alex's invitation, let through by the judge's model, undone by Dana.
+    from access_support import judge_with
+    from domo_core.access.models import AccessVerdict
 
-
-async def test_a_verdict_the_judge_did_not_give_is_no_wrong_verdict(session_factory, monkeypatch):
-    # A silent judge's fallback let it through: no verdict of his was wrong.
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
-    await _may_invite(session_factory, people["Alex"], people["Dana"])
-    _judge(monkeypatch, Judgement("do", fallback="timeout"))
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
+    judge_with(monkeypatch, Verdict("do", reason="they invite friends often"), keeps=True)
     await _invited_by(session_factory, people["Dana"])
     record = await _cancelled_by(session_factory, people["Alex"])
-    assert UNDOES not in record.model_result
-    assert await facts(session_factory) == []
+    assert UNDOES in record.model_result
+    async with session_factory() as reader:
+        kept = (await reader.scalars(select(AccessVerdict))).all()
+    assert [(row.verdict, row.outcome) for row in kept] == [("do", "undone")]
+    assert kept[0].outcome_at is not None
 
 
 # --- his invitation: a promotion confirms it, a removal or a cancel undoes it -------------------
@@ -358,7 +329,7 @@ async def test_promoting_someone_he_invited_is_noted_as_undone(session_factory, 
     # R55 left the invitation out, at a cost: a role given at the invitation and changed later
     # was not noted. A change of role now undoes the role his invitation gave.
     alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
-    _judge(monkeypatch, Judgement("do", "a friend of the house"))
+    _judge(monkeypatch, Verdict("do", reason="a friend of the house"))
     invited = await _his_invitation(session_factory, alex)
     await _tom_joined(session_factory)
     ctx, reply_id, _ = await _turn(session_factory, alex, said="Tom stays: make him an adult.")
@@ -377,7 +348,7 @@ async def test_removing_someone_he_invited_matches_by_the_invitee_s_name(
     session_factory, monkeypatch
 ):
     alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
-    _judge(monkeypatch, Judgement("do", "a friend of the house"))
+    _judge(monkeypatch, Verdict("do", reason="a friend of the house"))
     invited = await _his_invitation(session_factory, alex)
     await _tom_joined(session_factory)
     ctx, reply_id, _ = await _turn(session_factory, alex, said="Tom has to go.")
@@ -398,11 +369,15 @@ async def test_removing_someone_he_invited_matches_by_the_invitee_s_name(
 async def test_cancelling_his_invitation_after_a_yes_counts_when_it_runs(
     session_factory, monkeypatch
 ):
-    # R56: the cancel waits for Alex's yes, then runs: it undid his invitation all the same.
-    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
-    _judge(monkeypatch, Judgement("do", "a friend of the house"), Judgement("yes", "sure?"))
+    # R56: Dana's cancel waits for the owner's yes (no grant of hers covers it: the judge asks),
+    # then runs: it undid his invitation all the same.
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
+    alex, dana = people["Alex"], people["Dana"]
+    _judge(
+        monkeypatch, Verdict("do", reason="a friend of the house"), Verdict("ask", reason="sure?")
+    )
     invited = await _his_invitation(session_factory, alex)
-    ctx, reply_id, _ = await _turn(session_factory, alex, said="Cancel Tom's invitation.")
+    ctx, reply_id, _ = await _turn(session_factory, dana, said="Cancel Tom's invitation.")
     waiting = await handle_tool_call(
         call("household_cancel_invitation", {"display_name": "Tom"}), ctx=ctx, reply_id=reply_id
     )
@@ -423,13 +398,13 @@ async def test_cancelling_his_invitation_after_a_yes_counts_when_it_runs(
     assert outcome == "executed"
     undone = [fact for fact in await facts(session_factory) if fact.kind == "undone"]
     assert [(f.action_id, f.by_person_id, f.about_person_id) for f in undone] == [
-        (invited.id, alex.id, alex.id)
+        (invited.id, dana.id, alex.id)
     ]
     assert undone[0].action_type == "household.cancel_invitation"
 
 
 async def test_a_failing_lookup_never_loses_the_record(session_factory, monkeypatch):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     plan_id = await his_plan(session_factory, alex)
 
     async def breaks(*_: Any, **__: Any) -> Any:

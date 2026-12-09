@@ -10,13 +10,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
+from domo_core.household.settings import PolicySettings
 from domo_core.llm import router
 from domo_core.llm.catalog import Catalog
 from domo_core.llm.models import Provider
 from domo_core.llm.router import Route
 from domo_core.llm.speech.at_home import HomeCheck
 from domo_core.llm.tasks import HOME_ONLY, TaskKind
-from domo_core.policy.settings import PolicySettings
 
 
 class NoHomeModel(Exception):

@@ -18,7 +18,7 @@ from typing import Final
 from domo_common.meanings import has_defaults
 
 from domo_core.db import SessionFactory
-from domo_core.policy.settings import load_policy_settings
+from domo_core.household.settings import load_policy_settings
 from domo_core.setup_flow.state import setup_stage
 from domo_core.texts.install import HouseWriting, rewrite_changed_meanings
 from domo_core.texts.writer import TextModels

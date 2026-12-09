@@ -8,20 +8,22 @@ it is in its chain (``depth``, the first launch is 0), the chain it belongs to (
 launches it made, the wakes gathered, whether a turn still waits on it) and the tools that lead to
 it (``path``, itself last). Each request is read (``asks.read_ask``; one that is not right is
 refused ``not_valid``), described as an action of its own type and judged by the barrier
-(``policy.decision.decide_now``) with ``scope.actor``, the catalog read once at the launch's first
-request:
+(``madetools.access_of.program_decision``: level 0, and the judge of the person's turn once per
+kind of gesture when the code has no rule) with ``scope.actor``, the catalog read once at the
+launch's first request:
 
 * ``begin`` (``program.begin``, its facts the tool, the operation, the amount and the operation's
   four risks): names one of the tool's declared operations (``LaunchScope.operations``; else
   refused ``unknown_operation``); an operation that costs says its amount (else ``amount_missing``).
   Every request but a read must follow one (else ``no_operation``), and belongs to the operation
   begun last: its risks are that operation's, never less than the code's minimum
-  (``risks.minimum_risks``). The yes given for this launch (``LaunchScope.yes``) and the standing
-  agreements (``yes.agreement_covers``) are read here, where the amount is declared; a begin let
-  through that costs is declared (``yes.declare``, with the agreement it passed under). In a
-  relaunch, the begin an earlier run of the chain declared is not declared again: within that
-  amount its cost is settled (unless it passed under an agreement in an earlier period of it:
-  then it is read under the agreements again, as a use of this period), beyond it the cost is
+  (``risks.minimum_risks``). The yes given for this launch (``LaunchScope.yes``) and the grants on
+  the operation (what were standing agreements: ``access_of.cost_granted``) are read here, where
+  the amount is declared; a begin let through that costs is declared (``yes.declare``, with the
+  grant it passed under). In a relaunch, the begin an earlier run of the chain declared is not
+  declared again: within that amount its cost is settled (unless it passed under a grant counted
+  per period in an earlier period of it: then it is read under the grants again, as a use of this
+  period), beyond it the cost is
   asked again, and once let through the ledger holds what it is let through for now
   (``yes.declare_again``);
 * ``read`` and ``write`` (``program.base.read``, ``program.base.write``): one statement on the
@@ -91,8 +93,8 @@ The bounds of a launch are settings of Domo's (``madetools.settings``), read onc
 change he makes counts from the next launch. A refusal one of them causes carries the setting's
 key and its figure (``settings.hit``), and words that say it is his to change.
 
-Each decision of the barrier is turned into what comes of the request without a model
-(``policy.program.judge_request``): done, refused, or a yes is needed. When a yes is needed nothing
+Each decision of access is turned into what comes of the request without a model
+(``madetools.stops.judge_request``): done, refused, or a yes is needed. When a yes is needed nothing
 is done: the run stops there (the answer is ``None``), the stop is kept (``yes.stop``: a
 ``launch_stops`` row) and audited (``STOPPED``: the tool, the operation, the amount, why, whose yes
 and what kind; never an argument), and Domo is woken for whom the launch is (the owner of the
@@ -111,10 +113,8 @@ A refusal is ``{"refused": reason}``, with a ``detail`` for the program when the
 done is ``{"ok": value}``. A program never writes, speaks or asks anything to a person: a wake is
 data given to Domo, who decides.
 
-Every request but a read is audited by the barrier's entry (``policy.decision``: the type, the
-facts, the decision; never the SQL, a parameter, an argument, a result or a wake's content); reads
-are counted (``reads``), with every request (``requests``), in the launch's own entry. A launch
-answers ``requests_per_launch`` requests at most: the next one stops its run (``too_many``).
+Reads are counted (``reads``), with every request (``requests``), in the launch's own entry. A
+launch answers ``requests_per_launch`` requests at most: the next one stops its run (``too_many``).
 Each answer but a tool's is bounded by ``answer_seconds`` (``too_slow``); a tool's by that tool's
 own limits.
 
@@ -150,9 +150,9 @@ import logging
 import math
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Final, cast
 
 from domo_common.gatekeeper_api import OpenAddress, OutMethod, OutRequest, OutResponse, Zone
@@ -162,9 +162,31 @@ from pydantic import JsonValue
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor, actor_label
+from domo_core.access.decide import Verdict
+from domo_core.access.grants import trigger_grant_ids
+from domo_core.access.level0 import NoRule, Question
 from domo_core.accounts.actors import is_visiting
+from domo_core.actions.catalog import (
+    MADE_PREFIX,
+    NO_RISK,
+    PROGRAM_ACTIONS,
+    PROGRAM_BEGIN,
+    PROGRAM_LATER,
+    PROGRAM_OUT,
+    PROGRAM_READ,
+    PROGRAM_WAKE,
+    PROGRAM_WRITE,
+    PolicyTables,
+    Risks,
+)
+from domo_core.actions.described import DescribedAction, FactValue
+from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.log import append_audit
+from domo_core.confirmations.decisions import Refuse
 from domo_core.gatekeeper_client import OutRefused
+from domo_core.household.settings import load_policy_settings
+from domo_core.madetools.access_of import ProgramJudge, cost_granted, program_decision
 from domo_core.madetools.asks import (
     ActAsk,
     AskNotRight,
@@ -181,7 +203,14 @@ from domo_core.madetools.asks import (
     WriteAsk,
     read_ask,
 )
-from domo_core.madetools.launch import ForWhom, LaunchDeps, launch, set_aside_audited
+from domo_core.madetools.launch import (
+    ForWhom,
+    LaunchDeps,
+    described,
+    launch,
+    refusal_noted,
+    set_aside_audited,
+)
 from domo_core.madetools.listening import DRY_ID, event_trigger, keep_listen, zone_of
 from domo_core.madetools.models import (
     OFFERED_PREFIX,
@@ -200,8 +229,10 @@ from domo_core.madetools.risks import Operation, minimum_risks
 from domo_core.madetools.schema import schema_problem
 from domo_core.madetools.service import count_wake, tool_named
 from domo_core.madetools.settings import hit, span, starts, told, wait_for
+from domo_core.madetools.stops import Go, Judged, NeedsYes, answers, judge_under_yes
+from domo_core.madetools.touched import NOTHING, touched_by
+from domo_core.madetools.trigger_key import Setter, setter_of
 from domo_core.madetools.yes import (
-    agreement_covers,
     carried_over,
     declare,
     declare_again,
@@ -210,31 +241,6 @@ from domo_core.madetools.yes import (
 from domo_core.outward.literal import is_a_host, is_an_address, literal_zone
 from domo_core.outward.service import account_for, open_for, was_removed
 from domo_core.people.sealed import SealedLinks
-from domo_core.policy.actions import DescribedAction, FactValue
-from domo_core.policy.barrier import Refuse, record_decision
-from domo_core.policy.catalog import (
-    NO_RISK,
-    PROGRAM_ACTIONS,
-    PROGRAM_BEGIN,
-    PROGRAM_LATER,
-    PROGRAM_OUT,
-    PROGRAM_READ,
-    PROGRAM_WAKE,
-    PROGRAM_WRITE,
-    PolicyTables,
-    Risks,
-)
-from domo_core.policy.decision import decide_now
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.program import (
-    Go,
-    Judged,
-    NeedsYes,
-    answers,
-    judge_under_yes,
-)
-from domo_core.policy.roles import Actor, actor_label
-from domo_core.policy.settings import load_policy_settings
 from domo_core.tools.context import InvalidArguments
 from domo_core.toolsdb.spaces import SpaceLogin, space_for
 from domo_core.toolsdb.store import BaseBounds, BaseBusy, BaseRefused, ToolsBase, Trial
@@ -273,6 +279,19 @@ OUTWARD_NOT_DECLARED: Final = (
 type WakeFor = uuid.UUID | None
 
 
+@dataclass(frozen=True)
+class JudgedLaunch:
+    """What the judge of a person's turn read when he let a launch go: whether words from
+    outside came before it (``outside``), the things it reads (``things``), the operation it
+    names (``operation``, ``None`` when it names none) and whether it says on what it acts
+    (``unread``: it does not)."""
+
+    outside: bool
+    things: frozenset[uuid.UUID]
+    operation: str | None = None
+    unread: bool = False
+
+
 @dataclass
 class Chain:
     """What one chain of launches gathers while it runs: whom to wake and with what (by person,
@@ -289,6 +308,31 @@ class Chain:
     # The tools of the chain whose launch put their things in the world when it held none of
     # them (``Means.filled_world``): their wakes are followed by the core's sentence on names.
     filled_world: set[str] = field(default_factory=lambda: set[str]())
+    # The judge of the person's turn the chain runs in, for a gesture the code has no rule for
+    # (``access_of``); ``None`` outside a person's turn.
+    judge: ProgramJudge | None = None
+    # Whether words from outside came before in the person's turn, read when a gesture is
+    # judged (the turn may read some while the chain runs); ``None`` outside a turn.
+    outside: Callable[[], bool] | None = None
+    # Whether a run of the chain read an answer from outside the household: its later gestures
+    # carry the mark (design of step 3, parts 3.2 and 3.8, review I4).
+    read_outside: bool = False
+    # Whether the chain is a run of what a listen heard: the events it hands come from outside
+    # the household, so what the run *sets* carries the mark; its own gestures still go by the
+    # key its trigger fires by (review-4 F1).
+    heard: bool = False
+    # What the judge of the turn read when he let the chain's first launch go; ``None`` when he
+    # did not. His "do" covers the begin of that launch that knows no more (``Means._judge``).
+    judged: JudgedLaunch | None = None
+
+    def marked(self) -> bool:
+        """Whether the chain's gestures follow words from outside (see above)."""
+        return self.read_outside or (self.outside is not None and self.outside())
+
+    def sets_marked(self) -> bool:
+        """Whether what the chain sets follows words from outside: its gestures' mark, or the
+        events of a listen it runs on (review-4 F1)."""
+        return self.heard or self.marked()
 
 
 @dataclass(frozen=True)
@@ -416,11 +460,27 @@ class LaunchScope:
     # The links sealed for this launch and its chain (``people.sealed``): opened in the body of a
     # request out of the tool and operation they are for, scrubbed from what comes back.
     sealed: SealedLinks | None = None
+    # A trigger's launch, or one within it (design of step 3, part 3.8): the trigger whose key
+    # covers its tool and, when its arguments name one (``do``), that operation alone; a tool it
+    # launches is judged with that key (level 0 alone), never with the house's own tools.
+    trigger_id: uuid.UUID | None = None
+    # The uses of locks this launch, or one it runs in, counted when judged (``caps.count_done``):
+    # its begins set them aside, so one act is never stopped by its own count (wave-5 H1).
+    uses_aside: tuple[uuid.UUID, ...] = ()
+
+    def trigger_covers(self, operation: str) -> bool:
+        """Whether this launch may begin ``operation``: any, unless a trigger's key names one."""
+        named = self.arguments.get("do")
+        return self.trigger_id is None or not isinstance(named, str) or operation == named
 
     def bound(self, key: str) -> int:
         """The value of the setting ``key`` for this launch."""
         return self.settings[key]
 
+
+# What the begin of a launch the judge of the turn let go is answered with, when it knows no
+# more than he read (``Means._launch_covers``): his own "do", never asked again.
+LAUNCH_JUDGED: Final = Verdict("do", reason="the judge let this launch go in the turn")
 
 # What a program running for someone the code is not sure of is told when a request out names an
 # account its operation does not declare (ruling T22, round 4): its launch was judged ordinary on
@@ -667,6 +727,14 @@ class Means:
         # back by ``end``.
         self._trial: Trial | None = None
         self._ends = AsyncExitStack()
+        # What the judge of the turn said of each kind of gesture of this launch, the code having
+        # no rule for it: asked once per kind (``access_of``).
+        self._said: dict[
+            tuple[str, str | None, bool, bool, tuple[str, ...], tuple[uuid.UUID, ...]], Verdict
+        ] = {}
+        # What he said of each trigger this launch set, by what it sets and when it fires
+        # (``_setter``, review-4 F4).
+        self._said_of_settings: dict[str, Verdict] = {}
 
     async def end(self) -> None:
         """What the run leaves behind is let go once it ended: a dry run's transaction of the tools'
@@ -759,7 +827,11 @@ class Means:
             case ToolAsk():
                 return await self._tool(ask)
             case OutAsk():
-                return await self._out(ask)
+                answered = await self._out(ask)
+                if "ok" in answered:
+                    # What came back is from outside the household: what follows carries it.
+                    self._scope.chain.read_outside = True
+                return answered
             case WorldAsk():
                 return await self._world(ask)
             case ListenAsk():
@@ -843,17 +915,101 @@ class Means:
         begun = NO_RISK if self._begun is None else self._begun.risks
         return begun | minimum_risks(ask, policy)
 
-    async def _judged(
-        self, action: DescribedAction, ask: ProgramAsk, *, audited: bool
-    ) -> JsonObject | None:
-        """The barrier's word on ``action`` for ``scope.actor``, turned into what comes of the
-        request (``judge_under_yes``; its cost was settled at its operation's begin): ``None``
-        when it may go, else the refusal; a yes needed stops the run (``_StopRun``). Audited
-        (``policy.decision``) unless it is a read."""
+    def _judge(self) -> ProgramJudge | None:
+        """The judge of the person's turn this launch runs in, asked once per kind of gesture;
+        ``None`` outside a person's turn (``access_of``)."""
+        judge = self._scope.chain.judge
+        if judge is None or self._for_domo:
+            return None
+
+        async def once(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
+            # Once per kind of gesture on the same things under the same locks, and again once
+            # words from outside came (I4): a "do" never covers what follows those words, nor
+            # another thing, nor a lock with words it did not read.
+            if self._launch_covers(question, why, action):
+                return LAUNCH_JUDGED
+            # Nor another operation, nor a gesture that does not say on what it acts (review-3
+            # X4).
+            key = (
+                action.action_type,
+                None if self._begun is None else self._begun.name,
+                question.things_unread,
+                question.outside_before,
+                tuple(sorted(str(thing.id) for thing in question.things)),
+                why.lock_ids,
+            )
+            said = self._said.get(key)
+            if said is None:
+                said = await judge(question, why, action)
+                self._said[key] = said
+            return said
+
+        return once
+
+    def _launch_covers(self, question: Question, why: NoRule, action: DescribedAction) -> bool:
+        """Whether the judge's "do" on this launch, in the turn, covers ``action``: a begin of
+        the chain's first launch (no yes relaunched it), of the operation the launch named, on no
+        thing he did not read for it, saying on what it acts unless the launch did not either,
+        under no lock, with the same words from outside before it as when he read the launch
+        (review-3 T1, T2). It knows no more than what he let go: asking him again would only
+        cost a call."""
+        scope = self._scope
+        judged = scope.chain.judged
+        begun = self._begun
+        return (
+            judged is not None
+            and action.action_type == PROGRAM_BEGIN
+            and scope.depth == 0
+            and scope.yes is None
+            and begun is not None
+            and judged.operation == begun.name
+            and (judged.unread or not question.things_unread)
+            and question.outside_before == judged.outside
+            and all(thing.id in judged.things for thing in question.things)
+            and not why.lock_ids
+        )
+
+    async def _setter(self, session: AsyncSession, fires: str, arguments: JsonObject) -> Setter:
+        """How a trigger this launch sets is judged (``trigger_key``, review N2): with this
+        launch's judge, told when it fires (``fires``, review-3 X13), once per trigger: what it
+        sets and when it fires are part of what he answers (review-4 F4)."""
+        found = await setter_of(session, self._scope, self._deps.policy_base)
+        # The turn's judge itself (``setter_of``: his idea's in a turn of his own, review-4 F5):
+        # what ``_judge`` keeps is by kind of gesture, not by setting.
+        judge = found.judge
+        if judge is None:
+            return replace(found, judge=None, fires=fires)
+        sets = json.dumps(arguments, sort_keys=True, default=str)
+
+        async def once(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
+            key = repr(
+                (sets, fires, action.action_type, question.things_unread,
+                 question.outside_before, tuple(sorted(str(one.id) for one in question.things)),
+                 why.lock_ids)
+            )  # fmt: skip
+            said = self._said_of_settings.get(key)
+            if said is None:
+                said = await judge(question, why, action)
+                self._said_of_settings[key] = said
+            return said
+
+        return replace(found, judge=once, fires=fires)
+
+    async def _judged(self, action: DescribedAction, ask: ProgramAsk) -> JsonObject | None:
+        """Access's word on ``action`` for ``scope.actor``, turned into what comes of the request
+        (``judge_under_yes``; its cost was settled at its operation's begin): ``None`` when it may
+        go, else the refusal; a yes needed stops the run (``_StopRun``)."""
         async with self._deps.session_factory() as session:
             policy = await self._catalog(session)
-            decision = await decide_now(
-                session, self._scope.actor, action, policy, self._deps.clock()
+            decision = await program_decision(
+                session,
+                self._scope.actor,
+                action,
+                policy,
+                self._deps.clock(),
+                judge=self._judge(),
+                outside_before=self._scope.chain.marked(),
+                uses_aside=self._scope.uses_aside,
             )
             judged = judge_under_yes(
                 decision,
@@ -863,11 +1019,6 @@ class Means:
                 yes=self._under_yes,
             )
             await self._stop_kept(session, judged)
-            # The audit last in the transaction (it holds a lock until the end).
-            if audited:
-                await record_decision(
-                    session, self._scope.actor, action, decision, tool_name=self._tool_label
-                )
             await self._stop_audited(session, judged)
             await session.commit()
         self._wake_for_the_yes(judged)
@@ -965,7 +1116,7 @@ class Means:
         """What the yeses of the chain given at this place answered: the ``occurrence``-th begin
         of ``operation`` (``None``, 0: before any), up to their amount. A yes applies within the
         begin it was given at and nowhere else, so each relaunch gets past the request its last
-        stop was at (``policy.program.judge_under_yes``)."""
+        stop was at (``madetools.stops.judge_under_yes``)."""
         return [
             yes.answered
             for yes in self._yeses
@@ -990,7 +1141,7 @@ class Means:
         """Hold apart, until ``session`` ends, two begins that spend for the same one (a person,
         or the house): what one declares is in what the other's limits read (``spent``). Taken
         before the decision, in the order every path keeps: the tool's row (shared), then this
-        lock, then the agreements, the declaration and the stop, and the audit last. A program run
+        lock, then the grants, the declaration and the stop, and the audit last. A program run
         by hand has no tool's row."""
         if self._scope.tool_id is not None:
             await session.execute(
@@ -1017,6 +1168,11 @@ class Means:
         operation = self._operation_of(ask)
         if not isinstance(operation, Operation):
             return operation
+        if not self._scope.trigger_covers(ask.operation):
+            # The trigger's key does not cover it: refused, and the assistant is woken once with
+            # why, so that he may launch it himself, judged as any act of his (B4 as ruled).
+            await self._key_did_not_cover()
+            return _refused("not_allowed", "its trigger's key covers another operation")
         kept = (
             self._occurrence,
             dict(self._begins),
@@ -1039,7 +1195,7 @@ class Means:
         return _refused(judged.reason)
 
     async def _begin_judged(self, ask: BeginAsk, operation: Operation) -> Judged:
-        """The barrier's word on the begin of ``operation``, its declaration and its stop kept and
+        """Access's word on the begin of ``operation``, its declaration and its stop kept and
         audited, committed."""
         risks = operation.risks
         # The operation begun now, and which begin of it: what follows belongs to it, whatever
@@ -1077,13 +1233,37 @@ class Means:
             # declared nor counted twice (the limits read this begin's amount, and what was spent
             # without that declaration).
             before = await self._declared_at(session, place) if spends else None
-            decision = await decide_now(
+            # What the operation acts on, read from the launch's arguments as a call in a turn
+            # reads them: thing by thing (review C1).
+            touched = (
+                await touched_by(
+                    session, self._scope.tool_id, {operation.name: operation}, self._scope.arguments
+                )
+                if risks.physical and self._scope.tool_id is not None
+                else NOTHING
+            )
+            decision = await program_decision(
                 session,
                 self._scope.actor,
                 action,
                 policy,
                 now,
-                spent_leaving_out=None if before is None else before.id,
+                judge=self._judge(),
+                amount_cents=ask.amount_cents,
+                things=touched.ids,
+                unknown_things=touched.unknown,
+                things_unread=touched.unread,
+                operation=touched.operation,
+                outside_before=self._scope.chain.marked(),
+                uses_aside=self._scope.uses_aside,
+                # Within a trigger's launch, its key is what covers the things (review N1).
+                grant_ids=(
+                    None
+                    if self._scope.trigger_id is None
+                    else await trigger_grant_ids(session, self._scope.trigger_id)
+                ),
+                # His own operations go by themselves, never after words from outside.
+                his_tools=self._scope.trigger_id is None and not self._scope.chain.marked(),
             )
             zone = (await load_policy_settings(session)).time_zone if spends else None
             # Settled: its cost was let through before, up to that amount, and still stands. One
@@ -1094,7 +1274,7 @@ class Means:
                 and amount <= before.amount_cents
                 and not await carried_over(session, before, now, zone)
             )
-            agreement = before.agreement_id if before is not None and settled else None
+            grant = before.grant_id if before is not None and settled else None
             cost = NeedsYes("costs", "self", "yes")
             # A cost asked again of a begin an earlier run declared is answered only by a yes
             # given for that cost: one given for another request of that begin (the approval of
@@ -1106,34 +1286,32 @@ class Means:
             )
             answered = any(answers(given, cost) for given in for_cost)
             asks_one = not settled and not answered and not isinstance(decision, Refuse)
-            tool_id = self._scope.tool_id
-            if spends and asks_one and tool_id is not None:
-                # Locked until this transaction ends: what is declared under it counts for the
-                # next launch that asks.
-                agreement = await agreement_covers(
+            tool_id, tool_name = self._scope.tool_id, self._scope.tool_name
+            if spends and asks_one and tool_id is not None and tool_name is not None:
+                # Under the spending's lock until this transaction ends: what is declared under
+                # the grant counts for the next launch that asks.
+                grant = await cost_granted(
                     session,
-                    tool_id=tool_id,
-                    operation=operation.name,
-                    for_person_id=for_person_id,
-                    amount_cents=amount,
-                    now=now,
-                    zone=zone,
-                    leaving_out=None if before is None else before.id,
+                    self._scope.actor,
+                    policy,
+                    f"{MADE_PREFIX}{tool_name}",
+                    f"{tool_id}:{operation.name}",
+                    amount,
+                    now,
+                    not_counting=None if before is None else before.id,
                 )
             judged = judge_under_yes(
                 decision,
                 risks=risks,
                 for_domo=self._for_domo,
-                covered=settled or agreement is not None or self._scope.dry_run,
+                covered=settled or grant is not None or self._scope.dry_run,
                 yes=self._under_yes,
                 for_cost=for_cost,
             )
             if isinstance(judged, Go) and spends and before is not None:
                 # Spent now: the ledger holds what this begin is really let through for (lower,
                 # or more after its own yes), under what it passes now, in the period of now.
-                await declare_again(
-                    session, before.id, amount_cents=amount, agreement_id=agreement, at=now
-                )
+                await declare_again(session, before.id, amount_cents=amount, grant_id=grant, at=now)
                 self._declared[place] = (before.id, amount)
             elif isinstance(judged, Go) and spends:
                 # A tool's, or a program run by hand's (no tool: its spending outlives it).
@@ -1143,23 +1321,19 @@ class Means:
                     tool_id=tool_id,
                     operation=operation.name,
                     amount_cents=amount,
-                    agreement_id=agreement,
+                    grant_id=grant,
                     at=now,
                 )
                 if declaration is not None:
                     self._declared[place] = (declaration, amount)
             await self._stop_kept(session, judged)
-            # The audit last in the transaction (it holds a lock until the end).
-            await record_decision(
-                session, self._scope.actor, action, decision, tool_name=self._tool_label
-            )
             await self._stop_audited(session, judged)
             await session.commit()
         return judged
 
     async def _statement(self, ask: ReadAsk | WriteAsk, *, write: bool) -> JsonObject:
         action = _program_action(PROGRAM_WRITE if write else PROGRAM_READ)
-        refused = await self._judged(action, ask, audited=write)
+        refused = await self._judged(action, ask)
         if refused is not None:
             return refused
         return await self._on_base(ask, write=write)
@@ -1245,33 +1419,15 @@ class Means:
             return _refused("needs_agreement", NOT_LATER_WHEN_UNSURE)
         found = self._act_of(ask)
         if not isinstance(found, tuple):
-            if ask.action not in PROGRAM_HANDLERS:
-                await self._refused_type(ask.action)
             return found
         handler, action = found
-        refused = await self._judged(action, ask, audited=True)
+        refused = await self._judged(action, ask)
         if refused is not None:
             return refused
         try:
             return {"ok": await handler.run(ask.arguments, self._scope, self._deps)}
         except InvalidArguments as wrong:
             return _refused(wrong.code, wrong.detail)
-
-    async def _refused_type(self, action_type: str) -> None:
-        """A type no program may do, refused: audited when it is a type of the catalog (the owner
-        sees that a program tried it); a name the catalog does not know is no type, and is not
-        written anywhere."""
-        async with self._deps.session_factory() as session:
-            if action_type not in (await self._catalog(session)).known:
-                return
-            await record_decision(
-                session,
-                self._scope.actor,
-                _program_action(action_type),
-                Refuse("not_allowed"),
-                tool_name=self._tool_label,
-            )
-            await session.commit()
 
     def _when_refused(self, ask: LaterAsk) -> JsonObject | None:
         """What a ``later`` is refused for its time: in the past, or more than ``later_days``
@@ -1343,7 +1499,7 @@ class Means:
         if self._doubted:
             # Launching itself again later: the same as timing another tool (ruling T22, round 3).
             return _refused("needs_agreement", NOT_LATER_WHEN_UNSURE)
-        refused = await self._judged(_program_action(PROGRAM_LATER), ask, audited=True)
+        refused = await self._judged(_program_action(PROGRAM_LATER), ask)
         if refused is not None:
             return refused
         tool_id = self._scope.tool_id
@@ -1365,6 +1521,8 @@ class Means:
                     repeat=None,
                     for_person_id=None if person is None else person.id,
                     arguments=ask.arguments,
+                    setter=await self._setter(session, f"at {ask.at.isoformat()}", ask.arguments),
+                    now=self._deps.clock(),
                 )
             except InvalidArguments as wrong:
                 return _refused(wrong.code, wrong.detail, wrong.setting)
@@ -1373,7 +1531,7 @@ class Means:
 
     async def _wake(self, ask: WakeAsk) -> JsonObject:
         # The content is data for Domo: never a fact, nor in the audit.
-        refused = await self._judged(_program_action(PROGRAM_WAKE), ask, audited=True)
+        refused = await self._judged(_program_action(PROGRAM_WAKE), ask)
         if refused is not None:
             return refused
         name, tool_id = self._scope.tool_name, self._scope.tool_id
@@ -1497,7 +1655,7 @@ class Means:
             "writes": False,
             "with_account": ask.account is not None,
         }
-        refused = await self._judged(_program_action(PROGRAM_OUT, facts), ask, audited=True)
+        refused = await self._judged(_program_action(PROGRAM_OUT, facts), ask)
         if refused is not None:
             return refused
         if ask.account is not None:
@@ -1528,7 +1686,7 @@ class Means:
         for later is, for whom this launch runs."""
         if self._doubted:
             return _refused("needs_agreement", NOT_LATER_WHEN_UNSURE)
-        refused = await self._judged(_program_action(PROGRAM_LATER), ask, audited=True)
+        refused = await self._judged(_program_action(PROGRAM_LATER), ask)
         if refused is not None:
             return refused
         tool_id = self._scope.tool_id
@@ -1556,11 +1714,48 @@ class Means:
                     match=ask.match,
                     for_person_id=None if person is None else person.id,
                     arguments=ask.arguments,
+                    setter=await self._setter(
+                        session,
+                        f"when {ask.listen_tool} hears an event of {ask.match}",
+                        ask.arguments,
+                    ),
+                    now=self._deps.clock(),
                 )
             except InvalidArguments as wrong:
                 return _refused(wrong.code, wrong.detail, wrong.setting)
             await session.commit()
         return {"ok": {"trigger": str(trigger.id)}}
+
+    async def _key_did_not_cover(self) -> None:
+        """A begin its trigger's key does not cover: noted as a refused launch of the tool, and
+        the assistant woken with it the first time only (``launch.refusal_noted``). Never
+        raises: the refusal stands whatever becomes of its telling."""
+        name, tool_id = self._scope.tool_name, self._scope.tool_id
+        if name is None or tool_id is None:
+            return
+        reason = "key_does_not_cover"
+        try:
+            async with self._deps.session_factory() as session:
+                first = await refusal_noted(
+                    session,
+                    described(name, for_house=self._scope.actor.subject == "domo"),
+                    name,
+                    reason,
+                    self._deps.clock(),
+                    None,
+                )
+                await session.commit()
+            if first:
+                # Imported here: what wakes the assistant launches tools in turn.
+                from domo_core.madetools.troubles import Trouble, wake_for_trouble
+
+                await wake_for_trouble(
+                    self._deps, Trouble("launch_refused", name, reason, tool_id=tool_id)
+                )
+        except Exception as error:
+            logger.error(
+                "A begin its trigger did not cover was not told (%s)", type(error).__name__
+            )
 
     async def _tool_refused(self, reason: str) -> None:
         """The audit entry of a tool asked and refused before any launch: the asking tool's name
@@ -1618,6 +1813,7 @@ class Means:
             for_whom=scope.for_whom,
             cause="tool",
             within=scope,
+            trigger_id=scope.trigger_id,
         )
         if came.status == "done":
             return {"ok": came.result}
@@ -1762,7 +1958,7 @@ class Means:
             "with_account": ask.account is not None,
         }
         steps.skip()
-        refused = await self._judged(_program_action(PROGRAM_OUT, facts), ask, audited=True)
+        refused = await self._judged(_program_action(PROGRAM_OUT, facts), ask)
         steps.done("judged")
         if refused is not None:
             trace.refused = str(refused["refused"])

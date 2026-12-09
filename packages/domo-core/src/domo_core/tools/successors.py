@@ -41,6 +41,8 @@ from typing import Final
 
 from pydantic import JsonValue
 
+from domo_core.access.actor import Actor
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.household.succession import (
     MAX_RELATION_LENGTH,
@@ -54,8 +56,6 @@ from domo_core.household.succession import (
     undo_death,
 )
 from domo_core.llm.types import JsonObject, ToolDefinition
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.roles import Actor
 from domo_core.text import InvalidDisplayName, display_name_value
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 

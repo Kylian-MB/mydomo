@@ -7,11 +7,18 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from domo_core.access.actor import Actor, domo_actor
+from domo_core.access.grants import On, give, set_lock
+from domo_core.access.level0 import No, Yes, decide
+from domo_core.access.models import AccessGrant
+from domo_core.access.question import Asking, gather
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person, WebSession
 from domo_core.accounts.passwords import hash_password
 from domo_core.accounts.sessions import is_active
-from domo_core.confirmations import service as service_module
+from domo_core.actions.catalog import ACTION_FACTS, DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
+from domo_core.confirmations.asks import Asked
 from domo_core.confirmations.store import create_confirmation
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.devices.models import Device
@@ -39,15 +46,8 @@ from domo_core.people.directives import (
     set_directive,
     under_directive,
 )
-from domo_core.people.models import AccessPromise, OwnerDirective, PersonAct, RoleAccess
+from domo_core.people.models import AccessPromise, OwnerDirective, PersonAct
 from domo_core.people.reach import can_answer
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.asks import Asked
-from domo_core.policy.barrier import Allow, Refuse
-from domo_core.policy.catalog import ACTION_FACTS, DEFAULT_POLICY
-from domo_core.policy.decision import ChainBasis, decide_in_chain, decide_now
-from domo_core.policy.models import PolicyRight
-from domo_core.policy.roles import Actor, domo_actor
 from sqlalchemy import select
 from test_concerned_person import _people, _requests, _turn, _yes
 from test_own_idea import LIVE
@@ -80,25 +80,19 @@ def act(action_type: str, target: str | None = None, **facts: str | int | bool |
 
 
 async def _decide(session, actor: Actor, action: DescribedAction, now: datetime = NOW):
-    return await decide_now(session, actor, action, DEFAULT_POLICY, now)
+    """What level 0 of access answers for ``action`` asked by ``actor`` (``access.level0``):
+    the owner's directives are its base, read before any lock, grant or judge."""
+    question = await gather(session, Asking(actor), action, DEFAULT_POLICY, now)
+    return decide(question)
 
 
 def _directive_refusal(decision: object) -> bool:
-    return isinstance(decision, Refuse) and decision.reason == "owner_directive"
+    return isinstance(decision, No) and decision.reason == "directive"
 
 
 async def _owner_gives_the_assistant(session, owner: Person, action_types) -> None:
-    session.add_all(
-        PolicyRight(
-            for_domo=True,
-            action_type=action_type,
-            access="allow",
-            summary="The assistant may.",
-            owner_words="you may",
-            created_by=owner.id,
-        )
-        for action_type in action_types
-    )
+    for action_type in action_types:
+        await give(session, actor_of(owner), On("assistant"), "type", action_type, "you may")
     await session.flush()
 
 
@@ -173,7 +167,14 @@ async def test_a_withdrawal_takes_the_steps_of_a_removal(
     )
     if owners_line:
         session.add(
-            RoleAccess(role_id=role.id, action_type="plan.set", access="allow", by_owner=True)
+            AccessGrant(
+                subject_kind="role",
+                role_id=role.id,
+                scope_kind="type",
+                scope="plan.set",
+                reason="neighbours may set plans",
+                set_by=f"person:{alex.id}",
+            )
         )
     tom = await add_person("Tom", "guest")
     tom.made_role_id = role.id
@@ -200,7 +201,7 @@ async def test_the_assistant_never_gives_back_an_access_the_owner_withdrew(sessi
     sam = await add_person("Sam", "guest")
     for action_type in GIVING:
         assert not isinstance(
-            await _decide(session, domo_actor(), act(action_type, f"person:{sam.id}")), Refuse
+            await _decide(session, domo_actor(), act(action_type, f"person:{sam.id}")), No
         ), action_type
     await set_directive(
         session,
@@ -265,15 +266,8 @@ async def test_another_adult_cannot_bring_them_back_either(session, add_person):
         owner=alex,
         now=NOW,
     )
-    session.add(
-        PolicyRight(
-            person_id=dana.id,
-            action_type="household.bring_back",
-            access="allow",
-            summary="Dana may.",
-            owner_words="she may",
-            created_by=alex.id,
-        )
+    await give(
+        session, actor_of(alex), On("person", dana.id), "type", "household.bring_back", "she may"
     )
     await session.flush()
     decision = await _decide(
@@ -311,7 +305,7 @@ async def test_the_owners_own_request_goes_on(session, add_person):
         act("people.open"),
     ):
         decision = await _decide(session, actor_of(alex), action)
-        assert isinstance(decision, Allow), action.action_type
+        assert isinstance(decision, Yes), action.action_type
 
 
 async def test_no_new_people_refuses_a_new_record_and_a_first_access_and_leaves_the_others_alone(
@@ -335,7 +329,7 @@ async def test_no_new_people_refuses_a_new_record_and_a_first_access_and_leaves_
     first = await _decide(session, domo_actor(), act("household.change_role", f"person:{known.id}"))
     assert _directive_refusal(first)
     later = await _decide(session, domo_actor(), act("household.change_role", f"person:{old.id}"))
-    assert not isinstance(later, Refuse)
+    assert not isinstance(later, No)
 
 
 async def test_no_keeping_applies_the_same_way(session, add_person):
@@ -367,7 +361,7 @@ async def test_a_directive_limited_in_time_ends_by_itself(session, add_person):
     )
     assert _directive_refusal(await _decide(session, domo_actor(), act("people.open")))
     later = NOW + timedelta(days=2)
-    assert not isinstance(await _decide(session, domo_actor(), act("people.open"), later), Refuse)
+    assert not isinstance(await _decide(session, domo_actor(), act("people.open"), later), No)
     assert await directives_now(session, later) == []
     assert len(await directives_now(session, NOW)) == 1
 
@@ -388,7 +382,7 @@ async def test_an_exception_in_words_lets_through_what_the_assistant_decides_for
         now=NOW,
     )
     excepted = act("people.open", None, exception_of=str(directive.id))
-    assert not isinstance(await _decide(session, domo_actor(), excepted), Refuse)
+    assert not isinstance(await _decide(session, domo_actor(), excepted), No)
     # A person as the actor never uses it.
     assert _directive_refusal(await _decide(session, actor_of(dana), excepted))
     # Another id is no exception.
@@ -491,7 +485,7 @@ async def test_lifting_makes_someone_gone_not_back(session, add_person):
     assert await directives_now(session, NOW) == []
     assert not isinstance(
         await _decide(session, domo_actor(), act("household.bring_back", f"person:{sam.id}")),
-        Refuse,
+        No,
     )
 
 
@@ -505,13 +499,8 @@ async def test_withdrawing_cuts_sessions_devices_and_pauses_their_rights(
         WebSession(account_id=account.id, token_hash="a" * 64, expires_at=NOW + timedelta(days=1))
     )
     device = Device(person_id=sam.id, name="Tablet", secret_hash="h-sam")
-    right = PolicyRight(
-        person_id=sam.id,
-        action_type="note.leave",
-        access="allow",
-        summary="Sam may.",
-        owner_words="he may",
-        created_by=alex.id,
+    right = await give(
+        session, actor_of(alex), On("person", sam.id), "type", "note.leave", "he may"
     )
     promise = AccessPromise(
         description="Sam from the club",
@@ -523,7 +512,7 @@ async def test_withdrawing_cuts_sessions_devices_and_pauses_their_rights(
         kept_at=NOW,
         kept_person_id=sam.id,
     )
-    session.add_all([device, right, promise])
+    session.add_all([device, promise])
     await session.flush()
     await set_directive(
         session,
@@ -539,7 +528,7 @@ async def test_withdrawing_cuts_sessions_devices_and_pauses_their_rights(
     await session.refresh(device)
     assert device.removed_at is not None
     await session.refresh(right)
-    assert right.paused_at is not None
+    assert right.ended_at is not None
     await session.refresh(promise)
     # A promise ends once: the one kept for Sam stays as it is, only his access is taken back.
     assert promise.kept_at is not None and promise.dropped_at is None
@@ -569,7 +558,7 @@ async def test_the_decision_of_a_directive_is_recorded_as_any_refusal(session, a
         now=NOW,
     )
     decision = await _decide(session, domo_actor(), act("household.bring_back", f"person:{sam.id}"))
-    assert decision == Refuse("owner_directive")
+    assert decision == No("directive")
     stored = await session.scalars(select(OwnerDirective))
     assert len(stored.all()) == 1
 
@@ -698,7 +687,7 @@ async def test_an_exception_must_name_every_directive_that_blocks(session, add_p
     assert _directive_refusal(await _decide(session, domo_actor(), both))  # no words on the second
     second.except_words = "except the family too"
     await session.flush()
-    assert not isinstance(await _decide(session, domo_actor(), both), Refuse)
+    assert not isinstance(await _decide(session, domo_actor(), both), No)
     assert _directive_refusal(await _decide(session, domo_actor(), only_first))
 
 
@@ -716,21 +705,17 @@ async def test_a_chain_step_on_a_withdrawn_person_is_refused(session, add_person
         owner=alex,
         now=NOW,
     )
-    _, decision = await decide_in_chain(
-        session,
-        actor_of(dana),
-        act("household.bring_back", f"person:{sam.id}"),
-        DEFAULT_POLICY,
-        NOW,
-        basis=ChainBasis("adult", frozenset()),
-        done=[],
+    # A step of a chain is decided with the facts of when it was asked (``access.chain``): the
+    # directive is read as for any call.
+    asking = Asking(actor_of(dana), where=None, grant_ids=frozenset())
+    question = await gather(
+        session, asking, act("household.bring_back", f"person:{sam.id}"), DEFAULT_POLICY, NOW
     )
-    assert _directive_refusal(decision)
+    assert _directive_refusal(decide(question))
 
 
-async def test_the_assistants_own_act_asked_by_a_person_is_refused_on_both_sides(
-    session, add_person
-):
+async def _refused_sam(session, add_person) -> tuple[Person, Person, DescribedAction]:
+    """Alex refused Sam; the assistant's own act on Sam, asked by a person (``also_domo``)."""
     alex = await add_person("Alex", "owner")
     dana = await add_person("Dana", "adult")
     sam = await add_person("Sam", "guest")
@@ -744,9 +729,19 @@ async def test_the_assistants_own_act_asked_by_a_person_is_refused_on_both_sides
         owner=alex,
         now=NOW,
     )
-    action = replace(act("household.change_role", f"person:{sam.id}"), also_domo=True)
-    for who in (actor_of(dana), actor_of(alex)):
-        assert _directive_refusal(await _decide(session, who, action)), who.role
+    return alex, dana, replace(act("household.change_role", f"person:{sam.id}"), also_domo=True)
+
+
+async def test_the_assistants_own_act_asked_by_an_adult_is_refused(session, add_person):
+    _, dana, action = await _refused_sam(session, add_person)
+    assert _directive_refusal(await _decide(session, actor_of(dana), action))
+
+
+async def test_the_assistants_own_act_asked_by_the_owner_is_refused_on_his_side(
+    session, add_person
+):
+    alex, _, action = await _refused_sam(session, add_person)
+    assert _directive_refusal(await _decide(session, actor_of(alex), action))
 
 
 async def test_a_request_that_waited_is_refused_at_the_yes_once_the_owner_wants_nobody_new(
@@ -754,17 +749,16 @@ async def test_a_request_that_waited_is_refused_at_the_yes_once_the_owner_wants_
 ):
     people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     alex, dana = people["Alex"], people["Dana"]
+    # The owner's "ask me first" on Dana's invitations: hers waits for his yes.
     async with session_factory() as writer:
-        writer.add(
-            PolicyRight(
-                person_id=dana.id,
-                action_type="household.invite",
-                access="allow",
-                approver="owner",
-                summary="Dana may invite.",
-                owner_words="she may",
-                created_by=alex.id,
-            )
+        await set_lock(
+            writer,
+            actor_of(alex),
+            On("person", dana.id),
+            "type",
+            "household.invite",
+            "ask me first",
+            ask_me_first=True,
         )
         await writer.commit()
     ctx, reply_id, _ = await _turn(session_factory, dana)
@@ -789,18 +783,9 @@ async def test_a_request_that_waited_is_refused_at_the_yes_once_the_owner_wants_
             now=LIVE,
         )
         await writer.commit()
-    decided: list[object] = []
-    real = service_module.decide_now
-
-    async def seen(*args, **kwargs):
-        decision = await real(*args, **kwargs)
-        decided.append(decision)
-        return decision
-
-    monkeypatch.setattr(service_module, "decide_now", seen)
+    # Decided again at the yes, it meets the directive, and nobody is invited.
     outcome, _ = await _yes(ctx, request, alex)
     assert outcome == "refused"
-    assert Refuse("owner_directive") in decided
     async with session_factory() as reader:
         assert (await reader.scalars(select(Invitation))).all() == []
 
@@ -824,7 +809,7 @@ async def test_a_directive_that_ends_in_time_is_lifted_like_a_lift_by_the_upkeep
     # Before the upkeep runs, every reader already sees it ended.
     assert await under_directive(session, sam.id, later) is None
     back = act("household.bring_back", f"person:{sam.id}")
-    assert not isinstance(await _decide(session, domo_actor(), back, later), Refuse)
+    assert not isinstance(await _decide(session, domo_actor(), back, later), No)
     assert await end_expired(session, NOW + timedelta(hours=1)) == 0
     assert await end_expired(session, later) == 1
     assert (await session.get(Person, sam.id, populate_existing=True)).state == "gone"

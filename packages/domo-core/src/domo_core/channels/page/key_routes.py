@@ -16,7 +16,7 @@ the form is theirs, not the one who said yes's.
 Opening a form is not skipped by posting to the route: the owner's choice of who says yes, and
 their limits, hold here as for Domo. Who may have a form (without a yes, after someone else's
 yes named in the address by ``?confirmation=``, or from the button of a step of a chain) is
-``policy.key_forms.may_open_a_form``; the route answers 403 to anyone else.
+``channels.page.key_forms.may_open_a_form``; the route answers 403 to anyone else.
 
 A new key (``llm.key_flow``): ``GET KEY_NEW_PATH`` shows the same form as the first launch (the
 kind of provider, the address of a server of one's own, whether it takes a key), and ``POST
@@ -30,7 +30,8 @@ not work, opens a new form for the same new key (``POST KEY_NEW_PATH/{provider_i
 routes are for whoever may add a key (``key.add``), and a new key's for the one who gave it; a key
 that was not started from the chat (``key.started``) has none of them.
 
-The page is guarded like a form of a key given again (``policy.key_forms.may_add_a_key``). One yes,
+The page is guarded like a form of a key given again (``channels.page.key_forms.may_add_a_key``).
+One yes,
 one key: the key started under a yes is audited with it (``key.started``), and the page starts no
 other one under that yes, nor under a request a replacement links to it (two forms posted at once
 start one, under the audit log's lock); only that key's vault form opens again under it.
@@ -38,7 +39,8 @@ start one, under the audit log's lock); only that key's vault form opens again u
 The routes record what spends a yes: the form opened under it (``secret.requested`` carries
 ``confirmation`` and the gatekeeper's ``request_id``), and the entry ``provider.rekeyed`` written
 when that form's key is saved. When a yes is spent, and which requests are one yes, is
-``policy.key_forms``. Until then, a form that ran out unfilled can be opened again, and the "Enter
+``channels.page.key_forms``. Until then, a form that ran out unfilled can be opened again, and the
+"Enter
 the key again" button of its answer carries the same request.
 
 * still waiting: the poll again (only the poll: the frame, and the key being typed in it, are
@@ -104,8 +106,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import Response
 
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import PolicyTables
 from domo_core.audit.log import APPEND_LOCK_KEY, append_audit
 from domo_core.audit.models import AuditEntry
+from domo_core.channels.page.key_forms import (
+    ADMIN_ADDED,
+    CONFIRMATION_ID,
+    GATEKEEPER_REQUEST_ID,
+    REKEYED,
+    linked_requests,
+    may_add_a_key,
+    may_open_a_form,
+    request_named,
+)
 from domo_core.gatekeeper_client import GatekeeperClient, GatekeeperError, new_http_client
 from domo_core.llm.catalog import shipped_catalog
 from domo_core.llm.catalog_store import current_catalog
@@ -137,17 +150,6 @@ from domo_core.llm.provider_keys import (
 from domo_core.llm.provider_kinds import PROVIDER_KINDS
 from domo_core.llm.real_spend import admin_ref, read_real_spend, request_admin_key
 from domo_core.llm.types import ErrorKind
-from domo_core.policy.catalog import PolicyTables
-from domo_core.policy.key_forms import (
-    ADMIN_ADDED,
-    CONFIRMATION_ID,
-    GATEKEEPER_REQUEST_ID,
-    REKEYED,
-    linked_requests,
-    may_add_a_key,
-    may_open_a_form,
-    request_named,
-)
 from domo_core.texts.scheduler import TextWriting
 from domo_core.tools.key_tools import KEY_ADD_ACTION_TYPE, KEY_CHECK_PATH
 from domo_core.tools.model_key import (
@@ -191,7 +193,7 @@ _CHECK_OUTCOMES: Final = frozenset(
     {"ok", "unreadable", *get_args(ErrorKind), *get_args(GatekeeperFailure)}
 )
 # What records a key given again, and an admin key given, once its form was filled in (the rules of
-# ``policy.key_forms`` read them: a key saved under a yes spends it).
+# ``channels.page.key_forms`` read them: a key saved under a yes spends it).
 RecordedCheck = Literal["provider.rekeyed", "key.admin_added"]
 # What a ticked box of the form of a new key sends.
 _TRUE_VALUES: Final = frozenset({"on", "true", "1", "yes"})

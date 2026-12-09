@@ -10,6 +10,7 @@ from typing import Any, cast
 
 import pytest
 from domo_common.gatekeeper_api import PURPOSE_MAX_LENGTH
+from domo_core.access.actor import ROLES
 from domo_core.llm.levels import LEVELS
 from domo_core.madetools.models import NAME_PATTERN, ActionKind, MadeTool
 from domo_core.madetools.offered import OFFERED_PREFIX
@@ -17,7 +18,6 @@ from domo_core.madetools.risks import read_operations
 from domo_core.madetools.schema import unsupported
 from domo_core.madetools.settings import PER_TOOL
 from domo_core.outward.models import ACCOUNT_NAME_PATTERN
-from domo_core.policy.roles import ROLES
 from sqlalchemy import CheckConstraint
 
 from scripts.turn_bench import measure, run, seed
@@ -492,8 +492,8 @@ def test_the_checkouts_own_settings_are_never_read(tmp_path):
 
 def test_the_seed_raises_both_bounds_and_names_no_role_but_the_one_of_a_pass():
     """What a program may write and what a launch's result may weigh are both raised for the
-    listing (the sandbox weighs the first); no key is made general by the seed; and the roles
-    the tool is open to are the code's own list, never written here."""
+    listing (the sandbox weighs the first); no key is made general by the seed; and no role is
+    listed on the tool: launched for the person of a pass, it is theirs (natural access)."""
     code = seed.IN_THE_CORE
     assert 'settings=GIVEN["settings"]' in code
     assert seed.house_given(level="small")["settings"] == {
@@ -503,7 +503,7 @@ def test_the_seed_raises_both_bounds_and_names_no_role_but_the_one_of_a_pass():
     assert "is_general" not in code
     for name in ('role == "', 'role="', '"child"', '"guest"', '"adult"'):
         assert name not in code
-    assert "default_roles=list(ROLES)" in code
+    assert "default_roles" not in code
 
 
 def test_the_bench_modules_say_what_they_are():
@@ -620,11 +620,28 @@ def test_a_pass_keeps_each_call_each_launch_the_preparation_and_the_reply():
             "status": "done",
         }
     ]
-    assert found["each_action"] == [{"tool": "t_house", "status": "done", "at": pytest.approx(2.8)}]
+    assert found["each_action"] == [
+        {"tool": "t_house", "status": "done", "at": pytest.approx(2.8), "seen": None}
+    ]
     # The sums of before are still there, under their own names.
     assert (found["model_calls"], found["launches"]) == (2, 1)
     # It is one JSON line.
     assert json.loads(json.dumps(found))["each_call"][1]["tool_choice"] == "none"
+
+
+def test_a_pass_keeps_each_verdict_of_the_judge_and_what_each_call_was_on():
+    """Third check V4: each verdict of the judge in the pass, with its why, and what each call
+    was on, are kept."""
+    action = {"tool": "t_house", "status": "done", "at": 1002.8,
+              "seen": {"on": "living room", "gave": "done", "from_tool": True}}  # fmt: skip
+    verdict = {"case_kind": "act", "verdict": "do", "reason": "the lamps of the house",
+               "fallback": False, "action_type": "made.house", "at": 1001.5}  # fmt: skip
+    found = kept(actions=[action], verdicts=[verdict])
+    assert found["each_action"][0]["seen"] == action["seen"]
+    assert found["verdicts"] == [
+        {"case": "act", "verdict": "do", "reason": "the lamps of the house", "fallback": False,
+         "action_type": "made.house", "at": pytest.approx(1.5)}
+    ]  # fmt: skip
 
 
 def test_a_launch_is_given_the_operation_begun_while_it_ran_and_none_other():
@@ -1099,6 +1116,20 @@ def test_the_teaching_words_are_never_measured(capsys):
     out = capsys.readouterr().out
     assert "taught first by the owner, not measured: « {office} is the office »" in out
     assert "pass 0: « p » said once" in out
+
+
+def test_a_room_s_other_name_is_given_before_the_passes():
+    """Fourth check: the adult's « allume le salon » once the room is known as « salon »."""
+    asked = series(
+        "--phrase", "allume le salon", "--expects", "living_room=on", "--rooms", "learned",
+        "--room-name", "salon=living_room",
+    )  # fmt: skip
+    assert asked.room_names == (("salon", "living_room"),)
+    sql = run.room_name_sql("l'entrée", "zone_10_channel_1411")
+    assert "jsonb_build_array('l''entrée'::text)" in sql
+    assert "source_id LIKE '%.' || 'zone_10_channel_1411'" in sql
+    with pytest.raises(SystemExit):
+        series("--phrase", "p", "--expects", "switch.office=on", "--room-name", "salon")
 
 
 def test_a_pass_that_listed_first_is_counted_apart():
@@ -1862,3 +1893,48 @@ def test_the_report_tells_what_was_spent_and_what_a_pass_does_not_count():
     for module in (run, measure):
         doc = " ".join((module.__doc__ or "").split())
         assert "not counted" in doc
+
+
+# --- who types a pass (review S4) --------------------------------------------------------------
+
+
+class _Counting:
+    """A stack whose queries answer what a test gives, in turn, and are kept."""
+
+    def __init__(self, *answers: list[dict[str, object]]) -> None:
+        self.answers = list(answers)
+        self.queries: list[str] = []
+
+    def rows(self, query: str) -> list[dict[str, object]]:
+        self.queries.append(query)
+        return self.answers.pop(0)
+
+
+def test_a_pass_is_typed_by_an_adult_unless_the_owner_is_asked_for():
+    """By default a pass is typed by a new adult who is not the owner (the bench of 0.18.0 did
+    the same); ``--by owner`` has the owner type it in his own conversation. A replay says its
+    own people."""
+    phrase = ["--phrase", "allume le salon", "--expects", "living_room=on"]
+    assert series(*phrase).by == "adult"
+    assert series(*phrase, "--by", "owner").by == "owner"
+    with pytest.raises(SystemExit):
+        series(*phrase, "--by", "someone")
+    with pytest.raises(SystemExit):
+        run.arguments(
+            ["--checkout", ".", "--label", "after", "--passes", "1", "--level", "medium",
+             "--out", "o.jsonl", "--tool", "new", "--house", "relays", "--replay", "desk=r03",
+             "--by", "owner"]
+        )  # fmt: skip
+
+
+def test_the_owner_s_pass_begins_after_what_he_said_before():
+    """The owner's conversation holds what he said before (the connection, the teaching): his
+    pass's first turn is the message that follows them, never one of his own before it."""
+    stack = _Counting([{"id": "p-owner"}], [{"n": 3}])
+    owner = run.owner_of(stack)  # pyright: ignore[reportArgumentType]
+    assert owner == "p-owner"
+    assert run.said_before(stack, owner) == 3  # pyright: ignore[reportArgumentType]
+    assert "username = 'alex'" in stack.queries[0]
+    assert "person_id = 'p-owner'" in stack.queries[1] and "role = 'user'" in stack.queries[1]
+    with pytest.raises(RuntimeError):
+        run.owner_of(_Counting([]))  # pyright: ignore[reportArgumentType]

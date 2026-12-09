@@ -32,6 +32,12 @@ from voice_session_support import (
 MIC = "desk-1"
 PHRASE = "blue horses sing at dawn"
 STRANGER_SAYS = json.dumps({"say": "Hello.", "note": "A voice I did not know spoke."})
+# The assistant asks a proof himself before his next call: the person's own rename is natural
+# access (it goes at once, no judge), and the judge asks a proof only for a sensitive act with a
+# doubt on who speaks (design of step 3, part 3.4).
+PROOF_FIRST = ToolCall(
+    "p1", "ask_before_acting", json.dumps({"ask": "proof", "reason": "it does not sound like you"})
+)
 
 
 # The small models at home are given ``WAIT`` here, not their real 2 s.
@@ -106,7 +112,7 @@ async def house(session_factory, settings, live_clock, owner):
 
 
 def invites(judge: list[str]) -> FakeChatModel:
-    """Lights first (ordinary), then an invitation (sensitive), which the judge weighs."""
+    """Lights first (ordinary), then an invitation (not natural access), which the judge weighs."""
     return FakeChatModel(
         tool_script=[
             "The light is on.",
@@ -155,16 +161,20 @@ async def test_a_hoarse_page_person_carries_on_unsure_and_a_sensitive_ask_is_jud
         "The light is on.",
     ]
     assert asked["last_minutes_ago"] == 0
-    # In their own conversation, as an unsure speaker: the sensitive thing went to the judge.
+    # In their own conversation, as an unsure speaker: the invitation went to the judge. Its
+    # "proof" is a doubt on who speaks, and an invitation opens the house: from a voice the house
+    # is not sure of, a proof, never a plain yes of the same voice (B6, R77).
     said = [m.content for m in await messages_of(session_factory, owner) if m.role == "user"]
     assert said == ["Turn on the light.", "And invite Tom as a guest."]
     assert await heard_unsure(session_factory, "And invite Tom as a guest.") is True
     async with session_factory() as reader:
         [c] = (await reader.execute(select(Confirmation))).scalars().all()
     assert (c.status, c.ask, c.asked_by) == ("pending", "proof", "judge")
+    # The judge was told the voice may not be the person's: the dossier of access says it in
+    # ``person.unsure`` (the speaker's clues themselves are the code's, never the judge's).
     [judged] = h.model.judge_calls()
-    case = json.dumps([m.content for m in judged.messages if hasattr(m, "content")])
-    assert '\\"against\\"' in case or '"against"' in case
+    [case] = [json.loads(m.content) for m in judged.messages if m.role == "user"]
+    assert case["person"]["unsure"] is True
     assert stranger_calls(h.model) == []
     # Nothing of that sentence's voice was learnt for them.
     assert heard.learnt[-1] is False
@@ -282,7 +292,11 @@ async def test_a_phrase_in_an_open_window_never_reaches_the_question(
 ):
     h = house(
         FakeChatModel(
-            tool_script=[ToolCall("c1", "profile_rename", '{"name": "Alex B"}'), "Say it."],
+            tool_script=[
+                PROOF_FIRST,
+                ToolCall("c1", "profile_rename", '{"name": "Alex B"}'),
+                "Say it.",
+            ],
             judge="proof: not sure",
         )
     )

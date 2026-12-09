@@ -16,6 +16,8 @@ from typing import Any
 
 import pytest
 from chat_support import ChatPilot, ChatServer
+from domo_common.sandbox_api import RunRequest
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.db import SessionFactory
 from domo_core.llm.types import ToolCall
 from domo_core.madetools.launch import LaunchDeps
@@ -25,10 +27,10 @@ from domo_core.madetools.offered import offer_named, offers
 from domo_core.madetools.settings import DIRECT_AT_MOST, SETTINGS
 from domo_core.madetools.starters import shipped
 from domo_core.outward.models import DOMO, OpenAddress
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.prompts import Today, build_system_prompt
 from domo_core.tools.registry import TOOLS
-from fakes import FakeChatModel, FakeSandbox
+from fakes import FakeAsk, FakeChatModel, FakeSandbox
+from pydantic import JsonValue
 from sqlalchemy import select, update
 from test_made_tools_tools import NOW, context, household, refusal, run
 from test_madetools_in_turn import (
@@ -40,12 +42,27 @@ from test_madetools_in_turn import (
     done,
     offered_in_a_turn,
 )
-from test_program_run import by_hand, doubles
-from test_transfer_ownership import FIRM
-from test_transfer_ownership import TOOL as TRANSFER
 
 CONTEXT_MARK = "\n\nContext\n"
 HOME = next(starter for starter in shipped() if starter.name == "home")
+TRANSFER = "household_transfer_ownership"
+# What the judge says of the hand-over in these tests: it asks a firm yes.
+FIRM = "explicit_yes: a big step"
+# A program of a few lines, and the arguments it is given: it doubles n (as in
+# ``test_program_run``).
+CODE = "# by hand\ndef run(entry):\n    return entry['arguments']['n'] * 2\n"
+
+
+def by_hand(**more: Any) -> dict[str, Any]:
+    return {"code": CODE, "arguments": {"n": 21}, "operations": {}, **more}
+
+
+async def doubles(request: RunRequest, ask: FakeAsk) -> JsonValue:
+    arguments = request.entry["arguments"]
+    assert isinstance(arguments, dict)
+    n = arguments["n"]
+    assert isinstance(n, int)
+    return n * 2
 
 
 def a_tool(name: str, description: str, **more: Any) -> MadeTool:
@@ -182,7 +199,6 @@ async def starter_home(session_factory: SessionFactory) -> None:
         writer.add(
             ActionKind(
                 action_type="made.home",
-                default_roles=["owner", "adult", "child", "guest"],
                 description="Launch home.",
             )
         )

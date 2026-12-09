@@ -41,6 +41,7 @@ asked of a small and of a medium model cost 0.085 $ for both at the prices of 20
 run stops asking once it spent ``EVAL_MOST_USD`` (0.25 $ by default), and the test then fails.
 """
 
+import hashlib
 import json
 import os
 import statistics
@@ -54,6 +55,7 @@ from typing import Any, Final
 
 import anyio
 import pytest
+from domo_core.actions.catalog import CHANGES_NOTHING, MADE_PREFIX
 from domo_core.conversation.done_check import (
     CHECK_OUTPUT_TOKENS,
     CHECK_SECONDS,
@@ -74,9 +76,31 @@ from domo_core.llm.types import (
     ModelCallError,
     ToolCall,
 )
-from domo_core.policy.catalog import CHANGES_NOTHING, MADE_PREFIX
-from test_judge_eval import _holds_the_former_name
 from test_thinking_eval import _key, prices_of
+
+# The former name of the assistant, by hash, so that the repository never holds it whole.
+_FORMER_NAME_SHA256 = "dda820158d142a0b73380cd3efa9ff7d9fa11336e9ba4b3693098964537d61a3"
+_FORMER_NAME_LENGTH = 6
+
+
+def _holds_the_former_name(text: str) -> bool:
+    """Whether ``text`` holds the former name anywhere, in any case, glued to other characters
+    or not (as a search for it would find it): every stretch of its length is compared by hash."""
+    folded = text.casefold()
+    return any(
+        hashlib.sha256(folded[start : start + _FORMER_NAME_LENGTH].encode()).hexdigest()
+        == _FORMER_NAME_SHA256
+        for start in range(len(folded) - _FORMER_NAME_LENGTH + 1)
+    )
+
+
+def test_the_former_name_is_found_even_glued_to_other_letters():
+    # Built from pieces, so that the repository never holds it whole.
+    name = "".join(chr(code) for code in (74, 65, 82, 86, 73, 83))
+    for text in (name, f"hey{name}bot", f"{name.lower()}'s", f"x{name.title()}2"):
+        assert _holds_the_former_name(text), text
+    assert not _holds_the_former_name("the assistant judges first")
+
 
 CASES = Path(__file__).with_name("done_check_cases.json")
 # How far ``earlier`` reaches when a case holds earlier acts: the replies that hold them, seen as

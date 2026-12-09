@@ -59,7 +59,7 @@ names the author and the recipient, and nothing else.
 
 A note asks no yes by default: it is just a message, inside the household (the owner's choice).
 The yes-judge says whether one is asked (``confirmations.judge``), and a right of the owner may
-ask an adult's agreement for a child's (``policy.barrier``): the person says yes, or the adult
+ask an adult's agreement for a child's (``access.decide``): the person says yes, or the adult
 does, and the note is then the child's, whoever said yes; whoever says yes reads the whole note in
 the request first (``confirmations.describe``).
 
@@ -119,19 +119,19 @@ from typing import Final
 from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor, actor_label, domo_actor
 from domo_core.accounts.actors import VISITING
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction, FactValue
 from domo_core.audit.log import append_audit
 from domo_core.db import SessionFactory
 from domo_core.household.service import resolve_person
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.router import text_keys
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.naming import name_shown
 from domo_core.notes.models import Note
 from domo_core.people import reach
-from domo_core.policy.actions import DescribedAction, FactValue
-from domo_core.policy.roles import Actor, actor_label, domo_actor
-from domo_core.policy.settings import load_policy_settings
 from domo_core.prompts import MAX_NOTES_TOLD, NoteToTell
 from domo_core.text import is_plain_line
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
@@ -855,7 +855,7 @@ class NoteKeep:
             "removed). With it, the note stays until the end of that day: a guest who is back "
             "before is told it, and if they are not back by then it is erased that "
             'day. Use it when that is what the person you are talking with wants ("keep my '
-            'notes for Léa, she is back in a month"). Decide from their words which note, or '
+            'notes for Dana, she is back in a month"). Decide from their words which note, or '
             "notes, and until when: find the notes with note_list_sent, and ask the person when "
             "it is unclear (the day, which notes) rather "
             "than guess. Give the day as YYYY-MM-DD. You can only keep a note the person left "

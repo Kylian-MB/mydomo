@@ -47,7 +47,7 @@ it: the person in whose turn a ``confirmed`` or ``seen`` fact was noted, the rep
 someone else's score by much by talking; taking back what was noted in someone's favour, when a
 third person asks, is left to Domo's judgement).
 
-The three are silent (``policy.catalog.SILENT_ACTIONS``): never judged, never shown. The guidance
+The three are silent (``actions.catalog.SILENT_ACTIONS``): never judged, never shown. The guidance
 on when to note, how to say a score and when to correct is in their descriptions.
 
 A call refused by one of these rules (the person, the memory, who established a fact)
@@ -65,7 +65,9 @@ from typing import Final, cast, get_args
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.household.service import active_persons, resolve_person
 from domo_core.llm.choices import load_choices
@@ -73,8 +75,6 @@ from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.memory.service import get as get_memory
 from domo_core.memory.service import refuses_secret_shapes, unconfirmed
 from domo_core.people import whose
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.roles import Actor
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH, is_plain_line
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.trust import service
@@ -83,7 +83,7 @@ from domo_core.trust.service import FACTS_SHOWN, MAX_ABOUT, REPORTED_PER_REPORTE
 
 OUTCOMES: Final[tuple[str, ...]] = get_args(Outcome)
 HOWS: Final[tuple[str, ...]] = get_args(Established)
-# What a call leaves under the reply: a card nobody reads (``policy.catalog.SILENT_ACTIONS``).
+# What a call leaves under the reply: a card nobody reads (``actions.catalog.SILENT_ACTIONS``).
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 
 _NOT_ABOUT_ONESELF: Final = (

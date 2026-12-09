@@ -4,10 +4,10 @@ A made role starts from the rights of a built-in base (an adult of the house, a 
 passing by) and gives (``allow``) or denies (``deny``) action types beside it. It never holds what
 is above its ceiling (``catalog.ROLE_CEILING``: the owner's own, spending limits, the gestures on
 people, what is closed to the assistant himself): refused here when it is written
-(``AboveTheCeiling``), and ignored when it is read (``policy.rights.RightsTable.resolve``). It never
-takes the name of a built-in role, nor the owner's (``RoleNameTaken``). Deleted, it is kept, marked,
-and whoever carried it goes back to its base; it is not deleted while a promise that waits names it
-(``RoleInUse``).
+(``AboveTheCeiling``), and the base keeps it from a role whatever it says (``access.level0``). It
+never takes the name of a built-in role, nor the owner's (``RoleNameTaken``). Deleted, it is kept,
+marked, and whoever carried it goes back to its base; it is not deleted while a promise that waits
+names it (``RoleInUse``).
 
 Each change leaves its reason in ``person_acts`` and its line in the audit log
 (``people.acts.note_act``: ``role_created``, ``role_changed``, ``role_deleted``); an act a person
@@ -23,8 +23,12 @@ an act names the record) never waits for it. A made role is waited for only by a
 holds no record yet (``delete``, ``household.service.accept_return``); one that holds a record
 takes a role with ``lock_if_free``, never waiting. A lock taken after a wait reads its rows again.
 A promise of access is locked after them (``tools.promise_tools``). A role's lines are written
-only under its lock (``change``, ``delete``, and the removal of an
-owner's line: ``people.owners_rules.lock``).
+only under its lock (``change``, ``delete``).
+
+A role is a bundle of access (design of step 3, part 3.5): each type it allows is a grant on the
+role, each it denies a lock (``bundle``). A line the owner said for it is a grant or a lock he
+wrote (``set_by`` ``person:<owner>``, his words its ``reason``): his rule
+(``people.owners_rules``), which only his own request changes.
 """
 
 from collections.abc import Mapping, Sequence
@@ -34,20 +38,20 @@ from types import MappingProxyType
 from typing import Final, Literal
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, select
-from sqlalchemy import delete as delete_rows
+from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
+from domo_core.access.actor import DOMO_LABEL, ROLES
+from domo_core.access.models import AccessGrant, AccessLock
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import ROLE_CEILING, ROLE_MAY_DENY
+from domo_core.actions.open_catalog import load_policy
 from domo_core.household.models import Invitation
 from domo_core.people.acts import note_act
-from domo_core.people.models import Access, AccessPromise, Act, MadeRole, RoleAccess
+from domo_core.people.models import Access, AccessPromise, Act, MadeRole
 from domo_core.people.news import news_for
 from domo_core.people.owners_rules import owner_now, whose
-from domo_core.policy.catalog import ROLE_CEILING, ROLE_MAY_DENY
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.roles import DOMO_LABEL, ROLES
 
 # What the role keeps as its reason when a person asked for it (the column is never empty).
 ASKED = "asked by a person"
@@ -85,31 +89,56 @@ class OwnersRule(Exception):
         super().__init__(f"the owner's rule on the role: {', '.join(self.types)}")
 
 
-async def _in_the_way(session: AsyncSession, lines: Mapping[str, RoleAccess]) -> OwnersRule:
+# How an author label names a person (``access.actor.actor_label``): a line a person wrote for a
+# role is an owner's (only he writes them, ``change`` with ``by_owner``).
+_PERSON: Final = "person:"
+
+
+def _writer(set_by: str) -> UUID | None:
+    return UUID(set_by.removeprefix(_PERSON)) if set_by.startswith(_PERSON) else None
+
+
+async def _in_the_way(
+    session: AsyncSession, lines: Mapping[str, AccessGrant | AccessLock]
+) -> OwnersRule:
     """The refusal of a gesture that would touch ``lines`` (the owners' lines in its way)."""
     owner = await owner_now(session)
-    former = [kind for kind, line in lines.items() if whose(line.set_by, owner) == "former_owner"]
+    former = [
+        kind for kind, line in lines.items() if whose(_writer(line.set_by), owner) == "former_owner"
+    ]
     return OwnersRule(sorted(lines), former)
 
 
 @dataclass(frozen=True)
 class OwnerLine:
-    """What the owner says of one action type for a role (beside allow or deny): a limit (with
-    the question to its judge), whose agreement first, what to ask before, and its words."""
+    """What the owner says of one action type for a role beside allow or deny: his rule in his
+    words, kept as the reason of its grant or lock."""
 
-    limit_expression: str | None = None
-    judge_question: str | None = None
-    approver: Literal["self", "adult", "owner"] | None = None
-    ask: Literal["yes", "explicit_yes", "proof"] | None = None
     summary: str | None = None
 
 
-async def owners_lines(session: AsyncSession, role_id: UUID) -> dict[str, RoleAccess]:
-    """The lines the owner said for the role, by action type."""
-    found = await session.scalars(
-        select(RoleAccess).where(RoleAccess.role_id == role_id, RoleAccess.by_owner.is_(True))
+def _role_lines(
+    role_id: UUID | InstrumentedAttribute[UUID], model: type[AccessGrant] | type[AccessLock]
+) -> ColumnElement[bool]:
+    """A line of the role on a type, in force: a grant (allow) or a lock (deny)."""
+    return (
+        (model.subject_kind == "role")
+        & (model.role_id == role_id)
+        & (model.scope_kind == "type")
+        & model.ended_at.is_(None)
     )
-    return {line.action_type: line for line in found}
+
+
+async def owners_lines(session: AsyncSession, role_id: UUID) -> dict[str, AccessGrant | AccessLock]:
+    """The lines the owner said for the role, by action type."""
+    lines: dict[str, AccessGrant | AccessLock] = {}
+    for model in (AccessGrant, AccessLock):
+        found = await session.scalars(
+            select(model).where(_role_lines(role_id, model), model.set_by.startswith(_PERSON))
+        )
+        for line in found:
+            lines[line.scope] = line
+    return lines
 
 
 def name_key(name: str) -> str:
@@ -242,10 +271,13 @@ async def is_wanted(
 
 def _owners_line(role_id: UUID | InstrumentedAttribute[UUID]) -> ColumnElement[bool]:
     """A line the owner said for the role exists."""
-    return (
-        select(RoleAccess.action_type)
-        .where(RoleAccess.role_id == role_id, RoleAccess.by_owner.is_(True))
-        .exists()
+    return or_(
+        *(
+            select(model.id)
+            .where(_role_lines(role_id, model), model.set_by.startswith(_PERSON))
+            .exists()
+            for model in (AccessGrant, AccessLock)
+        )
     )
 
 
@@ -258,32 +290,68 @@ async def _set_accesses(
     lines: Mapping[str, OwnerLine] | None = None,
 ) -> None:
     """Write ``given`` on the role, each replacing what the role said of that type; the owner's
-    (``by_owner``) with what he said more of each (``lines``)."""
+    (``by_owner``, written as his) with his words of each (``lines``) as their reasons."""
     if not given:
         return
     # The owner who says them: the owner of then, whose lines stay his after a hand-over.
     owner = await owner_now(session) if by_owner else None
-    await session.execute(
-        delete_rows(RoleAccess).where(
-            RoleAccess.role_id == role_id, RoleAccess.action_type.in_(list(given))
-        )
-    )
     said = lines or {}
-    session.add_all(
-        RoleAccess(
-            role_id=role_id,
-            action_type=action_type,
-            access=access,
-            by_owner=by_owner,
-            set_by=owner,
-            limit_expression=said[action_type].limit_expression if action_type in said else None,
-            judge_question=said[action_type].judge_question if action_type in said else None,
-            approver=said[action_type].approver if action_type in said else None,
-            ask=said[action_type].ask if action_type in said else None,
-            summary=said[action_type].summary if action_type in said else None,
-        )
-        for action_type, access in given.items()
+    reasons = {kind: line.summary for kind, line in said.items() if line.summary}
+    await bundle(
+        session,
+        role_id,
+        given,
+        set_by=DOMO_LABEL if owner is None else f"{_PERSON}{owner}",
+        reasons=reasons,
     )
+
+
+# The reason a line of a made role keeps in access (its words are the role's own).
+_A_LINE: Final = "a line of this role"
+
+
+async def end_lines(session: AsyncSession, role_id: UUID, action_types: Sequence[str]) -> None:
+    """The grants and locks of the role on ``action_types`` ended (``access``: never deleted)."""
+    if not action_types:
+        return
+    for model in (AccessGrant, AccessLock):
+        await session.execute(
+            update(model)
+            .where(
+                model.role_id == role_id,
+                model.scope_kind == "type",
+                model.scope.in_(list(action_types)),
+                model.ended_at.is_(None),
+            )
+            .values(ended_at=func.clock_timestamp())
+        )
+
+
+async def bundle(
+    session: AsyncSession,
+    role_id: UUID,
+    given: Mapping[str, Access],
+    *,
+    set_by: str,
+    reasons: Mapping[str, str] | None = None,
+) -> None:
+    """The role as a bundle of access (design of step 3, part 3.5): each type it allows a grant on
+    the role, each it denies a lock, replacing what it said of that type, with its reason
+    (``reasons``; a plain line otherwise). Flushed."""
+    await end_lines(session, role_id, list(given))
+    for action_type, access in given.items():
+        model = AccessGrant if access == "allow" else AccessLock
+        session.add(
+            model(
+                subject_kind="role",
+                role_id=role_id,
+                scope_kind="type",
+                scope=action_type,
+                reason=(reasons or {}).get(action_type, _A_LINE),
+                set_by=set_by,
+            )  # fmt: skip
+        )
+    await session.flush()
 
 
 def _given(allow: Sequence[str], deny: Sequence[str]) -> dict[str, Access]:
@@ -368,11 +436,7 @@ async def change(
         role.name_key = key
         role.name = " ".join(name.split())
     if forget:
-        await session.execute(
-            delete_rows(RoleAccess).where(
-                RoleAccess.role_id == role.id, RoleAccess.action_type.in_(list(forget))
-            )
-        )
+        await end_lines(session, role.id, list(forget))
     await _set_accesses(session, role.id, _given(allow, deny), by_owner=by_owner, lines=lines)
     await _trace(session, "role_changed", role, by=by, reason=reason, turn_of=turn_of, now=now)
     return role
@@ -459,6 +523,13 @@ async def delete(
     for holder in holders:
         holder.made_role_id = None
     role.deleted_at = now
+    # Its bundle ends with it: nobody holds it now, and nobody will.
+    for model in (AccessGrant, AccessLock):
+        await session.execute(
+            update(model)
+            .where(model.role_id == role.id, model.ended_at.is_(None))
+            .values(ended_at=now)
+        )
     await session.flush()
     await _trace(session, "role_deleted", role, by=by, reason=reason, turn_of=turn_of, now=now)
     carried = [holder.id for holder in holders]
@@ -477,6 +548,7 @@ async def unused(session: AsyncSession, *, before: datetime, now: datetime) -> l
         select(MadeRole)
         .where(
             MadeRole.deleted_at.is_(None),
+            MadeRole.starting.is_(False),
             MadeRole.created_at < before,
             ~carried.exists(),
             ~promised.exists(),
@@ -516,15 +588,21 @@ async def all_roles(session: AsyncSession) -> list[MadeRole]:
     """The made roles in use, oldest first."""
     result = await session.scalars(
         select(MadeRole)
-        .where(MadeRole.deleted_at.is_(None))
+        .where(MadeRole.deleted_at.is_(None), MadeRole.starting.is_(False))
         .order_by(MadeRole.created_at, MadeRole.id)
     )
     return list(result)
 
 
 async def accesses_of(session: AsyncSession, role_id: UUID) -> Mapping[str, Access]:
-    """What the made role ``role_id`` gives or denies, by action type."""
-    result = await session.execute(
-        select(RoleAccess.action_type, RoleAccess.access).where(RoleAccess.role_id == role_id)
+    """What the made role ``role_id`` gives (a grant) or denies (a lock), by action type."""
+    said: dict[str, Access] = {}
+    pairs: tuple[tuple[type[AccessGrant] | type[AccessLock], Access], ...] = (
+        (AccessGrant, "allow"),
+        (AccessLock, "deny"),
     )
-    return MappingProxyType({action_type: access for action_type, access in result.all()})
+    for model, access in pairs:
+        found = await session.scalars(select(model.scope).where(_role_lines(role_id, model)))
+        for action_type in found:
+            said[action_type] = access
+    return MappingProxyType(said)

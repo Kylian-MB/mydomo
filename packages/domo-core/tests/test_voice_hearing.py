@@ -14,10 +14,10 @@ from domo_core.channels.voice import hearing as hearing_module
 from domo_core.channels.voice.hearing import CannotHear, hear
 from domo_core.channels.voice.models import VoicePrint, VoiceRef
 from domo_core.config import CoreSettings
+from domo_core.household.models import PolicySetting
+from domo_core.household.settings import HEAR_OUTSIDE_KEY, HOUSE_LANGUAGE, update_policy_setting
 from domo_core.llm.speech.client import SpeechError
 from domo_core.llm.spending_models import ModelCall
-from domo_core.policy.models import PolicySetting
-from domo_core.policy.settings import HEAR_OUTSIDE_KEY, HOUSE_LANGUAGE, update_policy_setting
 from fakes import FakeChatModel
 from sqlalchemy import select
 from voice_session_support import (

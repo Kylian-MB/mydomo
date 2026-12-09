@@ -384,6 +384,11 @@ class ModelPicker:
         self._given.append(model)
         return model
 
+    @property
+    def main_task(self) -> TaskKind:
+        """The task of the main calls (the conversation's, a wake's...)."""
+        return self._main_task
+
     async def conversation(self) -> ChatModel:
         """The model of the next main call; ``ModelCallError("no_model")`` when there is none."""
         model = await self.model_for(self._main_task)

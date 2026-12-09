@@ -52,7 +52,7 @@ Each of them is judged (the yes-judge says whether a yes is asked first, and whi
 * ``household_cancel_invitation``: cancel an invitation that waits; its link stops
   working;
 * ``invitation_link_again`` (2026-11-16, the owner's trial of 0.9.0): give an invitation that
-  waits a new link, with the rights of inviting (``policy.catalog.RIGHTS_OF``): the old link
+  waits a new link, with the rights of inviting (``actions.catalog.RIGHTS_OF``): the old link
   stops working, the invitation keeps its role, its stay and its end. The new link is shown once,
   as an invitation's is (``card_once``); after someone else's yes, or when nobody could be shown
   it (``ToolContext.leave_on_their_card``), the old link dies and the new one waits for the one
@@ -81,7 +81,7 @@ household, by its name. The child role's mark is lifted with it by the owner's o
 Bringing someone who left back (``household_bring_back``) is in ``tools.household_return``, which
 shares the helpers below that are not private.
 
-Who may use them is the catalog's business (``policy.catalog``: the owner only, unless the owner
+Who may use them is the catalog's business (``actions.catalog``: the owner only, unless the owner
 has given the right to someone else; inviting, giving a link again and cancelling an invitation,
 the adults too; leaving, everyone). Nobody ever changes their own role, though, and nobody acts on
 the owner: those are in the code of the tools, whatever the rights say. So is whose invitation it
@@ -96,7 +96,7 @@ invitations are named by their display name (``household.service.resolve_person`
 ``resolve_invitation``): a name that means several people is ``ambiguous``, one that means nobody
 ``not_found``, and nothing is guessed. A request is described with the person (or invitation) the
 name meant then, as its target, and with the facts a limit can read
-(``policy.catalog.ACTION_FACTS``: the role, the days of a guest's stay, whether it is oneself; a
+(``actions.catalog.ACTION_FACTS``: the role, the days of a guest's stay, whether it is oneself; a
 name, an identifier, a role or a number, nothing more); when the request runs after a yes, the name
 must still mean that one (``ToolContext.described_action``), or nothing is done.
 
@@ -130,8 +130,14 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import DOMO_LABEL, Actor, Role, as_role
+from domo_core.access.again import goes_at_once
+from domo_core.access.grants import own_grant_reasons
 from domo_core.accounts.models import Account, Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.catalog import GIVEN_BY_DOMO_FACT, KEPT_RULES_FACT
+from domo_core.actions.described import DescribedAction, FactValue, Present, cut_to_a_fact
+from domo_core.actions.subjects import owner_of_now
 from domo_core.audit.log import append_audit
 from domo_core.audit.models import AuditEntry
 from domo_core.household.models import Invitation
@@ -158,6 +164,7 @@ from domo_core.household.service import (
     transfer_ownership,
     username_value,
 )
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import directives, made_roles, records, whose
 from domo_core.people.acts import note_act, tell_owner, tell_owner_of
@@ -165,14 +172,6 @@ from domo_core.people.forget import KEPT_WORDS_TOLD, kept_for_the_name
 from domo_core.people.models import MadeRole, PersonAct
 from domo_core.people.news import news_for
 from domo_core.people.owners_rules import Whose, is_the_owner_now
-from domo_core.policy.actions import DescribedAction, FactValue, Present, cut_to_a_fact
-from domo_core.policy.barrier import Allow
-from domo_core.policy.catalog import GIVEN_BY_DOMO_FACT, KEPT_RULES_FACT
-from domo_core.policy.decision import decide_now
-from domo_core.policy.rights import personal_right_summaries
-from domo_core.policy.roles import DOMO_LABEL, Actor, Role, as_role
-from domo_core.policy.settings import load_policy_settings
-from domo_core.policy.subjects import owner_of_now
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome, acts_alone
 from domo_core.tools.people_tools import record_named
@@ -388,8 +387,8 @@ def _invitation_from(arguments: JsonObject) -> _Invite:
 
 def _owner_first(arguments: JsonObject) -> bool:
     """Whether Domo judged that the owner says yes before the invitee of a ``household_invite``
-    call joins (``False`` when the call does not say): a fact of the action, which the catalog's
-    limit of inviting reads (``policy.catalog.DEFAULT_LIMITS``)."""
+    call joins (``False`` when the call does not say): a fact of the action, which whoever judges
+    the invitation reads."""
     told: object = arguments.get("owner_first")
     if told is None:
         return False
@@ -567,7 +566,7 @@ async def end_set_by_owner(session: AsyncSession, person: Person, now: datetime)
 def kept_rules_text(kept: Sequence[JsonObject]) -> str | None:
     """The rules an owner kept for someone forgotten of that name (``forget.kept_for_the_name``),
     as one fact the judge reads: the name each had, the kind, and the owner's words (or what was
-    said), as a fact holds it (``policy.actions.cut_to_a_fact``: cut, and said so, past its
+    said), as a fact holds it (``actions.described.cut_to_a_fact``: cut, and said so, past its
     length); ``None`` when there is none."""
     if not kept:
         return None
@@ -708,16 +707,13 @@ async def link_for_his_own(
     the person of the turn when their own right covers this very invitation and the turn answers
     them; otherwise (someone whose words gave him the idea but who lacks the right, or whose right
     would not let this one through without someone's agreement, a turn of his own, a review) the
-    owner of now. Their right is read on ``action`` as the barrier would read their own call
-    (``policy.decision.decide_now``: the owner's limit on it, its approver, what it asks): only an
-    ``Allow`` covers it ("guests, three days at most": two days are covered, an adult is not)."""
-    if not acts_alone(ctx):
-        # The owner's directives are read on the assistant's own side, with his exception.
-        decision = await decide_now(
-            session, ctx.actor, action, ctx.policy, ctx.clock(), directives_read=True
-        )
-        if isinstance(decision, Allow):
-            return ctx.person.id
+    owner of now. Their right is read on ``action`` by level 0 alone
+    (``access.again.goes_at_once``: natural access, a grant of theirs, the owner): what only a
+    model could weigh does not cover it."""
+    if not acts_alone(ctx) and await goes_at_once(
+        session, ctx.actor, action, ctx.policy, ctx.clock()
+    ):
+        return ctx.person.id
     return await owner_of_now(session, ctx.clock())
 
 
@@ -1475,7 +1471,7 @@ class HouseholdChangeRole:
             # request (a yes by the button never sends the model's result back to Domo). Domo
             # is told them when the owner asked, to tell the owner.
             rights: JsonObject = {}
-            kept = await personal_right_summaries(session, person.id)
+            kept = await own_grant_reasons(session, person.id)
             if kept:
                 rights["rights"] = {"key": "action.card.rights.kept", "items": kept}
                 if ctx.person.role == "owner":
@@ -1658,7 +1654,7 @@ class HouseholdRemove:
             shown, role = person.display_name, person.role
             # Read before they are paused: the card says which rights wait for the owner, whoever
             # asked (Ruling R26), as at a return.
-            waiting = await personal_right_summaries(session, person.id)
+            waiting = await own_grant_reasons(session, person.id)
             try:
                 # The owner's own order is a withdrawal (ruling 13): only the owner gives back.
                 removed = await records.remove(
@@ -2021,7 +2017,7 @@ class InvitationLinkAgain:
             invitation = await self._waiting(session, name, ctx.clock())
         theirs_to_change(invitation, actor)
         role = role_from(invitation.role)
-        # The facts of inviting (``policy.catalog.RIGHTS_OF``): a right on inviting someone with
+        # The facts of inviting (``actions.catalog.RIGHTS_OF``): a right on inviting someone with
         # this role, for these days, reads them the same way. A new link never sends the
         # invitation to the owner first again.
         return DescribedAction(

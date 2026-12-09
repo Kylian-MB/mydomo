@@ -49,6 +49,7 @@ from domo_core.llm.types import (
 from domo_core.tools.notes import _EXACT_KEPT as EXACT_KEPT  # pyright: ignore[reportPrivateUsage]
 from fakes import FakeCall, FakeChatModel, is_judge_call, is_reader_call
 from sqlalchemy import func, select
+from support_batch1 import ASK, judged_for
 
 
 class Gated:
@@ -202,9 +203,12 @@ async def test_what_was_done_before_it_stays_done(
 
 
 async def test_the_judge_reads_it_as_their_words(owner_chat, chat_server, other_page):
+    # The owner's lock in words sends his renaming to the judge (it goes at once otherwise).
+    await judged_for(chat_server.session_factory, owner_chat.person, "profile.rename")
     again = ToolCall("c2", "profile_rename", json.dumps({"name": "Owner C"}))
-    # They write once the first call was judged, while Domo thinks of the second.
-    model = owner_chat.use_model(Gated(RENAME, again, "ok", gate_at=2))
+    # They write while Domo thinks of the first call: it is read after that round, so the judge
+    # of the first call never reads it and the judge of the second one does.
+    model = owner_chat.use_model(Gated(RENAME, again, "ok", gate_at=1))
     await during_the_reply(owner_chat, model, "rename me", (other_page, "no, stop"))
     first, second = (json.loads(call.messages[0].content) for call in model.inner.judge_calls())
     assert "no, stop" not in first["words"]
@@ -297,6 +301,8 @@ async def test_a_yes_sent_while_he_writes_is_read_in_the_turn_after(
 ):
     # The request is shown by the reply being written; the yes comes during its last round, so
     # no round is left to read it: the turn after answers it, and reads it as any yes in words.
+    # The owner's lock in words sends Alex's renaming to the judge, who asks a yes.
+    await judged_for(chat_server.session_factory, adult_chat.person, "profile.rename")
     rename = ToolCall("c1", "profile_rename", json.dumps({"name": "Alex B"}))
     model = adult_chat.use_model(Gated(rename, "Shall I?", "Done.", gate_at=2, judge="yes"))
     async with chat_server.browser(adult_member, waits_for_wakes=False) as page:
@@ -317,7 +323,9 @@ async def test_in_a_turn_he_started_a_kept_message_changes_nobodys_acts(
     adult_chat, chat_server, adult_member
 ):
     # Ruling R61: their words are handed to him, but what he does there stays his own.
-    asked = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    # The owner's lock in words sends Alex's renaming to the judge, who asks a yes.
+    await judged_for(chat_server.session_factory, adult_chat.person, "profile.rename")
+    asked = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     again = ToolCall("w1", "profile_rename", json.dumps({"name": "Alex C"}))
     model = adult_chat.use_model(Gated(again, "Ton nom est changé.", judge="do"))
     async with chat_server.browser(adult_member, waits_for_wakes=False) as page:
@@ -443,7 +451,9 @@ async def test_words_kept_during_a_turn_he_started_have_the_judge_weigh_his_idea
     async with chat_server.session_factory() as writer:
         await learnt_voice(writer, adult_chat.person, ALEX)
         await writer.commit()
-    asked = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    # The owner's lock in words sends Alex's renaming to the judge, who asks a yes.
+    await judged_for(chat_server.session_factory, adult_chat.person, "profile.rename")
+    asked = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     mark = ToolCall("w1", "act_on_my_own", json.dumps({"reason": "her prints look wrong"}))
     erase = ToolCall(
         "w2",
@@ -546,6 +556,8 @@ async def test_an_unsure_voice_joined_makes_the_turn_unsure(owner_chat, chat_ser
     await kept_from(
         owner_chat, model, "rename me", (unsure_voice(owner_chat.person.id, now), "invite Tom")
     )
+    # The silent judge's fallback doubts who speaks, and an invitation from a voice the house is
+    # not sure of asks a proof (B6, R77).
     assert await asked_of(chat_server) == [("proof", "judge", "pending")]
 
 
@@ -557,6 +569,8 @@ async def test_a_voice_too_short_joined_makes_the_turn_unsure_for_the_sensitive(
     await kept_from(
         owner_chat, model, "rename me", (short_voice(owner_chat.person.id, now), "invite Tom")
     )
+    # The silent judge's fallback doubts who speaks, and an invitation from a voice the house is
+    # not sure of asks a proof (B6, R77).
     assert await asked_of(chat_server) == [("proof", "judge", "pending")]
 
 
@@ -573,4 +587,6 @@ async def test_kept_words_answered_after_are_as_sure_as_the_least_sure_of_them(
         (unsure_voice(owner_chat.person.id, now), "invite Tom"),
         (None, "and tell me when it is done"),
     )
+    # The silent judge's fallback doubts who speaks, and an invitation from a voice the house is
+    # not sure of asks a proof (B6, R77).
     assert await asked_of(chat_server) == [("proof", "judge", "pending")]

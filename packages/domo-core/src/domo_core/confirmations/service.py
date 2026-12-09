@@ -1,14 +1,13 @@
 """Confirmations: a request that waits for a person's yes, and the decision on it.
 
-When the barrier needs someone's agreement (``NeedsApproval``), or the yes-judge, a rule of the
-owner or Domo himself asks a yes, the chat stores the call as a request
-(``create_confirmation``, from ``conversation.execution``), with what it asks (a yes, an explicit
-yes or a proof), who asked it and why. The person who may answer it (the requester, an adult for a
-child's request: decision D2, or the owner when a right of the owner says so) decides
-with a button or in their own words (an approver's in their own conversation, once Domo showed
-the request there: spec 5.1), and ``decide_confirmation`` carries the decision out. The main model
-never decides: the words are read by the code and by an isolated classifier
-(``confirmations.intent``).
+When access asks someone's agreement or a yes (a rule, the judge), or Domo himself asks one, the
+chat stores the call as a request (``create_confirmation``, from ``conversation.execution``), with
+what it asks (a yes, an explicit yes or a proof), who asked it and why. The person who may answer it
+(the requester, an adult for a child's request: decision D2, or the owner when a right of the owner
+says so) decides with a button or in their own words (an approver's in their own conversation, once
+Domo showed the request there: spec 5.1), and ``decide_confirmation`` carries the decision out. The
+main model never decides: the words are read by the code and by an isolated classifier
+(``confirmations.replies``).
 
 Deciding
 --------
@@ -29,11 +28,11 @@ tool may talk to the network):
 
    * a yes that does not give what the request asks (``ask``) changes nothing: a plain phrase, the
      classifier or a change for an explicit yes is ``needs_explicit``, and anything but a proof for
-     a proof is ``needs_proof`` (``confirmations.intent`` and ``amend_confirmation`` already keep
+     a proof is ``needs_proof`` (``confirmations.replies`` and ``amend_confirmation`` already keep
      that case out: this is a second lock on the same door);
    * a no makes it ``refused``;
    * a yes replays the barrier for the **requester** with the owner's rights and the facts as
-     they are now (``policy.decision.decide_now``: their role, a right, or what a limit reads may
+     they are now (``access.decide.decide_now``: their role, a right, or what a limit reads may
      have changed meanwhile). The stored call is described again first, by its tool, for the
      requester (Ruling R6): what its facts say of the present (someone's role, whether a note was
      seen, whether one acts on oneself) may be out of date. A call the tool no longer accepts,
@@ -80,7 +79,7 @@ A request Domo made on his own (``Confirmation.by_domo``, a turn a launch for th
 him for, Task 9) is his, wherever it waits (the owner's conversation): whoever may answer it is
 read with Domo as the one who asked (``store.requester_of``: an adult's agreement any adult's,
 the owner included, the owner's the owner's, his own yes nobody's), and a yes replays the barrier
-for Domo himself (``policy.roles.domo_actor``: his rights, limits and history, audited as his;
+for Domo himself (``access.actor.domo_actor``: his rights, limits and history, audited as his;
 when the agreement it waited for lets it through, one ``allow`` in his name unless one was written
 already, ``Confirmation.counted_for_domo``, so that his history counts it once) and runs it as
 his, on his own (``ToolContext.on_his_own``: what it launches is for the house). A person answers
@@ -124,27 +123,24 @@ the person the requests of others that wait for their yes (spec 5.1), through th
   Domo is told so;
 * ``amend_confirmation`` applies a "yes, but change X": only right after the person answered the
   request with a change, in that turn (``ToolContext.change_grant``), with the same tool and
-  type of action, an actual change, and through the barrier again. The yes-judge judges the
-  changed action again (spec 4.1, 4.7), for the one who asked, told the request's history
-  (``confirmations.chain.request_told``): its ``do_not`` refuses it at once, sparing whoever's
-  agreement it would need. When the rights decide whose yes it needs (an agreement the person
-  cannot give, Ruling R27), it becomes a new request asking what is asked then
-  (``judge.ask_after_a_change``: the judge's verdict, what Domo asks more, what the request
-  asked when words never give it, the owner's rules); otherwise the change
-  runs at once (the person's words are their yes to it), through the same phases as a decision,
-  only when that is nothing or a plain yes that words give (``judge.given_by_the_change``), and
-  becomes a new request otherwise, stored with the action that shows it, waiting for the yes the
+  type of action, an actual change, and through the barrier again. Access decides the changed
+  action as a new request of the one who asked (``conversation.access_step.decided``):
+  a stop refuses it at once, sparing whoever's agreement it would need. When the rights
+  decide whose yes it needs (an agreement the person cannot give), it becomes a new
+  request asking what is asked then (``asked_after_a_change``: what access asks, what Domo asks
+  more, what the request asked when words never give it); otherwise the change runs at once
+  (the person's words are their yes to it), through the same phases as a decision, only when
+  that is nothing or a plain yes of a rule (``given_by_the_change``), and becomes a new request
+  otherwise, stored with the action that shows it, waiting for the yes the
   barrier asks for, asking what was found. An approver may answer someone else's
   request with a change too (spec 5.1): the changed action is planned, judged and run for the one
   who asked (their role, their rights, their context, their case for the judge), never for the
   approver, and its yes is the approver's; with it, Domo keeps what the approver said and how
-  firm they were (``approver_note``), for the one who asked. A change of rights is changed in
-  words (spec 5.3): the rights writer drafts it again with the owner's change, before the request
-  is locked, and the new draft is judged like any other change (``_amend_rights``). A chain of
+  firm they were (``approver_note``), for the one who asked. A chain of
   actions is changed as a whole (spec 4.1): Domo gives all of its steps as the person wants
   them now, the steps already done first, as they were; it is planned again, each step kept as
   it was asked for judged with the role the chain remembers, each step changed or added with the
-  role of now (``confirmations.replan``), then judged again as a whole, with every step told;
+  role of now (``confirmations.replan``), then decided again by access as a new chain;
   the chain given back as it is changes nothing (``_amend_chain``).
   A chain paused until someone's arrival is not changed: Domo drops it and proposes a new chain,
   which waits for the same invitation. A request of the person that waits for someone else's yes
@@ -158,7 +154,7 @@ like ``decide_confirmation``, owns its transactions.
 import logging
 import re
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Final, Literal, cast
@@ -168,31 +164,47 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import (
+    DOMO_LABEL,
+    DOMO_SUBJECT_ID,
+    Actor,
+    domo_actor,
+)
+from domo_core.access.again import held_back
+from domo_core.access.chain import ChainBasis
+from domo_core.access.decide import Approver, Go
+from domo_core.access.decide import Ask as AccessAsk
+from domo_core.access.decide import Stop as AccessStop
+from domo_core.access.gate import gate_of
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.catalog import (
+    DOMO_ACTIONS,
+    NOT_ON_HIS_OWN,
+    PolicyTables,
+    on_his_own_tables,
+)
+from domo_core.actions.described import DescribedAction, cut_to_a_fact
+from domo_core.actions.subjects import concerned_of, keys_of, subject_of
 from domo_core.audit.log import append_audit
 from domo_core.chat.agent import ActionRecord
 from domo_core.chat.models import Message
 from domo_core.chat.store import ConversationStore
-from domo_core.confirmations import weighing
-from domo_core.confirmations.chain import paused, request_told, waits_again
+from domo_core.confirmations.again import decided_again, decided_at_the_yes
+from domo_core.confirmations.asks import (
+    Ask,
+    Asked,
+    as_ask,
+    most_demanding,
+    most_demanding_asked,
+)
+from domo_core.confirmations.chain import paused, waits_again
+from domo_core.confirmations.decisions import Allow, Decision, NeedsApproval, Refuse
 from domo_core.confirmations.describe import (
-    describe_chain,
-    describe_for_people,
-    draft_of,
+    description_for_a_model,
     note_for_a_model,
     note_told_as,
-    request_description,
-    step_sentence,
-)
-from domo_core.confirmations.judge import (
-    Judgement,
-    ask_after_a_change,
-    audit_judgement,
-    given_by_the_change,
-    owner_rule_of,
-    planned_step_told,
 )
 from domo_core.confirmations.models import Confirmation, ConfirmationStep
 from domo_core.confirmations.replan import (
@@ -205,7 +217,7 @@ from domo_core.confirmations.replan import (
     replace_chain_request,
     unchanged,
 )
-from domo_core.confirmations.steps import PlannedStep, add_steps, steps_of
+from domo_core.confirmations.steps import add_steps, steps_of
 from domo_core.confirmations.store import (
     CANNOT_BE_UNDONE_REASON,
     about_the_house,
@@ -235,59 +247,32 @@ from domo_core.confirmations.store import (
     warned_one,
     who_answers,
 )
+from domo_core.conversation.access_step import (
+    chain_approver,
+    chain_decided,
+    decided,
+    judged_once,
+    stored_things,
+    yes_judge,
+)
 from domo_core.conversation.execution import (
-    LIMIT_ERROR_DETAIL,
     NOT_ALLOWED_DETAIL,
     OWNER_DIRECTIVE_DETAIL,
-    consult_the_judge,
     execute_allowed,
     failed_record,
     refused_by_the_judge,
-    rights_say,
-    warned_first,
 )
 from domo_core.conversation.speaker import Speaker
 from domo_core.db import SessionFactory
 from domo_core.household.service import names_among, resolve_person, whole_names
+from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.identity.clues import keep_proof_clue
 from domo_core.learning.models import Kind
 from domo_core.learning.record import kept_reason, note_went_wrong, reason_code
 from domo_core.learning.undone import note_undoing
 from domo_core.llm.types import JsonObject
 from domo_core.memory.told import told
-from domo_core.people import reach
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.asks import Ask, Asked, as_ask, most_demanding
-from domo_core.policy.barrier import (
-    Allow,
-    Decision,
-    NeedsApproval,
-    Refuse,
-    given_for_an_idea,
-    record_decision,
-    stricter,
-    writes_for_domo,
-)
-from domo_core.policy.catalog import (
-    DOMO_ACTIONS,
-    NOT_ON_HIS_OWN,
-    PolicyTables,
-    on_his_own_requests,
-    on_his_own_tables,
-)
-from domo_core.policy.decision import ChainBasis, decide_now
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.rights import Approver, RightsTable, load_rights
-from domo_core.policy.roles import (
-    DOMO_LABEL,
-    DOMO_SUBJECT_ID,
-    Actor,
-    domo_actor,
-)
-from domo_core.policy.settings import PolicySettings, load_policy_settings
-from domo_core.policy.subjects import concerned_of, keys_of, owner_of_now, subject_of
 from domo_core.text import is_plain_line
-from domo_core.texts.view import REFERENCE
 from domo_core.tools.context import (
     InternalTool,
     InvalidArguments,
@@ -298,7 +283,6 @@ from domo_core.tools.context import (
     ToolContext,
     judged_actor_of,
 )
-from domo_core.tools.rights_tools import redraft_rights
 
 if TYPE_CHECKING:
     # Only a type here: the chain's module imports this one (the chain is reached through the
@@ -341,8 +325,6 @@ __all__ = [
     "rerouted_yes",
     "settle",
     "short_plain_line",
-    "weigh_held_again",
-    "weighing_record",
 ]
 
 logger = logging.getLogger(__name__)
@@ -354,8 +336,6 @@ logger = logging.getLogger(__name__)
 # ran a chain up to a step that waits for someone's arrival (spec 4.3b). ``arrived``: a chain
 # resumed after that arrival has steps left of which the owner's rules ask more than the yes
 # given gave, so it waits for a yes again (only the resume gives it: ``confirmations.arrivals``).
-# ``weighing``: someone else's yes is held while the assistant weighs it
-# (``confirmations.weighing``): nothing ran and nothing was refused yet.
 DecideOutcome = Literal[
     "executed",
     "failed",
@@ -369,7 +349,6 @@ DecideOutcome = Literal[
     "approver_changed",
     "paused",
     "arrived",
-    "weighing",
 ]
 # How a yes was given; ``judge``: nobody said yes, the judge let a chain go
 # (``conversation.execution``).
@@ -377,9 +356,7 @@ DecidedVia = Literal[
     "button", "explicit_phrase", "phrase", "classifier", "change", "proof", "judge"
 ]
 # ``approver_changed``: the change became a new request that waits for someone else's yes;
-# ``paused``: the changed chain ran up to a step that waits for someone's arrival; ``writer_asks``:
-# the rights writer asks the owner a question instead of drafting a change of rights again (the
-# request still waits).
+# ``paused``: the changed chain ran up to a step that waits for someone's arrival.
 AmendOutcome = Literal[
     "executed",
     "failed",
@@ -389,8 +366,6 @@ AmendOutcome = Literal[
     "expired",
     "already_decided",
     "paused",
-    "writer_asks",
-    "weighing",
 ]
 
 # How long the last phase (the record of what came of the action) may take.
@@ -407,14 +382,12 @@ MAX_APPROVER_NOTE_LENGTH: Final = 300
 # What looks like a link: an approver's note never carries one (spec 5.1).
 _LINK: Final = re.compile(r"https?://|www\.", re.IGNORECASE)
 
-# Why a yes ended ``refused``: the decider's own rights failed (``not_allowed``), or the request
-# can no longer be carried out whoever approves it (the requester left, or lost the right, or the
-# call no longer describes the same action), or a limit refused it now (``limit``), or a limit
-# could not be checked (``limit_error``).
-# ``weighed``: the assistant weighed someone else's yes and declined it, with his reason.
-RefusalReason = Literal[
-    "not_allowed", "no_longer_possible", "limit", "limit_error", "owner_directive", "weighed"
-]
+# Why a yes ended ``refused``: the base or a lock holds the decider back (``not_allowed``), or the
+# request can no longer be carried out whoever approves it (the requester left, or a lock holds
+# them back, or the call no longer describes the same action), or a directive of the owner's on
+# people (``owner_directive``). ``weighed``: the assistant weighed someone else's yes and declined
+# it, with his reason.
+RefusalReason = Literal["not_allowed", "no_longer_possible", "owner_directive", "weighed"]
 
 # The ways of saying yes that do not give an explicit yes (the button, a firm yes in words,
 # ``explicit_phrase``: the firm yes the code knows or the one the classifier read, and a proof
@@ -443,12 +416,9 @@ _PAUSED_NO_YES: Final = (
     "given once they join; drop it with confirmation_expire if it no longer makes sense"
 )
 
-# A change of rights, changed in words: the writer drafts it again (spec 5.3).
-_RIGHTS_APPLY: Final = "rights.apply"
 # The type of a chain of actions (``tools.chain.CHAIN_ACTION_TYPE``; not imported: the chain
 # imports this module).
 _CHAIN_RUN: Final = "chain.run"
-_RIGHTS_CHANGE: Final = frozenset({"change"})
 _RIGHTS_IN_WORDS: Final = (
     "a change of rights is changed in words: give change, what the owner wants different"
 )
@@ -480,16 +450,12 @@ def may_decide(
     c: Confirmation,
     person: Person,
     now: datetime,
-    *,
-    rights: RightsTable,
-    policy: PolicyTables,
 ) -> bool:
-    """Whether ``person`` may answer the request, under the ``rights`` in force and the catalog
-    ``policy``: the requester for a ``self`` request; someone who may agree for the requester
-    (``who_agrees``) for an ``adult`` one; the owner, not the requester, for an ``owner`` one;
-    when a person is concerned (``concerned_id``), that person alone, whatever the kind. Only an
-    active person may, and never the adult whose yes the assistant passed over for another
-    adult's (``weighed_out_id``, ``confirmations.weighing``)."""
+    """Whether ``person`` may answer the request: the requester for a ``self`` request; someone who
+    may agree for the requester (``who_agrees``) for an ``adult`` one; the owner, not the requester,
+    for an ``owner`` one; when a person is concerned (``concerned_id``), that person alone, whatever
+    the kind. Only an active person may, and never the adult whose yes the assistant weighed and
+    sent to the owner (``weighed_out_id``, ``_weighed_now``)."""
     if c.concerned_id is not None:
         return is_active(person, now) and person.id == c.concerned_id
     if c.approver_kind == "adult" and person.id == c.weighed_out_id:
@@ -498,8 +464,6 @@ def may_decide(
         c.approver_kind,
         person,
         requester_of(c),
-        rights=rights,
-        policy=policy,
         for_the_house=about_the_house(c),
     )
 
@@ -529,36 +493,23 @@ def may_see(
     c: Confirmation,
     person: Person,
     now: datetime,
-    *,
-    rights: RightsTable,
-    policy: PolicyTables,
 ) -> bool:
     """Whether ``person`` may see the request's card: its requester, someone who may answer it
-    (``may_decide``, under ``rights`` and ``policy``), or the one whose yes the assistant weighed
+    (``may_decide``), or the one whose yes the assistant weighed
     and passed on (``weighed_out_id``: they are told what came of it). Anyone else is told nothing
     about it."""
     return (
-        person.id == c.requester_id
-        or person.id == c.weighed_out_id
-        or may_decide(c, person, now, rights=rights, policy=policy)
+        person.id == c.requester_id or person.id == c.weighed_out_id or may_decide(c, person, now)
     )
 
 
-def _refused_yes(
-    c: Confirmation, reason: RefusalReason, *, limit: str | None = None
-) -> ActionRecord:
-    """The record of a yes that the replay refused, and why (its card says it plainly); with the
-    summary of the limit that refused it, if one did, for Domo to tell. A limit that could not
-    be checked comes with the same words for Domo as a call that was refused at once
-    (``conversation.execution``): tell the person, who may ask the owner. So does a yes of
-    someone who may not do it any more (``not_allowed``: their role or the rights changed since
-    they asked): in words he can say, never the bare word of the reason."""
+def _refused_yes(c: Confirmation, reason: RefusalReason) -> ActionRecord:
+    """The record of a yes that the replay refused, and why (its card says it plainly). A yes of
+    someone who may not do it any more (``not_allowed``: a lock or the base holds them back) comes
+    with the same words for the assistant as a call that was refused at once
+    (``conversation.execution``): in words he can say, never the bare word of the reason."""
     model_result: JsonObject = {"status": "refused", "reason": reason}
-    if limit is not None:
-        model_result["limit"] = limit
-    if reason == "limit_error":
-        model_result["detail"] = LIMIT_ERROR_DETAIL
-    elif reason == "not_allowed":
+    if reason == "not_allowed":
         model_result["detail"] = NOT_ALLOWED_DETAIL
     elif reason == "owner_directive":
         model_result["detail"] = OWNER_DIRECTIVE_DETAIL
@@ -693,7 +644,6 @@ async def _expire(
     (its lifetime) or by the assistant (he dropped it)."""
     c.status = "expired"
     c.expired_by = by
-    weighing.release(c)
     await session.flush()
     await _note(session, c, "expired", now, by="domo" if by == "domo" else "code")
     await append_audit(
@@ -855,17 +805,16 @@ async def open_for_a_proof(
     may answer it (``may_decide``), else ``not_yours``. So a second proof of a request already
     answered (from another tab) is told so before any means is read. Returns the request and the
     person as the database holds them; nothing else is written."""
-    rights, policy = await load_rights(session), await load_policy(session)
     opened = await _open_pending(
         session,
         confirmation_id,
         person_id,
         now,
-        allowed=lambda c, person: may_see(c, person, now, rights=rights, policy=policy),
+        allowed=lambda c, person: may_see(c, person, now),
     )
     if not isinstance(opened, _Open):
         return "not_yours" if opened == "not_allowed" else opened
-    if not may_decide(opened.c, opened.person, now, rights=rights, policy=policy):
+    if not may_decide(opened.c, opened.person, now):
         return "not_yours"
     return opened.c, opened.person
 
@@ -879,24 +828,22 @@ async def _refuse(
     changed: bool = False,
     now: datetime,
     replay: tuple[Actor, DescribedAction, Decision] | None = None,
-    judged: Judgement | None = None,
+    judge_said: str | None = None,
     means: str | None = None,
     said_no: bool = False,
     why: str | None = None,
     weighed_reason: str | None = None,
 ) -> None:
     """Make the request ``refused`` and commit, with its audit (``weighed_reason``: the
-    assistant weighed someone's yes and declined it, his reason, noted as his): the judge's
-    verdict when it refused a change (``judge.verdict``, with the replay's actor and action),
-    why the barrier refused it or what it said when a replay was made (``policy.decision``),
-    then the decision (``confirmation.decided``, with the ``means`` of a proof), last.
+    assistant weighed someone's yes and declined it, his reason, noted as his), then the decision
+    (``confirmation.decided``, with the ``means`` of a proof), last. The judge's verdict, when
+    access asked it, was audited by access itself (``access.judge``).
 
     The fact of it is noted first, in the same transaction (``_noted_refusal``): who refused it,
-    the decider when they said no (``said_no``), the judge when it refused a change, else the
-    code (the rules of now, or what can no longer be done: ``why``)."""
+    the decider when they said no (``said_no``), the judge when it refused a change
+    (``judge_said``: its reason), else the code (the rules of now, or what can no longer be done:
+    ``why``)."""
     c.status = "refused"
-    # A yes held while it was weighed is no longer held (``confirmations.weighing``).
-    weighing.release(c)
     await session.flush()
     await _noted_refusal(
         session,
@@ -904,18 +851,11 @@ async def _refuse(
         decider,
         now,
         replay=replay,
-        judged=judged,
+        judge_said=judge_said,
         said_no=said_no,
         why=why,
         weighed_reason=weighed_reason,
     )
-    if replay is not None:
-        actor, action, decision = replay
-        if judged is not None:
-            await audit_judgement(
-                session, actor=actor, tool_name=c.tool_name, action=action, judgement=judged
-            )
-        await record_decision(session, actor, action, decision, tool_name=c.tool_name)
     await _audit_decided(
         session, c, decider, outcome="refused", via=via, changed=changed, means=means
     )
@@ -929,7 +869,7 @@ async def _noted_refusal(
     now: datetime,
     *,
     replay: tuple[Actor, DescribedAction, Decision] | None,
-    judged: Judgement | None,
+    judge_said: str | None,
     said_no: bool,
     why: str | None,
     weighed_reason: str | None = None,
@@ -941,8 +881,8 @@ async def _noted_refusal(
     if said_no:
         await _note(session, c, "refused", now, by=decider.id, reason=c.refusal_words)
         return
-    if judged is not None and judged.verdict == "do_not":
-        await _note(session, c, "judge_refused", now, by="domo", reason=judged.reason)
+    if judge_said is not None:
+        await _note(session, c, "judge_refused", now, by="domo", reason=judge_said)
         return
     if weighed_reason is not None:
         # The assistant weighed someone else's yes and declined it: his, as a judge's refusal.
@@ -954,25 +894,15 @@ async def _noted_refusal(
 
 
 def _why_refused(decision: Refuse, decider: Person, requester_id: uuid.UUID) -> RefusalReason:
-    """Why the replay refused a yes: a limit's refusal says so; any other refuses the decider
-    when they asked themselves, else the requester (the request can no longer be carried
-    out)."""
+    """Why the replay refused a yes: a directive says so; any other refuses the decider when they
+    asked themselves, else the requester (the request can no longer be carried out)."""
     match decision.reason:
-        case "limit":
-            return "limit"
-        case "limit_error":
-            return "limit_error"
         case "owner_directive":
             return "owner_directive"
         case _ if decider.id != requester_id:
             return "no_longer_possible"
         case _:
             return "not_allowed"
-
-
-def _refusal_of(decision: Decision) -> str | None:
-    """The summary of the limit that refused, if one did."""
-    return decision.limit if isinstance(decision, Refuse) else None
 
 
 def _not_enough(
@@ -1022,25 +952,6 @@ def _raise_to(c: Confirmation, rule: Ask | None) -> bool:
     return True
 
 
-async def _what_a_chain_asks_now(
-    session: AsyncSession,
-    c: Confirmation,
-    actor: Actor,
-    decision: Allow | NeedsApproval,
-    policy: PolicyTables,
-) -> Ask | None:
-    """What the owner's rules ask now of the chain ``c``, for the requester (``actor``): the most
-    demanding of its own action's (``decision``, the replay of the chain's action) and of each of
-    its steps still to run, each resolved by its type with the rights in force."""
-    rights = await load_rights(session)
-    rules: list[Ask | None] = [decision.rule]
-    for row in await steps_of(session, c.id):
-        if row.status == "done":
-            continue
-        rules.append(rights.resolve(actor, row.action_type, policy).ask)
-    return most_demanding(*rules)
-
-
 def _the_rights_ask_again(
     decision: Allow | NeedsApproval,
     c: Confirmation,
@@ -1048,15 +959,15 @@ def _the_rights_ask_again(
     requester_id: uuid.UUID,
     *,
     for_others: bool,
-    rights: RightsTable,
-    policy: PolicyTables,
+    asks_a_yes: bool,
 ) -> bool:
     """Whether a change of the single request ``c`` by ``person`` is a new request whatever the
     judge would say, because the rights decide whose yes it needs: the one who asked changed their
     request that waits for someone else's yes (spec 5.2: they give it none); the barrier asks for
     an agreement ``person`` cannot give (Ruling R27); or ``person``, an approver, changed it while
-    nobody else's agreement is needed any more, and it asks a yes of the one who asked for the
-    action itself (``_the_requesters_own_yes``)."""
+    nobody else's agreement is needed any more, and access still asks a yes (``asks_a_yes``) of
+    the one who asked for the action itself (``_the_requesters_own_yes``). When access lets the
+    changed action through (``Go``), no yes is asked of anyone: it runs (spec 8.7)."""
     if for_others:
         return True
     if isinstance(decision, NeedsApproval):
@@ -1064,11 +975,54 @@ def _the_rights_ask_again(
             decision.approver,
             person,
             requester_id,
-            rights=rights,
-            policy=policy,
             for_the_house=about_the_house(c),
         )
-    return _the_requesters_own_yes(asked_of(c), person, requester_id)
+    return asks_a_yes and _the_requesters_own_yes(asked_of(c), person, requester_id)
+
+
+# The asks words never give (a yes in words is neither an explicit yes nor a proof, F2).
+_WORDS_NEVER_GIVE: Final = frozenset({"explicit_yes", "proof"})
+# Why a change was refused when access stopped it, the judge apart.
+_STOPPED: Final[Mapping[str, RefusalReason]] = {
+    "base": "not_allowed",
+    "lock": "not_allowed",
+    "directive": "owner_directive",
+}
+
+
+def asked_after_a_change(
+    outcome: Go | AccessAsk, *, old: Asked | None, raised: tuple[Ask, str] | None
+) -> Asked | None:
+    """What a request changed in words, or a chain's rest changed, asks now, once access decided
+    it (``Go`` or ``Ask``): the most demanding of what access asks (a rule's "ask me first", or
+    the judge), what Domo asked more (``raised``) and what the request asked before when it was
+    an explicit yes or a proof (words never give those); ``None`` when nothing is asked. On a
+    tie, who asked it is the first of access, Domo and the request before."""
+    found = (
+        Asked(outcome.ask, "rule" if outcome.rule_id is not None else "judge", outcome.said or None)
+        if isinstance(outcome, AccessAsk)
+        else None
+    )
+    domo = None if raised is None else Asked(raised[0], "domo", raised[1] or None)
+    before = old if old is not None and old.ask in _WORDS_NEVER_GIVE else None
+    return most_demanding_asked(found, domo, before)
+
+
+def given_by_the_change(asked: Asked | None) -> bool:
+    """Whether the words of a change (a yes in words) give what ``asked`` asks
+    (``asked_after_a_change``): nothing, or the plain yes of a rule. A yes the judge or Domo asks
+    again of the change, an explicit yes and a proof are not given by it: the change is then a
+    new request."""
+    return asked is None or (asked.ask == "yes" and asked.by == "rule")
+
+
+def _stopped_change(c: Confirmation, action: DescribedAction, stop: AccessStop) -> ActionRecord:
+    """The record of a change of ``c`` that access stopped: the judge's refusal with its reason,
+    else the base's, a lock's or a directive's."""
+    if stop.reason == "judge":
+        refused = refused_by_the_judge(c.tool_name, action.action_type, stop.said)
+        return replace(refused, confirmation_id=c.id)
+    return _refused_yes(c, _STOPPED[stop.reason])
 
 
 # What Domo asks when he asks a change again (``ask_again``): a plain yes, with this reason.
@@ -1121,8 +1075,6 @@ def _yes_of_someone_else(
     decider: Person,
     requester_id: uuid.UUID,
     *,
-    rights: RightsTable,
-    policy: PolicyTables,
     for_the_house: bool = False,
 ) -> NeedsApproval | None:
     """The barrier's decision, replayed for the requester, when it asks for an agreement the
@@ -1134,8 +1086,6 @@ def _yes_of_someone_else(
         decision.approver,
         decider,
         requester_id,
-        rights=rights,
-        policy=policy,
         for_the_house=for_the_house,
     ):
         return decision
@@ -1147,9 +1097,6 @@ def _yes_not_covering(
     c: Confirmation,
     decider: Person,
     requester_id: uuid.UUID,
-    *,
-    rights: RightsTable,
-    policy: PolicyTables,
 ) -> NeedsApproval | None:
     """For a chain: the replay of its own action, when it asks for a more demanding agreement
     than the one ``decider`` gave to it as an approver of ``c``'s kind (``store.covers``); the
@@ -1160,8 +1107,6 @@ def _yes_not_covering(
         decision.approver,
         decider,
         requester_id,
-        rights=rights,
-        policy=policy,
         for_the_house=about_the_house(c),
     ):
         return decision
@@ -1192,25 +1137,6 @@ def rerouted_yes(c: Confirmation) -> ActionRecord:
     )
 
 
-async def _count_for_domo(
-    session: AsyncSession, c: Confirmation, actor: Actor, action: DescribedAction
-) -> None:
-    """A yes lets ``c`` through, judged for ``actor`` as ``action`` now: when it is Domo's own
-    act or a note in his name (``barrier.writes_for_domo``) that his history has not counted yet
-    (``Confirmation.counted_for_domo``: the barrier asked someone's agreement when it was made,
-    whatever the judge asked with it), one ``allow`` in his name, whatever the replay says, and
-    it is counted (final review, Task 9 N2; Task 7). So it counts once, however many approvers it
-    was sent to on the way (``_reroute``). A call that carries a yes (its ``yes`` fact) is never
-    counted again: its first call was (``policy.facts``). The person's history counts a note in
-    his name as their request done after a yes."""
-    if c.counted_for_domo or not writes_for_domo(actor, action):
-        return
-    if action.facts.get("yes") is True:
-        return
-    await record_decision(session, domo_actor(), action, Allow(), tool_name=c.tool_name)
-    c.counted_for_domo = True
-
-
 def _the_requesters_own_yes(asked: Asked | None, decider: Person, requester_id: uuid.UUID) -> bool:
     """For a request the barrier now lets through without anyone else's agreement (the owner
     lifted the limit that sent it to them, say): whether the yes it asks (``asked``) is the
@@ -1233,28 +1159,59 @@ async def _reroute(
 ) -> None:
     """The yes of ``decider`` is not the one the request needs now (``_yes_of_someone_else``,
     ``_the_requesters_own_yes``): the request is not refused (Ruling R27). It waits for the
-    agreement the barrier asks for, or the requester's own yes (``approver_kind``), with what
-    Domo could not tell when a limit sends it to the owner (``ask_reason``: the right's
-    ``question``, else nothing), and it keeps what it asks and its age, and so its lifetime.
-    Nothing of the yes is kept on it. The audit says what the barrier said (``policy.decision``),
-    then ``confirmation.rerouted`` (the request, its type, who says yes now and before), last.
+    agreement access asks for, or the requester's own yes (``approver_kind``), and it keeps what it
+    asks and its age, and so its lifetime. Nothing of the yes is kept on it. The audit says
+    ``confirmation.rerouted`` (the request, its type, who says yes now and before), last.
     Committed."""
     before = c.approver_kind
     c.approver_kind = approver
     c.ask_reason = question
-    # A yes held while it was weighed is no longer held (``confirmations.weighing``).
-    weighing.release(c)
     if approver != "self":
         # The barrier's approver wins: the person it concerned no longer answers it alone.
         c.concerned_id = None
     _unmark(c)
     await session.flush()
-    actor, action, decision = replay
-    await record_decision(session, actor, action, decision, tool_name=c.tool_name)
-    if isinstance(decision, Allow) and writes_for_domo(actor, action):
-        # Let through by the barrier now, it is in his history from this line: counted once
-        # (``_count_for_domo`` writes no other at its yes; fix round 1, I1).
-        c.counted_for_domo = True
+    await append_audit(
+        session,
+        actor=f"person:{decider.id}",
+        action="confirmation.rerouted",
+        details={
+            "confirmation_id": str(c.id),
+            "action_type": action_type_of(c),
+            "approver_kind": c.approver_kind,
+            "before": before,
+        },
+    )
+    await session.commit()
+
+
+def _answered_by(ask: AccessAsk, decider: Person, requester: Person, c: Confirmation) -> bool:
+    """Whether the yes ``ask`` would wait for is the one ``decider`` just gave: theirs by name, the
+    one who asked's own when they are the one who answers, or the agreement of the owner (or of an
+    adult for a child) when ``decider`` gives it (an "ask me first" the owner set as the owner is
+    answered by the owner of now)."""
+    if ask.concerned_id is not None:
+        return ask.concerned_id == decider.id
+    if ask.approver == "self":
+        return decider.id == requester.id
+    return approves(ask.approver, decider, requester.id, for_the_house=about_the_house(c))
+
+
+async def _asked_next(
+    session: AsyncSession, c: Confirmation, decider: Person, ask: AccessAsk
+) -> None:
+    """The yes of ``decider`` stands, and the request waits for another (``ask``): the setter of
+    another "ask me first" on it, or of a lock with words the judge did not see met. Their yes is
+    kept (``yes_of``) so that it is never asked again for it; the request keeps its age. The
+    audit says ``confirmation.rerouted``, last. Committed."""
+    before = c.approver_kind
+    c.yes_of = list(dict.fromkeys([*c.yes_of, decider.id]))
+    c.approver_kind = ask.approver
+    c.concerned_id = ask.concerned_id
+    c.ask = ask.ask
+    c.asked_by = "rule" if ask.rule_id is not None else "judge"
+    _unmark(c)
+    await session.flush()
     await append_audit(
         session,
         actor=f"person:{decider.id}",
@@ -1319,6 +1276,7 @@ async def _run_and_settle(
                 said=None,
                 said_later=(),
             ),
+            counted=action,
         )
         record = replace(record, confirmation_id=c.id)
         outcome: Literal["executed", "failed"] = "executed" if record.status == "done" else "failed"
@@ -1351,7 +1309,9 @@ def requester_context(base: ToolContext) -> Callable[[Person, uuid.UUID], ToolCo
     the requester's, in the request's conversation (the action is theirs, whoever approved it).
     The plans due in the turn of the decision, if any, are not the request's: they are left out
     (``due_plans``, ``asked_before``); and the request runs as the requester's, never as an act of
-    Domo on his own (``on_his_own``: a yes a person gave is theirs)."""
+    Domo on his own (``on_his_own``: a yes a person gave is theirs). Someone else's request never
+    runs on the models of the one who decides (``models``: their turn's, their key): it reads its
+    key from what it stores, as outside a turn; the judge keeps theirs (``judge_models``)."""
 
     def build(requester: Person, conversation_id: uuid.UUID) -> ToolContext:
         return replace(
@@ -1362,6 +1322,7 @@ def requester_context(base: ToolContext) -> Callable[[Person, uuid.UUID], ToolCo
             due_plans=(),
             asked_before=False,
             on_his_own=False,
+            models=base.models if requester.id == base.person.id else None,
         )
 
     return build
@@ -1381,16 +1342,22 @@ async def idea_decided_with_the_speaker(
     policy: PolicyTables,
     domo: Decision,
     now: datetime,
+    things: tuple[uuid.UUID, ...] = (),
+    *,
+    since: datetime | None = None,
 ) -> Decision:
-    """The barrier's decision on an idea of Domo's made in ``speaker``'s turn, replayed (ruling
-    R26, as ``conversation.execution`` decides it at first): his own decision (``domo``) and the
-    one for the speaker, a right merely not given counted as given (``barrier.given_for_an_idea``),
-    the stricter standing (``barrier.stricter``): what the owner wrote for them or their role, and
-    an adult's agreement for a child, still hold."""
-    theirs = given_for_an_idea(policy, speaker.role, action.action_type, child=speaker.child)
-    # His side (`domo`) read the owner's directives, with his exception: not again here.
-    person = await decide_now(session, speaker, action, theirs, now, directives_read=True)
-    return stricter(person, domo)
+    """The decision on an idea of Domo's made in ``speaker``'s turn, at its yes: his own
+    (``domo``), unless the base or a lock on the speaker holds it back (``access.again``), on it
+    or on one of the ``things`` it touches (review A2): what the owner or an adult locked for
+    them still holds. ``since``: when it was asked; a lock that asks or has words set since then
+    holds it back too (review-3 X8)."""
+    if isinstance(domo, Refuse):
+        return domo
+    held = await held_back(session, speaker, action, policy, now, things, his_act=True, since=since)
+    if held is None:
+        return domo
+    reason = "owner_directive" if held.reason == "directive" else "not_allowed"
+    return Refuse(reason)
 
 
 async def _made_tool(ctx: ToolContext, name: str) -> InternalTool | None:
@@ -1406,44 +1373,20 @@ async def _made_tool(ctx: ToolContext, name: str) -> InternalTool | None:
         return None
 
 
-# What Domo reads of a yes held while it is weighed (``confirmations.weighing``).
-WEIGHING_DETAIL: Final = (
-    "the assistant weighs this yes before it runs: nothing is done and nothing is refused yet; "
-    "it runs, waits for someone else, or is declined once weighed, and they are told"
-)
-# The outcomes after which a yes weighed has nothing more held: it ran (the hold was let go as it
-# ran).
-_WHOSE_HOLD_ENDS: Final = frozenset({"executed", "failed", "paused"})
-
-
-def weighing_record(c: Confirmation) -> ActionRecord:
-    """The record of a yes held while the assistant weighs it (``weighing``): nothing ran, nothing
-    was refused; its card says so (``confirmation.outcome.weighing``)."""
-    return ActionRecord(
-        tool_name=c.tool_name,
-        action_type=action_type_of(c),
-        status="waiting",
-        confirmation_id=c.id,
-        model_result={"status": "waiting", "reason": "weighing", "detail": WEIGHING_DETAIL},
-        card={"key": "confirmation.outcome.weighing", "params": {}, "reason": "weighing"},
-    )
-
-
-def _passed_on(c: Confirmation, kind: Literal["owner", "adult"], reason: str) -> ActionRecord:
+def _passed_on(c: Confirmation, reason: str) -> ActionRecord:
     """The record of a yes the assistant weighed and passed on: the request waits for the
-    owner's yes, or another adult's, and the one who said yes is told why (his ``reason``)."""
-    by = "the owner" if kind == "owner" else "another adult"
+    owner's yes, and the one who said yes is told why (his ``reason``)."""
     return ActionRecord(
         tool_name=c.tool_name,
         action_type=action_type_of(c),
         status="waiting",
         confirmation_id=c.id,
-        model_result={"status": "waiting", "reason": "weighed", "by": by, "why": reason},
+        model_result={"status": "waiting", "reason": "weighed", "by": "the owner", "why": reason},
         card={
-            "key": f"confirmation.outcome.weighed.{kind}",
+            "key": "confirmation.outcome.weighed.owner",
             "params": {"reason": reason},
             "reason": "weighed",
-            "approver": kind,
+            "approver": "owner",
         },
     )
 
@@ -1456,6 +1399,23 @@ def declined_card(reason: str) -> JsonObject:
         "params": {"reason": reason},
         "reason": "weighed",
     }
+
+
+def _answered_meanwhile(c: Confirmation) -> ActionRecord:
+    """The record of a yes whose request was answered while the judge weighed it (a no said
+    then wins, review W8) or changed meanwhile: nothing of this yes ran."""
+    return ActionRecord(
+        tool_name=c.tool_name,
+        action_type=action_type_of(c),
+        status="refused",
+        confirmation_id=c.id,
+        model_result={"status": "refused", "reason": "already_decided"},
+        card={
+            "key": "confirmation.outcome.already_decided",
+            "params": {},
+            "reason": "already_decided",
+        },
+    )
 
 
 def _declined_yes(c: Confirmation, reason: str) -> ActionRecord:
@@ -1471,407 +1431,157 @@ def _declined_yes(c: Confirmation, reason: str) -> ActionRecord:
     )
 
 
-def _while_weighed(
-    c: Confirmation, decider: Person, now: datetime, *, this_yes: bool, approve: bool
-) -> tuple[DecideOutcome, ActionRecord | None] | None:
-    """What an answer to ``c`` comes to while a yes is held on it (``confirmations.weighing``):
-    ``None`` when nothing is held, or the yes held is this very one (``this_yes``, weighed now),
-    and the answer goes on. While another yes is being weighed, a second yes that is not the
-    owner's changes nothing (``weighing``: two yeses at once weigh once). A no (``approve``
-    false) of someone who may answer it, the giver's own included, the owner's answer, or any
-    answer once that weighing was lost, takes its place: the held yes is let go (on the caller's
-    session, which writes it with the answer), and its weighing, when it ends, finds it gone."""
-    if this_yes or c.weighing_since is None:
-        return None
-    if approve and weighing.under_way(c, now) and decider.role != "owner":
-        return "weighing", weighing_record(c)
-    weighing.release(c)
-    return None
-
-
-async def _held_for_weighing(
-    session: AsyncSession,
-    c: Confirmation,
-    decider: Person,
-    *,
-    via: DecidedVia,
-    now: datetime,
-    weighed: bool,
-    sure: bool = True,
-    means: str | None = None,
-    change: JsonObject | None = None,
-) -> weighing.Held | None:
-    """The one gate before someone else's yes makes a request run (``decide_confirmation``,
-    ``amend_confirmation`` and its changes): ``decider``'s yes to ``c``, given ``via``, every
-    check of the code passed, is held and committed instead of run when it is owed a weighing
-    (``weighing.owes``), with whether the code was sure of it and the means of its proof, and,
-    for a "yes, but", the change it asked (``change``: kept apart, the request is written with it
-    only when its weighing lets it run, ``_apply_the_change``), with the audit entry
-    ``confirmation.yes_held``; nothing is kept of it as a decision yet (``_unmark``).
-    ``weighed``: it is the yes that was just weighed, which runs now (nothing is held any more).
-    ``None``: it runs (the caller then writes the change itself)."""
-    if weighed:
-        weighing.release(c)
-        # What came of its weighing: it runs (``_weighed_otherwise`` audits the others).
-        await append_audit(
-            session,
-            actor=DOMO_LABEL,
-            action="confirmation.yes_weighed",
-            details={
-                "confirmation_id": str(c.id),
-                "action_type": action_type_of(c),
-                "by": f"person:{decider.id}",
-                "verdict": "run",
-            },
-        )
-        return None
-    held_via = weighing.as_held_via(via)
-    if held_via is None or not weighing.owes(c, decider):
-        return None
-    _unmark(c)
-    held = weighing.hold(c, decider, held_via, now, sure=sure, means=means, change=change)
-    await session.flush()
-    # Last, just before the commit.
-    await append_audit(
-        session,
-        actor=f"person:{decider.id}",
-        action="confirmation.yes_held",
-        details={
-            "confirmation_id": str(c.id),
-            "action_type": action_type_of(c),
-            "approver_kind": c.approver_kind,
-        },
-    )
-    await session.commit()
-    return held
-
-
-async def _let_go(session_factory: SessionFactory, held: weighing.Held) -> None:
-    """The yes ``held`` is no longer held on its request, if it still is (a yes weighed that the
-    replay did not run: it no longer gives what is asked, say), committed."""
-    async with session_factory() as session:
-        c = await _locked(session, held.confirmation_id)
-        if c is not None and weighing.is_this(c, held):
-            weighing.release(c)
-            await session.commit()
-
-
-async def weigh_held_again(
-    held: weighing.Held,
-    *,
-    session_factory: SessionFactory,
-    ctx_factory: Callable[[Person, uuid.UUID], ToolContext],
-    registry: Mapping[str, InternalTool],
-    policy: PolicyTables,
-    now: datetime,
-) -> tuple[DecideOutcome, ActionRecord | None]:
-    """The yes ``held`` again, its weighing lost and claimed by the upkeep
-    (``confirmations.weighed_again``): weighed and carried out as at the yes
-    (``_weigh_the_held``), shielded from cancellation, as sure as it was given and with the means
-    of its proof (``Held.sure``, ``Held.means``)."""
-    with anyio.CancelScope(shield=True):
-        return await _weigh_the_held(
-            held,
-            session_factory=session_factory,
-            ctx_factory=ctx_factory,
-            registry=registry,
-            policy=policy,
-            now=now,
-            reply_message_id=None,
-            means=held.means,
-            sure=held.sure,
-        )
-    # A shield without a deadline that nobody cancels never stops what it holds.
-    raise AssertionError("unreachable")
-
-
-async def _weigh_the_held(
-    held: weighing.Held,
-    *,
-    session_factory: SessionFactory,
-    ctx_factory: Callable[[Person, uuid.UUID], ToolContext],
-    registry: Mapping[str, InternalTool],
-    policy: PolicyTables,
-    now: datetime,
-    reply_message_id: uuid.UUID | None,
-    means: str | None,
-    sure: bool,
-) -> tuple[DecideOutcome, ActionRecord | None]:
-    """Weigh the yes ``held`` (``confirmations.weighing``), no lock held meanwhile, and carry out
-    the verdict: ``run`` replays the decision with that yes (every check again, as at any yes:
-    ``_decide`` with ``weighed``), and runs it; ``owner`` or ``adult`` sends the request to the
-    owner, or to another adult, and ``decline`` refuses it with the assistant's reason
-    (``_weighed_otherwise``). No verdict (the model did not answer) leaves the yes held:
-    ``weighing``. The question is asked from ``ctx_factory``'s context for the one who said yes:
-    the owner's model it gives (``ToolContext.owner_judge``), and whether the owner's words may be
-    read there (``people.whose.reads_the_owner_s_words``)."""
-    # Here: the people's helpers read the tools' context, which this package's callers build.
-    from domo_core.people.whose import reads_the_owner_s_words
-
-    try:
-        async with session_factory() as session:
-            found = await confirmations_by_id(session, [held.confirmation_id])
-            c = found.get(held.confirmation_id)
-            decider = await _person(session, held.decider_id)
-            if c is None or decider is None or not weighing.is_this(c, held):
-                return "already_decided", None
-            ctx = ctx_factory(decider, c.conversation_id)
-            case = await weighing.case_of(
-                session,
-                c,
-                decider,
-                via=held.via,
-                rights=await load_rights(session),
-                policy=policy,
-                owner_words=reads_the_owner_s_words(ctx),
-            )
-            try:
-                owner_id: uuid.UUID | None = await owner_of_now(session, now)
-            except LookupError:
-                owner_id = None
-    except Exception as error:
-        # A case that cannot be read runs nothing and refuses nothing: the yes stays held.
-        logger.warning("A yes could not be weighed (%s)", type(error).__name__)
-        return "weighing", None
-    verdict = await weighing.weigh(ctx.owner_judge, owner_id, case)
-    if verdict is None:
-        return "weighing", weighing_record(c)
-    if verdict.kind == "run":
-        decided = await _decide(
-            session_factory=session_factory,
-            confirmation_id=held.confirmation_id,
-            decider=decider,
-            approve=True,
-            via=held.via,
-            reply_message_id=reply_message_id,
-            ctx_factory=ctx_factory,
-            registry=registry,
-            policy=policy,
-            now=now,
-            means=means,
-            words=None,
-            sure=sure,
-            weighed=held,
-        )
-        if isinstance(decided, weighing.Held):
-            # Never: the yes weighed is not held again.
-            return "weighing", None
-        outcome, record = decided
-        if outcome not in _WHOSE_HOLD_ENDS:
-            await _let_go(session_factory, held)
-        return outcome, record
-    return await _weighed_otherwise(
-        session_factory,
-        held,
-        verdict,
-        policy=policy,
-        now=now,
-        reply_message_id=reply_message_id,
-        means=means,
-    )
-
-
-async def _weighed_otherwise(
-    session_factory: SessionFactory,
-    held: weighing.Held,
-    verdict: weighing.Verdict,
-    *,
-    policy: PolicyTables,
-    now: datetime,
-    reply_message_id: uuid.UUID | None,
-    means: str | None,
-) -> tuple[DecideOutcome, ActionRecord | None]:
-    """The verdict on the yes ``held`` that does not let it run, under the request's lock, while
-    it is still that yes: ``decline`` refuses the request with the assistant's reason (kept on its
-    card, ``declined_card``; the one who asked is told as of any answer of someone else,
-    ``_audit_decided``); ``owner`` makes it wait for the owner's yes, ``adult`` for another
-    adult's (theirs no longer answers it: ``weighed_out_id``). The audit entry
-    ``confirmation.yes_weighed`` says which (never the reason), committed. ``already_decided``
-    when the yes held is no longer that one. A yes that no longer counts (its giver gone, or no
-    longer one who may answer it, under the ``policy`` and the rights of now) is let go, and the
-    request waits as before (``not_yours``); a request past its lifetime expires (``expired``):
-    the base decides first, as at any answer. "Another adult" when no other adult but the owner
-    may answer it is the owner. The one who said yes still sees the request
-    (``weighed_out_id``)."""
-    async with session_factory() as session:
-        c = await _locked(session, held.confirmation_id)
-        current = None if c is None else await _person(session, held.decider_id)
-        if c is None or current is None or not weighing.is_this(c, held):
-            return "already_decided", None
-        settings = await load_policy_settings(session)
-        if is_past_lifetime(c, settings, now):
-            await _expire(session, c, by="lifetime", actor="system", now=now)
-            await session.commit()
-            return "expired", None
-        rights = await load_rights(session)
-        if not may_decide(c, current, now, rights=rights, policy=policy):
-            weighing.release(c)
-            await session.commit()
-            return "not_yours", None
-        reason = verdict.reason or ""
-        await append_audit(
-            session,
-            actor=DOMO_LABEL,
-            action="confirmation.yes_weighed",
-            details={
-                "confirmation_id": str(c.id),
-                "action_type": action_type_of(c),
-                "by": f"person:{current.id}",
-                "verdict": verdict.kind,
-            },
-        )
-        if verdict.kind == "decline":
-            via: DecidedVia = held.via
-            await _mark_decided(
-                session,
-                c,
-                current,
-                via=via,
-                reply_message_id=reply_message_id,
-                now=now,
-                answer=None,
-            )
-            c.result = declined_card(reason)
-            await _refuse(
-                session,
-                c,
-                current,
-                via=via,
-                now=now,
-                means=means,
-                why=_WEIGHED,
-                changed=held.via == "change",
-                weighed_reason=reason,
-            )
-            return "refused", _declined_yes(c, reason)
-        before = c.approver_kind
-        weighing.release(c)
-        kind: Literal["owner", "adult"] = "owner" if verdict.kind == "owner" else "adult"
-        if kind == "adult" and not await _another_adult(session, c, current, now, rights, policy):
-            # Nobody else but the owner may give it: it is his to answer.
-            kind = "owner"
-        if kind == "owner":
-            c.approver_kind = "owner"
-        # The one who said yes no longer answers it, and still sees it.
-        c.weighed_out_id = current.id
-        await session.flush()
-        await append_audit(
-            session,
-            actor=f"person:{current.id}",
-            action="confirmation.rerouted",
-            details={
-                "confirmation_id": str(c.id),
-                "action_type": action_type_of(c),
-                "approver_kind": c.approver_kind,
-                "before": before,
-            },
-        )
-        await session.commit()
-        return "approver_changed", _passed_on(c, kind, reason)
-
-
 # Why a request was refused when the assistant weighed someone's yes to it and declined it.
 _WEIGHED: Final = "weighed"
 
 
-async def _another_adult(
+def owes_a_weighing(c: Confirmation, decider: Person) -> bool:
+    """Whether ``decider``'s yes to ``c`` is weighed before it runs (decision 0017): someone other
+    than the owner, and other than the one who asked, answering a request that waits for an
+    adult's agreement, and not one that the person it concerns answers alone. That is a child's
+    request or one about the whole house: someone else's yes is never run unweighed."""
+    return (
+        c.approver_kind == "adult"
+        and decider.role != "owner"
+        and decider.id != requester_of(c)
+        and c.concerned_id is None
+    )
+
+
+async def _weighed_now(
     session: AsyncSession,
     c: Confirmation,
-    current: Person,
-    now: datetime,
-    rights: RightsTable,
-    policy: PolicyTables,
-) -> bool:
-    """Whether someone other than ``current`` and the owner may give ``c`` an adult's yes now:
-    someone who can answer (``people.reach.answering``: in the household and reachable), and an
-    approver of that kind (``approves``)."""
-    found = await session.scalars(
-        select(Person).where(Person.id != current.id, Person.role != "owner", reach.answering(now))
-    )
-    return any(
-        is_active(person, now)
-        and approves(
-            "adult",
-            person,
-            requester_of(c),
-            rights=rights,
-            policy=policy,
-            for_the_house=about_the_house(c),
-        )
-        for person in found
-    )
-
-
-async def _apply_the_change(
-    session: AsyncSession, c: Confirmation, change: Mapping[str, object] | None
-) -> None:
-    """The change a held "yes, but" asked (``Confirmation.weighing_change``, read before the hold
-    was let go), written onto ``c`` right before it runs, once every check of the replay let it:
-    what runs (``amended_arguments``), its action, the note of the one who changed it, and for a
-    chain its steps from where they change. Flushed. A replay that ends otherwise (sent to
-    someone else, asking more) never writes it: the request stays as it was."""
-    if change is None:
-        return
-    arguments = change.get("arguments")
-    action = change.get("action")
-    if isinstance(arguments, dict):
-        c.amended_arguments = cast(JsonObject, arguments)
-    if isinstance(action, dict):
-        c.action = cast(JsonObject, action)
-    note = change.get("note")
-    c.approver_note = note if isinstance(note, str) else c.approver_note
-    steps = change.get("steps")
-    start = change.get("start")
-    if isinstance(steps, list) and isinstance(start, int):
-        for row in await steps_of(session, c.id):
-            if row.position >= start and row.status != "done":
-                await session.delete(row)
-        await session.flush()
-        planned = [
-            PlannedStep(
-                str(step["tool_name"]),
-                str(step["action_type"]),
-                cast(JsonObject, step["arguments"]),
-                None
-                if step.get("action") is None
-                else DescribedAction.from_json(cast(JsonObject, step["action"])),
-                with_basis=bool(step.get("with_basis", True)),
-                after_arrival_of=cast(str | None, step.get("after_arrival_of")),
-            )
-            for step in cast(list[dict[str, object]], steps)
-        ]
-        await add_steps(session, c.id, planned, start=start)
-    await session.flush()
-
-
-def change_of(
-    arguments: JsonObject,
-    action: DescribedAction,
-    note: str | None,
+    decider: Person,
     *,
-    steps: Sequence[PlannedStep] | None = None,
-    start: int | None = None,
-) -> JsonObject:
-    """A "yes, but" as it is held (``_held_for_weighing``, ``_apply_the_change``)."""
-    held: JsonObject = {
-        "arguments": dict(arguments),
-        "action": dict(action.as_json()),
-        "note": note,
-    }
-    if steps is not None and start is not None:
-        held["start"] = start
-        held["steps"] = [
-            {
-                "tool_name": step.tool_name,
-                "action_type": step.action_type,
-                "arguments": dict(step.arguments),
-                "action": None if step.action is None else dict(step.action.as_json()),
-                "with_basis": step.with_basis,
-                "after_arrival_of": step.after_arrival_of,
-            }
-            for step in steps
-        ]
-    return held
+    ctx: ToolContext,
+    actor: Actor,
+    action: DescribedAction,
+    via: DecidedVia,
+    now: datetime,
+    means: str | None,
+    changed: bool = False,
+) -> tuple[Literal["refused", "approver_changed", "already_decided"], ActionRecord] | None:
+    """Someone else's yes weighed before it runs (``owes_a_weighing``) by one call of the judge
+    (``access_step.judged_once``, case ``weigh``): ``None`` when it is owed none or
+    the judge lets it go (``do``: it runs). ``ask`` sends the request to
+    the owner (``approver_changed``: the one who said yes no longer answers it and still sees it,
+    ``weighed_out_id``); ``do_not`` refuses it with the judge's reason. The judge reads the request
+    as the one who asked's (``actor``, ``ctx``) and who said yes, and how; when the model does not
+    answer, its own fallback decides; facts that cannot be read send it to the owner (nothing ran,
+    nothing was refused). The audit entry ``confirmation.yes_weighed`` says what came of it (never
+    the reason); committed when it does not run.
+
+    The request's lock is let go while the judge thinks (review W8): what was written before is
+    committed, the yes unmarked; a no said meanwhile, or any answer that decided it, wins
+    (``already_decided``), as does a request changed meanwhile. Then the lock is taken again and
+    the yes marked back. A second yes while one is weighed weighs nothing (``_BEING_WEIGHED``)."""
+    if not owes_a_weighing(c, decider):
+        return None
+    if c.id in _BEING_WEIGHED:
+        _unmark(c)
+        return "already_decided", _answered_meanwhile(c)
+    marks = (c.decided_by, c.decided_at, c.decided_via, c.decided_message_id)
+    asked = (c.tool_name, c.arguments, c.amended_arguments, c.approver_kind)
+    _unmark(c)
+    await session.commit()
+    _BEING_WEIGHED.add(c.id)
+    try:
+        return await _weighed_unlocked(
+            session, c, decider, ctx=ctx, actor=actor, action=action, via=via, now=now,
+            means=means, changed=changed, marks=marks, asked=asked,
+        )  # fmt: skip
+    finally:
+        _BEING_WEIGHED.discard(c.id)
+
+
+# The requests whose yes is being weighed now, in this process (``_weighed_now``).
+_BEING_WEIGHED: Final[set[uuid.UUID]] = set()
+
+
+async def _weighed_unlocked(
+    session: AsyncSession,
+    c: Confirmation,
+    decider: Person,
+    *,
+    ctx: ToolContext,
+    actor: Actor,
+    action: DescribedAction,
+    via: DecidedVia,
+    now: datetime,
+    means: str | None,
+    changed: bool,
+    marks: tuple[uuid.UUID | None, datetime | None, str | None, uuid.UUID | None],
+    asked: tuple[object, ...],
+) -> tuple[Literal["refused", "approver_changed", "already_decided"], ActionRecord] | None:
+    """``_weighed_now`` once the request's lock is let go: the judge, then the lock again."""
+    verdict = await judged_once(
+        ctx,
+        actor,
+        action,
+        says=description_for_a_model(c),
+        case="weigh",
+        why=("an adult said yes for someone else",),
+        extra={
+            "yes_by": {"name": cut_to_a_fact(decider.display_name), "standing": decider.standing},
+            "how": via,
+        },
+        call=(c.tool_name, c.amended_arguments or c.arguments),
+    )
+    if (
+        await _locked(session, c.id) is None
+        or c.status != "pending"
+        or (c.tool_name, c.arguments, c.amended_arguments, c.approver_kind) != asked
+    ):
+        return "already_decided", _answered_meanwhile(c)
+    c.decided_by, c.decided_at, c.decided_via, c.decided_message_id = marks
+    kind = "owner" if isinstance(verdict, str) else verdict.verdict
+    reason = "" if isinstance(verdict, str) else verdict.reason
+    await append_audit(
+        session,
+        actor=DOMO_LABEL,
+        action="confirmation.yes_weighed",
+        details={
+            "confirmation_id": str(c.id),
+            "action_type": action_type_of(c),
+            "by": f"person:{decider.id}",
+            "verdict": {"do": "run", "ask": "owner", "do_not": "decline"}.get(kind, "owner"),
+        },
+    )
+    if kind == "do":
+        return None
+    if kind == "do_not":
+        c.result = declined_card(reason)
+        await _refuse(
+            session,
+            c,
+            decider,
+            via=via,
+            now=now,
+            means=means,
+            why=_WEIGHED,
+            changed=changed,
+            weighed_reason=reason,
+        )
+        return "refused", _declined_yes(c, reason)
+    _unmark(c)
+    before = c.approver_kind
+    c.approver_kind = "owner"
+    # The one who said yes no longer answers it, and still sees it.
+    c.weighed_out_id = decider.id
+    await session.flush()
+    await append_audit(
+        session,
+        actor=f"person:{decider.id}",
+        action="confirmation.rerouted",
+        details={
+            "confirmation_id": str(c.id),
+            "action_type": action_type_of(c),
+            "approver_kind": c.approver_kind,
+            "before": before,
+        },
+    )
+    await session.commit()
+    return "approver_changed", _passed_on(c, reason)
 
 
 async def decide_confirmation(
@@ -1917,12 +1627,9 @@ async def decide_confirmation(
     is the decider (``identity.clues.keep_proof_clue``), for the channel, the device and the
     microphone it was given on.
 
-    Someone else's yes to a request that waits for an adult's agreement is weighed before it runs
-    (``confirmations.weighing``, after every check of the code): held, then weighed on the
-    owner's model of ``ctx_factory``'s context (``ToolContext.owner_judge``), the run and its
-    record shielded from cancellation as for any yes (``_weigh_the_held``). ``weighing`` when it
-    is held still (the model did not answer, or another yes is being weighed): nothing ran and
-    nothing was refused, and the upkeep weighs it again.
+    Someone else's yes to a request that waits for an adult's agreement is weighed before it runs,
+    after every check of the code, by one call of the judge under the request's lock
+    (``_weighed_now``): it runs, goes to the owner, or is declined.
     """
     if approve and via == "proof" and speaker is not None and means is not None:
         async with session_factory() as clues:
@@ -1936,7 +1643,7 @@ async def decide_confirmation(
                 microphone=speaker.microphone,
             )
             await clues.commit()
-    decided = await _decide(
+    return await _decide(
         session_factory=session_factory,
         confirmation_id=confirmation_id,
         decider=decider,
@@ -1950,24 +1657,7 @@ async def decide_confirmation(
         means=means,
         words=words,
         sure=sure,
-        weighed=None,
     )
-    if not isinstance(decided, weighing.Held):
-        return decided
-    with anyio.CancelScope(shield=True):
-        return await _weigh_the_held(
-            decided,
-            session_factory=session_factory,
-            ctx_factory=ctx_factory,
-            registry=registry,
-            policy=policy,
-            now=now,
-            reply_message_id=reply_message_id,
-            means=means,
-            sure=sure,
-        )
-    # A shield without a deadline that nobody cancels never stops what it holds.
-    raise AssertionError("unreachable")
 
 
 async def _decide(
@@ -1985,35 +1675,19 @@ async def _decide(
     means: str | None,
     words: str | None,
     sure: bool,
-    weighed: weighing.Held | None,
-) -> tuple[DecideOutcome, ActionRecord | None] | weighing.Held:
-    """``decide_confirmation`` but the weighing of someone else's yes: the yes is held instead of
-    run when it is owed one (``weighing.owes``: the held yes, committed, comes back); ``weighed``
-    is the yes held that was weighed and may run now (``_weigh_the_held``), the only one that runs
-    without being held again. While another yes is being weighed, an answer that is not the
-    owner's changes nothing (``weighing``)."""
+) -> tuple[DecideOutcome, ActionRecord | None]:
+    """``decide_confirmation`` but the clue a proof leaves."""
     async with session_factory() as session:
-        in_force = await load_rights(session)
         opened = await _open_pending(
             session,
             confirmation_id,
             decider.id,
             now,
-            allowed=lambda c, person: may_decide(c, person, now, rights=in_force, policy=policy),
+            allowed=lambda c, person: may_decide(c, person, now),
         )
         if not isinstance(opened, _Open):
             return ("not_yours" if opened == "not_allowed" else opened), None
         c, current = opened.c, opened.person
-        this_yes = weighed is not None and weighing.is_this(c, weighed)
-        if weighed is not None and not this_yes:
-            # The yes weighed is no longer the one held (another answer took its place).
-            return "already_decided", None
-        while_weighed = _while_weighed(c, current, now, this_yes=this_yes, approve=approve)
-        if while_weighed is not None:
-            return while_weighed
-        # The "yes, but" weighed: judged again as it would run, written onto the request only
-        # right before it runs (``_apply_the_change``).
-        change = c.weighing_change if this_yes else None
         if approve:
             # A second lock on the same door: a yes that does not give what the request asks
             # changes nothing.
@@ -2046,13 +1720,8 @@ async def _decide(
             # A tool of Domo's (``t_<name>``, a launch that carries a yes): found as a turn finds
             # one it did not offer, whichever way the yes is given (words, a button, a proof).
             tool = await _made_tool(ctx_factory(requester, made_in), c.tool_name)
-        stored_action = change.get("action") if change is not None else c.action
         try:
-            action: DescribedAction | None = (
-                DescribedAction.from_json(cast(JsonObject, stored_action))
-                if isinstance(stored_action, dict)
-                else None
-            )
+            action: DescribedAction | None = DescribedAction.from_json(cast(JsonObject, c.action))
         except ValueError:
             action = None
         if action is None or tool is None or tool.action_type != action.action_type:
@@ -2096,13 +1765,8 @@ async def _decide(
             # acts (``program_run``, the ``tool_*``), whose rights of now (a "no more" of the
             # owner's since) decide, and whose history and audit it is; the requester otherwise.
             actor = judged_actor_of(tool, ctx)
-        # What the card describes is what runs (R75); the change weighed, when there is one.
-        changed_arguments = None if change is None else change.get("arguments")
-        arguments = (
-            dict(cast(JsonObject, changed_arguments))
-            if isinstance(changed_arguments, dict)
-            else effective_arguments(c)
-        )
+        # What the card describes is what runs.
+        arguments = effective_arguments(c)
         chain = c.chain_basis is not None
         if chain:
             # Each step of a chain is described again and judged in its turn, after the yes
@@ -2119,8 +1783,12 @@ async def _decide(
                 session, c, current, via=via, now=now, means=means, why=_NO_LONGER_POSSIBLE
             )
             return "refused", _refused_yes(c, "no_longer_possible")
-        if c.concerned_id is not None and not await _still_concerns(
-            session, c, now_action, requester.id, now
+        if (
+            c.concerned_id is not None
+            # Asked of whoever set "ask me first" (``asked_by`` ``rule``): their yes answers for
+            # their lock, never for whose the thing is.
+            and c.asked_by != "rule"
+            and not await _still_concerns(session, c, now_action, requester.id, now)
         ):
             # The thing is someone else's now (given away, entrusted): this yes no longer
             # answers for it.
@@ -2128,27 +1796,35 @@ async def _decide(
                 session, c, current, via=via, now=now, means=means, why=_NO_LONGER_POSSIBLE
             )
             return "refused", _refused_yes(c, "no_longer_possible")
-        decision = await decide_now(session, actor, now_action, policy, now)
+        # Every lock on it and its things, read again: an "ask me first" of someone who has not
+        # said yes asks them next; a lock with words goes to the judge (A2 of the wave).
+        things, _ = await stored_things(ctx, c.tool_name, arguments)
+        again = await decided_at_the_yes(
+            session, actor, now_action, policy,
+            yes_judge(ctx, actor, description_for_a_model(c)), now, things,
+            answered=frozenset([*c.yes_of, current.id]), tool=c.tool_name,
+        )  # fmt: skip
+        if isinstance(again, AccessAsk):
+            if not _answered_by(again, current, requester, c):
+                await _asked_next(session, c, current, again)
+                return "approver_changed", rerouted_yes(c)
+            decision: Decision = Allow()
+        else:
+            decision = again
         if idea_speaker is not None:
             decision = await idea_decided_with_the_speaker(
-                session, idea_speaker, now_action, policy, decision, now
-            )
+                session, idea_speaker, now_action, policy, decision, now, things,
+                since=c.asked_in_the_base_at,
+            )  # fmt: skip
         replay = (actor, now_action, decision)
         if isinstance(decision, Refuse):
             await _refuse(session, c, current, via=via, now=now, replay=replay, means=means)
             reason = _why_refused(decision, current, asker)
-            return "refused", _refused_yes(c, reason, limit=_refusal_of(decision))
+            return "refused", _refused_yes(c, reason)
         need = (
-            _yes_not_covering(decision, c, current, asker, rights=in_force, policy=policy)
+            _yes_not_covering(decision, c, current, asker)
             if chain
-            else _yes_of_someone_else(
-                decision,
-                current,
-                asker,
-                rights=in_force,
-                policy=policy,
-                for_the_house=about_the_house(c),
-            )
+            else _yes_of_someone_else(decision, current, asker, for_the_house=about_the_house(c))
         )
         if need is not None:
             if need.approver == c.approver_kind:
@@ -2165,28 +1841,15 @@ async def _decide(
                     why=_NOT_ALLOWED,
                 )
                 return "refused", _refused_yes(c, "not_allowed")
-            await _reroute(session, c, current, need.approver, need.question, replay=replay)
+            await _reroute(session, c, current, need.approver, None, replay=replay)
             return "approver_changed", rerouted_yes(c)
         # What the request asks now (F21): a rule added since it was made counts.
-        rule = (
-            await _what_a_chain_asks_now(session, c, actor, decision, policy)
-            if chain
-            else decision.rule
-        )
+        rule = decision.rule if isinstance(decision, Allow) else None
         raised = _raise_to(c, rule)
-        if (
-            not chain
-            # Domo's own yes is nobody's: the yes of whoever may answer his request stands.
-            and not c.by_domo
-            # The person it concerns answers it alone, not the one who asked.
-            and c.concerned_id is None
-            and isinstance(decision, Allow)
-            and _the_requesters_own_yes(asked_of(c), current, asker)
-        ):
-            # Nobody else's agreement is needed any more, and the yes it asks is theirs (a chain's
-            # approver's yes covers its requester's own: ``store.covers``).
-            await _reroute(session, c, current, "self", None, replay=replay)
-            return "approver_changed", rerouted_yes(c)
+        # Whose yes the request needs was decided when it was asked (access): at the
+        # yes, access reads only the base and the locks, so an ``Allow`` here says nothing holds
+        # it back, never that nobody else's agreement is needed any more. The approver's yes
+        # stands; it is never sent back to the one who asked.
         not_enough = _not_enough(asked_of_a_yes(c, sure, rule), via)
         if not_enough is not None:
             # This yes does not give it: nothing changes but what the request asks now.
@@ -2194,14 +1857,13 @@ async def _decide(
             if raised:
                 await session.commit()
             return not_enough, None
-        held = await _held_for_weighing(
-            session, c, current, via=via, now=now, weighed=this_yes, sure=sure, means=means
-        )
-        if held is not None:
-            return held
-        await _apply_the_change(session, c, change)
+        weighed = await _weighed_now(
+            session, c, current, ctx=ctx, actor=actor, action=now_action, via=via, now=now,
+            means=means,
+        )  # fmt: skip
+        if weighed is not None:
+            return weighed
         c.status = "executing"
-        await _count_for_domo(session, c, actor, now_action)
         outcome, record = await _run_and_settle(
             session,
             session_factory,
@@ -2436,9 +2098,8 @@ async def asker_on_his_own(
     found = (await confirmations_by_id(session, [confirmation_id])).get(confirmation_id)
     if found is None or found.by_domo:
         return DOMO_SUBJECT_ID
-    rights = await load_rights(session)
-    opened = rights.resolve(domo_actor(), action_type, on_his_own_requests(ctx.policy))
-    return ctx.person.id if opened.allowed else DOMO_SUBJECT_ID
+    gate = await gate_of(session, domo_actor(), ctx.policy, ctx.clock(), in_their_turn=False)
+    return ctx.person.id if gate.granted(action_type) else DOMO_SUBJECT_ID
 
 
 async def expire_by_domo(
@@ -2594,25 +2255,25 @@ async def amend_confirmation(
        limit refused it, with its summary); but the one who asked's change of their request that
        waits for someone else's yes, refused, leaves it as it was, waiting (``_change_refused``:
        they gave it no yes and no no), and only the refusal comes back;
-    5. the yes-judge judges the changed action again (spec 4.1, 4.7), for the one who asked
-       (their case, their words: an approver's words are someone else's, F22), told the request's
-       history (``confirmations.chain.request_told``: what it asked, what it did before and does
-       after the change; nobody had said yes yet, F23). Its ``do_not`` makes it ``refused``, with
-       the judge's reason, at once: whoever's agreement it would need is never bothered (spec
-       4.4); but the one who asked's change of their request that waits for someone else's yes
-       leaves it as it was, waiting (``_judged_change_refused``), and only the refusal comes back;
-    6. what it asks then (``judge.ask_after_a_change``): the most demanding of the judge's
-       verdict, what Domo asks more (``ask_before_acting`` in this answer, else a plain yes with
-       ``ask_again``: ``ctx.take_ask_more``, F15), what the request asked when it was an explicit
-       yes or a proof (words never give those, F2) and the owner's rule on the type (F14); a plain
-       yes of whoever answers it
-       when that is nothing and someone else's agreement is needed. When the rights decide whose
-       yes it needs (``_the_rights_ask_again``: the one who asked changed their request that waits
-       for someone else's yes; the barrier asks for an agreement the person cannot give, Ruling
-       R27; or an approver changed it once nobody else's agreement is needed, and it asked the one
-       who asked's own yes), it is a new request whatever the judge says; otherwise too, unless
-       the words of the change give what is asked (nothing, or the plain yes of a rule:
-       ``judge.given_by_the_change``);
+    5. access decides the changed action as a new request of the one who asked
+       (``conversation.access_step.decided``: their things, the rules of now, the
+       judge when no rule decides, without the request's history). A stop makes it ``refused``
+       at once, with the judge's reason when it was his: whoever's agreement it would need is
+       never bothered (spec 4.4); but the one who asked's change of their request that waits for
+       someone else's yes leaves it as it was, waiting, and only the refusal comes back. Facts
+       that cannot be read in time change nothing (``NothingDoneInTime``);
+    6. what it asks then (``asked_after_a_change``): the most demanding of what access asks,
+       what Domo asks more (``ask_before_acting`` in this answer, else a plain yes with
+       ``ask_again``: ``ctx.take_ask_more``, F15) and what the request asked when it was an
+       explicit yes or a proof (words never give those, F2); a plain yes of whoever answers it
+       when that is nothing and someone else's agreement is needed. The agreement access asks of
+       someone else is the owner's, or an adult's for a child (a person access names is answered
+       for by the owner, as for a chain: ``access_step.chain_approver``). When the rights decide
+       whose yes it needs (``_the_rights_ask_again``: the one who asked changed their request
+       that waits for someone else's yes; an agreement the person cannot give; or an
+       approver changed it once nobody else's agreement is needed, and it asked the one who
+       asked's own yes), it is a new request; otherwise too, unless the words of the change give
+       what is asked (nothing, or the plain yes of a rule: ``given_by_the_change``);
     7. a new request: the request becomes ``replaced`` by a new one of the requester that holds
        the changed call (asking what was found, who asked it and why; same approver, or the one
        the barrier asks for now, or the requester's own yes once nobody else's agreement is
@@ -2624,16 +2285,16 @@ async def amend_confirmation(
        one the person can give (for the one who asked, nor that of the approver it waited for). A
        nudge of the request it replaces is not carried over (``nudged_at``). If that cannot be
        stored, nothing is, and the request still waits;
-    8. otherwise the change runs, as the person's yes to it: the request becomes ``executing``,
+    8. otherwise the change runs, as the person's yes to it (someone else's yes weighed first,
+       ``_weighed_now``): the request becomes ``executing``,
        with ``amended_arguments`` and the action they make (so what its card shows is what ran,
        R75), ``decided_via="change"`` and ``decided_message_id`` (the person's message); then
        the call runs in the requester's context, and the request becomes ``executed`` or
        ``failed``, with its card as ``result`` (``_run_and_settle``, as for a decision: what it
        makes for the one who asked waits behind their button when an approver said yes);
     9. ``confirmation.decided`` (``"changed": true``) is audited last before each commit, with
-       the person who changed it; the ``judge.verdict`` entry says what the judge said of the
-       change, when it was asked, and the ``policy.decision`` entries what the barrier said of the
-       changed action, for the requester.
+       the person who changed it; access audits and keeps the judge's verdict itself
+       (``access.judge``).
 
     What Domo asked more for the next action of his answer is taken here (``take_ask_more``),
     first: this call uses it up, whatever comes of it.
@@ -2647,22 +2308,13 @@ async def amend_confirmation(
     arrival (``waiting_arrival``) is not changed, grant or not: ``InvalidArguments("invalid")``,
     with what Domo is to do (drop it, and propose a new chain that waits for the same
     invitation). A request of Domo's own is changed by ``_amend_his_own``: by him in a turn of his
-    own, or, with this turn's grant, by the person who answered it "yes, but" (``answerer``). And a
-    change of rights (``rights.apply``) is changed in words, and drafted again
-    by the rights writer before anything is locked (``_amend_rights``, spec 5.3): the new draft
-    is then judged like any other change, or the writer asks the owner a question
-    (``writer_asks``).
+    own, or, with this turn's grant, by the person who answered it "yes, but" (``answerer``).
 
     Returns the outcome, the record of the call that ran (or of a refused one), and the request
     the outcome is about: the one that ran or was refused, or the new one that waits (none when
     the request was already over).
-
-    A change that would run on someone else's yes that is owed a weighing (an adult's, for a
-    child's request or one about the whole house: ``confirmations.weighing``) is held with the
-    change, then weighed, as a yes to a decision is (``decide_confirmation``): ``weighing`` while
-    it is held still.
     """
-    amended = await _amend(
+    return await _amend(
         session_factory=session_factory,
         confirmation_id=confirmation_id,
         new_arguments=new_arguments,
@@ -2671,48 +2323,6 @@ async def amend_confirmation(
         now=now,
         note=note,
     )
-    outcome, _, c = amended
-    held = None if c is None or outcome != "weighing" else weighing.held_of(c)
-    if held is None or held.decider_id != ctx.person.id:
-        return amended
-    with anyio.CancelScope(shield=True):
-        decided, record = await _weigh_the_held(
-            held,
-            session_factory=session_factory,
-            ctx_factory=requester_context(ctx),
-            registry=ctx.registry,
-            policy=ctx.policy,
-            now=now,
-            reply_message_id=ctx.reply_message_id,
-            means=None,
-            sure=ctx.actor.trusted,
-        )
-        async with session_factory() as reader:
-            now_c = (await confirmations_by_id(reader, [held.confirmation_id])).get(
-                held.confirmation_id
-            )
-        return _as_amended(decided), record, now_c
-    # A shield without a deadline that nobody cancels never stops what it holds.
-    raise AssertionError("unreachable")
-
-
-def _as_amended(outcome: DecideOutcome) -> AmendOutcome:
-    """What a change weighed came to, said as a change's outcome: what a decision comes to that a
-    change never does (another answer took its place) is ``already_decided``."""
-    match outcome:
-        case (
-            "executed"
-            | "failed"
-            | "refused"
-            | "expired"
-            | "already_decided"
-            | "approver_changed"
-            | "paused"
-            | "weighing"
-        ):
-            return outcome
-        case _:
-            return "already_decided"
 
 
 async def _amend(
@@ -2725,7 +2335,7 @@ async def _amend(
     now: datetime,
     note: str | None,
 ) -> tuple[AmendOutcome, ActionRecord | None, Confirmation | None]:
-    """``amend_confirmation`` but the weighing of a yes it held (``weighing``)."""
+    """``amend_confirmation`` itself."""
     raised = _raised_with(ctx.take_ask_more(), ask_again)
     async with session_factory() as session:
         found = (await confirmations_by_id(session, [confirmation_id])).get(confirmation_id)
@@ -2766,10 +2376,6 @@ async def _amend(
         )
         _use_grant(ctx, confirmation_id)
         return changed
-    if found is not None and action_type_of(found) == _RIGHTS_APPLY:
-        return await _amend_rights(
-            session_factory, confirmation_id, mine, new_arguments, ctx=ctx, now=now, raised=raised
-        )
     # A request of the person that waits for someone else's yes (spec 5.2): their words never
     # answer it, so no change grant ever names it, and their change of it needs none: nothing
     # runs, it is always asked again of its approver (F7).
@@ -2777,7 +2383,6 @@ async def _amend(
     if not for_others and ctx.change_grant != confirmation_id:
         raise InvalidArguments("invalid", _NO_GRANT)
     async with session_factory() as session:
-        in_force = await load_rights(session)
         opened = await _open_pending(
             session,
             confirmation_id,
@@ -2789,7 +2394,7 @@ async def _amend(
             allowed=lambda c, person: (
                 _waits_for_someone_else(c, person, ctx.conversation_id, now)
                 if for_others
-                else may_decide(c, person, now, rights=in_force, policy=ctx.policy)
+                else may_decide(c, person, now)
                 and (c.approver_kind != "self" or c.conversation_id == ctx.conversation_id)
             ),
         )
@@ -2799,8 +2404,8 @@ async def _amend(
             _use_grant(ctx, confirmation_id)
             return opened, None, None
         c, person, settings = opened.c, opened.person, opened.settings
-        # What the request kept of an approver's words before: a change held for its weighing
-        # leaves it so (``_apply_the_change`` writes the new one once it runs).
+        # What the request kept of an approver's words before: a change whose yes is weighed and
+        # does not run leaves it so.
         note_before = c.approver_note
         tool = ctx.registry.get(c.tool_name)
         if tool is None or tool.action_type != action_type_of(c):
@@ -2899,6 +2504,10 @@ async def _amend(
             on_his_own=False,
             # The clues of who speaks are the changer's: never read as the requester's.
             speaker=ctx.speaker if requester.id == ctx.person.id else None,
+            # So are the words of this turn: the judge would read an approver's words as the
+            # requester's own.
+            said=ctx.said if requester.id == ctx.person.id else None,
+            said_later=ctx.said_later if requester.id == ctx.person.id else (),
         )
         # Described, judged and audited as the call was when it was asked (final review I3).
         actor = judged_actor_of(tool, run_ctx)
@@ -2912,7 +2521,7 @@ async def _amend(
         if action.action_type != action_type_of(c):
             raise InvalidArguments("invalid", "a change keeps the same kind of action")
 
-        decision = await decide_now(session, actor, action, ctx.policy, now)
+        decision = await decided_again(session, actor, action, ctx.policy, now)
         if isinstance(decision, Refuse) and for_others:
             return await _change_refused(session, c, person, actor, action, decision)
         replay = (actor, action, decision)
@@ -2930,19 +2539,49 @@ async def _amend(
             await _refuse(session, c, person, via="change", now=now, changed=True, replay=replay)
             _use_grant(ctx, confirmation_id)
             reason = _why_refused(decision, person, requester.id)
-            return "refused", _refused_yes(c, reason, limit=_refusal_of(decision)), c
+            return "refused", _refused_yes(c, reason), c
 
-        # The rights may decide whose yes it needs (an agreement the person cannot give: Ruling
-        # R27): it is then a new request whatever the judge says, but the judge is consulted on
-        # the new version all the same (spec 4.1, 4.4), and what it asks counts.
+        # Access decides the changed action as a new request of the one who asked:
+        # their words, their things, the rules of now; the judge when no rule decides.
+        outcome = await decided(run_ctx, tool, arguments, action, actor, idea=None)
+        if isinstance(outcome, str):
+            raise NothingDoneInTime("deciding the change took too long: nothing was changed")
+        if isinstance(outcome, AccessStop):
+            refused = _stopped_change(c, action, outcome)
+            if for_others:
+                # Their change of their request that waits for someone else's yes, refused: it
+                # never reaches that person, and the request stays as it was.
+                await session.commit()
+                _use_grant(ctx, confirmation_id)
+                return "refused", refused, c
+            await _mark_decided(
+                session,
+                c,
+                person,
+                via="change",
+                reply_message_id=ctx.reply_message_id,
+                now=now,
+                answer=None,
+            )
+            c.approver_note = kept_note
+            await _refuse(
+                session, c, person, via="change", now=now, changed=True, replay=replay,
+                judge_said=outcome.said if outcome.reason == "judge" else None,
+            )  # fmt: skip
+            _use_grant(ctx, confirmation_id)
+            return "refused", refused, c
+        if isinstance(outcome, AccessAsk) and chain_approver(outcome) != "self":
+            # Someone else's agreement: the owner, or any adult for a child.
+            decision = NeedsApproval(cast(Literal["adult", "owner"], chain_approver(outcome)))
+        # The rights may decide whose yes it needs (an agreement the person cannot give): it
+        # is then a new request.
         by_the_rights = _the_rights_ask_again(
             decision,
             c,
             person,
             requester.id,
             for_others=for_others,
-            rights=in_force,
-            policy=ctx.policy,
+            asks_a_yes=isinstance(outcome, AccessAsk),
         )
         # A request that waited for the person it concerns: whose yes the changed one waits for,
         # and where, is the code's again (invariant ii); the change is a yes only from whoever
@@ -2952,38 +2591,27 @@ async def _amend(
             if c.concerned_id is None
             else await _placed_again(session, requester.id, action, decision, made_in, now)
         )
+        setter = _setter_asked(outcome, person.id)
+        if setter is not None:
+            # An "ask me first" (or a thing) of someone named: the changed request is asked of
+            # them, where they are, never of the owner in their place (review B5).
+            theirs = await ConversationStore(session).active_conversation(setter)
+            placed = _Placed("self", None, setter, theirs.id, True)
         if placed is not None:
             by_the_rights = not _answers(
                 placed,
                 person,
                 requester.id,
-                rights=in_force,
-                policy=ctx.policy,
                 for_the_house=about_the_house(c),
             )
-        # The judge judges the changed action again, for the one who asked (F22), with the
-        # request's history, told before the change marks it decided (F23).
-        says = describe_for_people(action, arguments, REFERENCE)
-        request = await request_told(
-            session, c, before=[request_description(c, REFERENCE)], after=[says], now=now
-        )
-        judgement = await consult_the_judge(
-            run_ctx,
-            actor=judged_actor_of(tool, run_ctx),
-            action=action,
-            says=says,
-            rights=rights_say(decision),
-            request=request,
-            owner_rule=owner_rule_of(decision.never_ask),
-            # Its reason goes back to whoever changes it, theirs only when the case is.
-            told_to=person.id,
-        )
-        if judgement.verdict == "do_not" and for_others:
-            # Their change of their request that waits for someone else's yes, which the judge
-            # refuses: it never reaches that person, and the request stays as it was.
-            record = await _judged_change_refused(session, c, actor, action, decision, judgement)
-            _use_grant(ctx, confirmation_id)
-            return "refused", record, c
+        if (
+            isinstance(outcome, AccessAsk)
+            and outcome.concerned_id == person.id
+            and outcome.approver != "owner"
+        ):
+            # The one access names (who set "ask me first", whose thing it is) changes it: the
+            # change is their own yes. Only what more is asked of it goes to the owner.
+            by_the_rights = for_others
         await _mark_decided(
             session,
             c,
@@ -2991,48 +2619,23 @@ async def _amend(
             via="change",
             reply_message_id=ctx.reply_message_id,
             now=now,
-            answer=None if judgement.verdict == "do_not" else "yes",
+            answer="yes",
         )
         c.approver_note = kept_note
-        if judgement.verdict == "do_not":
-            # Refused at once: whoever's agreement it would need is never bothered (spec 4.4).
-            await _refuse(
-                session,
-                c,
-                person,
-                via="change",
-                now=now,
-                changed=True,
-                replay=replay,
-                judged=judgement,
-            )
-            _use_grant(ctx, confirmation_id)
-            refused = refused_by_the_judge(c.tool_name, action.action_type, judgement.reason)
-            return "refused", replace(refused, confirmation_id=c.id), c
-        asked = ask_after_a_change(
-            judgement,
-            old_ask=asked_of(c),
-            steps=[
-                PlannedStep(
-                    c.tool_name,
-                    action.action_type,
-                    arguments,
-                    action,
-                    never_ask=decision.never_ask,
-                    rule=decision.rule,
-                )
-            ],
-            new=[True],
-            raised=raised,
-            never_ask=decision.never_ask,
-            yes_already_given=False,
+        asked = asked_after_a_change(outcome, old=asked_of(c), raised=raised)
+        # An approver of someone else's request who changes it gives their yes with the change
+        # (B5, as for "ask me first"): a plain yes the judge asks of the change is theirs.
+        approvers_yes = (
+            not for_others
+            and person.id != requester.id
+            and asked is not None
+            and asked.ask == "yes"
+            and asked.by == "judge"
         )
-        if given_by_the_change(asked) and warned_first(judgement, action, None, decision.never_ask):
-            # What a judge must weigh first (the last key), on a silent judge: a new request
-            # asks a plain yes, never the change's words.
-            asked = Asked("yes", "judge", None)
-        if by_the_rights or not given_by_the_change(asked):
-            outcome, new = await _ask_again(
+        # What Domo asks more of the change (or his asking it again) is never given by its words,
+        # even when a rule's plain yes ties with it and is the one kept as asked.
+        if by_the_rights or raised is not None or not (given_by_the_change(asked) or approvers_yes):
+            outcome_again, new = await _ask_again(
                 session,
                 c,
                 person,
@@ -3045,39 +2648,30 @@ async def _amend(
                 # Asked of whoever answers it: a plain yes when nothing more is (the accord alone).
                 asked=asked or Asked("yes", "approver", None),
                 note=kept_note,
-                judged=judgement,
                 placed=placed,
                 made_in=made_in,
             )
             _use_grant(ctx, confirmation_id)
             if placed is not None:
                 _notify_the_concerned(ctx, placed)
-            return outcome, None, new
+            return outcome_again, None, new
 
         # The words of the change give what is asked: it runs now, as the person's yes to it,
-        # unless that yes is someone else's that is weighed first: it is held with the change,
-        # kept apart, and the request stays as it was until the weighing lets it run.
-        await audit_judgement(
-            session, actor=actor, tool_name=c.tool_name, action=action, judgement=judgement
-        )
-        if weighing.owes(c, person):
+        # unless that yes is someone else's that the judge weighs first (``_weighed_now``).
+        if owes_a_weighing(c, person):
             c.approver_note = note_before
-        if await _held_for_weighing(
-            session,
-            c,
-            person,
-            via="change",
-            now=now,
-            weighed=False,
-            sure=ctx.actor.trusted,
-            change=change_of(arguments, action, kept_note),
-        ):
+        weighed = await _weighed_now(
+            session, c, person, ctx=run_ctx, actor=actor, action=action, via="change", now=now,
+            means=None, changed=True,
+        )  # fmt: skip
+        c.approver_note = kept_note
+        if weighed is not None:
             _use_grant(ctx, confirmation_id)
-            return "weighing", weighing_record(c), c
+            outcome_weighed, record = weighed
+            return outcome_weighed, record, c
         c.amended_arguments = arguments
         c.action = dict(action.as_json())
         c.status = "executing"
-        await _count_for_domo(session, c, actor, action)
         ran, record = await _run_and_settle(
             session,
             session_factory,
@@ -3123,18 +2717,17 @@ async def _amend_his_own(
        and the house's limits (``decide_now`` for ``domo_actor``, ``on_his_own_tables``), on his
        own; born of his mark in a person's turn (``store.made_in_a_turn``), in that turn, with the
        plain rules (``_in_their_turn``) and that person's socle too, as at first
-       (``idea_decided_with_the_speaker``); then the yes-judge, told the request's history and
-       his idea (with whether that person lacks the right, and, answered, whose words it was
-       born of). A ``Refuse`` or the judge's ``do_not`` leaves the request as it was, waiting
-       (``_change_refused``, ``_judged_change_refused``), and only the refusal comes back;
-    4. what it asks then (``judge.ask_after_a_change``: the judge, he (``raised``), what the
-       request asked when words never give it, the owner's rules) and whose yes it needs
-       (``_placed_again``: the agreement the barrier asks now, else the yes of the person the
-       changed action concerns, ``policy.subjects.concerned_of``, never the owner by default)
+       (``idea_decided_with_the_speaker``); then access, as his idea (answered, born of the
+       answerer's words: ``conversation.access_step.decided``). A ``Refuse`` or a stop leaves
+       the request as it was, waiting (``_change_refused``), and only the refusal comes back;
+    4. what it asks then (``asked_after_a_change``: access, he (``raised``), what the request
+       asked when words never give it) and whose yes it needs (the agreement access asks of
+       someone else, the owner's or an adult's; else ``_placed_again``: the yes of the person the
+       changed action concerns, ``actions.subjects.concerned_of``, never the owner by default)
        decide whether it runs now: his own change when nothing is asked and the barrier lets it
        through; the answerer's when their yes is the one it needs and their words give what it
-       asks (``judge.given_by_the_change``: a proof or an explicit yes never). It then runs as a
-       person's change that the judge lets through does (``_run_and_settle``, ``via="change"``,
+       asks (``given_by_the_change``: a proof or an explicit yes never). It then runs as a
+       person's change that access lets through does (``_run_and_settle``, ``via="change"``,
        ``amended_arguments``), in the turn it was first made in, as its requester's, decided by
        the answerer (or in his name);
     5. otherwise a new request of his replaces it (``replaced``), in one transaction, waiting
@@ -3153,10 +2746,9 @@ async def _amend_his_own(
             return False
         if answerer is None:
             return c.conversation_id == ctx.conversation_id
-        return may_decide(c, person, now, rights=in_force, policy=ctx.policy)
+        return may_decide(c, person, now)
 
     async with session_factory() as session:
-        in_force = await load_rights(session)
         opened = await _open_pending(session, confirmation_id, ctx.person.id, now, allowed=allowed)
         if not isinstance(opened, _Open):
             if opened == "not_allowed":
@@ -3212,6 +2804,9 @@ async def _amend_his_own(
             else _in_their_turn(ctx.policy),
             # The clues of who speaks are the answerer's: never read as the requester's.
             speaker=ctx.speaker if requester.id == ctx.person.id else None,
+            # So are the words of this turn.
+            said=ctx.said if requester.id == ctx.person.id else None,
+            said_later=ctx.said_later if requester.id == ctx.person.id else (),
         )
         actor = domo_actor()
         action: DescribedAction | None = None
@@ -3223,16 +2818,14 @@ async def _amend_his_own(
             )
         if action.action_type != action_type_of(c):
             raise InvalidArguments("invalid", "a change keeps the same kind of action")
-        decision = await decide_now(session, actor, action, run_ctx.policy, now)
-        lacks = False
+        decision = await decided_again(session, actor, action, run_ctx.policy, now)
         if in_a_turn:
-            # Born of his mark in a person's turn: their socle holds, as at first.
+            # Born of his mark in a person's turn: their socle holds, as at first, on the things
+            # the changed call touches too (review A2).
+            touched, _ = await stored_things(run_ctx, c.tool_name, arguments)
             decision = await idea_decided_with_the_speaker(
-                session, run_ctx.actor, action, run_ctx.policy, decision, now
+                session, run_ctx.actor, action, run_ctx.policy, decision, now, touched
             )
-            # Told to the judge, as at first: whether they lack the right themselves.
-            rights = await load_rights(session)
-            lacks = not rights.resolve(run_ctx.actor, action.action_type, run_ctx.policy).allowed
         if isinstance(decision, Refuse):
             return await _change_refused(session, c, requester, actor, action, decision)
         # Whose yes it waits for, and where: the code's again, on the changed action (never the
@@ -3243,60 +2836,29 @@ async def _amend_his_own(
             if c.in_their_turn and isinstance(decision, Allow) and decision.rule is not None
             else await _placed_again(session, requester.id, action, decision, made_in, now)
         )
-        says = describe_for_people(action, arguments, REFERENCE)
-        request = await request_told(
-            session, c, before=[request_description(c, REFERENCE)], after=[says], now=now
-        )
-        judgement = await consult_the_judge(
-            run_ctx,
-            actor=actor,
-            action=action,
-            says=says,
-            rights=rights_say(decision),
-            request=request,
-            owner_rule=owner_rule_of(decision.never_ask),
-            # Whose words it was born of is not kept, never guessed: but a change answered is
-            # born of the answerer's words.
+        # Access decides his changed call from scratch, as his idea (whose words it was born of
+        # is not kept, never guessed: but a change answered is born of the answerer's words).
+        outcome = await decided(
+            run_ctx, tool, arguments, action, actor,
             idea=OwnIdea(
-                c.idea_reason or "",
-                born_of=None if answerer is None else answerer.id,
-                lacks_the_right=lacks,
+                c.idea_reason or "", born_of=None if answerer is None else answerer.id
             ),
-            # Its reason goes back to whoever changes it, theirs only when the case is.
-            told_to=ctx.person.id,
-        )
-        if judgement.verdict == "do_not":
-            record = await _judged_change_refused(session, c, actor, action, decision, judgement)
-            return "refused", record, c
-        asked = ask_after_a_change(
-            judgement,
-            old_ask=asked_of(c),
-            steps=[
-                PlannedStep(
-                    c.tool_name,
-                    action.action_type,
-                    arguments,
-                    action,
-                    never_ask=decision.never_ask,
-                    rule=decision.rule,
-                )
-            ],
-            new=[True],
-            raised=raised,
-            never_ask=decision.never_ask,
-            yes_already_given=False,
-        )
-        if given_by_the_change(asked) and warned_first(judgement, action, None, decision.never_ask):
-            # What a judge must weigh first (the last key), on a silent judge: a new request
-            # asks a plain yes, never the change's words.
-            asked = Asked("yes", "judge", None)
+            in_their_turn=run_ctx.on_his_own,
+        )  # fmt: skip
+        if isinstance(outcome, str):
+            raise NothingDoneInTime("deciding the change took too long: nothing was changed")
+        if isinstance(outcome, AccessStop):
+            # Refused: the request stays as it was, waiting, and only the refusal comes back.
+            await session.commit()
+            return "refused", _stopped_change(c, action, outcome), c
+        if isinstance(outcome, AccessAsk) and chain_approver(outcome) != "self":
+            placed = _Placed(chain_approver(outcome), None, None, made_in, False)
+        asked = asked_after_a_change(outcome, old=asked_of(c), raised=raised)
         # Whether the answerer's yes is the one it needs now (his own yes is nobody's).
         theirs = answerer is not None and _answers(
             placed,
             answerer,
             requester_of(c),
-            rights=in_force,
-            policy=ctx.policy,
             for_the_house=about_the_house(c),
         )
         if answerer is None:
@@ -3322,7 +2884,6 @@ async def _amend_his_own(
                 actor=actor,
                 action=action,
                 arguments=arguments,
-                judgement=judgement,
                 run_ctx=run_ctx,
                 decider=requester if answerer is None else answerer,
                 by_domo=answerer is None,
@@ -3372,16 +2933,12 @@ async def _amend_his_own(
                 by_domo=True,
             )
         same = theirs if answerer is not None else approver == c.approver_kind
-        outcome: AmendOutcome = "asked_again" if same else "approver_changed"
-        await audit_judgement(
-            session, actor=actor, tool_name=c.tool_name, action=action, judgement=judgement
-        )
-        await record_decision(session, actor, action, decision, tool_name=c.tool_name)
+        amended: AmendOutcome = "asked_again" if same else "approver_changed"
         await _audit_decided(
             session,
             c,
             requester if answerer is None else answerer,
-            outcome=outcome,
+            outcome=amended,
             via="change",
             changed=True,
             replaced_by=new.id,
@@ -3389,7 +2946,7 @@ async def _amend_his_own(
         )
         await session.commit()
     _notify_the_concerned(ctx, placed)
-    return outcome, None, new
+    return amended, None, new
 
 
 async def _run_his_change(
@@ -3401,7 +2958,6 @@ async def _run_his_change(
     actor: Actor,
     action: DescribedAction,
     arguments: JsonObject,
-    judgement: Judgement,
     run_ctx: ToolContext,
     decider: Person,
     by_domo: bool,
@@ -3411,30 +2967,23 @@ async def _run_his_change(
     on ``session`` (which holds the row lock of ``c``): ``c`` becomes ``executing`` with what runs
     (``amended_arguments``, its action), decided by a change (by ``decider``, the answerer, who
     was marked so; or in his name, ``by_domo``, his own change being nobody's yes), counted once
-    in his history (``_count_for_domo``), after the judge's verdict is audited; then the call runs
-    in ``run_ctx``, the turn it was first made in, as its requester's (``_run_and_settle``)."""
+    in his history (``_count_for_domo``); then the call runs in ``run_ctx``, the turn it was first
+    made in, as its requester's (``_run_and_settle``). The answerer's yes is someone else's that
+    the judge weighs first when it is owed (``_weighed_now``)."""
     if by_domo:
         c.decided_at = now
         c.decided_via = "change"
-    await audit_judgement(
-        session, actor=actor, tool_name=c.tool_name, action=action, judgement=judgement
-    )
-    if not by_domo and await _held_for_weighing(
-        session,
-        c,
-        decider,
-        via="change",
-        now=now,
-        weighed=False,
-        sure=run_ctx.actor.trusted,
-        change=change_of(arguments, action, c.approver_note),
-    ):
-        # The answerer's yes is weighed first: held with the change, kept apart.
-        return "weighing", weighing_record(c), c
+    else:
+        weighed = await _weighed_now(
+            session, c, decider, ctx=run_ctx, actor=actor, action=action, via="change", now=now,
+            means=None, changed=True,
+        )  # fmt: skip
+        if weighed is not None:
+            outcome, record = weighed
+            return outcome, record, c
     c.amended_arguments = arguments
     c.action = dict(action.as_json())
     c.status = "executing"
-    await _count_for_domo(session, c, actor, action)
     ran, record = await _run_and_settle(
         session,
         session_factory,
@@ -3458,7 +3007,7 @@ class _Placed:
     """Whose yes a request born of a change waits for, and where (invariant ii of fix round 2):
     the agreement the barrier asks (``approver``, ``question``), in the conversation of the turn
     it was first made in; else the yes of the person the changed action concerns
-    (``concerned_id``, ``policy.subjects.concerned_of``): there when that is the one who asked,
+    (``concerned_id``, ``actions.subjects.concerned_of``): there when that is the one who asked,
     else in their own active conversation (``elsewhere``)."""
 
     approver: Approver
@@ -3466,6 +3015,16 @@ class _Placed:
     concerned_id: uuid.UUID | None
     conversation_id: uuid.UUID
     elsewhere: bool
+
+
+def _setter_asked(outcome: object, changer: uuid.UUID) -> uuid.UUID | None:
+    """The person access names to answer a changed request (who set "ask me first", whose thing
+    it is), when it is neither the owner's to answer nor the one who changes it."""
+    if not isinstance(outcome, AccessAsk) or outcome.concerned_id is None:
+        return None
+    if outcome.approver == "owner" or outcome.concerned_id == changer:
+        return None
+    return outcome.concerned_id
 
 
 async def _placed_again(
@@ -3479,7 +3038,7 @@ async def _placed_again(
     """Where and for whom the changed ``action`` of ``requester_id`` waits (``_Placed``).
     ``InvalidArguments("not_possible")`` when nobody can answer for it (no owner now)."""
     if isinstance(decision, NeedsApproval):
-        return _Placed(decision.approver, decision.question, None, made_in, False)
+        return _Placed(decision.approver, None, None, made_in, False)
     try:
         concerned = await concerned_of(session, subject_of(action, None, requester_id), action, now)
     except LookupError:
@@ -3603,10 +3162,9 @@ async def _changed_request(
     """The one way a change makes the request that replaces ``c`` (``create_confirmation``):
     the changed call of the one who asked (``actor``), whose yes it waits for and where, what it
     asks and the question a limit asked, what an approver said with the change (``note``), what
-    it is about (``policy.subjects``), his reason when it was born of his mark (``c``'s), the
+    it is about (``actions.subjects``), his reason when it was born of his mark (``c``'s), the
     person it concerns, and whether his history counts it already (the barrier let it through
     for ``judged_as``, the actor it was judged as, ``actor`` when not given)."""
-    counted = isinstance(decision, Allow) and writes_for_domo(judged_as or actor, action)
     return await create_confirmation(
         session,
         requester=actor,
@@ -3622,7 +3180,6 @@ async def _changed_request(
         approver_note=note,
         by_domo=by_domo,
         # The ``allow`` written in his name counts it in his history already.
-        counted_for_domo=counted,
         subject_key=subject_of(action, None, actor.person_id).key,
         idea_reason=c.idea_reason,
         concerned_id=concerned_id,
@@ -3655,36 +3212,11 @@ async def _change_refused(
     """A change that the one who asked (``person``) made to their request ``c``, which waits for
     someone else's yes (spec 5.2), and that the barrier refuses: the request stays as it was,
     waiting for its approver (the one who asked gave it no yes and no no: nothing ran, nothing
-    changed). What the barrier said of the changed action (``action``, for ``actor``) is audited
-    (``policy.decision``); committed. ``refused``, with why (``_why_refused``: ``not_allowed``, or
-    the limit), and the request, as it still waits."""
-    await record_decision(session, actor, action, decision, tool_name=c.tool_name)
+    changed); committed. ``refused``, with why (``_why_refused``: ``not_allowed``, or a
+    directive), and the request, as it still waits."""
     await session.commit()
     reason = _why_refused(decision, person, c.requester_id)
-    return "refused", _refused_yes(c, reason, limit=_refusal_of(decision)), c
-
-
-async def _judged_change_refused(
-    session: AsyncSession,
-    c: Confirmation,
-    actor: Actor,
-    action: DescribedAction,
-    decision: Decision,
-    judged: Judgement,
-) -> ActionRecord:
-    """A change that the one who asked made to their request ``c``, which waits for someone
-    else's yes (spec 5.2), and that the judge refuses (``do_not``): it never reaches that person,
-    and the request stays as it was, waiting (the one who asked gave it no yes and no no, as when
-    the barrier refuses such a change: ``_change_refused``). The judge's verdict and what the
-    barrier said of the changed action (``action``, for ``actor``) are audited; committed. The
-    judge's refusal, with its reason, about ``c``."""
-    await audit_judgement(
-        session, actor=actor, tool_name=c.tool_name, action=action, judgement=judged
-    )
-    await record_decision(session, actor, action, decision, tool_name=c.tool_name)
-    await session.commit()
-    refused = refused_by_the_judge(c.tool_name, action.action_type, judged.reason)
-    return replace(refused, confirmation_id=c.id)
+    return "refused", _refused_yes(c, reason), c
 
 
 def _presented_by(
@@ -3694,7 +3226,6 @@ def _presented_by(
     approver: Approver,
     *,
     before: str,
-    rights: RightsTable,
     for_the_house: bool = False,
 ) -> tuple[AmendOutcome, uuid.UUID | None, uuid.UUID | None]:
     """For a change that made a new request waiting for the yes of ``approver``, of a request that
@@ -3703,13 +3234,11 @@ def _presented_by(
     for the approver it waited for, an adult or the owner: spec 5.2; ``approver_changed``
     otherwise), and the replies that present it (R74): this turn's to the one who asked when they
     changed it (``message_id``), or to the approver when they did and still are one of its approvers
-    (``shown_to_approver``). ``rights`` are those in force, ``ctx.policy`` the catalog."""
+    (``shown_to_approver``)."""
     theirs = approves(
         approver,
         person,
         requester_id,
-        rights=rights,
-        policy=ctx.policy,
         for_the_house=for_the_house,
     )
     by_requester = person.id == requester_id
@@ -3734,7 +3263,6 @@ async def _ask_again(
     *,
     asked: Asked | None,
     note: str | None = None,
-    judged: Judgement | None = None,
     placed: "_Placed | None" = None,
     made_in: uuid.UUID | None = None,
 ) -> tuple[AmendOutcome, Confirmation]:
@@ -3766,13 +3294,12 @@ async def _ask_again(
             now,
             asked=asked,
             note=note,
-            judged=judged,
             placed=placed,
             made_in=made_in,
         )
     approver: Approver
     if isinstance(decision, NeedsApproval) and decision.approver != approver_of(c):
-        approver, question = decision.approver, decision.question
+        approver, question = decision.approver, None
     elif isinstance(decision, Allow) and approver_of(c) != "self":
         # Nobody else's agreement is needed any more: the yes is the requester's own (R27).
         approver, question = "self", None
@@ -3784,7 +3311,6 @@ async def _ask_again(
         actor.person_id,
         approver,
         before=c.approver_kind,
-        rights=await load_rights(session),
         for_the_house=about_the_house(c),
     )
     new = await _changed_request(
@@ -3815,11 +3341,6 @@ async def _ask_again(
             summary={"key": f"action.card.waiting.{approver}", "params": {}},
             confirmation_id=new.id,
         )
-    if judged is not None:
-        await audit_judgement(
-            session, actor=actor, tool_name=c.tool_name, action=action, judgement=judged
-        )
-    await record_decision(session, actor, action, decision, tool_name=c.tool_name)
     await _audit_decided(
         session, c, person, outcome=outcome, via="change", changed=True, replaced_by=new.id
     )
@@ -3840,7 +3361,6 @@ async def _ask_again_placed(
     *,
     asked: Asked | None,
     note: str | None,
-    judged: Judgement | None,
     placed: _Placed,
     made_in: uuid.UUID,
 ) -> tuple[AmendOutcome, Confirmation]:
@@ -3867,8 +3387,6 @@ async def _ask_again_placed(
         placed,
         person,
         actor.person_id,
-        rights=await load_rights(session),
-        policy=ctx.policy,
         for_the_house=about_the_house(c),
     )
     new.last_shown_message_id = ctx.domo_message_id if here and answers else None
@@ -3895,11 +3413,6 @@ async def _ask_again_placed(
     outcome: AmendOutcome = (
         "asked_again" if answers and placed.approver == c.approver_kind else "approver_changed"
     )
-    if judged is not None:
-        await audit_judgement(
-            session, actor=actor, tool_name=c.tool_name, action=action, judgement=judged
-        )
-    await record_decision(session, actor, action, decision, tool_name=c.tool_name)
     await _audit_decided(
         session, c, person, outcome=outcome, via="change", changed=True, replaced_by=new.id
     )
@@ -3912,12 +3425,10 @@ def _answers(
     person: Person,
     requester_id: uuid.UUID,
     *,
-    rights: RightsTable,
-    policy: PolicyTables,
     for_the_house: bool = False,
 ) -> bool:
     """Whether ``person`` answers a request placed so (``_Placed``): the person it concerns, or
-    an approver of the agreement it waits for, under ``rights`` and ``policy`` (``for_the_house``:
+    an approver of the agreement it waits for (``for_the_house``:
     the request is about the whole house, ``store.about_the_house``)."""
     if placed.concerned_id is not None:
         return placed.concerned_id == person.id
@@ -3925,249 +3436,8 @@ def _answers(
         placed.approver,
         person,
         requester_id,
-        rights=rights,
-        policy=policy,
         for_the_house=for_the_house,
     )
-
-
-# --- a change of rights, drafted again by the writer (spec 5.3) ----------------------------------
-
-
-def _writer_asks(c: Confirmation, question: str) -> ActionRecord:
-    """The record of a change of rights that the writer did not draft: it asks the owner
-    ``question`` (its own text, for Domo to ask: a result, never the detail of an error, F33),
-    and the request ``c`` still waits as it was. Its card says Domo needs to know more; it names
-    no request, so the reply does not present ``c`` again."""
-    return ActionRecord(
-        tool_name=c.tool_name,
-        action_type=action_type_of(c),
-        status="done",
-        confirmation_id=None,
-        model_result={"status": "done", "question": question},
-        card={"key": "action.card.done.rights.propose.question", "params": {}},
-    )
-
-
-async def _amend_rights(
-    session_factory: SessionFactory,
-    confirmation_id: uuid.UUID,
-    mine: Confirmation | None,
-    new_arguments: JsonObject,
-    *,
-    ctx: ToolContext,
-    now: datetime,
-    raised: tuple[Ask, str] | None = None,
-) -> tuple[AmendOutcome, ActionRecord | None, Confirmation | None]:
-    """``amend_confirmation`` for a change of rights (``rights.apply``): "yes, but 3 days instead
-    of 2", on its card (spec 5.3). The rights writer drafts the rights again from the owner's
-    words and their change, and the new draft is judged like any other change (the owner's
-    decision of 2026-11-15: what is asked for and understood is done): applied at once when the
-    words of the change give what is asked, a new request that replaces this one otherwise (the
-    owner then reads its examples before saying yes). ``mine`` is the request as it was read
-    without a lock, if it is the person's
-    in this conversation. The writer may take minutes: it runs before the request is locked
-    (F18), so that a button on it is never held up meanwhile, and the time of what follows it
-    (the request's lifetime, the new request's) is read again once it is over (``ctx.clock``):
-    ``now`` is the time the change was asked for.
-
-    1. without a lock: the change grant must name the request (``invalid``); it must be the
-       person's, in this conversation, and ``pending`` (``not_found``); its tool must be the
-       registry's for a change of rights (``invalid``); and ``new_arguments`` are exactly
-       ``{"change": <text>}``, what the owner wants different, in their words (``invalid``);
-    2. the writer drafts the rights again, in the person's context, with no lock or session held
-       (``tools.rights_tools.redraft_rights``: only the owner has rights written). Its
-       ``InvalidArguments`` come back as they are, and the request still waits. A question of the
-       writer is ``writer_asks``, with its record (``_writer_asks``): nothing is stored, the
-       request still waits, and the grant stays for this turn;
-    3. then, as for any change: the request is locked and checked again (``_open_pending``: a
-       button may have answered it meanwhile, ``already_decided``, and the new draft is then
-       never applied); the call that applies the new draft is described by the request's tool,
-       for the person, and the barrier replayed (a ``Refuse`` makes it ``refused``); the
-       yes-judge judges the changed call, told the request's history (its ``do_not`` makes it
-       ``refused``, with its reason); what it asks then is ``judge.ask_after_a_change`` (the
-       judge's verdict, what Domo asks more of the change, ``raised``, F15, what the request
-       asked when it was an explicit yes or a proof, and the owner's rule on applying rights):
-       when the words of the change give it (``judge.given_by_the_change``), the new draft is
-       applied now, as the owner's yes to it (``_run_and_settle``); otherwise it is asked again
-       (``_ask_again``: ``asked_again``), with who asked it and why."""
-    if ctx.change_grant != confirmation_id:
-        raise InvalidArguments("invalid", _NO_GRANT)
-    if mine is None or mine.status != "pending":
-        raise InvalidArguments("not_found", _NOT_PENDING)
-    tool = ctx.registry.get(mine.tool_name)
-    draft_id = draft_of(mine)
-    if tool is None or tool.action_type != _RIGHTS_APPLY or draft_id is None:
-        raise InvalidArguments("invalid", "this request can no longer be changed")
-    change = new_arguments.get("change")
-    if frozenset(new_arguments) != _RIGHTS_CHANGE or not isinstance(change, str):
-        raise InvalidArguments("invalid", _RIGHTS_IN_WORDS)
-    # No lock and no session are held while the writer writes.
-    redraft = await redraft_rights(ctx, draft_id, change)
-    if redraft.question is not None:
-        return "writer_asks", _writer_asks(mine, redraft.question), mine
-    # The writer may have taken minutes.
-    now = ctx.clock()
-    arguments: JsonObject = {"draft": str(redraft.draft_id)}
-    async with session_factory() as session:
-        in_force = await load_rights(session)
-        opened = await _open_pending(
-            session,
-            confirmation_id,
-            ctx.person.id,
-            now,
-            allowed=lambda c, person: (
-                may_decide(c, person, now, rights=in_force, policy=ctx.policy)
-                and (c.requester_id, c.conversation_id) == (person.id, ctx.conversation_id)
-            ),
-        )
-        if not isinstance(opened, _Open):
-            if opened == "not_allowed":
-                raise InvalidArguments("not_found", _NOT_PENDING)
-            _use_grant(ctx, confirmation_id)
-            return opened, None, None
-        c, person = opened.c, opened.person
-        actor = actor_of(person)
-        run_ctx = replace(
-            ctx,
-            actor=actor,
-            person=person,
-            change_grant=None,
-            # The plans due in this turn, if any, are not the request's.
-            due_plans=(),
-            asked_before=False,
-            # The owner's request is theirs, whatever the turn (ledger n3).
-            on_his_own=False,
-        )
-        action: DescribedAction | None = None
-        with anyio.move_on_after(_DESCRIBE_SECONDS):
-            action = await tool.describe(arguments, actor, run_ctx)
-        if action is None:
-            raise NothingDoneInTime(
-                "describing the changed call took too long: nothing was changed"
-            )
-        if action.action_type != action_type_of(c):
-            raise InvalidArguments("invalid", "a change keeps the same kind of action")
-        decision = await decide_now(session, actor, action, ctx.policy, now)
-        replay = (actor, action, decision)
-        if isinstance(decision, Refuse):
-            await _mark_decided(
-                session,
-                c,
-                person,
-                via="change",
-                reply_message_id=ctx.reply_message_id,
-                now=now,
-                answer=None,
-            )
-            await _refuse(session, c, person, via="change", now=now, changed=True, replay=replay)
-            _use_grant(ctx, confirmation_id)
-            reason = _why_refused(decision, person, person.id)
-            return "refused", _refused_yes(c, reason, limit=_refusal_of(decision)), c
-        # Judged like any other change, with the request's history, told before the change marks
-        # it decided (F23).
-        says = describe_for_people(action, arguments, REFERENCE)
-        request = await request_told(
-            session, c, before=[request_description(c, REFERENCE)], after=[says], now=now
-        )
-        judgement = await consult_the_judge(
-            run_ctx,
-            actor=judged_actor_of(tool, run_ctx),
-            action=action,
-            says=says,
-            rights=rights_say(decision),
-            request=request,
-            owner_rule=owner_rule_of(decision.never_ask),
-        )
-        await _mark_decided(
-            session,
-            c,
-            person,
-            via="change",
-            reply_message_id=ctx.reply_message_id,
-            now=now,
-            answer=None if judgement.verdict == "do_not" else "yes",
-        )
-        if judgement.verdict == "do_not":
-            await _refuse(
-                session,
-                c,
-                person,
-                via="change",
-                now=now,
-                changed=True,
-                replay=replay,
-                judged=judgement,
-            )
-            _use_grant(ctx, confirmation_id)
-            refused = refused_by_the_judge(c.tool_name, action.action_type, judgement.reason)
-            return "refused", replace(refused, confirmation_id=c.id), c
-        asked = ask_after_a_change(
-            judgement,
-            old_ask=asked_of(c),
-            steps=[
-                PlannedStep(
-                    c.tool_name,
-                    action.action_type,
-                    arguments,
-                    action,
-                    never_ask=decision.never_ask,
-                    rule=decision.rule,
-                )
-            ],
-            new=[True],
-            raised=raised,
-            never_ask=decision.never_ask,
-            yes_already_given=False,
-        )
-        if given_by_the_change(asked) and warned_first(judgement, action, None, decision.never_ask):
-            # What a judge must weigh first (the last key), on a silent judge: a new request
-            # asks a plain yes, never the change's words.
-            asked = Asked("yes", "judge", None)
-        if not given_by_the_change(asked):
-            outcome, new = await _ask_again(
-                session,
-                c,
-                person,
-                actor,
-                action,
-                decision,
-                arguments,
-                ctx,
-                now,
-                asked=asked,
-                judged=judgement,
-            )
-            _use_grant(ctx, confirmation_id)
-            return outcome, None, new
-        # The words of the change give what is asked: the new draft is applied now (a change of
-        # rights is the owner's, never weighed: the gate holds only someone else's yes).
-        c.amended_arguments = arguments
-        c.action = dict(action.as_json())
-        await audit_judgement(
-            session, actor=actor, tool_name=c.tool_name, action=action, judgement=judgement
-        )
-        if await _held_for_weighing(session, c, person, via="change", now=now, weighed=False):
-            _use_grant(ctx, confirmation_id)
-            return "weighing", weighing_record(c), c
-        c.status = "executing"
-        ran, record = await _run_and_settle(
-            session,
-            session_factory,
-            c,
-            tool=tool,
-            action=action,
-            arguments=arguments,
-            ctx=run_ctx,
-            decider=person,
-            via="change",
-            changed=True,
-        )
-        _use_grant(ctx, confirmation_id)
-        return ran, record, c
-
-
-# --- a chain of actions, changed as a whole (spec 4.1) -------------------------------------------
 
 
 async def _amend_chain(
@@ -4212,19 +3482,17 @@ async def _amend_chain(
     4. a ``Refuse`` makes it ``refused``, with the number of the step that refused it
        (``"step"``, from 1, the steps done counted); a change by the one who asked of their chain
        that waits for someone else's yes leaves it as it was (``_change_refused``);
-    5. the yes-judge judges the new version (spec 4.1, 4.7), for the one who asked, its steps
-       told one by one, with the request's history (``confirmations.chain.request_told``: what it
-       asked, the steps it did before the change and does after; nobody had said yes yet, F23).
-       Its ``do_not`` makes it ``refused``, with the judge's reason, at once: whoever's agreement
-       it would need is never bothered (spec 4.4); a change by the one who asked of their chain
-       that waits for someone else's yes leaves it as it was (``_judged_change_refused``);
-    6. what it asks then is ``judge.ask_after_a_change`` over every step still to run (F2: no yes
-       was given yet; the owner's rule on chains counts too), or a plain yes of whoever answers
-       it when that is nothing. When the rights decide whose yes it needs (the one who asked
-       changed their chain that waits for someone else's yes, or the plan needs an agreement the
-       decider cannot give), it is a new request whatever the judge says; otherwise too, unless
+    5. access decides the rest as a new chain (``conversation.access_step.chain_decided``:
+       the judge reads the whole chain once when a step has no rule, without the request's
+       history). A stop makes it ``refused``, with the judge's reason when it was his, at once:
+       whoever's agreement it would need is never bothered (spec 4.4); a change by the one who
+       asked of their chain that waits for someone else's yes leaves it as it was;
+    6. what it asks then is ``asked_after_a_change`` (F2: no yes was given yet), or a plain yes
+       of whoever answers it when that is nothing. When the rights decide whose yes it needs (the
+       one who asked changed their chain that waits for someone else's yes, or the plan or access
+       needs an agreement the decider cannot give), it is a new request; otherwise too, unless
        the words of the change give what is asked (nothing, or the plain yes of a rule:
-       ``judge.given_by_the_change``);
+       ``given_by_the_change``);
     7. a new request replaces it (``replan.replace_chain_request``, ``_ask_the_chain_again``),
        presented by this turn's reply: ``approver_changed`` when its yes is no longer one the
        decider may give, else ``asked_again``. It is the requester's, asking what was found,
@@ -4290,6 +3558,9 @@ async def _amend_chain(
         on_his_own=False,
         # The clues of who speaks are the decider's: never read as the requester's.
         speaker=ctx.speaker if requester.id == decider.id else None,
+        # So are the words of this turn: the judge would read the decider's as the requester's.
+        said=ctx.said if requester.id == decider.id else None,
+        said_later=ctx.said_later if requester.id == decider.id else (),
     )
     done_actions = [DescribedAction.from_json(row.action) for row in done if row.action is not None]
     plan: ChainPlan | None = None
@@ -4335,9 +3606,7 @@ async def _amend_chain(
                 replay=(actor, plan.action, decision),
             )
             _use_grant(ctx, c.id)
-            record = _refused_yes(
-                c, _why_refused(decision, decider, requester.id), limit=_refusal_of(decision)
-            )
+            record = _refused_yes(c, _why_refused(decision, decider, requester.id))
         if plan.refused_step is not None:
             record = replace(
                 record, model_result={**record.model_result, "step": plan.refused_step}
@@ -4347,48 +3616,57 @@ async def _amend_chain(
     chain_again = _ChainAgain(c, decider, requester, actor, plan, calls, done, note)
     # The rights may decide whose yes it needs (the one who asked changed their chain that waits
     # for someone else's yes, or the plan needs an agreement the decider cannot give): it is then
-    # a new request whatever the judge says, but the judge is consulted on the new version all the
-    # same (spec 4.1, 4.4), and what it asks counts.
+    # a new request.
     by_the_rights = for_others or (
         isinstance(decision, NeedsApproval)
         and not approves(
             decision.approver,
             decider,
             requester.id,
-            rights=await load_rights(session),
-            policy=ctx.policy,
             for_the_house=about_the_house(c),
         )
     )
 
-    # The judge judges the new version, for the one who asked, with the request's history,
-    # told before the change marks it decided (F23).
-    told = [planned_step_told(step) for step in plan.steps]
-    request = await request_told(
-        session,
-        c,
-        before=[step_sentence(row, REFERENCE) for row in to_do],
-        after=[step.says for step in told],
-        now=now,
-    )
-    judgement = await consult_the_judge(
-        run_ctx,
-        actor=judged_actor_of(tool, run_ctx),
-        action=plan.action,
-        says=describe_chain(plan.arguments, REFERENCE),
-        rights=rights_say(decision),
-        steps=plan.steps,
-        request=request,
-        owner_rule=owner_rule_of(plan.never_ask),
-        # Its reason goes back to whoever changes it, theirs only when the case is.
-        told_to=decider.id,
-    )
-    if judgement.verdict == "do_not" and for_others:
-        # Their change of their chain that waits for someone else's yes, which the judge refuses:
-        # it never reaches that person, and the chain stays as it was.
-        record = await _judged_change_refused(session, c, actor, plan.action, decision, judgement)
+    # Access decides the rest as a new chain: the judge reads it once when a step
+    # has no rule, without the request's history.
+    outcome = await chain_decided(run_ctx, plan, actor, idea=None)
+    if isinstance(outcome, str):
+        raise NothingDoneInTime("deciding the changed chain took too long: nothing was changed")
+    if isinstance(outcome, AccessStop):
+        refused = _stopped_change(c, plan.action, outcome)
+        if for_others:
+            # Their change of their chain that waits for someone else's yes, refused: it never
+            # reaches that person, and the chain stays as it was.
+            await session.commit()
+            _use_grant(ctx, c.id)
+            return "refused", refused, c
+        await _mark_decided(
+            session,
+            c,
+            decider,
+            via="change",
+            reply_message_id=ctx.reply_message_id,
+            now=now,
+            answer=None,
+        )
+        c.approver_note = note
+        await _refuse(
+            session, c, decider, via="change", now=now, changed=True, replay=replay,
+            judge_said=outcome.said if outcome.reason == "judge" else None,
+        )  # fmt: skip
         _use_grant(ctx, c.id)
-        return "refused", record, c
+        return "refused", refused, c
+    asked_of_others: Literal["adult", "owner"] | None = None
+    if isinstance(outcome, AccessAsk) and chain_approver(outcome) != "self":
+        # Someone else's agreement: the owner, or any adult for a child.
+        approver = cast(Literal["adult", "owner"], chain_approver(outcome))
+        asked_of_others = approver
+        by_the_rights = by_the_rights or not approves(
+            approver,
+            decider,
+            requester.id,
+            for_the_house=about_the_house(c),
+        )
     await _mark_decided(
         session,
         c,
@@ -4396,38 +3674,12 @@ async def _amend_chain(
         via="change",
         reply_message_id=ctx.reply_message_id,
         now=now,
-        answer=None if judgement.verdict == "do_not" else "yes",
+        answer="yes",
     )
     c.approver_note = note
-    if judgement.verdict == "do_not":
-        # Refused at once: whoever's agreement it would need is never bothered (spec 4.4).
-        await _refuse(
-            session,
-            c,
-            decider,
-            via="change",
-            now=now,
-            changed=True,
-            replay=replay,
-            judged=judgement,
-        )
-        _use_grant(ctx, c.id)
-        refused = refused_by_the_judge(c.tool_name, plan.action.action_type, judgement.reason)
-        return "refused", replace(refused, confirmation_id=c.id), c
-    asked = ask_after_a_change(
-        judgement,
-        old_ask=asked_of(c),
-        steps=plan.steps,
-        new=[match.kind != "kept" for match in matches],
-        raised=raised,
-        never_ask=plan.never_ask,
-        yes_already_given=False,
-        chain_rule=plan.chain_rule,
-    )
-    if given_by_the_change(asked) and warned_first(judgement, plan.action, plan, plan.never_ask):
-        # A step a judge must weigh first (the last key), on a silent judge: asked again.
-        asked = Asked("yes", "judge", None)
-    if by_the_rights or not given_by_the_change(asked):
+    asked = asked_after_a_change(outcome, old=asked_of(c), raised=raised)
+    # What Domo asks more of the change is never given by its words (as for a single request).
+    if by_the_rights or raised is not None or not given_by_the_change(asked):
         # Asked of whoever answers it: a plain yes when nothing more is (the accord alone).
         return await _ask_the_chain_again(
             session,
@@ -4435,30 +3687,24 @@ async def _amend_chain(
             ctx,
             now,
             asked=asked or Asked("yes", "approver", None),
-            judged=judgement,
+            asked_of_others=asked_of_others,
         )
 
     # The words of the change give what is asked: the changed chain runs now, as planned (the
-    # people its steps name by their whole names, spec 6.7).
+    # people its steps name by their whole names, spec 6.7), unless that yes is someone else's
+    # that the judge weighs first (``_weighed_now``).
     arguments: JsonObject = {"steps": [*calls[: len(done)], *plan.calls()]}
-    await audit_judgement(
-        session, actor=actor, tool_name=c.tool_name, action=plan.action, judgement=judgement
-    )
-    if weighing.owes(c, decider):
+    if owes_a_weighing(c, decider):
         c.approver_note = note_before
-    if await _held_for_weighing(
-        session,
-        c,
-        decider,
-        via="change",
-        now=now,
-        weighed=False,
-        sure=ctx.actor.trusted,
-        change=change_of(arguments, plan.action, note, steps=plan.steps, start=len(done)),
-    ):
-        # Someone else's yes is weighed first: held with the chain as changed, kept apart.
+    weighed = await _weighed_now(
+        session, c, decider, ctx=run_ctx, actor=actor, action=plan.action, via="change",
+        now=now, means=None, changed=True,
+    )  # fmt: skip
+    c.approver_note = note
+    if weighed is not None:
         _use_grant(ctx, c.id)
-        return "weighing", weighing_record(c), c
+        outcome_weighed, record = weighed
+        return outcome_weighed, record, c
     c.amended_arguments = arguments
     c.action = dict(plan.action.as_json())
     for row in to_do:
@@ -4513,11 +3759,12 @@ async def _ask_the_chain_again(
     now: datetime,
     *,
     asked: Asked | None,
-    judged: Judgement | None = None,
+    asked_of_others: Literal["adult", "owner"] | None = None,
 ) -> tuple[AmendOutcome, ActionRecord | None, Confirmation | None]:
     """The changed chain of ``again`` made a new request that replaces it, in one transaction
-    (``replan.replace_chain_request``): asking ``asked``, waiting for the agreement its plan needs
-    (the requester's own yes when it needs none), presented to whoever changed it
+    (``replan.replace_chain_request``): asking ``asked``, waiting for the agreement its plan needs,
+    else the one access asked for it (``asked_of_others``: the judge's yes of an adult for a
+    child's chain, say), else the requester's own yes, presented to whoever changed it
     (``_presented_by``), with the ``waiting`` action that shows it under this turn's reply, and the
     audit (the judge's verdict when it judged the change, what the barrier said of the chain, then
     the decision, as the outcome), last. Committed."""
@@ -4525,7 +3772,9 @@ async def _ask_the_chain_again(
     decision = plan.decision
     if isinstance(decision, NeedsApproval):
         approver: Approver = decision.approver
-        question = decision.question
+        question = None
+    elif asked_of_others is not None:
+        approver, question = asked_of_others, None
     else:
         # Nobody else's agreement is needed: the yes is the requester's own (N1).
         approver, question = "self", None
@@ -4535,7 +3784,6 @@ async def _ask_the_chain_again(
         again.requester.id,
         approver,
         before=c.approver_kind,
-        rights=await load_rights(session),
         for_the_house=about_the_house(c),
     )
     new = await replace_chain_request(
@@ -4562,11 +3810,6 @@ async def _ask_the_chain_again(
             summary={"key": f"action.card.waiting.{approver}", "params": {}},
             confirmation_id=new.id,
         )
-    if judged is not None:
-        await audit_judgement(
-            session, actor=again.actor, tool_name=c.tool_name, action=plan.action, judgement=judged
-        )
-    await record_decision(session, again.actor, plan.action, decision, tool_name=c.tool_name)
     await _audit_decided(
         session, c, again.decider, outcome=outcome, via="change", changed=True, replaced_by=new.id
     )

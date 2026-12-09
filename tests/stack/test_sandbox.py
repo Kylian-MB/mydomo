@@ -1033,7 +1033,7 @@ from domo_core.madetools.launch import ForWhom, LaunchDeps, launch_by_hand
 from domo_core.madetools.models import ActionKind, HandRun, MadeTool, MadeToolVersion
 from domo_core.madetools.risks import kept_operations, read_operations
 from domo_core.madetools.service import fingerprint
-from domo_core.policy.catalog import DEFAULT_POLICY
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.sandbox_client import SandboxClient, new_http_client
 from domo_core.toolsdb.setup import ToolsAdmin, asyncpg_dsn
 from domo_core.toolsdb.spaces import space_for
@@ -1078,13 +1078,9 @@ async def main():
         session.add(version)
         await session.flush()
         tool.current_version_id = version.id
-        session.add(
-            ActionKind(
-                action_type=f"made.{echo}",
-                default_roles=["owner", "adult", "child", "guest"],
-                description="Echoes.",
-            )
-        )
+        # Launched for Dana, the tool is hers to launch: natural access, for what is undone, free
+        # and hers (design of step 3, part 3.3); no role is listed on it.
+        session.add(ActionKind(action_type=f"made.{echo}", description="Echoes."))
         await session.commit()
         persons = await session.scalar(select(func.count()).select_from(Person))
 

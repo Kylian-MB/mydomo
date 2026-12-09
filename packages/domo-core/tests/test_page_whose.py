@@ -27,6 +27,7 @@ import pytest
 from chat_support import ChatPilot, assistant_id_in, consume_sse, live_http_client
 from domo_core.audit.models import AuditEntry
 from domo_core.chat.models import Conversation
+from domo_core.confirmations.models import Confirmation
 from domo_core.llm.key_flow import KEY_NEW_PATH
 from domo_core.web.deps import PAGE_PERSON_HEADER
 from sqlalchemy import func, select
@@ -110,12 +111,15 @@ async def test_a_page_of_their_own_is_served_as_before(owner_chat, adult_chat):
 
 
 async def test_the_buttons_of_another_persons_page_do_nothing(
-    owner_chat, adult_chat, child_chat, confirmation_status, gk_mock
-):
-    # A child's request that waits for an adult: its button, on the owner's page left open, would
-    # be pressed as the adult the session became.
-    reply = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
-    rid = reply.pending_confirmation_id
+    owner_chat, adult_chat, child_chat, confirmation_status, gk_mock, session_factory,
+    a_childs_rename_asks_the_adult_first,
+):  # fmt: skip
+    # A child's request that waits for an adult (the adult's "ask me first" on the child's
+    # rename, which waits in the adult's own conversation): its button, on the owner's page left
+    # open, would be pressed as the adult the session became.
+    await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
+    async with session_factory() as reader:
+        rid = await reader.scalar(select(Confirmation.id))
     assert rid is not None
     for decision in ("approve", "refuse"):
         pressed = await adult_chat.post(f"/confirmations/{rid}/{decision}", headers=of(owner_chat))

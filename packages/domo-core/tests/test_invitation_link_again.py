@@ -18,16 +18,14 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from chat_support import dump, live_http_client, status_of
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
+from domo_core.confirmations.models import Confirmation
 from domo_core.household.models import Invitation
 from domo_core.household.service import create_invitation
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.barrier import Allow, NeedsApproval, Refuse, decide
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.facts import facts_of
-from domo_core.policy.rights import Right, RightsTable
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel
@@ -223,18 +221,33 @@ async def test_when_nobody_could_be_shown_the_link_it_waits_behind_the_button(
         assert row.created_by == alex.id and row.expires_at == invitation.expires_at
 
 
-async def test_a_child_with_the_right_gets_the_new_link_after_an_adults_yes(
-    owner_chat, adult_chat, child_chat, grant, session_factory, stored_text, audit_dump
+async def test_a_child_gets_the_new_link_after_the_yes_an_adult_asked_for(
+    owner_chat,
+    adult_chat,
+    child_chat,
+    give_access,
+    lock_access,
+    session_factory,
+    stored_text,
+    audit_dump,
 ):
-    """IMPORTANT 1 of the review: a child with the right to invite needs an adult's yes. After
-    it, the old link is dead and the child shows the new one, once, with the button of their card:
-    no dead end of "ask again". (Since 0.9.1, an invitation the child made themselves: anyone but
-    the owner gives the link again only of their own.)"""
-    await grant("household.invite", person=child_chat.person, access="allow")
+    """IMPORTANT 1 of the review: a child who may invite gives the link of their own invitation
+    again; when an adult wants to say yes first ("ask me first"), it waits for that adult. After
+    the yes, the old link is dead and the child shows the new one, once, with the button of their
+    card: no dead end of "ask again". (Since 0.9.1, an invitation the child made themselves:
+    anyone but the owner gives the link again only of their own.)"""
+    await give_access("household.invite", person=child_chat.person)
+    await lock_access(
+        "household.invite_again", person=child_chat.person, by=adult_chat.person, ask_me_first=True
+    )
     _, first = await waiting_with_link(session_factory, child_chat.person, "Dana")
     asked = await child_chat.say_with_tool("invitation_link_again", {"display_name": "Dana"})
     assert asked.actions == [{"tool": "invitation_link_again", "status": "waiting"}]
-    answer = await adult_chat.post(f"/confirmations/{asked.pending_confirmation_id}/approve")
+    # It waits for the adult who asked to say yes first: theirs to answer, from their page.
+    async with session_factory() as reader:
+        waiting = (await reader.scalars(select(Confirmation))).one()
+    assert (waiting.status, waiting.concerned_id) == ("pending", adult_chat.person.id)
+    answer = await adult_chat.post(f"/confirmations/{waiting.id}/approve")
     assert status_of(answer) == "executed"
     # The adult sees what was done, never a link.
     assert _LINK.search(answer.text) is None
@@ -243,7 +256,8 @@ async def test_a_child_with_the_right_gets_the_new_link_after_an_adults_yes(
     async with session_factory() as reader:
         invitation = (await reader.execute(select(Invitation))).scalar_one()
     link_url = f"/invitations/{invitation.id}/link"
-    assert f'hx-post="{link_url}"' in (await child_chat.get("/chat")).text
+    # The request waited in the adult's conversation, not on a card of the child's: the new link
+    # waits for the child at its own address, theirs alone.
     # Not the adult's, nor the owner's: the child's, who asked.
     assert (await adult_chat.post(link_url)).status_code == 404
     assert (await owner_chat.post(link_url)).status_code == 404
@@ -347,55 +361,3 @@ async def test_a_return_link_is_made_again_by_bringing_the_person_back(session_f
             {"display_name": "Dana"}, _context(owner, session_factory)
         )
     assert refused.value.code == "invalid" and "bringing the person back" in str(refused.value)
-
-
-def _right(action_type: str, *, person_id=None, role=None, access=None) -> Right:
-    return Right(uuid.uuid4(), person_id, role, action_type, access, None, None, None, None, "r")
-
-
-def test_whoever_may_invite_with_a_role_may_give_its_link_again():
-    alex = uuid.uuid4()
-    adult = Actor(alex, "adult")
-    child = Actor(uuid.uuid4(), "child", child=True)
-    owner = Actor(uuid.uuid4(), "owner")
-
-    def again(role: str, days: int | None) -> DescribedAction:
-        return DescribedAction(
-            connector="core",
-            action_type="household.invite_again",
-            target=f"invitation:{uuid.uuid4()}",
-            effect="permissions",
-            destination="household",
-            facts={
-                "role": role,
-                "days": days,
-                "no_end": role == "guest" and days is None,
-                "display_name": "Dana",
-                "owner_first": False,
-            },
-        )
-
-    def moment(actor: Actor, action: DescribedAction) -> dict[str, object]:
-        return facts_of(actor, action, name="Alex", local_now=None)
-
-    adult_again = again("adult", None)
-    # The owner's by default (inviting is in no role, ruling 14); a right on inviting moves it,
-    # never one of its own.
-    assert decide(owner, adult_again, facts=moment(owner, adult_again)) == Allow()
-    assert decide(adult, adult_again, facts=moment(adult, adult_again)) == Refuse("not_allowed")
-    rights = RightsTable((_right("household.invite", person_id=alex, access="deny"),))
-    assert decide(adult, adult_again, DEFAULT_POLICY, rights, moment(adult, adult_again)) == Refuse(
-        "not_allowed"
-    )
-    rights = RightsTable((_right("household.invite", person_id=alex, access="allow"),))
-    assert decide(adult, adult_again, DEFAULT_POLICY, rights, moment(adult, adult_again)) == Allow()
-    # No limit of inviting reads a stay (audit POL-5): a long one, or none, goes on.
-    for days in (400, None):
-        long_stay = again("guest", days)
-        assert decide(adult, long_stay, DEFAULT_POLICY, rights, moment(adult, long_stay)) == Allow()
-    # A child asks an adult, as for inviting.
-    child_rights = RightsTable((_right("household.invite", role="child", access="allow"),))
-    child_again = again("adult", None)
-    assert decide(
-        child, child_again, DEFAULT_POLICY, child_rights, moment(child, child_again)
-    ) == NeedsApproval("adult", judge_first=True)

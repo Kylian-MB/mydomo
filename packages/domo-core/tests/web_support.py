@@ -29,7 +29,7 @@ from domo_core.accounts.throttle import LoginThrottle
 from domo_core.audit.models import AuditEntry
 from domo_core.config import CoreSettings
 from domo_core.household.service import accept_invitation, check_joining
-from domo_core.policy.settings import HOUSE_LANGUAGE, update_policy_setting
+from domo_core.household.settings import HOUSE_LANGUAGE, update_policy_setting
 from domo_core.setup_flow.owner_routes import new_setup_code_throttle
 from domo_core.texts.formatting import local_date
 from domo_core.texts.models import WrittenText

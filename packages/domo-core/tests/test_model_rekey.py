@@ -34,14 +34,20 @@ import pytest
 from chat_support import PILOT_MODELS, PILOT_PROVIDER_URL, Card, an_actor, dump
 from domo_common.gatekeeper_api import ProviderRoute, SecretRequestCreate, SecretRequestView
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
+from domo_core.access.models import AccessLock
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY, needs_the_judge
+from domo_core.actions.described import DescribedAction
 from domo_core.channels.page.abilities import PAGE
 from domo_core.confirmations.chain import failed_step_may_have_acted
 from domo_core.confirmations.describe import describe_for_people
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.steps import mark_step
 from domo_core.gatekeeper_client import BindingConflictError, GatekeeperError
+from domo_core.household.models import PolicySetting
+from domo_core.household.settings import HOUSE_LANGUAGE, InvalidSetting, update_policy_setting
 from domo_core.llm.catalog import shipped_catalog
 from domo_core.llm.models import Provider, ProviderModel, ProviderUser, new_provider_id
 from domo_core.llm.provider_keys import (
@@ -56,31 +62,28 @@ from domo_core.llm.provider_keys import (
     vault_form_path,
 )
 from domo_core.llm.spending_models import ModelCall, SpendingLimit
-from domo_core.llm.types import ChatMessage, ErrorKind, ToolCall
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY, needs_the_judge
-from domo_core.policy.models import PolicyRight, PolicySetting
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import HOUSE_LANGUAGE, InvalidSetting, update_policy_setting
+from domo_core.llm.types import ErrorKind, ToolCall
 from domo_core.texts.view import REFERENCE, CatalogTexts, RecueilTexts
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS, InvalidArguments, tools_for
-from fakes import LISTED_MODELS, FakeChatModel, FakeModelLister, fake_factory, is_judge_call
+from fakes import LISTED_MODELS, FakeChatModel, FakeModelLister, fake_factory
 from gatekeeper_support import form_texts
 from llm_support import CORE_TOKEN
 from sqlalchemy import delete, update
-from test_spending import add_key
+from support_batch2 import add_key
 from web_support import in_language, reads_in, shared_session_factory
 
 # --- the plan's tests ----------------------------------------------------------------------------
 
 
-async def test_rekey_needs_a_confirmation_every_time(owner_chat, gk_mock):
+async def test_the_giver_s_own_request_opens_the_form_at_once(owner_chat, gk_mock):
+    # His own key: nothing asks a yes of him (the owner holds every act by the base), and the
+    # vault is asked for the form at once.
     owner_chat.use_model(
-        FakeChatModel(tool_script=[ToolCall("c", "model_rekey", "{}"), "Je te le demande."])
+        FakeChatModel(tool_script=[ToolCall("c", "model_rekey", "{}"), "Voici le formulaire."])
     )
     reply = await owner_chat.say("ma clé ne marche plus")
-    assert reply.actions[0]["status"] == "waiting" and not gk_mock.secret_requests.called
+    assert reply.actions[0]["status"] == "done" and gk_mock.secret_requests.called
 
 
 async def test_confirmed_rekey_shows_the_vault_form_and_checks_the_key(
@@ -88,7 +91,7 @@ async def test_confirmed_rekey_shows_the_vault_form_and_checks_the_key(
 ):
     # R47: the probe's model is put in the pilots' slot (the 1a ``use_model`` fixture is another
     # application's), and the answer of the status page is checked (D10).
-    card = await owner_chat.confirm_last(await owner_chat.say_with_tool("model_rekey", {}))
+    card = await open_key_form(owner_chat)
     assert 'src="/vault/r/' in card.html
     owner_chat.use_model(FakeChatModel(["pong"]))
     r = await owner_chat.get(card.status_url_after_fulfilment(gk_mock))
@@ -103,11 +106,11 @@ async def test_an_adult_who_gave_no_key_has_none_to_enter_again(adult_chat, gk_m
 
 
 async def test_a_member_who_may_change_the_key_gets_the_form_on_their_card(
-    owner_chat, adult_chat, grant, gk_mock, last_audit_entry, alex_key
+    owner_chat, adult_chat, lock_access, gk_mock, last_audit_entry, alex_key
 ):
     """The owner says yes to Alex's request for his own key: the form is Alex's, not the owner's.
     Nothing is asked of the vault yet, and Alex's card has the "Enter the key" button."""
-    await grant("model.rekey", person=adult_chat.person, access="allow", approver="owner")
+    await lock_access("model.rekey", person=adult_chat.person, ask_me_first=True)
     reply = await adult_chat.say_with_tool("model_rekey", {})
     assert reply.actions == [{"tool": "model_rekey", "status": "waiting"}]
     answer = await owner_chat.post(f"/confirmations/{reply.pending_confirmation_id}/approve")
@@ -137,13 +140,14 @@ async def test_a_member_who_may_change_the_key_gets_the_form_on_their_card(
     assert fixed.status_code == 200 and 'data-key-status="checked"' in fixed.text
 
 
-async def test_a_member_who_says_yes_to_their_own_request_gets_the_form_at_once(
-    adult_chat, grant, gk_mock, alex_key
+async def test_a_member_s_request_for_their_own_key_gets_the_form_at_once(
+    adult_chat, gk_mock, alex_key
 ):
-    await grant("model.rekey", person=adult_chat.person, access="allow")
-    card = await adult_chat.confirm_last(await adult_chat.say_with_tool("model_rekey", {}))
-    assert card.status == "executed" and 'src="/vault/r/token-req1"' in card.html
-    assert rekey_button_url(card.html) is None
+    # Their own key: natural access, nobody's yes.
+    reply = await adult_chat.say_with_tool("model_rekey", {})
+    assert reply.actions == [{"tool": "model_rekey", "status": "done"}]
+    assert 'src="/vault/r/token-req1"' in reply.cards_html
+    assert rekey_button_url(reply.cards_html) is None
 
 
 async def test_the_model_is_told_the_form_is_on_the_card_of_the_one_who_asked(
@@ -259,7 +263,7 @@ def test_the_card_of_a_form_left_for_its_reader_speaks_to_them(tool, base, butto
 
 
 async def test_the_key_routes_are_for_the_one_who_gave_the_key(
-    owner_chat, adult_chat, child_chat, grant, gk_mock
+    owner_chat, adult_chat, child_chat, gk_mock
 ):
     card = await open_key_form(owner_chat)
     assert card.key_status_url
@@ -267,10 +271,6 @@ async def test_the_key_routes_are_for_the_one_who_gave_the_key(
     for chat in (adult_chat, child_chat):
         assert (await chat.get(card.key_status_url)).status_code == 403
         assert (await chat.post(form_url)).status_code == 403
-    # Even with a right of their own, the owner's key is not theirs to give again.
-    await grant("model.rekey", person=adult_chat.person, access="allow")
-    assert (await adult_chat.get(card.key_status_url)).status_code == 403
-    assert (await adult_chat.post(form_url)).status_code == 403
     assert (await owner_chat.get(card.key_status_url)).status_code == 200
 
 
@@ -278,18 +278,12 @@ async def test_the_key_routes_are_for_the_one_who_gave_the_key(
 
 
 async def owner_says_yes_to_the_adults_request(
-    owner_chat, adult_chat, grant, key, **right_fields
-) -> tuple[str, str, PolicyRight]:
-    """Alex may change his own key ``key``, with the owner as the one who says yes
-    (``right_fields`` add to Alex's right: a limit, say). Alex asks, the owner says yes. The
-    form's address, the button on Alex's card (it names the request), and Alex's right."""
-    right = await grant(
-        "model.rekey",
-        person=adult_chat.person,
-        access="allow",
-        approver="owner",
-        **right_fields,
-    )
+    owner_chat, adult_chat, lock_access, key
+) -> tuple[str, str, AccessLock]:
+    """Alex may change his own key ``key``, with the owner as the one who says yes (the owner's
+    "ask me first"). Alex asks, the owner says yes. The form's address, the button on Alex's card
+    (it names the request), and the owner's lock."""
+    right = await lock_access("model.rekey", person=adult_chat.person, ask_me_first=True)
     reply = await adult_chat.say_with_tool("model_rekey", {})
     request_id = reply.pending_confirmation_id
     answer = await owner_chat.post(f"/confirmations/{request_id}/approve")
@@ -301,9 +295,9 @@ async def owner_says_yes_to_the_adults_request(
 
 
 async def test_a_member_whose_yes_is_the_owners_cannot_open_the_form_by_posting_to_the_route(
-    owner_chat, adult_chat, grant, gk_mock
+    owner_chat, adult_chat, lock_access, gk_mock
 ):
-    await grant("model.rekey", person=adult_chat.person, access="allow", approver="owner")
+    await lock_access("model.rekey", person=adult_chat.person, ask_me_first=True)
     url = f"/chat/key/{adult_chat.server.provider_id}/form"
     assert (await adult_chat.post(url)).status_code == 403
     # A request that waits for the owner's yes opens nothing either.
@@ -318,15 +312,15 @@ async def test_a_member_whose_yes_is_the_owners_cannot_open_the_form_by_posting_
 
 
 async def test_after_the_owners_yes_the_card_button_opens_the_form_for_the_one_who_asked_only(
-    owner_chat, adult_chat, child_chat, grant, gk_mock, alex_key
+    owner_chat, adult_chat, child_chat, lock_access, gk_mock, alex_key
 ):
     url, button, _ = await owner_says_yes_to_the_adults_request(
-        owner_chat, adult_chat, grant, alex_key
+        owner_chat, adult_chat, lock_access, alex_key
     )
     assert (await adult_chat.post(url)).status_code == 403  # the address alone is not enough
     # Someone else, even with the right to change the key, cannot use Alex's request; nor can
     # the owner, whose yes it was.
-    await grant("model.rekey", person=child_chat.person, access="allow", approver="owner")
+    await lock_access("model.rekey", person=child_chat.person, ask_me_first=True)
     assert (await child_chat.post(button)).status_code == 403
     assert (await owner_chat.post(button)).status_code == 403
     assert not gk_mock.secret_requests.called
@@ -337,13 +331,15 @@ async def test_after_the_owners_yes_the_card_button_opens_the_form_for_the_one_w
 
 
 async def test_a_request_that_is_not_an_executed_yes_of_someone_else_opens_nothing(
-    owner_chat, adult_chat, grant, gk_mock, alex_key
+    owner_chat, adult_chat, lock_access, gk_mock, alex_key
 ):
-    url, _, _ = await owner_says_yes_to_the_adults_request(owner_chat, adult_chat, grant, alex_key)
+    url, _, _ = await owner_says_yes_to_the_adults_request(
+        owner_chat, adult_chat, lock_access, alex_key
+    )
     for odd in ("not-an-id", str(uuid.uuid4()), "00000000-0000-0000-0000-00000000000G"):
         assert (await adult_chat.post(f"{url}?confirmation={odd}")).status_code == 403, odd
     # The yes of someone else to another kind of request is no yes to this one.
-    await grant("household.invite", person=adult_chat.person, access="allow", approver="owner")
+    await lock_access("household.invite", person=adult_chat.person, ask_me_first=True)
     invitation = await adult_chat.say_with_tool(
         "household_invite", {"display_name": "Dana", "role": "adult"}
     )
@@ -354,10 +350,10 @@ async def test_a_request_that_is_not_an_executed_yes_of_someone_else_opens_nothi
 
 
 async def test_the_yes_of_someone_else_opens_the_form_for_as_long_as_requests_may_wait(
-    owner_chat, adult_chat, grant, gk_mock, clock, alex_key
+    owner_chat, adult_chat, lock_access, gk_mock, clock, alex_key
 ):
     _, button, _ = await owner_says_yes_to_the_adults_request(
-        owner_chat, adult_chat, grant, alex_key
+        owner_chat, adult_chat, lock_access, alex_key
     )
     clock.advance(timedelta(hours=167))
     assert (await adult_chat.post(button)).status_code == 200
@@ -369,10 +365,10 @@ async def test_the_yes_of_someone_else_opens_the_form_for_as_long_as_requests_ma
 
 
 async def test_a_key_saved_under_the_yes_spends_it(
-    owner_chat, adult_chat, grant, gk_mock, last_audit_entry, alex_key
+    owner_chat, adult_chat, lock_access, gk_mock, last_audit_entry, alex_key
 ):
     _, button, _ = await owner_says_yes_to_the_adults_request(
-        owner_chat, adult_chat, grant, alex_key
+        owner_chat, adult_chat, lock_access, alex_key
     )
     request_id = button.rsplit("=", 1)[1]
     form = await adult_chat.post(button)
@@ -403,10 +399,10 @@ async def test_a_key_saved_under_the_yes_spends_it(
 
 
 async def test_a_key_saved_under_the_yes_that_nobody_looked_at_spends_it_too(
-    owner_chat, adult_chat, grant, gk_mock, alex_key
+    owner_chat, adult_chat, lock_access, gk_mock, alex_key
 ):
     _, button, _ = await owner_says_yes_to_the_adults_request(
-        owner_chat, adult_chat, grant, alex_key
+        owner_chat, adult_chat, lock_access, alex_key
     )
     assert (await adult_chat.post(button)).status_code == 200
     # The form is filled in, and the tab is closed before the page asks where the form stands:
@@ -417,10 +413,10 @@ async def test_a_key_saved_under_the_yes_that_nobody_looked_at_spends_it_too(
 
 
 async def test_a_vault_that_cannot_say_closes_the_button_rather_than_open_it(
-    owner_chat, adult_chat, grant, gk_mock, alex_key
+    owner_chat, adult_chat, lock_access, gk_mock, alex_key
 ):
     _, button, _ = await owner_says_yes_to_the_adults_request(
-        owner_chat, adult_chat, grant, alex_key
+        owner_chat, adult_chat, lock_access, alex_key
     )
     assert (await adult_chat.post(button)).status_code == 200
     gk_mock.fail_next("get_secret_request", status=500)
@@ -429,10 +425,10 @@ async def test_a_vault_that_cannot_say_closes_the_button_rather_than_open_it(
 
 
 async def test_a_form_that_ran_out_unfilled_is_opened_again_from_its_answer(
-    owner_chat, adult_chat, grant, gk_mock, last_audit_entry, alex_key
+    owner_chat, adult_chat, lock_access, gk_mock, last_audit_entry, alex_key
 ):
     _, button, _ = await owner_says_yes_to_the_adults_request(
-        owner_chat, adult_chat, grant, alex_key
+        owner_chat, adult_chat, lock_access, alex_key
     )
     form = await adult_chat.post(button)
     gk_mock.set_status("req1", "expired")
@@ -454,10 +450,10 @@ async def test_a_form_that_ran_out_unfilled_is_opened_again_from_its_answer(
 
 
 async def test_a_key_saved_but_refused_offers_no_button_to_a_spent_yes(
-    owner_chat, adult_chat, grant, gk_mock, alex_key
+    owner_chat, adult_chat, lock_access, gk_mock, alex_key
 ):
     _, button, _ = await owner_says_yes_to_the_adults_request(
-        owner_chat, adult_chat, grant, alex_key
+        owner_chat, adult_chat, lock_access, alex_key
     )
     form = await adult_chat.post(button)
     adult_chat.use_model(FakeChatModel([], fail_after=0, error_kind="auth"))
@@ -467,77 +463,17 @@ async def test_a_key_saved_but_refused_offers_no_button_to_a_spent_yes(
     assert 'data-model-error="auth"' in answer.text and rekey_button_url(answer.text) is None
 
 
-async def test_a_limit_added_after_the_yes_closes_the_button_unless_it_only_asks_again(
-    owner_chat, adult_chat, grant, gk_mock, session_factory, alex_key
-):
-    _, button, right = await owner_says_yes_to_the_adults_request(
-        owner_chat, adult_chat, grant, alex_key
-    )
-
-    async def limit(expression: str) -> None:
-        async with session_factory() as writer:
-            await writer.execute(
-                update(PolicyRight)
-                .where(PolicyRight.id == right.id)
-                .values(limit_expression=expression)
-            )
-            await writer.commit()
-
-    # The yes was given: a limit that would ask the owner again does not take it back ...
-    await limit('"ask_owner"')
-    assert (await adult_chat.post(button)).status_code == 200
-    # ... but one that refuses does.
-    await limit('"refuse"')
-    assert (await adult_chat.post(button)).status_code == 403
-
-
-async def test_a_limit_that_counts_what_was_done_reads_the_request_as_at_its_yes(
-    owner_chat, adult_chat, grant, gk_mock, alex_key
-):  # Ruling R23
-    once_a_day = 'history.day >= 1 ? "refuse" : "allow"'
-    _, button, _ = await owner_says_yes_to_the_adults_request(
-        owner_chat,
-        adult_chat,
-        grant,
-        alex_key,
-        limit=once_a_day,
-        summary="One change of the key a day.",
-    )
-    # The limit let the request through when it was made (nothing done yet) and at the yes; at the
-    # button the request itself is done, which the limit does not count against its own yes.
-    form = await adult_chat.post(button)
-    assert form.status_code == 200 and 'src="/vault/r/token-req1"' in form.text
-    adult_chat.use_model(FakeChatModel(["pong"]))
-    status_url = Card(uuid.uuid4(), "", form.text).status_url_after_fulfilment(gk_mock)
-    assert 'data-key-status="checked"' in (await adult_chat.get(status_url)).text
-    # Once a key is saved, the day's change is made: another request the same day is refused.
-    again = await adult_chat.say_with_tool("model_rekey", {})
-    assert again.model_results[-1] == {
-        "status": "refused",
-        "reason": "limit",
-        "limit": "One change of the key a day.",
-    }
-
-
-async def test_a_limit_that_counts_what_was_done_reads_a_chain_as_at_its_yes(
-    owner_chat, adult_chat, grant, gk_mock, alex_key
-):  # Ruling R23, for the form a chain leaves on the card (spec 4.5)
-    once_a_day = 'history.day >= 1 ? "refuse" : "allow"'
-    await grant(
-        "model.rekey",
-        person=adult_chat.person,
-        access="allow",
-        approver="owner",
-        limit=once_a_day,
-        summary="One change of the key a day.",
-    )
+async def test_the_form_a_chain_leaves_on_the_card_opens_under_its_yes(
+    owner_chat, adult_chat, lock_access, gk_mock, alex_key
+):  # The form a chain leaves on the card (spec 4.5)
+    await lock_access("model.rekey", person=adult_chat.person, ask_me_first=True)
     reply = await adult_chat.say_with_tool(
         "do_in_order", {"steps": [{"tool": "model_rekey", "arguments": {}}]}
     )
     cid = reply.pending_confirmation_id
     answer = await owner_chat.post(f"/confirmations/{cid}/approve")
     assert 'data-outcome="executed"' in answer.text and rekey_button_url(answer.text) is None
-    # The step done is the chain's own: the limit does not count it against the yes it ran under.
+    # The step done is the chain's own: its button names the chain's yes.
     button = rekey_button_url((await adult_chat.get("/chat")).text)
     assert button == f"/chat/key/{alex_key}/form?confirmation={cid}"
     form = await adult_chat.post(button)
@@ -563,9 +499,18 @@ async def test_the_form_a_chain_that_ran_at_once_left_opens_from_its_button(
 
 
 async def test_a_failed_model_rekey_step_in_a_chain_is_known_not_done(
-    owner_chat, gk_mock, session_factory, steps_rows, confirmation_status
+    owner_chat,
+    adult_chat,
+    lock_access,
+    gk_mock,
+    session_factory,
+    steps_rows,
+    confirmation_status,
+    alex_key,
 ):  # spec 5.5.2: in a chain the step only leaves a button, it never touches the vault
-    reply = await owner_chat.say_with_tool(
+    # The owner's "ask me first" on Alex's: his chain waits for the owner's yes.
+    await lock_access("model.rekey", person=adult_chat.person, ask_me_first=True)
+    reply = await adult_chat.say_with_tool(
         "do_in_order", {"steps": [{"tool": "model_rekey", "arguments": {}}]}
     )
     cid = reply.pending_confirmation_id
@@ -597,26 +542,13 @@ async def test_a_failed_model_rekey_step_in_a_chain_is_known_not_done(
         await writer.commit()
     [row] = await steps_rows(cid)
     assert not failed_step_may_have_acted(row)
-    # Taken up again, the judge is told it did nothing, and it runs under the same yes.
-    continued = await owner_chat.say_with_tool(
-        "chain_continue", {"request_id": str(cid)}, judge="do"
-    )
+    # Taken up again, it runs under the same yes.
+    continued = await adult_chat.say_with_tool("chain_continue", {"request_id": str(cid)})
     assert continued.actions == [{"tool": "chain_continue", "status": "done"}]
     assert continued.pending_confirmation_id == cid
     assert await confirmation_status(cid) == "executed"
     assert [row.status for row in await steps_rows(cid)] == ["done"]
     assert not gk_mock.secret_requests.called
-    told = [
-        json.loads(message.content)
-        for call in owner_chat.server.calls
-        if is_judge_call(call.system)
-        for message in call.messages
-        if isinstance(message, ChatMessage)
-    ][-1]
-    assert (told["request"]["failed_reason"], told["request"]["may_have_acted"]) == (
-        "gatekeeper",
-        False,
-    )
 
 
 async def test_a_member_who_says_yes_to_their_own_request_opens_the_form_directly(
@@ -628,22 +560,13 @@ async def test_a_member_who_says_yes_to_their_own_request_opens_the_form_directl
     assert form.status_code == 200 and 'src="/vault/r/token-req1"' in form.text
 
 
-@pytest.mark.parametrize("limit", ['"refuse"', '"ask_owner"'])
-async def test_a_limit_that_refuses_or_asks_the_owner_closes_the_route_too(
-    adult_chat, grant, gk_mock, limit, alex_key
+@pytest.mark.parametrize("ask_me_first", [False, True])
+async def test_a_lock_or_an_ask_me_first_closes_the_route_too(
+    adult_chat, lock_access, gk_mock, ask_me_first, alex_key
 ):
-    await grant("model.rekey", person=adult_chat.person, access="allow", limit=limit)
+    await lock_access("model.rekey", person=adult_chat.person, ask_me_first=ask_me_first)
     url = f"/chat/key/{alex_key}/form"
     assert (await adult_chat.post(url)).status_code == 403
-    assert not gk_mock.secret_requests.called
-
-
-async def test_a_yes_that_is_an_adults_closes_the_route_for_a_child(child_chat, gk_mock):
-    # A child's request waits for an adult by default: no yes of their own to count, even for
-    # their own key.
-    sams = await add_key(child_chat.server.session_factory, child_chat.person.id)
-    url = f"/chat/key/{sams.id}/form"
-    assert (await child_chat.post(url)).status_code == 403
     assert not gk_mock.secret_requests.called
 
 
@@ -661,8 +584,9 @@ async def test_only_the_giver_rekeys_a_key(owner_chat, adult_chat, gk_mock, alex
     assert reply.actions == [{"tool": "model_rekey", "status": "invalid", "reason": "not_found"}]
     assert not gk_mock.secret_requests.called
     # Alex gave one key: with no key named, it is that one.
-    card = await adult_chat.confirm_last(await adult_chat.say_with_tool("model_rekey", {}))
-    assert card.status == "executed" and 'src="/vault/r/token-req1"' in card.html
+    reply = await adult_chat.say_with_tool("model_rekey", {})
+    assert reply.actions == [{"tool": "model_rekey", "status": "done"}]
+    assert 'src="/vault/r/token-req1"' in reply.cards_html
     assert sent_request(gk_mock).ref == f"provider:{alex_key}:api_key"
     # Who gave several names the one.
     second = await add_key(owner_chat.server.session_factory, owner_chat.person.id)
@@ -958,7 +882,7 @@ async def test_domo_is_told_the_form_was_shown_and_nothing_more(owner_chat, gk_m
 
 async def test_the_form_is_shown_in_a_frame_that_sends_no_referrer(owner_chat, gk_mock):
     card = await open_key_form(owner_chat)
-    assert card.status == "executed"
+    assert card.status == "done"
     (frame,) = re.findall(r"<iframe[^>]*>", card.html)
     assert 'src="/vault/r/token-req1"' in frame and 'referrerpolicy="no-referrer"' in frame
     assert f'title="{t("chat.key.frame_title", "en")}"' in unescape(frame)
@@ -979,11 +903,10 @@ async def test_the_form_polls_its_status_every_two_seconds(owner_chat, gk_mock):
 async def test_the_form_is_for_the_same_key_and_destination_in_the_owners_language(
     owner_chat, gk_mock, session_factory
 ):
-    reply = await owner_chat.say_with_tool("model_rekey", {})
     async with session_factory() as writer:
         await reads_in(writer, owner_chat.person, "fr")
         await writer.commit()
-    response = await owner_chat.post(f"/confirmations/{reply.pending_confirmation_id}/approve")
+    reply = await owner_chat.say_with_tool("model_rekey", {})
     provider_id = owner_chat.server.provider_id
     assert sent_request(gk_mock) == SecretRequestCreate(
         ref=f"provider:{provider_id}:api_key",
@@ -992,8 +915,8 @@ async def test_the_form_is_for_the_same_key_and_destination_in_the_owners_langua
         language="fr",
         texts=form_texts("fr"),
     )
-    assert in_language("fr", "action.card.once.model.rekey") in plain(response.text)
-    assert in_language("fr", "chat.key.frame_title") in unescape(response.text)
+    assert in_language("fr", "action.card.once.model.rekey") in plain(reply.cards_html)
+    assert in_language("fr", "chat.key.frame_title") in unescape(reply.cards_html)
 
 
 async def test_the_form_is_kept_nowhere_and_never_told_to_the_model(
@@ -1006,7 +929,8 @@ async def test_the_form_is_kept_nowhere_and_never_told_to_the_model(
     await owner_chat.say("merci")
     calls = owner_chat.server.calls
     later = json.dumps([dump(m) for m in calls[-1].messages], ensure_ascii=False)
-    assert "[action model.rekey: done]" in later
+    # What it gave is not kept: only that it is done.
+    assert "[action model.rekey: done; gave" in later and "(not kept)" in later
     everything_sent = json.dumps(
         [[call.system, [dump(m) for m in call.messages]] for call in calls], ensure_ascii=False
     )
@@ -1017,11 +941,8 @@ async def test_the_form_is_kept_nowhere_and_never_told_to_the_model(
         assert part not in everything_sent and part not in kept and part not in logged
 
 
-async def test_a_rekey_confirmed_in_words_shows_the_form_in_the_answer_only(
-    owner_chat, gk_mock, stored_text
-):
-    await owner_chat.say_with_tool("model_rekey", {})
-    answer = await owner_chat.say("oui")
+async def test_a_rekey_shows_the_form_in_the_card_only(owner_chat, gk_mock, stored_text):
+    answer = await owner_chat.say_with_tool("model_rekey", {})
     assert 'src="/vault/r/token-req1"' in answer.cards_html
     assert "/vault/r/" not in answer.text and "/vault/r/" not in await stored_text()
 
@@ -1042,17 +963,25 @@ async def test_a_vault_that_opens_no_form_is_explained(owner_chat, gk_mock, answ
     assert "<iframe" not in card.html and card.key_status_url is None
 
 
-async def test_a_provider_changed_since_the_yes_gets_no_form(owner_chat, gk_mock):
-    reply = await owner_chat.say_with_tool("model_rekey", {})
+async def test_a_provider_changed_since_the_yes_gets_no_form(
+    owner_chat, adult_chat, lock_access, gk_mock, alex_key
+):
+    # The owner's "ask me first" on Alex's: his request waits for the owner's yes.
+    await lock_access("model.rekey", person=adult_chat.person, ask_me_first=True)
+    reply = await adult_chat.say_with_tool("model_rekey", {})
     other = new_provider_id()
     async with owner_chat.server.session_factory() as writer:
-        await writer.execute(delete(ProviderModel))  # a key with models keeps its id
-        await writer.execute(delete(ModelCall))  # and so does a key with counted calls
+        # A key with models or counted calls keeps its id.
+        await writer.execute(delete(ProviderModel).where(ProviderModel.provider_id == alex_key))
+        await writer.execute(delete(ModelCall).where(ModelCall.provider_id == alex_key))
         await writer.execute(
-            update(Provider).values(id=other, secret_ref=f"provider:{other}:api_key")
+            update(Provider)
+            .where(Provider.id == alex_key)
+            .values(id=other, secret_ref=f"provider:{other}:api_key")
         )
         await writer.commit()
-    card = await owner_chat.confirm_last(reply)
+    answer = await owner_chat.post(f"/confirmations/{reply.pending_confirmation_id}/approve")
+    card = Card.read(answer.text, reply.pending_confirmation_id)
     # Described again at the yes, the call is about another provider: it is not carried out.
     assert card.status == "refused" and not gk_mock.secret_requests.called
 
@@ -1466,8 +1395,11 @@ async def alex_key(chat_server, adult_member) -> str:
 
 
 async def open_key_form(owner_chat) -> Card:
-    """The owner asks Domo for a form for the model's key and says yes with the button."""
-    return await owner_chat.confirm_last(await owner_chat.say_with_tool("model_rekey", {}))
+    """The owner asks Domo for a form for the model's key: his own key, so it is done at once
+    (the owner holds every act by the base), and the card of the reply shows the form."""
+    reply = await owner_chat.say_with_tool("model_rekey", {})
+    [action] = reply.actions
+    return Card(uuid.uuid4(), action["status"], reply.cards_html)
 
 
 def sent_request(gk_mock) -> SecretRequestCreate:

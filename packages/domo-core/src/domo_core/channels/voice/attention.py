@@ -31,6 +31,7 @@ import anyio
 
 from domo_core.accounts.models import Person
 from domo_core.channels.voice.deps import VoiceDeps
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.catalog import Catalog
 from domo_core.llm.catalog_store import current_catalog
 from domo_core.llm.metered import MeteredModel
@@ -38,7 +39,6 @@ from domo_core.llm.router import Route
 from domo_core.llm.speech.routes import speech_route
 from domo_core.llm.types import ChatChunk, ChatMessage, ChatModel, JsonObject, ModelCallError
 from domo_core.naming import DEFAULT_NAME
-from domo_core.policy.settings import load_policy_settings
 from domo_core.prompts import attention_prompt
 
 logger = logging.getLogger(__name__)

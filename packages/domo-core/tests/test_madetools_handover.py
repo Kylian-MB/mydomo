@@ -19,7 +19,9 @@ from typing import Any
 import pytest
 from chat_support import ChatPilot, ChatServer
 from domo_common.sandbox_api import RunRequest, RunResult
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.audit.models import AuditEntry
 from domo_core.channels.turns import app_turn_deps
 from domo_core.conversation.prepare import TOOL_MARKER, made_tool_deps
@@ -50,8 +52,6 @@ from domo_core.madetools.offered import READ_AS
 from domo_core.madetools.service import fingerprint, set_aside
 from domo_core.madetools.settings import set_for_tool, set_house
 from domo_core.madetools.troubles import Trouble, wake_for_trouble
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.roles import Actor
 from domo_core.prompts import ToolWake, tool_wake_heading
 from domo_core.toolsdb.store import ToolsBase
 from fakes import FakeAsk, FakeCall, FakeChatModel, FakeSandbox, is_judge_call
@@ -108,7 +108,6 @@ async def add_tool(
         writer.add(
             ActionKind(
                 action_type=f"made.{name}",
-                default_roles=["owner", "adult", "child"],
                 description=f"Launch {name}.",
             )
         )
@@ -891,14 +890,9 @@ async def test_a_wake_runs_a_turn_with_the_content_as_data_alone(
     [line] = [line for line in call.system.splitlines() if HOSTILE in line]
     assert line.startswith(tool_wake_heading("tally"))
     assert json.loads(line.removeprefix(tool_wake_heading("tally")))["result"]["note"] == HOSTILE
-    # The judge of the action taken in that turn never reads it (asked twice: it is an idea of
-    # his, the tool's wake his reason, and the judge stays silent).
-    judged = model.judge_calls()
-    assert len(judged) == 2
-    for asked in judged:
-        case = json.dumps([str(m) for m in asked.messages], ensure_ascii=False) + asked.system
-        assert HOSTILE not in case
-        assert '"total"' not in case
+    # The note it left is a quiet act of the person's (design of step 3, ledger R3): no judge
+    # is asked, so nothing of the content reaches one.
+    assert model.judge_calls() == []
 
 
 async def test_a_wake_for_someone_who_left_runs_no_turn(

@@ -36,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.audit.log import details_as_text
 from domo_core.audit.models import AuditEntry
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.spending_models import ModelCall
 from domo_core.madetools.models import (
     ERROR_KEPT,
@@ -49,7 +50,6 @@ from domo_core.madetools.models import (
 from domo_core.madetools.settings import held
 from domo_core.outward.literal import is_a_host
 from domo_core.plans.schedule import as_local
-from domo_core.policy.settings import load_policy_settings
 
 # How many of the last errors of a version are told.
 ERRORS_TOLD: Final = 5

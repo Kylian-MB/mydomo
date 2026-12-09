@@ -19,10 +19,10 @@ Who judges a launch:
   owner's rights of now): it is not judged twice. A launch for the house from a turn is judged
   here all the same, unless that turn judged it as Domo (``judged_as_domo``: a turn he acts in
   on his own, Task 9); a yes the owner gave to a stop of the house's was judged as the owner's;
-* any other launch: the barrier (``policy.decision.decide_now``) on ``made.<name>``, with the
-  person's actor of now, or Domo's own (``policy.roles.domo_actor``) for the house, and the
-  catalog read now (``load_policy``), audited (``policy.decision``). Nobody can say yes outside
-  a turn: what needs someone's agreement, or a yes an owner's rule asks, is refused.
+* any other launch: access (``madetools.access_of.program_decision``) on ``made.<name>``, with
+  the person's actor of now, or Domo's own (``access.actor.domo_actor``) for the house, and the
+  catalog read now (``load_policy``). Nobody can say yes outside a turn: what needs someone's
+  agreement, or their own yes, is refused.
 
 While it runs, the program asks the core what it needs (the module ``domo``): each request is
 answered at once by ``madetools.means.Means``, judged for whom the launch is made, and nothing of a
@@ -97,16 +97,30 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor, Standing, actor_label, domo_actor
+from domo_core.access.caps import count_done
+from domo_core.access.grants import trigger_grant_ids
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.catalog import (
+    MADE_FACTS_WITHOUT_A_YES,
+    MADE_PREFIX,
+    THINGS_FACT,
+    PolicyTables,
+)
+from domo_core.actions.described import DescribedAction, FactValue
+from domo_core.actions.open_catalog import load_policy
+from domo_core.actions.subjects import keys_of
 from domo_core.audit.log import append_audit
+from domo_core.confirmations.decisions import Allow, Refuse
 from domo_core.db import SessionFactory
+from domo_core.household.settings import load_policy_settings
 from domo_core.learning.models import WentWrong
 from domo_core.learning.record import note_went_wrong, reason_code
+from domo_core.madetools.access_of import audit_program_decision, program_decision
 from domo_core.madetools.launches import record
 from domo_core.madetools.models import (
-    OFFERED_PREFIX,
     HandRun,
     LaunchEnd,
     LaunchStop,
@@ -117,30 +131,15 @@ from domo_core.madetools.risks import Operation, operations_of
 from domo_core.madetools.schema import schema_problem, unsupported
 from domo_core.madetools.service import count_launch, set_aside
 from domo_core.madetools.settings import all_values, hit, told
-from domo_core.outward.literal import is_an_address, literal_zone
-from domo_core.outward.service import open_for
+from domo_core.madetools.touched import NOTHING, Touched, touched_by
 from domo_core.people.sealed import SealedLinks
-from domo_core.policy.actions import DescribedAction, FactValue
-from domo_core.policy.barrier import Allow, Refuse, record_decision
-from domo_core.policy.catalog import (
-    MADE_FACTS_WITHOUT_A_YES,
-    MADE_PREFIX,
-    NO_RISK,
-    THINGS_FACT,
-    PolicyTables,
-    Risks,
-)
-from domo_core.policy.decision import decide_now
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.roles import Actor, Standing, actor_label, domo_actor
-from domo_core.policy.settings import load_policy_settings
-from domo_core.policy.subjects import keys_of
 from domo_core.prompts import ToolWake
 from domo_core.sandbox_client import Sandbox, SandboxBusy, SandboxNotHere, SandboxUnavailable
 from domo_core.toolsdb.store import ToolsBase
 
 if TYPE_CHECKING:
     # ``means`` launches tools in turn: it is imported where a launch runs.
+    from domo_core.madetools.access_of import ProgramJudge
     from domo_core.madetools.means import Chain, LaunchScope, Means
 
 logger = logging.getLogger(__name__)
@@ -200,7 +199,7 @@ class NotAResult(ValueError):
 class ForWhom:
     """Whom a launch is made for: a person (their rights of now, their name in the entry), or,
     with no person, the house (Domo's own rights, no name). ``standing`` and ``voice_too_short``:
-    how sure the code was of the person who asked it in a turn (``policy.roles.Actor``); a launch
+    how sure the code was of the person who asked it in a turn (``access.actor.Actor``); a launch
     made from inside it keeps them (ruling T22, round 2): it is never decided as sure."""
 
     person: Person | None
@@ -341,6 +340,11 @@ class _Ready:
     heard: bool = False
     # A listen's catch-up: done, it does not end the tool's failures in a row.
     catching_up: bool = False
+    # A trigger's launch (design of step 3, part 3.8), or one within it: the trigger whose key
+    # covers this tool and, when its arguments name one (``do``), that operation alone.
+    trigger_id: uuid.UUID | None = None
+    # The uses of locks this launch counted when judged: its run's begins set them aside.
+    uses_aside: tuple[uuid.UUID, ...] = ()
 
 
 def _entry(
@@ -371,7 +375,7 @@ def described(
     """What a launch of the tool ``name`` does, for the barrier: it reads and computes in the
     household, and acts on nothing; its facts (``catalog.MADE_FACTS``) say the yes it carries, when
     it carries one (``facts``), else that it carries none, and whether it is for the house
-    (``for_house``: the subject of the launch is then the house's, ``policy.subjects``); and the
+    (``for_house``: the subject of the launch is then the house's, ``actions.subjects``); and the
     things of the house it acts on, when they are known (``things``, ``catalog.THINGS_FACT``), and
     those of them the household's rules name, however many it acts on (``ruled``,
     ``DescribedAction.ruled_things``)."""
@@ -408,6 +412,7 @@ async def launch(
     sealed: SealedLinks | None = None,
     heard: bool = False,
     catching_up: bool = False,
+    trigger_id: uuid.UUID | None = None,
 ) -> Launched:
     """Launch the tool ``tool_id`` with ``arguments``, for ``for_whom`` (a person, or ``HOUSE``),
     and say what came of it (see the module docstring). ``waited`` says whether a turn waits on
@@ -426,8 +431,9 @@ async def launch(
     the tool's ``launches_per_day`` (a device speaks as often as it likes), and neither its
     barrier's allow nor its run is audited when it goes as it should (the listen's
     ``listen.heard`` line counts them, once a minute at most). ``catching_up``: a listen's
-    catch-up (``madetools.listening``): done, it does not end the tool's failures in a row, so
-    that a ``heard`` that keeps failing, each time caught up, still sets its tool aside.
+    catch-up (``madetools.listening``): not counted in ``launches_per_day`` either (bounded by the
+    hour); done, it does not end the tool's failures in a row, so that a ``heard`` that keeps
+    failing, each time caught up, still sets its tool aside.
 
     It raises only what the database raises: a launch that fails otherwise is a ``Launched``.
 
@@ -445,6 +451,9 @@ async def launch(
             judged_as_domo=judged_as_domo,
             heard=heard,
             catching_up=catching_up,
+            judge=None if within is None else within.chain.judge,
+            trigger_id=trigger_id,
+            outside_before=within is not None and within.chain.marked(),
         )
         steps.done("judged")
         if isinstance(ready, Launched):
@@ -515,7 +524,9 @@ async def _launched(
         sealed = within.sealed
     else:
         waits = ready.cause == "turn" if waited is None else waited
-        gathers, depth, path = chain or Chain(turn_waits=waits), 0, ()
+        # What a listen hands a run comes from outside the household: what it sets carries it
+        # (review-3 T3), never the key it fires by (review-4 F1).
+        gathers, depth, path = chain or Chain(turn_waits=waits, heard=ready.heard), 0, ()
     scope = LaunchScope(
         tool_name=ready.name,
         tool_id=ready.tool_id,
@@ -533,6 +544,9 @@ async def _launched(
         hand_run_id=ready.hand_run_id,
         settings=ready.settings,
         sealed=sealed,
+        trigger_id=ready.trigger_id,
+        # What this launch counted, and what the launch it runs in did: set aside by its begins.
+        uses_aside=(*(() if within is None else within.uses_aside), *ready.uses_aside),
     )
     launched = await _run(deps, ready, scope, nested=within is not None, steps=steps)
     if within is None and chain is None:
@@ -542,36 +556,6 @@ async def _launched(
     if steps is not None:
         steps.done("woken")
     return launched
-
-
-def _in_the_house(host: str) -> bool:
-    """Whether ``host`` is, as written, an address of the house: a name's zone is found only when
-    it is sent (the gatekeeper's), so it is not known at a launch."""
-    return is_an_address(host) and literal_zone(host) == "house"
-
-
-async def reach_of(session: AsyncSession, tool: MadeTool) -> Risks | None:
-    """Every risk a launch of ``tool`` may reach by its own means, read at the launch (ruling T22,
-    round 2): the risks its operations declare, all of them, when nothing it holds can go beyond
-    them; ``None`` (the barrier then reads it as sensitive, ``barrier.may_act_weakly``) when
-    something can, or cannot be known now: it declares no operation, an operation names an
-    account (a request through one may write: it cannot be undone), an address that is not the
-    house's by its literal, or an address is open for it that is not (on the host machine
-    aside). A tool it launches in turn is decided on its own, with the same doubt (``ForWhom``),
-    and what it would launch later is refused it (``means``: ruling T22, round 3)."""
-    operations = operations_of(tool.operations)
-    if not operations:
-        return None
-    for operation in operations.values():
-        if operation.accounts or not all(_in_the_house(host) for host, _ in operation.addresses):
-            return None
-    opened = await open_for(session, tool.name)
-    if any(not (address.on_host or _in_the_house(address.host)) for address in opened):
-        return None
-    reached = NO_RISK
-    for operation in operations.values():
-        reached |= operation.risks
-    return reached
 
 
 async def _person_now(session: AsyncSession, person: Person, now: datetime) -> Person | None:
@@ -593,31 +577,64 @@ async def _judged(
     cause: Cause,
     tool_id: uuid.UUID,
     about: uuid.UUID | None,
-    quiet: bool = False,
+    judge: "ProgramJudge | None" = None,
+    trigger_id: uuid.UUID | None = None,
+    touched: Touched = NOTHING,
+    outside_before: bool = False,
+    audited: bool = True,
+    counted: bool = False,
+    uses: list[uuid.UUID] | None = None,
 ) -> Launched | None:
-    """The barrier's word on launching the tool ``name`` for ``who``, audited: ``None`` when it
-    may go, else the launch refused (committed). Nobody can say yes outside a turn: what needs it
-    (someone's agreement, or a yes an owner's rule asks before the tool) is refused. A launch a
+    """Access's word on launching the tool ``name`` for ``who`` (``access_of.program_decision``),
+    thing by thing: the things its arguments name (``touched``, ``madetools.touched``), as a
+    call in a turn reads them (review C1),
+    ``None`` when it may go, else the launch refused (committed). Level 0 alone, no
+    model, but for a tool a program launches in a person's turn (``judge``, the turn's); a
+    trigger's launch reads the grant its trigger keeps (``trigger_id``, ``triggers.grant_of``)
+    among the grants. Nobody can say yes outside a turn: what needs it is refused. A launch a
     trigger made that is refused is no longer silent: it is noted as a fact, and Domo is woken
-    once with the reason (``_refusal_noted``); a turn reads its own refusal. ``quiet``: a plain
-    allow is not audited (a launch by what a listen heard)."""
+    once with the reason (``refusal_noted``); a turn reads its own refusal. ``uses``: where the
+    uses of the locks it counted are told, for its run to set aside (wave-5 H1)."""
     # A launch for the house is judged as Domo's (``domo_actor``): it is the house's.
     action = described(name, for_house=who.subject == "domo")
     policy = await load_policy(session, deps.policy_base)
-    # Who asked it may be someone the code is not sure of (a launch from inside theirs): what the
-    # tool may reach decides whether it is ordinary (ruling T22, round 2).
-    tool = None if who.trusted else await session.get(MadeTool, tool_id)
-    risks = None if tool is None else await reach_of(session, tool)
-    decision = await decide_now(session, who, action, policy, now, risks=risks)
-    goes = isinstance(decision, Allow) and decision.rule is None and not decision.judge_identity
-    if not (quiet and goes):
-        await record_decision(session, who, action, decision, tool_name=f"{OFFERED_PREFIX}{name}")
-    if goes:
+    grants = None if trigger_id is None else await trigger_grant_ids(session, trigger_id)
+    decision = await program_decision(
+        session,
+        who,
+        action,
+        policy,
+        now,
+        judge=judge,
+        grant_ids=grants,
+        things=touched.ids,
+        unknown_things=touched.unknown,
+        things_unread=touched.unread,
+        operation=touched.operation,
+        outside_before=outside_before,
+        # A trigger's launch, and any within its run, goes only by the trigger's key (part 3.8,
+        # review N7): his own tools go by themselves when he launches them, not when he set them.
+        his_tools=trigger_id is None,
+    )
+    # One entry for the launch's decision, committed with it (ruling 2 of the third check); not
+    # for what a listen heard or a catch-up, which its ``listen.heard`` line counts once a
+    # minute: hundreds a minute would bury the journal (R103).
+    if audited or not (isinstance(decision, Allow) and decision.rule is None):
+        # What a listen heard and went through stays quiet; a refusal or an ask never does
+        # (wave-4 G5).
+        await audit_program_decision(session, who, action, decision, tool=name, when="launch")
+    if isinstance(decision, Allow) and decision.rule is None:
+        if counted:
+            # A trigger's firing, or a launch inside a program, is one more use of each lock
+            # with a number of times that covers it, as an act of a turn is (review-4 F7).
+            counted_uses = await count_done(session, who, action, policy, now, touched.ids)
+            if uses is not None:
+                uses.extend(counted_uses)
         return None
     # Nobody can be asked here: a doubt on who asks needs someone's word, as an agreement does.
     reason = decision.reason if isinstance(decision, Refuse) else "needs_confirmation"
     first = (
-        await _refusal_noted(session, action, name, reason, now, about)
+        await refusal_noted(session, action, name, reason, now, about)
         if cause == "trigger"
         else False
     )
@@ -630,7 +647,7 @@ async def _judged(
     return Launched("refused", {"reason": reason})
 
 
-async def _refusal_noted(
+async def refusal_noted(
     session: AsyncSession,
     action: DescribedAction,
     name: str,
@@ -682,6 +699,9 @@ async def _judged_and_counted(
     judged_as_domo: bool = False,
     heard: bool = False,
     catching_up: bool = False,
+    judge: "ProgramJudge | None" = None,
+    trigger_id: uuid.UUID | None = None,
+    outside_before: bool = False,
 ) -> "_Ready | Launched":
     """The launch, judged and counted, ready to run, in one transaction; or what came of it when
     it may not run. ``heard``: not counted; ``catching_up``: see ``launch``."""
@@ -710,6 +730,7 @@ async def _judged_and_counted(
                 return Launched("refused", {"reason": "not_allowed"})
         who = domo_actor() if person is None else for_whom.actor(person)
         actor = actor_label(who)
+        uses: list[uuid.UUID] = []
         if cause != "turn" or (person is None and not judged_as_domo):
             # A turn judged its call already (for the house, as Domo's); any other launch is
             # judged now.
@@ -719,10 +740,21 @@ async def _judged_and_counted(
                 who,
                 name,
                 now,
+                uses=uses,
                 cause=cause,
                 tool_id=tool.id,
                 about=None if person is None else person.id,
-                quiet=heard,
+                judge=judge,
+                trigger_id=trigger_id,
+                touched=await touched_by(
+                    session, tool.id, operations_of(tool.operations), arguments
+                ),
+                outside_before=outside_before,
+                # A person's own event trigger is theirs: each launch of it is in the journal.
+                audited=person is not None or not (heard or catching_up),
+                # A turn counts its own call (``conversation.execution``); any other launch is
+                # counted here.
+                counted=cause != "turn",
             )
             if refused is not None:
                 return refused
@@ -761,7 +793,10 @@ async def _judged_and_counted(
             return Launched("failed", {"reason": "invalid", "detail": problem})
         zone = (await load_policy_settings(session)).time_zone
         most = values["launches_per_day"]
-        if not heard and not await count_launch(session, tool, now, zone, most):
+        # A catch-up is bounded by the hour (``listening.CATCH_UPS_PER_HOUR``), not by the day's
+        # launches: the house's listen asks it, nobody's request (review W9).
+        counted = not heard and not catching_up
+        if counted and not await count_launch(session, tool, now, zone, most):
             why = f"it was launched more than {most} times today; {told('launches_per_day', most)}"
             await set_aside_audited(session, tool, now, why, actor)
             await session.commit()
@@ -770,6 +805,7 @@ async def _judged_and_counted(
             return aside
         tool.last_launched_at = now
         ready = _Ready(
+            uses_aside=tuple(uses),
             tool_id=tool.id,
             name=name,
             code=version.code,
@@ -781,11 +817,12 @@ async def _judged_and_counted(
             actor=actor,
             person=person,
             cause=cause,
-            counted_on=None if heard else tool.launches_day,
+            counted_on=tool.launches_day if counted else None,
             operations=operations_of(tool.operations),
             arguments=arguments,
             heard=heard,
             catching_up=catching_up,
+            trigger_id=trigger_id,
         )
         await session.commit()
     return ready

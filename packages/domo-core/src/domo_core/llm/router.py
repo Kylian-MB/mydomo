@@ -59,6 +59,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.actors import is_visiting
 from domo_core.accounts.models import Person
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.catalog import Catalog, Prices
 from domo_core.llm.choice import candidates, fit_for, pick_model
 from domo_core.llm.choices import Choices, load_choices
@@ -66,7 +67,6 @@ from domo_core.llm.levels import LEVELS, Level, level_rank
 from domo_core.llm.models import ModelLevel, Provider, ProviderModel, ProviderUser
 from domo_core.llm.speech.home_key import HOME_SPEECH_ID
 from domo_core.llm.tasks import TASKS, TaskKind
-from domo_core.policy.settings import load_policy_settings
 
 # The order in which the lines of access of a key apply: the most precise first.
 _SCOPES = ("person", "invitees", "household")

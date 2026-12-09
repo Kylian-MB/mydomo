@@ -13,7 +13,7 @@ someone is a hint, not their word. A
 whole name always means its owner: a nickname that reads as the whole name of someone in the
 household, or of an invitation that waits, is refused.
 
-Both are silent (``policy.catalog.SILENT_ACTIONS``): never judged, never shown. The nickname is
+Both are silent (``actions.catalog.SILENT_ACTIONS``): never judged, never shown. The nickname is
 never in the described action, which goes to the audit log.
 """
 
@@ -21,18 +21,18 @@ from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction
 from domo_core.household import nicknames
 from domo_core.household.service import active_persons, open_invitations, resolve_person
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import whose
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.roles import Actor
 from domo_core.text import cleaned_name, is_plain_line, name_key
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 
 MAX_NICKNAME_LENGTH: Final = nicknames.MAX_NICKNAME_LENGTH
-# What a call leaves under the reply: a card nobody reads (``policy.catalog.SILENT_ACTIONS``).
+# What a call leaves under the reply: a card nobody reads (``actions.catalog.SILENT_ACTIONS``).
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 
 _A_WHOLE_NAME: Final = (

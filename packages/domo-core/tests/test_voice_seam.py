@@ -4,8 +4,8 @@ something of its own, and nothing that listens.
 A speaker may be a record with no account: the actor carries the record's marks, and is trusted
 only when the code checked who speaks. A discussion, a turn and what it keeps are a person's, by
 their id alone. ``people.reach.can_answer`` is the one switch the voice widens. What an unsure
-speaker may do is a list derived from the catalog (``policy.barrier.may_act_weakly``), which the
-barrier reads since the voice (its rule 6: judged, never refused out of hand). A channel claims
+speaker may do is access's to decide (an unsure voice is weighed by its judge, never refused out
+of hand), no list of the code's any more. A channel claims
 an opaque reference for a person (``people.hooks``), finds again what exists after a missed
 notice, and is told of merges, splits, erasures and forgettings after the commit."""
 
@@ -15,16 +15,18 @@ import json
 import logging
 import re
 import uuid
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from access_support import judge_with
 from conversation_support import said
 from domo_core.accounts.actors import actor_of as accounts_actor_of
 from domo_core.accounts.models import Person
-from domo_core.audit.models import AuditEntry
+from domo_core.actions.catalog import (
+    DEFAULT_POLICY,
+)
 from domo_core.channels.turns import turn_deps_of
 from domo_core.chat.models import Conversation, Message, MessageAction
 from domo_core.conversation.channel import Abilities
@@ -33,8 +35,6 @@ from domo_core.conversation.prepare import _speaking
 from domo_core.conversation.speaker import Clue, Speaker, actor_of, established
 from domo_core.identity.clues import keep_proof_clue
 from domo_core.llm.types import ToolCall
-from domo_core.madetools.asks import ActAsk, OutAsk
-from domo_core.madetools.risks import minimum_risks
 from domo_core.memory.models import Memory
 from domo_core.people import forget, hooks, made_roles, merge, reach
 from domo_core.people.directives import set_directive
@@ -50,43 +50,12 @@ from domo_core.people.hooks import (
 from domo_core.people.models import ChannelRef
 from domo_core.people.news import news_for
 from domo_core.plans import service as plans
-from domo_core.policy import barrier, decision
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.barrier import Allow, Refuse, may_act_weakly
-from domo_core.policy.catalog import (
-    AGREEMENT_ACTIONS,
-    DEFAULT_POLICY,
-    DELIVERY_ACTIONS,
-    HOUSE_SET,
-    KNOWN_ACTIONS,
-    NET_OPEN_HOST,
-    NOT_WEAKLY,
-    OUTWARD_ACTIONS,
-    OWNER_DIRECTIVE_ACTIONS,
-    OWNER_ONLY_ACTIONS,
-    PEOPLE_GESTURES,
-    PEOPLE_READ_ACTIONS,
-    PERMISSION_TYPES,
-    PROGRAM_ACTIONS,
-    PROGRAM_OUT,
-    PROGRAM_REQUESTS,
-    PROGRAM_RUN,
-    SECRET_TYPES,
-    TOOL_ACTIONS,
-    TRUST_ACTIONS,
-    WEAKLY_FINE,
-    OpenKind,
-    Risks,
-    risks_of,
-)
-from domo_core.policy.models import PolicyRight
 from domo_core.proofs.kinds import ProofPlace
 from domo_core.proofs.service import offers
 from domo_core.tools.people_tools import RecordOpen
-from domo_core.tools.plan_tools import PlanSet
 from sqlalchemy import event, func, select, true
-from test_concerned_person import _judge, _people, _turn
-from test_own_idea import _barrier_actors, mark
+from test_concerned_person import _people, _turn
+from test_own_idea import _decided_for, mark
 
 NOW = datetime.now(UTC)
 HOUR = timedelta(hours=1)
@@ -175,7 +144,7 @@ async def _owner_turn(
     session_factory: Any, monkeypatch: pytest.MonkeyPatch, listeners: RecordListeners
 ) -> tuple[Any, uuid.UUID, Person]:
     people = await _people(session_factory, ("Alex", "owner"))
-    _judge(monkeypatch)
+    judge_with(monkeypatch)
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"], record_listeners=listeners)
     return ctx, reply_id, people["Alex"]
 
@@ -206,35 +175,11 @@ async def test_a_speaker_without_an_account_is_an_actor_with_the_records_marks(s
     assert (unsure.trusted, unsure.child, unsure.made_role) == (False, True, nephew.id)
 
 
-async def test_nothing_sensitive_on_the_word_of_someone_without_a_means_of_proof(
-    session, add_person
-):
-    alex = await add_person("Alex", "owner")
+async def test_someone_without_a_means_of_proof_is_offered_none(session, add_person):
+    await add_person("Alex", "owner")
     tom = lives_here("Tom")
     session.add(tom)
-    session.add(
-        PolicyRight(
-            action_type="memory.forget",
-            ask="proof",
-            summary="Prove it before the assistant forgets something.",
-            owner_words="ask a proof",
-            created_by=alex.id,
-        )
-    )
     await session.flush()
-    forgetting = DescribedAction(
-        connector="core",
-        action_type="memory.forget",
-        target="memory:1",
-        effect="self_profile",
-        destination="household",
-    )
-    decided = await decision.decide_now(
-        session, actor_of(probably(tom), tom), forgetting, DEFAULT_POLICY, NOW
-    )
-    # Since the voice, never refused out of hand: the judge weighs who speaks, and the owner's
-    # "ask a proof" still stands.
-    assert decided == Allow(rule="proof", judge_identity=True)
     place = ProofPlace(Abilities(True, True, True, True, frozenset({"password", "passkey"})))
     assert await offers(session, tom, place, NOW) == ()
 
@@ -246,7 +191,7 @@ async def test_a_discussion_and_a_turn_can_belong_to_someone_without_an_account(
     tom = lives_here("Tom")
     await _add(session_factory, tom)
     reply = await said(session_factory, tom, "Remember that I like tea.")
-    actors = _barrier_actors(monkeypatch)
+    actors = _decided_for(monkeypatch)
     ctx, _, _ = await _turn(
         session_factory,
         tom,
@@ -293,10 +238,6 @@ async def test_a_discussion_and_a_turn_can_belong_to_someone_without_an_account(
             )
         )
         assert sorted(stored) == ["memory.keep", "people.look"]
-        lines = list(
-            await reader.scalars(select(AuditEntry).where(AuditEntry.action == "policy.decision"))
-        )
-        assert {line.actor for line in lines} == {f"person:{tom.id}"}
 
 
 async def test_someone_without_an_account_still_cannot_be_left_a_note_until_can_answer_widens(
@@ -305,7 +246,7 @@ async def test_someone_without_an_account_still_cannot_be_left_a_note_until_can_
     people = await _people(session_factory, ("Alex", "owner"))
     tom = lives_here("Tom")
     await _add(session_factory, tom)
-    _judge(monkeypatch)
+    judge_with(monkeypatch)
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"], said="Tell Tom dinner is at 8.")
     leave = call("note_leave", recipient="Tom", text="Dinner is at 8.")
     refused = await handle_tool_call(leave, ctx=ctx, reply_id=reply_id)
@@ -388,219 +329,6 @@ def test_the_application_has_one_record_listeners_for_every_turn(app):
         _deps_of(app)
 
 
-# --- what an unsure speaker may do ---------------------------------------------------------------
-
-_CONFIRMATIONS = frozenset(t for t in KNOWN_ACTIONS if t.startswith("confirmation.")) - {
-    "confirmation.own_idea"
-}
-_RISKY = frozenset(
-    t
-    for t in KNOWN_ACTIONS
-    if (r := risks_of(t, DEFAULT_POLICY)).costs or r.outward or r.irreversible
-)
-# Each row of the table of what is sensitive (the brief of Task 24), as the catalog names it.
-SENSITIVE_ROWS: dict[str, frozenset[str]] = {
-    "the owner's own": OWNER_ONLY_ACTIONS,
-    "who may do what": PERMISSION_TYPES,
-    "people and directives": PEOPLE_GESTURES
-    | PEOPLE_READ_ACTIONS
-    | OWNER_DIRECTIVE_ACTIONS
-    | {"people.forget_me", "household.show_link", "household.leave"},
-    "rights to read": frozenset({"child.agree", HOUSE_SET}),
-    "secrets and addresses": SECRET_TYPES
-    | OUTWARD_ACTIONS
-    | {"account.remove", "account.share", NET_OPEN_HOST},
-    "spending": frozenset({"spending.limit", "spending.show"})
-    | {t for t in KNOWN_ACTIONS if risks_of(t, DEFAULT_POLICY).costs},
-    "outward or irreversible": _RISKY | {"note.leave", "note.withdraw", "note.keep"},
-    "devices": frozenset({"device.list", "device.remove"}),
-    "private memory and trust": frozenset({"memory.forget", "memory.change", "memory.search"})
-    | TRUST_ACTIONS
-    | DELIVERY_ACTIONS
-    | {"note.told", "note.show", "note.list_sent", "texts.find"},
-    "another's things": frozenset({"texts.for_someone"}),
-    "a yes, an agreement, a chain": _CONFIRMATIONS
-    | AGREEMENT_ACTIONS
-    | {"chain.run", "chain.continue"},
-    "changing a plan": frozenset({"plan.change", "plan.cancel"}),
-    "writing or timing a tool": TOOL_ACTIONS | PROGRAM_ACTIONS | {PROGRAM_RUN},
-}
-
-# The ordinary things, as the brief lists them, and what the difference left that was reviewed.
-ORDINARY = frozenset(
-    {
-        "household.list",
-        "policy.show",
-        "profile.rename",
-        "profile.name_domo",
-        "texts.rewrite",
-        "texts.restore",
-        "texts.language",
-        "texts.note",
-        "writing.choose",
-        "models.choose",
-        "models.refresh",
-        "memory.keep",
-        # The house as he knows it (0.18.0): his look, and a name, a room or who is where
-        # corrected; what he knows, like a memory kept, never a gesture on a thing.
-        "world.look",
-        "world.set",
-        "people.nickname_keep",
-        "people.nickname_forget",
-        "confirmation.own_idea",
-        "learning.note",
-        "learning.asked",
-        # Of the voice.
-        "voice.stop_listening",
-        "voice.manner_note",
-        # What a turn declares to the model, never what anyone may do.
-        "tools.open",
-    }
-)
-
-
-@pytest.mark.parametrize("row", sorted(SENSITIVE_ROWS))
-def test_nothing_sensitive_is_weak(row):
-    for action_type in SENSITIVE_ROWS[row]:
-        assert action_type in NOT_WEAKLY, action_type
-        assert not may_act_weakly(action_type, DEFAULT_POLICY), action_type
-
-
-def test_what_is_weak_is_exactly_the_ordinary_list():
-    assert KNOWN_ACTIONS - NOT_WEAKLY - PROGRAM_REQUESTS == WEAKLY_FINE
-    assert WEAKLY_FINE == ORDINARY
-    for action_type in KNOWN_ACTIONS:
-        sets = [action_type in one for one in (NOT_WEAKLY, WEAKLY_FINE, PROGRAM_REQUESTS)]
-        assert sets.count(True) == 1, action_type
-    for action_type in WEAKLY_FINE:
-        assert may_act_weakly(action_type, DEFAULT_POLICY), action_type
-
-
-def test_a_plan_made_changed_or_cancelled_is_never_weak():
-    # Making one too, since the voice's merge: it runs later as the person, sure.
-    assert not may_act_weakly("plan.set", DEFAULT_POLICY)
-    assert not may_act_weakly("plan.change", DEFAULT_POLICY)
-    assert not may_act_weakly("plan.cancel", DEFAULT_POLICY)
-    arguments = PlanSet.definition.parameters["properties"]
-    assert isinstance(arguments, dict)
-    named = {"person", "recipient", "for", "for_person", "about", "who", "target"}
-    assert not named & set(arguments)
-
-
-def test_a_new_unknown_type_is_not_weak_by_default():
-    assert not may_act_weakly("brand.new", DEFAULT_POLICY)
-    known = replace(DEFAULT_POLICY, known=DEFAULT_POLICY.known | {"brand.new"})
-    assert not may_act_weakly("brand.new", known)
-
-
-def _with_lights() -> Any:
-    lights = OpenKind(
-        "made.lights", False, False, True, False, {}, frozenset(), "Turns the lights on."
-    )
-    return replace(
-        DEFAULT_POLICY,
-        known=DEFAULT_POLICY.known | {"made.lights"},
-        kinds={"made.lights": lights},
-    )
-
-
-def test_a_launch_follows_the_risks_its_operation_declares():
-    policy = _with_lights()
-    # Acting in the house is ordinary only when it was declared harmless (the voice's rule).
-    assert not may_act_weakly("made.lights", policy, risks=Risks(physical=True))
-    assert may_act_weakly("made.lights", policy, risks=Risks(physical=True, harmless=True))
-    assert may_act_weakly("made.lights", policy, risks=Risks())
-    for risky in (Risks(costs=True), Risks(outward=True), Risks(irreversible=True)):
-        assert not may_act_weakly("made.lights", policy, risks=risky)
-        assert not may_act_weakly("made.lights", policy, risks=risky | Risks(physical=True))
-    assert not may_act_weakly("made.lights", policy, risks=None)
-    # A launch of a kind the catalog does not hold is not weak, whatever is given.
-    assert not may_act_weakly("made.unknown", policy, risks=Risks())
-    # What a running program asks follows the risks the code sees in it.
-    inside = OutAsk("GET", "http://192.168.1.20/state", {}, None, None)
-    outside = OutAsk("GET", "https://93.184.216.34/state", {}, None, None)
-    assert may_act_weakly(PROGRAM_OUT, policy, risks=minimum_risks(inside, policy))
-    assert not may_act_weakly(PROGRAM_OUT, policy, risks=minimum_risks(outside, policy))
-    assert not may_act_weakly(PROGRAM_OUT, policy, risks=Risks(physical=True))
-    assert may_act_weakly(PROGRAM_OUT, policy, risks=Risks(physical=True, harmless=True))
-    for risky in (Risks(costs=True), Risks(outward=True), Risks(irreversible=True)):
-        assert not may_act_weakly(PROGRAM_OUT, policy, risks=risky)
-    assert not may_act_weakly(PROGRAM_OUT, policy, risks=None)
-    forgetting = ActAsk(action="memory.forget", arguments={})
-    assert not may_act_weakly(PROGRAM_OUT, policy, risks=minimum_risks(forgetting, policy))
-
-
-def test_writing_changing_removing_or_timing_a_tool_is_never_weak():
-    for action_type in TOOL_ACTIONS | PROGRAM_ACTIONS | {PROGRAM_RUN}:
-        for risks in (None, Risks(), Risks(physical=True)):
-            assert not may_act_weakly(action_type, DEFAULT_POLICY, risks=risks), action_type
-
-
-def test_decide_reads_it_for_someone_the_code_is_not_sure_of(monkeypatch):
-    asked: list[str] = []
-
-    def weakly(action_type: str, *_: Any, **__: Any) -> bool:
-        asked.append(action_type)
-        return True
-
-    monkeypatch.setattr(barrier, "may_act_weakly", weakly)
-    tom = lives_here("Tom", id=uuid.uuid4())
-    keeping = DescribedAction(
-        connector="core",
-        action_type="memory.keep",
-        target="memory:new",
-        effect="self_profile",
-        destination="household",
-    )
-    unsure = actor_of(probably(tom), tom)
-    assert barrier.decide(unsure, keeping) == Allow()
-    assert asked == ["memory.keep"]
-    # Someone the code is sure of is never asked about.
-    asked.clear()
-    assert barrier.decide(actor_of(proven(tom), tom), keeping) == Allow()
-    assert asked == []
-
-
-async def test_the_directives_are_checked_before_anything_may_act_weakly_could_allow(
-    session, add_person, monkeypatch
-):
-    alex = await add_person("Alex", "owner")
-    dana = await add_person("Dana", "adult")
-    sam = a_record("Sam")
-    session.add(sam)
-    await session.flush()
-    await set_directive(
-        session,
-        kind="refuse",
-        person=sam,
-        description=None,
-        except_words=None,
-        until=None,
-        owner=alex,
-        now=NOW,
-    )
-    called: list[str] = []
-
-    def allows(*args: Any, **_: Any) -> Allow:
-        called.append("decide")
-        return Allow()
-
-    monkeypatch.setattr(decision, "decide", allows)
-    monkeypatch.setattr(barrier, "may_act_weakly", lambda *_, **__: True)
-    giving = DescribedAction(
-        connector="core",
-        action_type="household.change_role",
-        target=f"person:{sam.id}",
-        effect="permissions",
-        destination="household",
-    )
-    decided = await decision.decide_now(
-        session, actor_of(probably(dana), dana), giving, DEFAULT_POLICY, NOW
-    )
-    assert decided == Refuse("owner_directive")
-    assert called == []
-
-
 # --- a reference a channel owns ------------------------------------------------------------------
 
 
@@ -681,7 +409,7 @@ async def test_a_record_opened_for_a_voice_carries_the_assistants_own_reason(
     session_factory, monkeypatch
 ):
     people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
-    _judge(monkeypatch)
+    judge_with(monkeypatch)
     properties = RecordOpen.definition.parameters["properties"]
     assert isinstance(properties, dict)
     # exception_of: the owner's rule whose words he judged make it an exception (final review B-I4).
@@ -719,7 +447,7 @@ async def test_no_record_is_opened_under_no_new_people(session_factory, monkeypa
             now=NOW,
         )
         await writer.commit()
-    _judge(monkeypatch)
+    judge_with(monkeypatch)
     ctx, reply_id, _ = await _turn(session_factory, people["Dana"], said="Tom is at the door.")
     await handle_tool_call(mark(WHY), ctx=ctx, reply_id=reply_id)
     opened = await handle_tool_call(

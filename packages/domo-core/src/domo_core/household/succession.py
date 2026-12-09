@@ -67,13 +67,13 @@ from uuid import UUID
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Role, as_role
 from domo_core.accounts.models import Account, Person
 from domo_core.accounts.sessions import is_active
 from domo_core.household.models import Successor
 from domo_core.household.service import SUCCESSORS_LOCK_KEY, left_on, resolve_person
 from domo_core.llm.types import JsonObject
 from domo_core.people.owners_rules import changed_hands_at
-from domo_core.policy.roles import Role, as_role
 from domo_core.text import InvalidDisplayName, display_name_value, is_plain_line, name_key
 from domo_core.texts.view import Texts
 from domo_core.tools.context import InvalidArguments

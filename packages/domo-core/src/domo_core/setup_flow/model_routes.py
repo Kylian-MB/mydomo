@@ -61,6 +61,11 @@ from domo_core.accounts.models import Person
 from domo_core.accounts.routes import HOME_PATH
 from domo_core.audit.log import append_audit
 from domo_core.gatekeeper_client import GatekeeperClient, GatekeeperError
+from domo_core.household.settings import (
+    HOUSE_LANGUAGE,
+    load_policy_settings,
+    update_policy_setting,
+)
 from domo_core.llm.catalog import shipped_catalog
 from domo_core.llm.choice import candidates, pick_model
 from domo_core.llm.factory import ModelFactory
@@ -82,11 +87,6 @@ from domo_core.llm.provider_keys import (
 )
 from domo_core.llm.provider_kinds import PROVIDER_KINDS
 from domo_core.llm.speech.home_key import HOME_SPEECH_ID
-from domo_core.policy.settings import (
-    HOUSE_LANGUAGE,
-    load_policy_settings,
-    update_policy_setting,
-)
 from domo_core.setup_flow.models import SetupState
 from domo_core.setup_flow.state import STEP_PATHS, setup_stage
 from domo_core.texts.languages import browser_language

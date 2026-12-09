@@ -13,22 +13,28 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from access_support import FakeJudge, judge_with, requests_of
+from domo_core.access.actor import Actor, domo_actor
+from domo_core.access.decide import Verdict
+from domo_core.access.level0 import Answer, NoRule, Question, Yes
+from domo_core.access.level0 import decide as level0_decide
+from domo_core.access.question import gather
 from domo_core.accounts.models import Account, Person
+from domo_core.actions.catalog import DEFAULT_POLICY, is_silent
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.subjects import Subject, subject_of
 from domo_core.audit.models import AuditEntry
 from domo_core.channels.page.abilities import PAGE
 from domo_core.channels.voice.live import LIVE_VOICES
 from domo_core.channels.voice.models import VoiceMoment, VoicePrint, VoiceRef
 from domo_core.channels.voice.prints import reference_for
+from domo_core.conversation import access_step
 from domo_core.conversation.channel import Abilities
 from domo_core.conversation.speaker import Clue, Speaker, heeded_proofs, standing
 from domo_core.db import SessionFactory
 from domo_core.gatekeeper_client import GatekeeperError
 from domo_core.identity.clues import PROOF_CLUE_FOR, kept_clues
 from domo_core.notes.models import Note
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY, is_silent
-from domo_core.policy.roles import Actor, domo_actor
-from domo_core.policy.subjects import Subject, subject_of
 from domo_core.prompts import DuePlan
 from domo_core.proofs.kinds import phrase_ref
 from domo_core.proofs.models import ProofMean
@@ -37,6 +43,7 @@ from domo_core.tools.context import InvalidArguments, NamesPeople, ToolContext, 
 from domo_core.tools.registry import TOOLS
 from domo_core.tools.voice_tools import remember_the_weakness_told
 from sqlalchemy import select
+from support_batch3 import facts_seen, judge_seeing
 from voice_support import ALEX, DANA, MIC, NOW, TOM, learnt_voice, print_of
 
 VOICE_LIKE = Abilities(
@@ -156,6 +163,50 @@ async def agreed(session_factory: SessionFactory, person: Person, kind: str) -> 
 async def moments(session_factory: SessionFactory) -> list[VoiceMoment]:
     async with session_factory() as reader:
         return list((await reader.execute(select(VoiceMoment))).scalars())
+
+
+async def level0(
+    ctx: ToolContext, described: DescribedAction, actor: Actor | None = None
+) -> Answer:
+    """What level 0 of access answers for ``described``, asked in the turn of ``ctx`` by
+    ``actor`` (the turn's person when none), as a call of the turn is asked
+    (``conversation.access_step``)."""
+    who = ctx.actor if actor is None else actor
+    async with ctx.session_factory() as session:
+        asking = await access_step.asking_of(
+            session, ctx, who, (), in_their_turn=who.subject != "domo" or ctx.on_his_own
+        )
+        question = await gather(session, asking, described, ctx.policy, ctx.clock())
+    return level0_decide(question)
+
+
+# Of the voice's tools, what goes at once once the tool lets it be asked, words from outside or not
+# (design of step 3, part 3.2, ledger R29): changing one's phrase by natural access (the person's
+# own, undone); stopping the listening, which no subject declares (the house's, ledger R18), by the
+# owner's base here; and what reaches the judge (it cannot be undone: never natural).
+NATURAL_CALLS: tuple[str, ...] = ("voice_stop_listening", "spoken_phrase_change")
+JUDGED_CALLS: tuple[str, ...] = ("spoken_phrase_remove", "voice_unlearn")
+
+
+def silent_judge(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Question, NoRule, str]]:
+    """The judge of access with no model: its own rule decides (``access.judge.fallback``, part
+    3.4); what it was asked (the question, why the code had no rule, the case)."""
+    asked: list[tuple[Question, NoRule, str]] = []
+    real = access_step.AccessJudge
+
+    class _Silent:
+        def __init__(self, session: Any, model: Any, context: Any, now: Any, **_: Any) -> None:
+            self.judge = real(session, None, context, now)
+            self.kept = self.judge.kept
+
+        async def __call__(
+            self, question: Question, why: NoRule, action: DescribedAction, case: Any
+        ) -> Verdict:
+            asked.append((question, why, case))
+            return await self.judge(question, why, action, case)
+
+    monkeypatch.setattr(access_step, "AccessJudge", _Silent)
+    return asked
 
 
 # --- agreeing -------------------------------------------------------------------------------------
@@ -414,20 +465,16 @@ async def test_removing_and_unlearning_are_for_the_person_themself(session_facto
         assert await refusal("voice_unlearn", ctx, {"since_minutes": 30}) == "not_possible"
     assert vault.removed == []
     assert len(await prints_of(session_factory)) == 4
-    # A voice the code is not sure of: judged by the barrier (both types are never ordinary),
-    # never refused by the tool (case 2).
-    from domo_core.policy import barrier
-    from domo_core.policy.roles import Actor as TheActor
-
+    # A voice the code is not sure of: never refused by the tool (case 2); access has no rule
+    # for it (it cannot be undone, and the house is not sure who speaks): the judge weighs it.
     ctx = context(alex, session_factory, vault=vault, speaker=unsure)
-    ctx.actor = TheActor(alex.id, "owner", standing="unsure")
+    ctx.actor = Actor(alex.id, "owner", standing="unsure")
     for name, arguments in (
         ("spoken_phrase_remove", {}),
         ("voice_unlearn", {"since_minutes": None}),
     ):
         described = await TOOLS[name].describe(arguments, ctx.actor, ctx)
-        decision = barrier.decide(ctx.actor, described, DEFAULT_POLICY)
-        assert getattr(decision, "judge_identity", False), name
+        assert isinstance(await level0(ctx, described), NoRule), name
     # A recent print taken back on a voice that merely seems theirs is allowed.
     assert (await call("voice_unlearn", ctx, {"since_minutes": 30})).status == "done"
 
@@ -464,10 +511,8 @@ async def test_the_owner_may_ask_a_members_phrase_removed_always_judged(session_
         "is_self": False,
         "invited_them": False,
     }
-    from domo_core.policy import barrier
-
-    decision = barrier.decide(ctx.actor, described, DEFAULT_POLICY)
-    assert getattr(decision, "judge_identity", False)
+    # Access has no rule for it (it cannot be undone): the judge weighs it, even the owner's.
+    assert isinstance(await level0(ctx, described), NoRule)
     # Their own, as before: nothing to weigh with a sure speaker answering them.
     own = await TOOLS["spoken_phrase_remove"].describe({}, ctx.actor, ctx)
     assert (own.target, own.whose_judged, own.verdict_needed) == (f"person:{alex.id}", False, False)
@@ -570,11 +615,8 @@ async def test_an_unsure_adult_asking_a_childs_phrase_removed_is_judged_not_refu
     ctx.actor = replace(ctx.actor, standing="unsure")
     described = await TOOLS["spoken_phrase_remove"].describe({"person": "Paul"}, ctx.actor, ctx)
     assert (described.target, described.whose_judged) == (f"person:{paul.id}", True)
-    # The barrier then has the judge weigh who speaks, with the voice's clues.
-    from domo_core.policy import barrier
-
-    decision = barrier.decide(ctx.actor, described, DEFAULT_POLICY)
-    assert getattr(decision, "judge_identity", False), decision
+    # Access then has no rule for it: the judge weighs it, with the doubt on who speaks.
+    assert isinstance(await level0(ctx, described), NoRule)
 
 
 async def test_nobody_else_may_ask_another_persons_phrase_removed(session_factory):
@@ -650,74 +692,107 @@ async def test_through_a_turn_the_owners_removal_of_danas_phrase_is_judged(
 ):
     import json
 
-    from domo_core.confirmations.judge import Judgement, fallback
-    from domo_core.confirmations.models import Confirmation
     from domo_core.conversation.execution import handle_tool_call
     from domo_core.llm.types import ToolCall
 
     alex, dana, _, _ = await the_house(session_factory)
     conversation_id, reply_id = await _alex_s_reply(session_factory, alex)
     call_it = ToolCall("r", "spoken_phrase_remove", json.dumps({"person": "Dana"}))
-    # Silent (no model): "the assistant judges it" (the owner, 2026-11-27): with no judgement
-    # nothing is removed, and no proof of Alex stands in for one; he is told it cannot be decided
-    # now and may ask again later.
-    cases = _judge(monkeypatch, fallback("no_model", they_asked=True))
     vault = FakeVault()
     ctx = replace(
         context(alex, session_factory, vault=vault),
         conversation_id=conversation_id,
         domo_message_id=reply_id,
     )
+    # Silent (no model): "the assistant judges it" (the owner, 2026-11-27); it cannot be undone,
+    # so the judge's own rule asks first (part 3.4): nothing is removed before a yes.
+    asked = silent_judge(monkeypatch)
     record = await handle_tool_call(call_it, ctx=ctx, reply_id=reply_id)
-    assert record.status == "refused", record.model_result
-    assert record.model_result["reason"] == "not_weighed"
-    assert record.card is not None and record.card["key"] == "action.card.refused.not_weighed"
+    assert record.status == "waiting", record.model_result
+    assert len(asked) == 1
     assert vault.removed == []
-    async with session_factory() as reader:
-        assert list(await reader.scalars(select(Confirmation))) == []
-    # A judge that answers and asks a proof itself: that verdict stands, Alex is asked one.
-    _judge(monkeypatch, Judgement("proof", "say it is you"))
+    [request] = await requests_of(session_factory)
+    assert (request.ask, request.asked_by) == ("yes", "judge")
+    # A judge that doubts who speaks: it is Dana's phrase, so Dana is asked, never a proof of
+    # the one who asked (they would answer for someone else: the live evaluation).
+    judge_with(monkeypatch, Verdict("ask", doubt="who", reason="say it is you"))
     record = await handle_tool_call(call_it, ctx=ctx, reply_id=reply_id)
     assert record.status == "waiting", record.model_result
     assert vault.removed == []
-    async with session_factory() as reader:
-        [request] = await reader.scalars(select(Confirmation))
-    assert (request.ask, request.asked_by) == ("proof", "judge")
-    # The judge was told whose phrase, how the asker stands to them, and who speaks.
-    told = cases[0].as_json()
-    assert told["action"]["target"] == f"person:{dana.id}"
-    assert told["action"]["facts"]["person_role"] == "adult"
-    assert told["action"]["facts"]["is_self"] is False
-    assert told["person"]["role"] == "owner"
-    assert "speaker" in told
-    # The judge refuses: nothing removed.
-    _judge(monkeypatch, Judgement("do_not", "she may not know"))
+    theirs = next(r for r in await requests_of(session_factory) if r.id != request.id)
+    assert (theirs.ask, theirs.asked_by, theirs.concerned_id) == ("yes", "judge", dana.id)
+    # The judge was told whose phrase and how the asker stands to them.
+    seeing = judge_seeing(monkeypatch, Verdict("do_not", reason="she may not know"))
     refused = await handle_tool_call(call_it, ctx=ctx, reply_id=reply_id)
+    facts = facts_seen(seeing)
+    assert facts["person"] == f"person:{dana.id}"
+    assert (facts["person_role"], facts["is_self"]) == ("adult", False)
+    # The judge refuses: nothing removed.
     assert refused.status == "refused"
+    assert refused.model_result["reason"] == "judge"
     assert vault.removed == []
     # The judge agrees: removed, at the gatekeeper too, and Dana is told.
-    _judge(monkeypatch, Judgement("do"))
+    judge_with(monkeypatch, Verdict("do"))
     done = await handle_tool_call(call_it, ctx=ctx, reply_id=reply_id)
     assert done.status == "done", done.model_result
     assert vault.removed == [phrase_ref(dana.id)]
     assert len(await words_left(session_factory, dana)) == 1
 
 
-async def test_a_silent_judge_never_lets_someone_elses_phrase_go_in_a_chain_either(
+# Access reads the spoken phrase as the person of the turn's (``actions.subjects``: the three
+# ``proof.phrase_*`` types belong to ``turn_person``), even when the owner, or an adult for a
+# child, asks someone else's removed (the tool's target and fact ``person``): the design (3.3)
+# wants someone else's thing never natural and a doubt asked of the one it belongs to.
+async def test_someone_elses_phrase_is_theirs_for_access(session_factory):
+    from domo_core.access.question import whose_of
+
+    alex, dana, paul, _ = await the_house(session_factory)
+    for asker, whose in ((alex, dana), (dana, paul)):
+        ctx = context(asker, session_factory)
+        described = await TOOLS["spoken_phrase_remove"].describe(
+            {"person": whose.display_name}, ctx.actor, ctx
+        )
+        assert whose_of(described, ctx.actor) == ("other", whose.id)
+
+
+async def test_a_doubt_on_the_owners_removal_of_danas_phrase_is_asked_of_dana(
     session_factory, monkeypatch
 ):
     import json
 
-    from domo_core.confirmations.judge import fallback
-    from domo_core.confirmations.models import Confirmation
     from domo_core.conversation.execution import handle_tool_call
     from domo_core.llm.types import ToolCall
 
-    alex, _, _, _ = await the_house(session_factory)
+    alex, dana, _, _ = await the_house(session_factory)
+    conversation_id, reply_id = await _alex_s_reply(session_factory, alex)
+    ctx = replace(
+        context(alex, session_factory),
+        conversation_id=conversation_id,
+        domo_message_id=reply_id,
+    )
+    judge_with(monkeypatch, Verdict("ask", reason="she may not know"))
+    call_it = ToolCall("r", "spoken_phrase_remove", json.dumps({"person": "Dana"}))
+    record = await handle_tool_call(call_it, ctx=ctx, reply_id=reply_id)
+    assert record.status == "waiting", record.model_result
+    [request] = await requests_of(session_factory)
+    assert request.concerned_id == dana.id
+
+
+async def test_a_silent_judge_asks_before_a_chain_removes_someone_elses_phrase(
+    session_factory, monkeypatch
+):
+    import json
+
+    from domo_core.conversation.execution import handle_tool_call
+    from domo_core.llm.types import ToolCall
+
+    alex, dana, _, _ = await the_house(session_factory)
     conversation_id, reply_id = await _alex_s_reply(session_factory, alex)
     steps = [{"tool": "spoken_phrase_remove", "arguments": {"person": "Dana"}}]
     call_it = ToolCall("r", "do_in_order", json.dumps({"steps": steps}))
-    _judge(monkeypatch, fallback("error", they_asked=True))
+    # The judge reads the chain once; silent, the rule of 3.4 reads its strictest step: it cannot
+    # be undone and it is Dana's, so it asks first.
+    asked = silent_judge(monkeypatch)
     vault = FakeVault()
     ctx = replace(
         context(alex, session_factory, vault=vault),
@@ -725,27 +800,53 @@ async def test_a_silent_judge_never_lets_someone_elses_phrase_go_in_a_chain_eith
         domo_message_id=reply_id,
     )
     record = await handle_tool_call(call_it, ctx=ctx, reply_id=reply_id)
-    assert record.model_result["reason"] == "not_weighed", record.model_result
+    assert record.status == "waiting", record.model_result
+    assert record.model_result["asked_by"] == "judge"
+    assert len(asked) == 1
     assert vault.removed == []
-    async with session_factory() as reader:
-        assert list(await reader.scalars(select(Confirmation))) == []
+    assert len(await means(session_factory, dana, "spoken_phrase")) == 1
+    assert len(await requests_of(session_factory)) == 1
 
 
-async def test_a_chain_step_waiting_for_an_approver_never_removes_a_phrase_on_a_silent_judge(
-    session_factory, monkeypatch, grant
+# A silent judge on a chain falls back on the chain's own effect (``chain.run``: undone, free, the
+# house's), never on its steps': a chain whose step cannot be undone goes at once, where the
+# design (part 3.4) wants what cannot be undone asked first.
+async def test_a_silent_judge_on_a_chain_that_cannot_be_undone_asks_first(
+    session_factory, monkeypatch
 ):
-    # A chain whose step removes someone else's phrase and must wait for an approver's yes (the
-    # owner's rule on Dana's removals): with the judge silent it is never stored to wait, so no
-    # yes can ever let it go. Nothing removed, nothing asked.
     import json
 
-    from domo_core.confirmations.judge import fallback
-    from domo_core.confirmations.models import Confirmation
     from domo_core.conversation.execution import handle_tool_call
     from domo_core.llm.types import ToolCall
 
-    _, dana, paul, _ = await the_house(session_factory)
-    await grant("proof.phrase_remove", person=dana, access="allow", approver="owner")
+    alex, dana = await alex_and_dana(session_factory)
+    await two_voices(session_factory, alex, dana)
+    conversation_id, reply_id = await _alex_s_reply(session_factory, alex)
+    steps = [{"tool": "voice_unlearn", "arguments": {"since_minutes": None}}]
+    call_it = ToolCall("r", "do_in_order", json.dumps({"steps": steps}))
+    asked = silent_judge(monkeypatch)
+    ctx = replace(
+        context(alex, session_factory), conversation_id=conversation_id, domo_message_id=reply_id
+    )
+    record = await handle_tool_call(call_it, ctx=ctx, reply_id=reply_id)
+    assert len(asked) == 1
+    assert record.status == "waiting", record.model_result
+    assert len(await prints_of(session_factory)) == 4
+
+
+async def test_a_chain_step_waiting_for_an_approver_never_removes_a_phrase_on_a_silent_judge(
+    session_factory, monkeypatch, lock_access
+):
+    # A chain whose step removes someone else's phrase and must wait for an approver's yes (the
+    # owner's "ask me first" on Dana's removals): the code knows whom to ask, the judge, silent
+    # or not, is never asked. Nothing removed before the owner's yes.
+    import json
+
+    from domo_core.conversation.execution import handle_tool_call
+    from domo_core.llm.types import ToolCall
+
+    alex, dana, paul, _ = await the_house(session_factory)
+    await lock_access("proof.phrase_remove", person=dana, by=alex, ask_me_first=True)
     conversation_id, reply_id = await _alex_s_reply(session_factory, dana)
     steps = [{"tool": "spoken_phrase_remove", "arguments": {"person": "Paul"}}]
     call_it = ToolCall("r", "do_in_order", json.dumps({"steps": steps}))
@@ -755,22 +856,13 @@ async def test_a_chain_step_waiting_for_an_approver_never_removes_a_phrase_on_a_
         conversation_id=conversation_id,
         domo_message_id=reply_id,
     )
-    # The step waits for the owner's yes when the judge answers (the rule is read).
-    from domo_core.confirmations.judge import Judgement
-
-    _judge(monkeypatch, Judgement("do"))
+    asked = silent_judge(monkeypatch)
     waits = await handle_tool_call(call_it, ctx=ctx, reply_id=reply_id)
     assert waits.status == "waiting", waits.model_result
-    async with session_factory() as reader:
-        [request] = await reader.scalars(select(Confirmation))
+    assert asked == []
+    [request] = await requests_of(session_factory)
     assert request.approver_kind == "owner"
-    # Silent: nothing is stored to wait for that yes.
-    _judge(monkeypatch, fallback("no_model", they_asked=True))
-    record = await handle_tool_call(call_it, ctx=ctx, reply_id=reply_id)
-    assert record.model_result["reason"] == "not_weighed", record.model_result
     assert vault.removed == []
-    async with session_factory() as reader:
-        assert [c.id for c in await reader.scalars(select(Confirmation))] == [request.id]
     assert len(await means(session_factory, paul, "spoken_phrase")) == 1
 
 
@@ -801,21 +893,18 @@ async def test_a_chain_step_checked_in_its_turn_never_removes_someone_elses_phra
     assert vault.removed == [phrase_ref(alex.id)]
 
 
-async def test_a_silent_judge_on_their_own_phrase_still_asks_them_a_proof(
-    session_factory, monkeypatch
-):
-    # Their own phrase, weighed because someone else's words were read in the turn: the proof
-    # asked is of the phrase's own holder, so a silent judge asks it as before.
+async def test_a_silent_judge_on_their_own_phrase_asks_them_first(session_factory, monkeypatch):
+    # Their own phrase, removed after someone else's words were read in the turn: it cannot be
+    # undone and they were not told, so the judge weighs it; silent, its own rule asks first
+    # (part 3.4), and the person themself answers (a yes: nobody doubts who speaks).
     import json
 
-    from domo_core.confirmations.judge import fallback
-    from domo_core.confirmations.models import Confirmation
     from domo_core.conversation.execution import handle_tool_call
     from domo_core.llm.types import ToolCall
 
     alex, _, _, _ = await the_house(session_factory)
     conversation_id, reply_id = await _alex_s_reply(session_factory, alex)
-    _judge(monkeypatch, fallback("no_model", they_asked=True))
+    asked = silent_judge(monkeypatch)
     vault = FakeVault()
     ctx = replace(
         context(alex, session_factory, vault=vault, told_outside=True),
@@ -825,9 +914,10 @@ async def test_a_silent_judge_on_their_own_phrase_still_asks_them_a_proof(
     call_it = ToolCall("r", "spoken_phrase_remove", json.dumps({}))
     record = await handle_tool_call(call_it, ctx=ctx, reply_id=reply_id)
     assert record.status == "waiting", record.model_result
-    async with session_factory() as reader:
-        [request] = await reader.scalars(select(Confirmation))
-    assert request.ask == "proof"
+    [(question, _, _)] = asked
+    assert question.outside_before
+    [request] = await requests_of(session_factory)
+    assert (request.ask, request.approver_kind, request.concerned_id) == ("yes", "self", None)
     assert vault.removed == []
 
 
@@ -1350,18 +1440,9 @@ async def _alex_s_reply(
         return conversation.id, reply.id
 
 
-def _judge(monkeypatch: pytest.MonkeyPatch, *answers: Any) -> list[Any]:
-    """The judge of the test: it answers ``answers`` in turn (the last one again); its cases."""
-    from domo_core.conversation import execution as execution_module
-
-    cases: list[Any] = []
-
-    async def judge(_model: object, case: Any, **_: object) -> Any:
-        cases.append(case)
-        return answers[min(len(cases), len(answers)) - 1]
-
-    monkeypatch.setattr(execution_module, "judge", judge)
-    return cases
+def _judge(monkeypatch: pytest.MonkeyPatch, *verdicts: Verdict) -> FakeJudge:
+    """The judge of access in the test: it answers ``verdicts`` in turn (the last one again)."""
+    return judge_with(monkeypatch, *verdicts)
 
 
 def _erase(arguments: dict[str, Any]) -> Any:
@@ -1382,7 +1463,7 @@ def _mark(reason: str) -> Any:
 
 def _his_own_turn(ctx: ToolContext) -> ToolContext:
     """A turn he acts in on his own at Alex's (a wake): nobody spoke, nothing from outside."""
-    from domo_core.policy.catalog import on_his_own_tables
+    from domo_core.actions.catalog import on_his_own_tables
 
     return replace(
         ctx,
@@ -1396,13 +1477,12 @@ def _his_own_turn(ctx: ToolContext) -> ToolContext:
 async def test_through_a_turn_tom_cannot_push_his_idea_onto_alex_s_voice(
     session_factory, monkeypatch
 ):
-    from domo_core.confirmations.judge import Judgement
     from domo_core.conversation.execution import handle_tool_call
 
     alex, dana = await alex_and_dana(session_factory)
     await two_voices(session_factory, alex, dana)
     conversation_id, reply_id = await _alex_s_reply(session_factory, alex)
-    cases = _judge(monkeypatch, Judgement("do_not"))
+    judge = _judge(monkeypatch, Verdict("do_not", reason="Alex did not ask it"))
     unsure = Speaker(alex.id, "voice", clues=(Clue("voice", "for", "weak", "code", NOW),))
     ctx = replace(context(alex, session_factory, speaker=unsure), conversation_id=conversation_id)
     mark = _mark("they say I got their voice wrong")
@@ -1410,28 +1490,28 @@ async def test_through_a_turn_tom_cannot_push_his_idea_onto_alex_s_voice(
     record = await handle_tool_call(
         _erase({"since_minutes": None, "person": "Alex"}), ctx=ctx, reply_id=reply_id
     )
-    # Weighed by the judge (case 4 of the final wave), who sees it is not Alex's wish: nothing
+    # His idea on Alex's voice is weighed by the judge, who sees it is not Alex's wish: nothing
     # is erased.
     assert record.status == "refused"
-    assert len(cases) == 1
+    [(question, _, _)] = judge.asked
+    assert question.who.kind == "assistant"
     assert len(await prints_of(session_factory)) == 4
 
 
 async def test_through_a_wake_his_idea_is_judged_done_his_and_told(session_factory, monkeypatch):
     from domo_core.chat.models import MessageAction
-    from domo_core.confirmations.judge import Judgement
     from domo_core.conversation.execution import handle_tool_call
 
     alex, dana = await alex_and_dana(session_factory)
     await two_voices(session_factory, alex, dana)
     conversation_id, reply_id = await _alex_s_reply(session_factory, alex)
-    cases = _judge(monkeypatch, Judgement("do"))
+    judge = _judge(monkeypatch, Verdict("do"))
     ctx = _his_own_turn(replace(context(alex, session_factory), conversation_id=conversation_id))
     record = await handle_tool_call(
         _erase({"since_minutes": None, "person": "Dana"}), ctx=ctx, reply_id=reply_id
     )
     assert record.status == "done", record.model_result
-    assert len(cases) == 1
+    assert len(judge.asked) == 1
     assert {person for person, _ in await prints_of(session_factory)} == {str(alex.id)}
     [word] = await words_left(session_factory, dana)
     assert word.by_domo
@@ -1445,47 +1525,42 @@ async def test_through_a_wake_his_idea_is_judged_done_his_and_told(session_facto
     assert (stored.status, stored.by_domo) == ("done", True)
 
 
-async def test_through_a_wake_a_silent_judge_on_his_idea_does_nothing(session_factory, monkeypatch):
-    from domo_core.confirmations.judge import fallback
-    from domo_core.confirmations.models import Confirmation
+async def test_through_a_wake_a_silent_judge_on_his_idea_asks_first(session_factory, monkeypatch):
     from domo_core.conversation.execution import handle_tool_call
-    from sqlalchemy import func
 
     alex, dana = await alex_and_dana(session_factory)
     await two_voices(session_factory, alex, dana)
     conversation_id, reply_id = await _alex_s_reply(session_factory, alex)
-    cases = _judge(monkeypatch, fallback("no_model", they_asked=False))
+    asked = silent_judge(monkeypatch)
     ctx = _his_own_turn(replace(context(alex, session_factory), conversation_id=conversation_id))
     record = await handle_tool_call(
         _erase({"since_minutes": None, "person": "Dana"}), ctx=ctx, reply_id=reply_id
     )
-    assert len(cases) == 2
-    assert record.model_result["reason"] == "judge_silent"
+    # Silent, an idea of his with nothing from outside follows the rule (B1a): what is someone
+    # else's is never free to him, it is asked first and nothing is erased meanwhile.
+    assert len(asked) == 1
+    assert record.status == "waiting"
     assert len(await prints_of(session_factory)) == 4
     assert await words_left(session_factory, dana) == []
-    async with session_factory() as reader:
-        assert await reader.scalar(select(func.count()).select_from(Confirmation)) == 0
+    assert len(await requests_of(session_factory)) == 1
 
 
 async def test_through_a_wake_a_warn_asks_the_person_whose_voice_it_is(
     session_factory, monkeypatch
 ):
-    from domo_core.confirmations.judge import Judgement
-    from domo_core.confirmations.models import Confirmation
     from domo_core.conversation.execution import handle_tool_call
 
     alex, dana = await alex_and_dana(session_factory)
     await two_voices(session_factory, alex, dana)
     conversation_id, reply_id = await _alex_s_reply(session_factory, alex)
-    _judge(monkeypatch, Judgement("warn", "it cannot be undone and she may not know"))
+    _judge(monkeypatch, Verdict("ask", reason="it cannot be undone and she may not know"))
     ctx = _his_own_turn(replace(context(alex, session_factory), conversation_id=conversation_id))
     record = await handle_tool_call(
         _erase({"since_minutes": None, "person": "Dana"}), ctx=ctx, reply_id=reply_id
     )
     assert record.status == "waiting", record.model_result
     assert len(await prints_of(session_factory)) == 4
-    async with session_factory() as reader:
-        [request] = await reader.scalars(select(Confirmation))
+    [request] = await requests_of(session_factory)
     # Dana answers for her voice, not Alex in whose conversation the wake ran.
     assert (request.concerned_id, request.by_domo) == (dana.id, True)
 
@@ -1494,22 +1569,19 @@ async def test_through_a_wake_a_warn_asks_the_person_whose_voice_it_is(
 async def test_dana_s_yes_in_words_to_his_warned_idea_erases_her_voice(
     session_factory, monkeypatch, spoken
 ):
-    from domo_core.confirmations.judge import Judgement
-    from domo_core.confirmations.models import Confirmation
     from domo_core.confirmations.service import decide_confirmation, requester_context
     from domo_core.conversation.execution import handle_tool_call
 
     alex, dana = await alex_and_dana(session_factory)
     await two_voices(session_factory, alex, dana)
     conversation_id, reply_id = await _alex_s_reply(session_factory, alex)
-    _judge(monkeypatch, Judgement("warn", "it cannot be undone and she may not know"))
+    _judge(monkeypatch, Verdict("ask", reason="it cannot be undone and she may not know"))
     ctx = _his_own_turn(replace(context(alex, session_factory), conversation_id=conversation_id))
     record = await handle_tool_call(
         _erase({"since_minutes": None, "person": "Dana"}), ctx=ctx, reply_id=reply_id
     )
     assert record.status == "waiting", record.model_result
-    async with session_factory() as reader:
-        [request] = await reader.scalars(select(Confirmation))
+    [request] = await requests_of(session_factory)
     # Dana's own turn, where she says or types "yes, go ahead".
     _, her_reply = await _alex_s_reply(session_factory, dana)
     hers = context(dana, session_factory, speaker=sure(dana) if spoken else None)
@@ -1625,37 +1697,7 @@ async def test_a_chain_step_checked_in_its_turn_is_checked_when_it_runs(session_
     assert {person for person, _ in await prints_of(session_factory)} == {str(alex.id)}
 
 
-# --- a member's words in the turn are judged, never a refusal (final fix wave, case 1) -----------
-
-
-async def test_a_members_note_in_the_turn_has_the_judge_weigh_the_persons_own_wish(
-    session_factory,
-):
-    from domo_core.policy import barrier
-
-    alex, _ = await alex_and_dana(session_factory)
-    await agreed(session_factory, alex, "spoken_phrase")
-    # Dana left Alex a note, read in this turn; Alex says "and stop listening now".
-    ctx = context(alex, session_factory, told_outside=True)
-    for name, arguments in (
-        ("voice_stop_listening", {}),
-        ("spoken_phrase_change", {}),
-        ("spoken_phrase_remove", {}),
-        ("voice_unlearn", {"since_minutes": None}),
-    ):
-        described = await TOOLS[name].describe(arguments, ctx.actor, ctx)
-        assert described.whose_judged, name
-        # The barrier has the judge weigh who it is from, as for a speaker it is not sure of.
-        decision = barrier.decide(ctx.actor, described, DEFAULT_POLICY)
-        assert getattr(decision, "judge_identity", False), name
-    # Their own words alone: nothing to weigh.
-    alone = context(alex, session_factory)
-    described = await TOOLS["voice_stop_listening"].describe({}, alone.actor, alone)
-    assert not described.whose_judged
-    # Stored with a request, it reads back.
-    assert DescribedAction.from_json(described.as_json()) == described
-    marked = replace(described, whose_judged=True)
-    assert DescribedAction.from_json(marked.as_json()) == marked
+# --- a member's words in the turn: the tool lets it be asked, access decides (final fix wave) -----
 
 
 VOICE_TOOLS_CALLS: tuple[tuple[str, dict[str, Any]], ...] = (
@@ -1666,15 +1708,46 @@ VOICE_TOOLS_CALLS: tuple[tuple[str, dict[str, Any]], ...] = (
 )
 
 
+async def read_by_access(ctx: ToolContext) -> None:
+    """Each of the voice's calls in the owner's turn of ``ctx``: never refused by the tool, which
+    marks it for weighing (``whose_judged``); access lets what is undone go at once, words from
+    outside or not (part 3.2, ledger R29), and has no rule for what cannot be undone (the judge
+    weighs it)."""
+    for name, arguments in VOICE_TOOLS_CALLS:
+        described = await TOOLS[name].describe(arguments, ctx.actor, ctx)
+        assert described.whose_judged, name
+        answer = await level0(ctx, described)
+        if name in NATURAL_CALLS:
+            assert isinstance(answer, Yes), (name, answer)
+        else:
+            assert name in JUDGED_CALLS
+            assert isinstance(answer, NoRule), (name, answer)
+
+
+async def test_a_members_note_in_the_turn_has_the_judge_weigh_the_persons_own_wish(
+    session_factory,
+):
+    alex, dana = await alex_and_dana(session_factory)
+    await agreed(session_factory, alex, "spoken_phrase")
+    await two_voices(session_factory, alex, dana)
+    # Dana left Alex a note, read in this turn; Alex says "and stop listening now".
+    await read_by_access(context(alex, session_factory, told_outside=True))
+    # Their own words alone: nothing to weigh.
+    alone = context(alex, session_factory)
+    described = await TOOLS["voice_stop_listening"].describe({}, alone.actor, alone)
+    assert not described.whose_judged
+    # Stored with a request, it reads back.
+    assert DescribedAction.from_json(described.as_json()) == described
+    marked = replace(described, whose_judged=True)
+    assert DescribedAction.from_json(marked.as_json()) == marked
+
+
 async def test_a_note_in_a_turn_with_no_words_of_the_person_is_judged_never_refused(
     session_factory,
 ):
-    # The owner's rule (2026-11-26): it all depends on the source, and the judge weighs it like a
-    # person would. A stranger's words (or a program's) relayed as his own note, or a member's
-    # note, in a turn with no words of the person themself (a wake, the note alone): the call
-    # goes to the judge, never refused by code; nothing is done before it.
-    from domo_core.policy import barrier
-
+    # The owner's rule (2026-11-26): it all depends on the source. A stranger's words (or a
+    # program's) relayed as his own note, or a member's note, in a turn with no words of the
+    # person themself (a wake, the note alone): never refused by the tool; access decides.
     alex, dana = await alex_and_dana(session_factory)
     await agreed(session_factory, alex, "spoken_phrase")
     await two_voices(session_factory, alex, dana)
@@ -1682,11 +1755,7 @@ async def test_a_note_in_a_turn_with_no_words_of_the_person_is_judged_never_refu
         alone = context(
             alex, session_factory, answers=False, told_outside=True, told_unknown=unknown
         )
-        for name, arguments in VOICE_TOOLS_CALLS:
-            described = await TOOLS[name].describe(arguments, alone.actor, alone)
-            assert described.whose_judged, (name, unknown)
-            decision = barrier.decide(alone.actor, described, DEFAULT_POLICY)
-            assert getattr(decision, "judge_identity", False), (name, unknown)
+        await read_by_access(alone)
     # An idea of his fed by such a note, in a wake or a turn of his own: judged too.
     whole = {"since_minutes": None, "person": "Alex"}
     for his in (
@@ -1695,6 +1764,7 @@ async def test_a_note_in_a_turn_with_no_words_of_the_person_is_judged_never_refu
     ):
         described = await TOOLS["voice_unlearn"].describe(whole, domo_actor(), his)
         assert described.whose_judged
+        assert isinstance(await level0(his, described, domo_actor()), NoRule)
 
 
 async def test_a_plan_keeping_the_persons_words_is_judged_never_refused(session_factory):
@@ -1714,12 +1784,10 @@ async def test_a_plan_keeping_the_persons_words_is_judged_never_refused(session_
 async def test_a_programs_text_alone_is_judged_on_both_paths_and_nothing_at_all_refused(
     session_factory,
 ):
-    # The owner (2026-11-26): it all depends on the source; the judge weighs it like a person
-    # would. A program's, a site's or a tool's raw text alone in the turn, no word of anyone: the
-    # call goes to the judge, on the person's path and his idea's alike. Still refused by code: a
-    # turn with no word of anyone and no text at all.
-    from domo_core.policy import barrier
-
+    # The owner (2026-11-26): it all depends on the source. A program's, a site's or a tool's raw
+    # text alone in the turn, no word of anyone: never refused by the tool, on the person's path
+    # and his idea's alike; access decides. Still refused by the tool: a turn with no word of
+    # anyone and no text at all.
     alex, dana = await alex_and_dana(session_factory)
     await agreed(session_factory, alex, "spoken_phrase")
     await two_voices(session_factory, alex, dana)
@@ -1731,11 +1799,7 @@ async def test_a_programs_text_alone_is_judged_on_both_paths_and_nothing_at_all_
     read = context(alex, session_factory, answers=False)
     read.raise_outside_text("program")
     for ctx in (woken, read):
-        for name, arguments in VOICE_TOOLS_CALLS:
-            described = await TOOLS[name].describe(arguments, ctx.actor, ctx)
-            assert described.whose_judged, name
-            decision = barrier.decide(ctx.actor, described, DEFAULT_POLICY)
-            assert getattr(decision, "judge_identity", False), name
+        await read_by_access(ctx)
     # His idea where the only outside words are a program's text: judged.
     whole = {"since_minutes": None, "person": "Dana"}
     for kind in ("wake", "tool", "program"):
@@ -1746,6 +1810,7 @@ async def test_a_programs_text_alone_is_judged_on_both_paths_and_nothing_at_all_
             only_a_program.raise_outside_text(kind)  # type: ignore[arg-type]
         described = await TOOLS["voice_unlearn"].describe(whole, domo_actor(), only_a_program)
         assert described.whose_judged, kind
+        assert isinstance(await level0(only_a_program, described, domo_actor()), NoRule), kind
     # Nobody's words and no text at all: his own idea, as before, nothing to weigh.
     alone = await TOOLS["voice_unlearn"].describe(
         whole, domo_actor(), nobody_spoke(alex, session_factory)
@@ -1754,55 +1819,12 @@ async def test_a_programs_text_alone_is_judged_on_both_paths_and_nothing_at_all_
     assert len(await prints_of(session_factory)) == 4
 
 
-def test_the_judge_is_told_which_program_what_it_reaches_and_that_nobody_wrote():
-    from domo_core.confirmations.case import (
-        NOT_KNOWN_WHICH,
-        PROGRAM_TEXT_ALONE_WORDS,
-        PROGRAM_TEXT_WORDS,
-        outside_words,
-    )
-    from domo_core.tools.context import OutsideSource
-
-    doors = OutsideSource("wake", name="doors", reaches=("doors.lan:8123 (in the house)",))
-    told = outside_words(
-        unknown=False, kinds=("wake",), their_words=False, sources=(doors,), alone=True
-    )
-    assert told is not None
-    assert PROGRAM_TEXT_WORDS["wake"] in told
-    assert 'the tool "doors", built to reach ["doors.lan:8123 (in the house)"]' in told
-    assert PROGRAM_TEXT_ALONE_WORDS in told
-    assert NOT_KNOWN_WHICH not in told
-    # Which tool, the code does not know: said so, never invented.
-    unknown = outside_words(unknown=False, kinds=("tool",), their_words=False, alone=True)
-    assert unknown is not None and NOT_KNOWN_WHICH in unknown
-    # A program run by hand: named by its run; a tool declaring no address says so.
-    by_hand = OutsideSource("program", run="ab12", reaches=())
-    quiet = OutsideSource("tool", name="tally", reaches=())
-    both = outside_words(
-        unknown=False, kinds=("tool", "program"), their_words=True, sources=(by_hand, quiet)
-    )
-    assert both is not None
-    assert 'a program run by hand (run "ab12"), built to reach no address' in both
-    assert 'the tool "tally", built to reach no address' in both
-    # Beside the person's own words, nobody-wrote is never said.
-    assert PROGRAM_TEXT_ALONE_WORDS not in both
-    # A tool no longer ready: what it reaches is not known.
-    gone = OutsideSource("wake", name="gone")
-    told = outside_words(unknown=False, kinds=("wake",), their_words=False, sources=(gone,))
-    assert told is not None and 'the tool "gone", what it is built to reach is not known' in told
-
-
 async def test_a_fact_of_the_voice_channel_is_the_houses_own_and_a_program_unknown_is_a_program(
     session_factory,
 ):
     # The voice channel's own fact (a phrase held back, hearing unavailable) is the house's code
-    # speaking: never a tool's name, never "a program's text"; a program run by hand whose run
-    # the code lost is "a program, not known which", never the tool "program_run".
-    from domo_core.confirmations.case import (
-        CHANNEL_FACT_WORDS,
-        PROGRAM_TEXT_ALONE_WORDS,
-        outside_words,
-    )
+    # speaking: never a tool's name; a program run by hand whose run the code lost is "a program",
+    # never the tool "program_run".
     from domo_core.conversation.prepare import wake_sources
     from domo_core.prompts import ToolWake
     from domo_core.tools.context import OutsideSource
@@ -1824,33 +1846,15 @@ async def test_a_fact_of_the_voice_channel_is_the_houses_own_and_a_program_unkno
         woke_by=(sources[0],),
     )
     assert ctx.outside_kinds == ("channel",)
-    told = outside_words(
-        unknown=False,
-        kinds=ctx.outside_kinds,
-        their_words=False,
-        sources=ctx.outside_sources,
-        alone=True,
-    )
-    assert told is not None and CHANNEL_FACT_WORDS in told
-    assert "voice_channel" not in told and "nobody's wish" not in told
-    assert PROGRAM_TEXT_ALONE_WORDS in told
-    both = outside_words(unknown=False, kinds=("wake",), their_words=False, sources=sources[1:])
-    assert both is not None and "a program, not known which" in both
-    assert 'the tool "program_run"' not in both
-    assert 'the tool "voice_channel", built to reach no address' in both
     mixed = replace(ctx, woke_by=sources)
     assert mixed.outside_kinds == ("wake", "channel")
 
 
-async def test_a_tools_wake_alone_saying_stop_listening_is_judged_and_a_silent_judge_asks_a_proof(
-    session_factory, monkeypatch
-):
+async def test_a_tools_wake_alone_saying_stop_listening_goes_at_once(session_factory, monkeypatch):
     # The house's hub woke him through a tool of his ("doors"), nobody wrote: what it gave asks
-    # to stop listening. Judged, the judge told the tool, what it reaches and that nobody wrote;
-    # silent, a proof is asked: never a silent "do". Trusted, it is done.
-    from domo_core.confirmations.case import PROGRAM_TEXT_ALONE_WORDS
-    from domo_core.confirmations.judge import Judgement, fallback
-    from domo_core.confirmations.models import Confirmation
+    # to stop listening. Stopping one's own listening is undone by turning it on again: natural
+    # access holds with words from outside (part 3.2: the worst a text gets is what anyone does
+    # by hand and undoes), no judge is asked.
     from domo_core.conversation.execution import handle_tool_call
     from domo_core.llm.types import ToolCall
     from domo_core.tools.context import OutsideSource
@@ -1867,45 +1871,36 @@ async def test_a_tools_wake_alone_saying_stop_listening_is_judged_and_a_silent_j
         tool_woke=True,
         woke_by=(doors,),
     )
-    cases = _judge(monkeypatch, fallback("no_model", they_asked=False))
+    asked = silent_judge(monkeypatch)
     stop = ToolCall("s", "voice_stop_listening", "{}")
     record = await handle_tool_call(stop, ctx=ctx, reply_id=reply_id)
-    told = cases[0].as_json()["idea"]["after_outside_words"]
-    assert isinstance(told, str)
-    assert 'the tool "doors", built to reach ["doors.lan:8123 (in the house)"]' in told
-    assert PROGRAM_TEXT_ALONE_WORDS in told
-    assert record.status == "waiting", record.model_result
-    async with session_factory() as reader:
-        [request] = await reader.scalars(select(Confirmation))
-    assert (request.ask, request.asked_by) == ("proof", "judge")
-    _judge(monkeypatch, Judgement("do"))
-    record = await handle_tool_call(stop, ctx=ctx, reply_id=reply_id)
     assert record.status == "done", record.model_result
+    assert asked == []
+    assert await requests_of(session_factory) == []
 
 
 async def test_his_idea_on_a_programs_text_alone_is_judged_and_left_undone_when_silent(
     session_factory, monkeypatch
 ):
-    from domo_core.confirmations.case import NOT_KNOWN_WHICH, PROGRAM_TEXT_ALONE_WORDS
-    from domo_core.confirmations.judge import Judgement, fallback
     from domo_core.conversation.execution import handle_tool_call
 
     alex, dana = await alex_and_dana(session_factory)
     await two_voices(session_factory, alex, dana)
     conversation_id, reply_id = await _alex_s_reply(session_factory, alex)
     ctx = _his_own_turn(replace(context(alex, session_factory), conversation_id=conversation_id))
-    # What a tool gave is in the turn, which tool the code does not know here.
+    # What a tool gave is in the turn.
     ctx.raise_outside_text("tool")
-    cases = _judge(monkeypatch, fallback("no_model", they_asked=False))
+    asked = silent_judge(monkeypatch)
     erase = _erase({"since_minutes": None, "person": "Dana"})
     record = await handle_tool_call(erase, ctx=ctx, reply_id=reply_id)
-    assert len(cases) == 2
-    told = cases[0].as_json()["idea"]["after_outside_words"]
-    assert NOT_KNOWN_WHICH in told and PROGRAM_TEXT_ALONE_WORDS in told
-    assert record.model_result["reason"] == "judge_silent"
+    # The judge reads that words from outside came before it; silent, his idea is not done.
+    [(question, _, _)] = asked
+    assert question.outside_before
+    assert record.status == "refused"
+    assert record.model_result["reason"] == "judge"
     assert len(await prints_of(session_factory)) == 4
     assert await words_left(session_factory, dana) == []
-    _judge(monkeypatch, Judgement("do"))
+    _judge(monkeypatch, Verdict("do"))
     record = await handle_tool_call(erase, ctx=ctx, reply_id=reply_id)
     assert record.status == "done", record.model_result
     assert len(await words_left(session_factory, dana)) == 1
@@ -1944,19 +1939,15 @@ async def test_a_programs_text_beside_a_note_or_their_words_is_judged_on_both_pa
     assert len(await prints_of(session_factory)) == 4
 
 
-async def test_read_me_this_page_then_stop_listening_is_judged_and_a_silent_judge_asks_a_proof(
+async def test_read_me_this_page_then_stop_listening_stops_at_once_and_the_rest_is_judged(
     session_factory, monkeypatch
 ):
     # Alex says "read me this page, then stop listening": a tool of his read the page, so its
-    # text is in the turn beside Alex's words. "Stop listening" is judged, never refused by code;
-    # the judge is told which kind of text is there and that Alex's words are his. Silent, it asks
-    # a proof: never a silent "do".
-    from domo_core.confirmations.case import PROGRAM_TEXT_WORDS
-    from domo_core.confirmations.judge import fallback
-    from domo_core.confirmations.models import Confirmation
+    # text is in the turn beside Alex's words. Never refused by the tool; stopping his own
+    # listening goes at once (natural access holds, part 3.2); what cannot be undone is the
+    # judge's, told that words from outside came before it.
     from domo_core.conversation.execution import handle_tool_call
     from domo_core.llm.types import ToolCall
-    from domo_core.policy import barrier
 
     alex, dana = await alex_and_dana(session_factory)
     await agreed(session_factory, alex, "spoken_phrase")
@@ -1966,53 +1957,24 @@ async def test_read_me_this_page_then_stop_listening_is_judged_and_a_silent_judg
         context(alex, session_factory), conversation_id=conversation_id, domo_message_id=reply_id
     )
     ctx.raise_outside_text("tool")
-    for name, arguments in VOICE_TOOLS_CALLS:
-        described = await TOOLS[name].describe(arguments, ctx.actor, ctx)
-        assert described.whose_judged, name
-        decision = barrier.decide(ctx.actor, described, DEFAULT_POLICY)
-        assert getattr(decision, "judge_identity", False), name
-    cases = _judge(monkeypatch, fallback("no_model", they_asked=False))
+    await read_by_access(ctx)
+    asked = silent_judge(monkeypatch)
     record = await handle_tool_call(
         ToolCall("s", "voice_stop_listening", "{}"), ctx=ctx, reply_id=reply_id
     )
-    # Silent, the judge is asked once more first (``handle_tool_call``).
-    assert len(cases) in (1, 2)
-    told = cases[0].as_json()["idea"]["after_outside_words"]
-    assert all(case.as_json()["idea"]["after_outside_words"] == told for case in cases)
-    assert isinstance(told, str)
-    assert PROGRAM_TEXT_WORDS["tool"] in told
-    assert PROGRAM_TEXT_WORDS["program"] not in told
-    assert "the person's own words" in told
+    assert record.status == "done", record.model_result
+    assert asked == []
+    record = await handle_tool_call(_erase({"since_minutes": None}), ctx=ctx, reply_id=reply_id)
     assert record.status == "waiting", record.model_result
-    async with session_factory() as reader:
-        [request] = await reader.scalars(select(Confirmation))
-    assert (request.ask, request.asked_by) == ("proof", "judge")
+    [(question, _, _)] = asked
+    assert question.outside_before
+    assert len(await prints_of(session_factory)) == 4
 
 
-def test_the_judge_is_told_each_kind_of_outside_text_and_an_unknown_note_together():
-    from domo_core.confirmations.case import (
-        PROGRAM_TEXT_WORDS,
-        UNKNOWN_SOURCE_WORDS,
-        outside_words,
-    )
-
-    assert outside_words(unknown=False, kinds=(), their_words=True) is None
-    assert outside_words(unknown=True, kinds=(), their_words=False) == UNKNOWN_SOURCE_WORDS
-    both = outside_words(unknown=True, kinds=("program", "wake"), their_words=False)
-    assert both is not None
-    assert UNKNOWN_SOURCE_WORDS in both
-    assert PROGRAM_TEXT_WORDS["program"] in both and PROGRAM_TEXT_WORDS["wake"] in both
-    assert PROGRAM_TEXT_WORDS["tool"] not in both
-    assert "the person's own words" not in both
-
-
-async def test_a_plan_keeping_their_words_with_a_silent_judge_asks_a_proof(
-    session_factory, monkeypatch
-):
+async def test_a_plan_keeping_their_words_stops_the_listening_at_once(session_factory, monkeypatch):
     # Review MINOR 3: a plan of Alex's ("stop listening at ten") keeps his words; its time came
-    # with no message. Judged; the judge silent (even its "do" fallback), a proof is asked.
-    from domo_core.confirmations.judge import fallback
-    from domo_core.confirmations.models import Confirmation
+    # with no message. Stopping his own listening goes at once (natural access); what cannot be
+    # undone is the judge's, who reads the words the plan keeps.
     from domo_core.conversation.execution import handle_tool_call
     from domo_core.llm.types import ToolCall
 
@@ -2027,33 +1989,32 @@ async def test_a_plan_keeping_their_words_with_a_silent_judge_asks_a_proof(
         due_plans=(replace(plan, their_words="stop listening at ten"),),
         asked_before=True,
     )
-    cases = _judge(monkeypatch, fallback("no_model", they_asked=True))
+    judge = _judge(monkeypatch, Verdict("ask", reason="it cannot be undone"))
     record = await handle_tool_call(
         ToolCall("p", "voice_stop_listening", "{}"), ctx=due, reply_id=reply_id
     )
-    assert len(cases) >= 1
+    assert record.status == "done", record.model_result
+    assert judge.asked == []
+    record = await handle_tool_call(_erase({"since_minutes": None}), ctx=due, reply_id=reply_id)
     assert record.status == "waiting", record.model_result
-    async with session_factory() as reader:
-        [request] = await reader.scalars(select(Confirmation))
-    assert (request.ask, request.asked_by) == ("proof", "judge")
+    assert len(judge.asked) == 1
+    assert tuple(judge.contexts[-1].words) == ("stop listening at ten",)
+    assert len(await prints_of(session_factory)) == 4
 
 
-async def test_the_judge_is_told_a_note_of_an_unknown_source_is_in_the_turn(
+async def test_a_note_of_an_unknown_source_in_the_turn_is_read_by_access(
     session_factory, monkeypatch
 ):
-    # A wake at Alex's with a note born of a voice nobody knows: the judge reads plainly where the
-    # words not theirs come from. Silent, it asks a proof (the code is not sure the wish is
-    # theirs): nothing is done before it.
-    from domo_core.confirmations.case import UNKNOWN_SOURCE_WORDS
-    from domo_core.confirmations.judge import fallback
-    from domo_core.confirmations.models import Confirmation
+    # A wake at Alex's with a note born of a voice nobody knows: stopping his own listening goes
+    # at once (natural access); what cannot be undone is the judge's, who reads that words from
+    # outside came before it. Silent, it asks Alex first: nothing is done before it.
     from domo_core.conversation.execution import handle_tool_call
     from domo_core.llm.types import ToolCall
 
     alex, dana = await alex_and_dana(session_factory)
     await two_voices(session_factory, alex, dana)
     conversation_id, reply_id = await _alex_s_reply(session_factory, alex)
-    cases = _judge(monkeypatch, fallback("no_model", they_asked=False))
+    asked = silent_judge(monkeypatch)
     ctx = replace(
         context(alex, session_factory, answers=False, told_outside=True, told_unknown=True),
         conversation_id=conversation_id,
@@ -2062,26 +2023,20 @@ async def test_the_judge_is_told_a_note_of_an_unknown_source_is_in_the_turn(
     record = await handle_tool_call(
         ToolCall("s", "voice_stop_listening", "{}"), ctx=ctx, reply_id=reply_id
     )
-    [case] = cases
-    assert case.as_json()["idea"]["after_outside_words"] == UNKNOWN_SOURCE_WORDS
+    assert record.status == "done", record.model_result
+    assert asked == []
+    record = await handle_tool_call(_erase({"since_minutes": None}), ctx=ctx, reply_id=reply_id)
     assert record.status == "waiting", record.model_result
-    async with session_factory() as reader:
-        [request] = await reader.scalars(select(Confirmation))
-    assert (request.ask, request.asked_by) == ("proof", "judge")
-    # A member's note only: the judge reads that words not theirs are in the turn, no more.
-    cases.clear()
-    member = replace(ctx, told_unknown=False)
-    await handle_tool_call(
-        ToolCall("t", "voice_stop_listening", "{}"), ctx=member, reply_id=reply_id
-    )
-    assert cases[0].as_json()["idea"]["after_outside_words"] is True
+    [(question, _, _)] = asked
+    assert question.outside_before
+    [request] = await requests_of(session_factory)
+    assert (request.ask, request.approver_kind, request.concerned_id) == ("yes", "self", None)
+    assert len(await prints_of(session_factory)) == 4
 
 
 async def test_his_idea_fed_by_a_note_of_an_unknown_source_is_judged_and_done_or_not(
     session_factory, monkeypatch
 ):
-    from domo_core.confirmations.case import UNKNOWN_SOURCE_WORDS
-    from domo_core.confirmations.judge import Judgement, fallback
     from domo_core.conversation.execution import handle_tool_call
 
     alex, dana = await alex_and_dana(session_factory)
@@ -2093,16 +2048,18 @@ async def test_his_idea_fed_by_a_note_of_an_unknown_source_is_judged_and_done_or
             conversation_id=conversation_id,
         )
     )
-    # Silent twice: he does nothing for now and asks nobody.
-    cases = _judge(monkeypatch, fallback("no_model", they_asked=False))
+    # Silent: he does nothing for now and asks nobody.
+    asked = silent_judge(monkeypatch)
     erase = _erase({"since_minutes": None, "person": "Dana"})
     record = await handle_tool_call(erase, ctx=ctx, reply_id=reply_id)
-    assert len(cases) == 2
-    assert cases[0].as_json()["idea"]["after_outside_words"] == UNKNOWN_SOURCE_WORDS
-    assert record.model_result["reason"] == "judge_silent"
+    [(question, _, _)] = asked
+    assert question.outside_before
+    assert record.status == "refused"
+    assert record.model_result["reason"] == "judge"
     assert len(await prints_of(session_factory)) == 4
+    assert await requests_of(session_factory) == []
     # The judge finds it sensible: done, and Dana is left a word.
-    _judge(monkeypatch, Judgement("do"))
+    _judge(monkeypatch, Verdict("do"))
     record = await handle_tool_call(erase, ctx=ctx, reply_id=reply_id)
     assert record.status == "done", record.model_result
     assert {person for person, _ in await prints_of(session_factory)} == {str(alex.id)}
@@ -2113,24 +2070,19 @@ async def test_the_persons_own_words_beside_a_note_of_an_unknown_source_are_judg
     session_factory,
 ):
     # Final fix wave C (B review I-3): the person said it in this turn ("stop listening for the
-    # evening") while a note born of a voice nobody knows waits untold: never refused by code, in
-    # this turn or the next; the judge weighs it, told words not theirs are in the turn.
-    from domo_core.policy import barrier
-
+    # evening") while a note born of a voice nobody knows waits untold: never refused by the
+    # tool, in this turn or the next; access decides.
     alex, dana = await alex_and_dana(session_factory)
     await agreed(session_factory, alex, "spoken_phrase")
     await two_voices(session_factory, alex, dana)
     for _turn in range(2):
         ctx = context(alex, session_factory, told_outside=True, told_unknown=True)
         assert ctx.outside_text
-        for name, arguments in VOICE_TOOLS_CALLS:
-            described = await TOOLS[name].describe(arguments, ctx.actor, ctx)
-            assert described.whose_judged, name
-            decision = barrier.decide(ctx.actor, described, DEFAULT_POLICY)
-            assert getattr(decision, "judge_identity", False), name
+        await read_by_access(ctx)
     # An idea of his, in a turn where the person spoke, is weighed by the judge too.
     his = context(alex, session_factory, told_outside=True, told_unknown=True)
     whole = {"since_minutes": None, "person": "Dana"}
     described = await TOOLS["voice_unlearn"].describe(whole, domo_actor(), his)
     assert described.whose_judged
+    assert isinstance(await level0(his, described, domo_actor()), NoRule)
     assert len(await prints_of(session_factory)) == 4

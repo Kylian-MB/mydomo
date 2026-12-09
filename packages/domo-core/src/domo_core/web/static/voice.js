@@ -52,7 +52,6 @@ const CLOSE_ANOTHER_PERSON = 4403;
 const CLOSE_REPLACED = 4409;
 
 const STORE_CHOICE = "domo.voice";
-const STORE_MICROPHONE = "domo.microphone";
 const STORE_RELOAD = "domo.voice.reload";
 
 // The text of each state is a name of the fragment's data-text- attributes.
@@ -104,23 +103,9 @@ function hex(bytes) {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-let ownId = null;
-
-function deviceId() {
-  if (ownId === null) {
-    const kept = stored(STORE_MICROPHONE);
-    if (kept !== null && /^[0-9a-f]{16}$/.test(kept)) {
-      ownId = kept;
-    } else {
-      ownId = hex(crypto.getRandomValues(new Uint8Array(8)));
-      store(STORE_MICROPHONE, ownId);
-    }
-  }
-  return ownId;
-}
-
-// The id the page gives the house: this device's own id and a short hash of the input in use
-// (a headset and a room microphone of one device are two microphones).
+// What the page tells the house of its microphone: a short hash of the input in use (a headset and
+// a room microphone of one device are two microphones). The device's part of the id is the core's:
+// it comes from a secret the core gave this browser, which the page cannot read nor choose.
 async function microphoneName(track) {
   let short = "x";
   try {
@@ -128,9 +113,9 @@ async function microphoneName(track) {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
     short = hex(new Uint8Array(digest).slice(0, 4));
   } catch (error) {
-    // No hash: the id still tells the device.
+    // No hash: the core's part still tells the device.
   }
-  return deviceId() + ":" + short;
+  return short;
 }
 
 // --- what the page says --------------------------------------------------------------------------

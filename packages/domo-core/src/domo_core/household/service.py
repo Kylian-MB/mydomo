@@ -20,7 +20,7 @@ Invitations (decision D3)
 -------------------------
 
 The assistant, the owner, or someone the owner gave the right (inviting is in no role:
-``policy.catalog.PEOPLE_GESTURES``) invites someone with a name and a role (adult, child or guest;
+``actions.catalog.PEOPLE_GESTURES``) invites someone with a name and a role (adult, child or guest;
 never owner) and, for a guest, the number of days they may stay once they have joined
 (``GUEST_DAYS_DEFAULT`` when nothing was said), or no end at all; anyone else stays for good,
 unless an end of their access is asked (days too, their role unchanged). No length is refused by
@@ -146,6 +146,7 @@ from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.grants import end_own_grants
 from domo_core.accounts.models import Account, Person
 from domo_core.accounts.passkey_models import PasskeyCredential
 from domo_core.accounts.passwords import MIN_PASSWORD_LENGTH
@@ -157,14 +158,13 @@ from domo_core.confirmations.models import Confirmation
 from domo_core.devices.service import forget_devices_of
 from domo_core.household import nicknames
 from domo_core.household.models import Invitation, InvitationKind, Successor
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.models import Provider, ProviderUser
 from domo_core.llm.types import JsonObject
 from domo_core.people.directives import directives_now, for_someone_new, under_directive
 from domo_core.people.models import OwnerDirective, PersonLink
 from domo_core.people.owners_rules import former_rules, is_the_owner_now
 from domo_core.people.reach import known_records
-from domo_core.policy.rights import pause_personal_rights, pause_rights_and_audit
-from domo_core.policy.settings import load_policy_settings
 from domo_core.prompts import OwnershipNote
 from domo_core.text import InvalidDisplayName, display_name_value, is_plain_line, name_key
 from domo_core.tools.context import InvalidArguments
@@ -940,7 +940,7 @@ async def give_link_again(
 
     The row is locked and checked again: ``InvitationUnavailable`` when it was used, cancelled or
     has expired meanwhile. Who may ask for it is the barrier's business (the rights of inviting:
-    ``policy.catalog.RIGHTS_OF``). Flushed, not committed."""
+    ``actions.catalog.RIGHTS_OF``). Flushed, not committed."""
     locked = await session.execute(
         select(Invitation)
         .where(Invitation.id == invitation_id)
@@ -1432,8 +1432,8 @@ async def disable(
     ``gone`` (``people.records.remove`` is the one that moves it on to ``withdrawn`` when the
     owner withdrew the access), their account, if they have one, is disabled (they are not
     deleted, nor is anything they wrote), every session of theirs ends, their requests that wait
-    for a yes are refused (nobody can approve them any more) and the rights the owner gave them
-    themselves are paused (``policy.rights.pause_rights_and_audit``: the audit entry
+    for a yes are refused (nobody can approve them any more) and the grants given to them
+    themselves end (``access.grants.end_own_grants``: the audit entry
     ``rights.paused`` says whose and how many, ``by`` being its actor, as for the removal's own
     entry). The tools Domo made stay: they are his; what was set to launch for them waits until
     they come back (``madetools.triggers``). What was done, in numbers. Flushed, not committed."""
@@ -1447,7 +1447,7 @@ async def disable(
     await forget_devices_of(session, person.id, now)
     refused = await refuse_requests_of(session, person.id, now, by=by)
     actor = f"person:{by}" if isinstance(by, UUID) else by
-    paused = await pause_rights_and_audit(session, person.id, now, actor=actor)
+    paused = await end_own_grants(session, person.id, now, actor=actor)
     await session.flush()
     return Removed(requests_refused=refused, rights_paused=paused)
 
@@ -1710,10 +1710,9 @@ async def accept_return(
     (``guest_days`` from ``now`` when it has days, else none) and the display name are the
     link's; the password is replaced; their passkeys are deleted (they may add new ones); every
     session of theirs ends, and the requests of theirs that waited for a yes
-    are refused: of the old access, nothing is left. The rights the owner had given to them
-    (not to their role) that are still in force are paused
-    (``policy.rights.pause_rights_and_audit``; most were paused when they left): they no longer
-    count until the owner gives them back, and when there were some the audit entry
+    are refused: of the old access, nothing is left. The grants given to them (not to their
+    role) that are still in force end (``access.grants.end_own_grants``; most ended when they
+    left): whoever may give them gives them again, and when there were some the audit entry
     ``rights.paused`` says whose and how many. The link is marked accepted. Their username and
     everything they wrote stay. Returns the person. Flushed, not committed: after an exception the
     caller rolls back."""
@@ -1831,7 +1830,7 @@ async def accept_return(
     invitation.accepted_at = now
     invitation.accepted_person_id = person.id
     await session.flush()
-    await pause_rights_and_audit(session, person.id, now)
+    await end_own_grants(session, person.id, now)
     return person
 
 
@@ -1939,7 +1938,7 @@ async def transfer_ownership(
         .execution_options(synchronize_session=False)
     )
     moved = len(rerouted.all())
-    paused = await pause_personal_rights(session, new_id, now)
+    paused = await end_own_grants(session, new_id, now, actor="")
     left = await off_the_successors(session, new_id)
     # Not at the top: ``people.merge`` reads this module. A voice that came to the new owner with a
     # merge goes back to its record: never heard as the owner's.

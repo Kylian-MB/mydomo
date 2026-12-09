@@ -43,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.audit.log import append_audit
 from domo_core.db import SessionFactory
+from domo_core.household.settings import load_policy_settings
 from domo_core.madetools.build_writes import kind_opened, made_current, tool_added
 from domo_core.madetools.checks import CheckDeps, CheckReport, check
 from domo_core.madetools.handover import AskingTool, wake_for
@@ -56,7 +57,6 @@ from domo_core.madetools.risks import (
 from domo_core.madetools.service import build_in_progress, count_wake, fingerprint
 from domo_core.madetools.settings import InvalidSetting, starts, value
 from domo_core.madetools.settings import check as checked_settings
-from domo_core.policy.settings import load_policy_settings
 from domo_core.sandbox_client import SandboxUnavailable
 from domo_core.upkeep import UpkeepPass
 

@@ -32,11 +32,12 @@ here.
   conversation, with nothing said before.
 
 Only what exists on the product before this piece too is used, so that the same script measures
-it as it is (checked by reading the code of 4aeca85: the imports of ``IN_THE_CORE``, ``ROLES``
-of ``policy.roles``, ``output_bytes`` among the settings a tool carries, and a ``Person`` made
-of a name and a role). The one role named is that of the person of a pass, here and not in the
-core's code: the owner is the one person the house has when it is seeded, and the tool is open
-to every role the code lists. Never part of an installation.
+it as it is (checked by reading the code of 4aeca85: the imports of ``IN_THE_CORE``,
+``output_bytes`` among the settings a tool carries, and a ``Person`` made of a name and a role).
+The one role named is that of the person of a pass, here and not in the core's code: the owner
+is the one person the house has when it is seeded, and no role is listed on the tool (since step
+3, launched for the person of a pass, it is theirs: natural access; before it, this seed listed
+every role on it). Never part of an installation.
 """
 
 import json
@@ -47,6 +48,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
 import httpx
+from playwright.sync_api import Error as PageError
 from playwright.sync_api import Page, expect
 
 OWNER_NAME: Final = "Alex"
@@ -261,7 +263,6 @@ from domo_core.madetools.models import ActionKind, MadeTool, MadeToolVersion
 from domo_core.madetools.risks import kept_operations, read_operations
 from domo_core.madetools.service import fingerprint
 from domo_core.outward.service import PLACE, ask_account, bindings_of, open_address
-from domo_core.policy.roles import ROLES
 from domo_core.proofs.service import agree
 
 GIVEN = json.loads(sys.argv[1])
@@ -342,7 +343,6 @@ async def house(factory, gatekeeper):
             ActionKind(
                 action_type="made." + GIVEN["tool"],
                 physical=True,
-                default_roles=list(ROLES),
                 description=GIVEN["kind_description"],
             )
         )
@@ -477,7 +477,20 @@ def first_setup(page: Page, stack: Stack, *, kind: str, key: str, password: str)
     expect(field).to_be_editable(timeout=FORM_TIMEOUT_MS)
     type_the_key(field, key)
     vault.locator("button[type=submit]").click()
-    page.wait_for_url("**/chat", timeout=PAGE_TIMEOUT_MS)
+    landed(page, "**/chat")
+
+
+def landed(page: Page, url: str, tries: int = 3) -> None:
+    """``page`` waited for until it is at ``url``: a navigation the page replaces by another on
+    the way (the vault's form, then the chat) is aborted, and waited past, ``tries`` times."""
+    for _ in range(tries - 1):
+        try:
+            page.wait_for_url(url, timeout=PAGE_TIMEOUT_MS)
+            return
+        except PageError as error:
+            if "ERR_ABORTED" not in str(error):
+                raise
+    page.wait_for_url(url, timeout=PAGE_TIMEOUT_MS)
 
 
 def in_the_core(

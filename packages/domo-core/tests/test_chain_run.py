@@ -1,7 +1,8 @@
-"""Chains of actions after the yes (spec 4.3, 4.4 and 8): the steps run one by one, in order, each
-described again and put through the barrier in its turn, with the rule of the chain for the rights
-(the role and the own rights the person had when they asked still count, as long as only the chain
-changed them); the facts, and so the fixed refusals of the tools, are always those of the moment.
+"""Chains of actions after the yes (spec 4.3, 4.4 and 8; design of step 3, part 3.8): the steps run
+one by one, in order, each described again and read again in its turn with the facts of the ask (the
+role the person had when they asked still counts, as long as only the chain changed it): only the
+base and a lock set meanwhile hold a step back then; the facts, and so the fixed refusals of the
+tools, are always those of the moment.
 The first step that fails stops the chain, and what was done stays done: Domo may continue the
 rest under the same yes (``chain_continue``) while the request lives.
 
@@ -24,6 +25,8 @@ from chat_support import ChatPilot, confirmation_cards, dump, status_of
 from domo_common.i18n import t
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.chat.agent import ActionRecord
 from domo_core.confirmations.chain import STOPPED_AT_ONCE_DETAIL, STOPPED_DETAIL
 from domo_core.confirmations.service import DecideOutcome, decide_confirmation, requester_context
@@ -31,14 +34,12 @@ from domo_core.confirmations.steps import mark_step
 from domo_core.household.models import Invitation
 from domo_core.household.service import disable
 from domo_core.household.succession import list_successors
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.tools.context import ToolContext, ToolOutcome
 from domo_core.tools.registry import TOOLS
 from domo_core.web.deps import get_tool_registry
 from fakes import FakeChatModel
-from sqlalchemy import select, text, update
-from test_spending import add_key
+from sqlalchemy import select, update
+from support_batch1 import ASK, add_key, judged_for
 from web_support import audit_entries
 
 TOOL = "do_in_order"
@@ -136,9 +137,10 @@ async def bring_back(session_factory: Any, person: Person) -> None:
 
 
 async def test_the_owner_leaves_in_one_sentence(
-    owner_chat, adult_member, person_row, audit_actions, count_owners
+    owner_chat, adult_member, person_row, audit_actions, count_owners, session_factory
 ):  # spec 10.1
-    reply = await owner_chat.say_with_tool(TOOL, DEPARTURE)
+    await judged_for(session_factory, owner_chat.person, "household.transfer_ownership")
+    reply = await owner_chat.say_with_tool(TOOL, DEPARTURE, judge=ASK)
     assert (await owner_chat.confirm_last(reply)).status == "executed"
     assert (await person_row(adult_member.person)).role == "owner"
     old = await person_row(owner_chat.person)
@@ -149,11 +151,19 @@ async def test_the_owner_leaves_in_one_sentence(
 
 
 async def test_the_owner_hands_the_role_over_then_leaves_with_household_leave(
-    owner_chat, adult_member, person_row, audit_actions, count_owners, last_audit_entry
+    owner_chat,
+    adult_member,
+    person_row,
+    audit_actions,
+    count_owners,
+    last_audit_entry,
+    session_factory,
 ):  # spec 5.9, 8.4: the owner never leaves, but the first step makes them an adult
+    await judged_for(session_factory, owner_chat.person, "household.transfer_ownership")
     reply = await owner_chat.say_with_tool(
         TOOL,
         chain(("household_transfer_ownership", {"person": "Alex"}), ("household_leave", {})),
+        judge=ASK,
     )
     assert reply.actions == [{"tool": TOOL, "status": "waiting"}]
     assert (await owner_chat.confirm_last(reply)).status == "executed"
@@ -168,8 +178,15 @@ async def test_the_owner_hands_the_role_over_then_leaves_with_household_leave(
 
 
 async def test_the_owner_makes_someone_an_adult_hands_the_role_over_and_leaves_in_one_chain(
-    owner_chat, child_member, person_row, count_owners, audit_actions, confirmation_status
+    owner_chat,
+    child_member,
+    person_row,
+    count_owners,
+    audit_actions,
+    confirmation_status,
+    session_factory,
 ):  # spec 8.4
+    await judged_for(session_factory, owner_chat.person, "household.change_role")
     reply = await owner_chat.say_with_tool(
         TOOL,
         chain(
@@ -177,17 +194,14 @@ async def test_the_owner_makes_someone_an_adult_hands_the_role_over_and_leaves_i
             ("household_transfer_ownership", {"person": "Sam"}),
             ("household_remove", {"person": "Owner"}),
         ),
-        judge="explicit_yes: a big step",
+        judge=ASK,
     )
     cid = reply.pending_confirmation_id
-    # The judge asks a firm yes of this chain (nothing asks one by default, 2026-11-15): the
-    # button or "I confirm"; a plain yes is not enough.
-    owner_chat.use_model(FakeChatModel(["Il faut le bouton, ou « je confirme »."]))
-    await owner_chat.say("oui")
     assert await confirmation_status(cid) == "pending"
     assert (await person_row(child_member.person)).role == "child"
+    # The judge asks a yes of this chain: the owner's own words give it.
     owner_chat.use_model(FakeChatModel(["C'est fait."]))
-    await owner_chat.say("je confirme")
+    await owner_chat.say("oui")
     assert await confirmation_status(cid) == "executed"
     assert (await person_row(child_member.person)).role == "owner"
     old = await person_row(owner_chat.person)
@@ -204,6 +218,7 @@ async def test_the_owner_makes_someone_an_adult_hands_the_role_over_and_leaves_i
 async def test_cancelling_and_inviting_again_in_one_chain_makes_the_new_invitation(
     owner_chat, invite_for_test, count_invitations, session_factory, confirmation_status
 ):
+    await judged_for(session_factory, owner_chat.person, "household.cancel_invitation")
     old = await invite_for_test("Dana", "guest")
     reply = await owner_chat.say_with_tool(
         TOOL,
@@ -211,6 +226,7 @@ async def test_cancelling_and_inviting_again_in_one_chain_makes_the_new_invitati
             ("household_cancel_invitation", {"display_name": "Dana"}),
             ("household_invite", {"display_name": "Dana", "role": "adult"}),
         ),
+        judge=ASK,
     )
     assert (await owner_chat.confirm_last(reply)).status == "executed"
     assert await confirmation_status(reply.pending_confirmation_id) == "executed"
@@ -223,6 +239,32 @@ async def test_cancelling_and_inviting_again_in_one_chain_makes_the_new_invitati
     assert invitations[old.id].cancelled_at is not None
     (new,) = [i for i in invitations.values() if i.cancelled_at is None]
     assert new.id != old.id and new.role == "adult" and new.accepted_at is None
+
+
+async def test_an_invitation_a_chain_makes_counts_in_a_lock_with_a_number_of_times(
+    owner_chat, count_invitations, session_factory
+):
+    # Review-3 X10: one invitation a day for the owner, set on himself. A chain of two: the first
+    # is done and counted, the second is held by the lock, as two calls would be.
+    from domo_core.access.grants import Bounds, On, set_lock
+
+    owner = owner_chat.person
+    async with session_factory() as writer:
+        await set_lock(
+            writer, actor_of(owner), On("person", owner.id), "type", "household.invite",
+            "one a day", Bounds(times=1, per="day"),
+        )  # fmt: skip
+        await writer.commit()
+    reply = await owner_chat.say_with_tool(
+        TOOL,
+        chain(
+            ("household_invite", {"display_name": "Tom", "role": "guest", "guest_days": 1}),
+            ("household_invite", {"display_name": "Paul", "role": "guest", "guest_days": 1}),
+        ),
+    )
+    if reply.pending_confirmation_id is not None:
+        await owner_chat.confirm_last(reply)
+    assert await count_invitations() == 1
 
 
 async def test_a_chain_of_free_steps_runs_at_once_in_order(
@@ -257,9 +299,10 @@ async def test_a_chain_of_free_steps_runs_at_once_in_order(
 
 
 async def test_someone_elses_yes_leaves_the_link_of_the_invitation_to_the_one_who_asked(
-    adult_chat, owner_chat, grant
+    adult_chat, owner_chat, lock_access
 ):
-    await grant("household.invite", person=adult_chat.person, access="allow", approver="owner")
+    # The owner's "ask me first" on Alex's invitations: the chain waits for his yes.
+    await lock_access("household.invite", person=adult_chat.person, ask_me_first=True)
     reply = await adult_chat.say_with_tool(
         TOOL,
         chain(
@@ -282,13 +325,15 @@ async def test_someone_elses_yes_leaves_the_link_of_the_invitation_to_the_one_wh
 async def test_every_link_a_chain_makes_waits_behind_its_own_button_for_the_one_who_asked(
     owner_chat, adult_member, chat_server, session_factory, stored_text, count_invitations
 ):  # spec 8.6
+    await judged_for(session_factory, owner_chat.person, "household.bring_back")
     await remove(session_factory, adult_member.person, owner_chat.clock)
     reply = await owner_chat.say_with_tool(
         TOOL,
         chain(
             ("household_bring_back", {"person": "Alex", "role": "adult"}),
-            ("household_invite", {"display_name": "Léa", "role": "adult"}),
+            ("household_invite", {"display_name": "Paul", "role": "adult"}),
         ),
+        judge=ASK,
     )
     card = await owner_chat.confirm_last(reply)
     # No link is shown at once in a chain, even to the one who asked: each step leaves its own
@@ -318,13 +363,15 @@ async def test_every_link_a_chain_makes_waits_behind_its_own_button_for_the_one_
 async def test_the_buttons_of_a_chain_decided_in_words_are_on_one_card_of_the_page(
     owner_chat, adult_member, session_factory, confirmation_status
 ):  # final review M1: a button pressed twice answers 410 the second time
+    await judged_for(session_factory, owner_chat.person, "household.bring_back")
     await remove(session_factory, adult_member.person, owner_chat.clock)
     reply = await owner_chat.say_with_tool(
         TOOL,
         chain(
             ("household_bring_back", {"person": "Alex", "role": "adult"}),
-            ("household_invite", {"display_name": "Léa", "role": "adult"}),
+            ("household_invite", {"display_name": "Paul", "role": "adult"}),
         ),
+        judge=ASK,
     )
     cid = reply.pending_confirmation_id
     owner_chat.use_model(FakeChatModel(["C'est fait : chaque lien est derrière son bouton."]))
@@ -339,10 +386,11 @@ async def test_the_buttons_of_a_chain_decided_in_words_are_on_one_card_of_the_pa
 
 
 async def test_the_buttons_of_a_chain_are_the_requesters_only(
-    adult_chat, owner_chat, grant, steps_rows
+    adult_chat, owner_chat, lock_access, steps_rows
 ):
     alex = adult_chat.person
-    await grant("household.invite", person=alex, access="allow")
+    # The owner's "ask me first" on Alex's invitations: the chain waits for his yes.
+    await lock_access("household.invite", person=alex, ask_me_first=True)
     reply = await adult_chat.say_with_tool(
         TOOL,
         chain(
@@ -352,28 +400,26 @@ async def test_the_buttons_of_a_chain_are_the_requesters_only(
         ),
     )
     cid = reply.pending_confirmation_id
-    # The owner now wants to say yes to Alex's notes: the chain waits for the owner once both
-    # invitations are made.
-    await grant("note.leave", person=alex, approver="owner")
-    assert (await adult_chat.confirm_last(reply)).status == "approver_changed"
-    assert steps_of_rows(await steps_rows(cid)) == [(0, "done"), (1, "done"), (2, "planned")]
-    # The owner sees the chain in the approvals, with its steps done, but not their buttons.
+    # The owner sees the chain in the approvals; his yes runs it, and shows him no button.
     approvals = (await owner_chat.get("/approvals")).text
     assert str(cid) in approvals and 'data-action="show-link"' not in approvals
     answer = await owner_chat.post(f"/confirmations/{cid}/approve")
     assert status_of(answer) == "executed" and 'data-action="show-link"' not in answer.text
+    assert steps_of_rows(await steps_rows(cid)) == [(0, "done"), (1, "done"), (2, "done")]
     assert [step for step, _ in link_buttons((await adult_chat.get("/chat")).text)] == [1, 2]
 
 
 async def test_the_key_form_of_a_chain_opens_from_its_button_for_the_one_who_asked(
-    owner_chat, adult_chat, gk_mock, confirmation_status
+    owner_chat, adult_chat, gk_mock, confirmation_status, session_factory
 ):
+    await judged_for(session_factory, owner_chat.person, "policy.update")
     reply = await owner_chat.say_with_tool(
         TOOL,
         chain(
             ("policy_update", {"key": "confirmation_max_lifetime_hours", "value": 48}),
             ("model_rekey", {}),
         ),
+        judge=ASK,
     )
     cid = reply.pending_confirmation_id
     owner_chat.use_model(FakeChatModel(["C'est fait : le formulaire est derrière son bouton."]))
@@ -391,7 +437,7 @@ async def test_the_key_form_of_a_chain_opens_from_its_button_for_the_one_who_ask
 
 
 async def test_a_free_chain_leaves_its_links_behind_buttons_too(
-    owner_chat, grant, count_invitations, count_confirmations
+    owner_chat, count_invitations, count_confirmations
 ):
     reply = await owner_chat.say_with_tool(
         TOOL,
@@ -420,8 +466,9 @@ async def test_a_free_chain_leaves_its_links_behind_buttons_too(
 
 
 async def test_a_chain_cannot_hand_the_role_over_twice(
-    owner_chat, adult_member, add_member, steps_rows, person_row
+    owner_chat, adult_member, add_member, steps_rows, person_row, session_factory
 ):  # spec 10.1, variant
+    await judged_for(session_factory, owner_chat.person, "household.transfer_ownership")
     # With an account: whoever gets the owner's role has one (else refused before any yes).
     tom = await add_member("Tom", "adult", username="tom")
     reply = await owner_chat.say_with_tool(
@@ -430,6 +477,7 @@ async def test_a_chain_cannot_hand_the_role_over_twice(
             ("household_transfer_ownership", {"person": "Alex"}),
             ("household_transfer_ownership", {"person": "Tom"}),
         ),
+        judge=ASK,
     )
     assert (await owner_chat.confirm_last(reply)).status == "failed"
     assert (await person_row(adult_member.person)).role == "owner"
@@ -439,37 +487,41 @@ async def test_a_chain_cannot_hand_the_role_over_twice(
     assert rows[1].result is not None and rows[1].result["reason"] == "no_longer_possible"
 
 
-async def test_a_right_someone_else_took_away_before_the_yes_applies(
-    adult_chat, owner_member, grant, revoke_right, steps_rows, count_invitations, count_notes
+async def test_a_lock_set_before_the_yes_applies(
+    adult_chat, owner_chat, lock_access, steps_rows, count_invitations, count_notes, session_factory
 ):  # spec 10.3
-    right = await grant("household.invite", person=adult_chat.person, access="allow")
+    alex = adult_chat.person
+    await judged_for(session_factory, alex, "household.invite")
     reply = await adult_chat.say_with_tool(
         TOOL,
         chain(
             ("household_invite", {"display_name": "Jo", "role": "adult"}),
             ("note_leave", {"recipient": "Owner", "text": "Jo arrive."}),
         ),
+        judge=ASK,
     )
     assert reply.model_results[-1]["status"] == "waiting_for_confirmation"
-    await revoke_right(right)
-    # An adult invites by default: taking it away is saying no.
-    await grant("household.invite", person=adult_chat.person, access="deny")
-    assert (await adult_chat.confirm_last(reply)).status == "failed"
-    rows = await steps_rows(reply.pending_confirmation_id)
+    # The owner keeps Alex from inviting before he says yes: the lock wins at the run.
+    await lock_access("household.invite", person=alex)
+    cid = reply.pending_confirmation_id
+    assert status_of(await owner_chat.post(f"/confirmations/{cid}/approve")) == "failed"
+    rows = await steps_rows(cid)
     assert steps_of_rows(rows) == [(0, "failed"), (1, "stopped")]
     assert rows[0].result is not None and rows[0].result["reason"] == "not_allowed"
     assert await count_invitations() == 0 and await count_notes() == 0
 
 
 async def test_the_chains_rule_does_not_reach_past_the_fixed_refusals(
-    owner_chat, adult_member, person_row, steps_rows
+    owner_chat, adult_member, person_row, steps_rows, session_factory
 ):  # spec 10.4
+    await judged_for(session_factory, owner_chat.person, "household.transfer_ownership")
     reply = await owner_chat.say_with_tool(
         TOOL,
         chain(
             ("household_transfer_ownership", {"person": "Alex"}),
             ("household_change_role", {"person": "Alex", "role": "adult"}),
         ),
+        judge=ASK,
     )
     rows = await steps_rows(reply.pending_confirmation_id)
     # Alex is an adult when the chain is asked for: the second step is checked in its turn.
@@ -485,6 +537,7 @@ async def test_the_chains_rule_does_not_reach_past_the_fixed_refusals(
 async def test_what_the_owner_asked_as_owner_still_passes_after_the_transfer(
     owner_chat, adult_member, current_settings, session_factory, live_clock
 ):  # the owner's choice (a), 1 November
+    await judged_for(session_factory, owner_chat.person, "household.transfer_ownership")
     reply = await owner_chat.say_with_tool(
         TOOL,
         chain(
@@ -492,6 +545,7 @@ async def test_what_the_owner_asked_as_owner_still_passes_after_the_transfer(
             ("policy_update", {"key": "confirmation_max_lifetime_hours", "value": 48}),
             ("successors_set", {"successors": [{"name": "Paul", "relation": "my brother"}]}),
         ),
+        judge=ASK,
     )
     assert (await owner_chat.confirm_last(reply)).status == "executed"
     assert (await current_settings()).max_lifetime == timedelta(hours=48)
@@ -500,35 +554,14 @@ async def test_what_the_owner_asked_as_owner_still_passes_after_the_transfer(
     assert [place.name for place in listed] == ["Paul"]
 
 
-async def test_the_decision_of_each_step_is_audited_for_the_role_it_was_judged_with(
-    owner_chat, adult_member, session_factory
-):
-    reply = await owner_chat.say_with_tool(TOOL, DEPARTURE)
-    assert (await owner_chat.confirm_last(reply)).status == "executed"
-    async with session_factory() as reader:
-        entries = [
-            entry
-            for entry in await audit_entries(reader)
-            if entry.action == "policy.decision" and entry.details["tool"] != TOOL
-        ]
-    assert [entry.details["tool"] for entry in entries] == [
-        "household_transfer_ownership",
-        "household_remove",
-    ]
-    # Removed as an adult, the old owner would have been refused: the step was judged for the
-    # owner they were when they asked.
-    for entry in entries:
-        assert entry.actor == f"person:{owner_chat.person.id}"
-        assert (entry.details["decision"], entry.details["reason"]) == ("allow", None)
-
-
 # --- a step that fails, and the rest (spec 4.4) --------------------------------------------------
 
 
 async def stopped_chain(owner_chat: ChatPilot, adult: Person) -> tuple[uuid.UUID, Any]:
-    """The owner's chain [Sam an adult, remove Alex, a note for Sam], Alex removed by someone
-    else between the request and the yes, then the owner's yes: the request, and the record of
-    what ran."""
+    """The owner's chain [Sam an adult, remove Alex, a note for Sam], which the judge asks his yes
+    for, Alex removed by someone else between the request and the yes, then the owner's yes: the
+    request, and the record of what ran."""
+    await judged_for(owner_chat.server.session_factory, owner_chat.person, "household.remove")
     reply = await owner_chat.say_with_tool(
         TOOL,
         chain(
@@ -536,6 +569,7 @@ async def stopped_chain(owner_chat: ChatPilot, adult: Person) -> tuple[uuid.UUID
             ("household_remove", {"person": "Alex"}),
             ("note_leave", {"recipient": "Sam", "text": "x"}),
         ),
+        judge=ASK,
     )
     cid = reply.pending_confirmation_id
     assert cid is not None
@@ -575,6 +609,7 @@ async def test_domo_continues_a_stopped_chain_under_the_same_yes(
     confirmation_status,
     last_audit_entry,
     person_row,
+    session_factory,
 ):
     cid, _ = await stopped_chain(owner_chat, adult_member.person)
     # Nobody else continues it.
@@ -632,13 +667,16 @@ async def test_a_step_whose_record_fails_ends_the_run_and_never_runs_again(
     steps_rows,
     stored_notes,
     confirmation_status,
+    session_factory,
 ):
+    await judged_for(session_factory, owner_chat.person, "household.change_role")
     reply = await owner_chat.say_with_tool(
         TOOL,
         chain(
             ("household_change_role", {"person": "Sam", "role": "adult"}),
             ("note_leave", {"recipient": "Sam", "text": "x"}),
         ),
+        judge=ASK,
     )
     cid = reply.pending_confirmation_id
     assert cid is not None
@@ -677,7 +715,9 @@ async def test_a_hand_over_checked_in_its_turn_still_counts_when_the_chain_is_co
     person_row,
     current_settings,
     confirmation_status,
+    session_factory,
 ):
+    await judged_for(session_factory, owner_chat.person, "household.change_role")
     # Sam is a child when the chain is asked for: handing Sam the role is checked in its turn.
     # The owner asked for the last step as owner, and only the chain took that role.
     reply = await owner_chat.say_with_tool(
@@ -688,6 +728,7 @@ async def test_a_hand_over_checked_in_its_turn_still_counts_when_the_chain_is_co
             ("household_remove", {"person": "Alex"}),
             ("policy_update", {"key": "confirmation_max_lifetime_hours", "value": 48}),
         ),
+        judge=ASK,
     )
     cid = reply.pending_confirmation_id
     assert cid is not None
@@ -731,160 +772,19 @@ async def test_a_stopped_chain_expires_with_its_request(
 # --- whose yes (spec 4.3.4, Ruling R27) ----------------------------------------------------------
 
 
-async def test_a_chain_waits_for_a_stricter_yes_when_a_right_changed_in_between(
-    adult_chat,
-    owner_chat,
-    grant,
-    revoke_right,
-    steps_rows,
-    count_notes,
-    count_invitations,
-    session_factory,
-):
-    alex = adult_chat.person
-    right = await grant("household.invite", person=alex, access="allow")
-    reply = await adult_chat.say_with_tool(
-        TOOL,
-        chain(
-            ("note_leave", {"recipient": "Owner", "text": "Jo arrive."}),
-            ("household_invite", {"display_name": "Jo", "role": "guest"}),
-        ),
-    )
-    assert reply.model_results[-1]["by"] == "you"
-    cid = reply.pending_confirmation_id
-    # The owner now wants to say yes to Alex's invitations.
-    await revoke_right(right)
-    await grant("household.invite", person=alex, access="allow", approver="owner")
-    assert (await adult_chat.confirm_last(reply)).status == "approver_changed"
-    assert steps_of_rows(await steps_rows(cid)) == [(0, "done"), (1, "planned")]
-    async with session_factory() as reader:
-        found = await reader.execute(
-            text("SELECT status, approver_kind FROM confirmations WHERE id = :id"), {"id": cid}
-        )
-        assert tuple(found.one()) == ("pending", "owner")
-    assert await count_notes() == 1 and await count_invitations() == 0
-    # Alex's button no longer decides it; the owner's does, and the rest runs.
-    assert status_of(await adult_chat.post(f"/confirmations/{cid}/approve")) == "not_yours"
-    assert status_of(await owner_chat.post(f"/confirmations/{cid}/approve")) == "executed"
-    assert steps_of_rows(await steps_rows(cid)) == [(0, "done"), (1, "done")]
-    assert await count_notes() == 1 and await count_invitations() == 1
-
-
-async def test_a_chain_that_waits_again_after_its_invitation_leaves_the_link_behind_its_button(
-    adult_chat, owner_chat, grant, steps_rows, count_invitations, count_notes
-):
-    alex = adult_chat.person
-    await grant("household.invite", person=alex, access="allow")
-    reply = await adult_chat.say_with_tool(
-        TOOL,
-        chain(
-            ("household_invite", {"display_name": "Jo", "role": "guest"}),
-            ("note_leave", {"recipient": "Owner", "text": "Jo arrive."}),
-        ),
-    )
-    cid = reply.pending_confirmation_id
-    # The owner now wants to say yes to Alex's notes: the chain waits for the owner after the
-    # invitation, which Alex's yes made.
-    await grant("note.leave", person=alex, approver="owner")
-    card = await adult_chat.confirm_last(reply)
-    assert card.status == "approver_changed"
-    assert steps_of_rows(await steps_rows(cid)) == [(0, "done"), (1, "planned")]
-    assert await count_invitations() == 1 and await count_notes() == 0
-    # The link waits behind the button of its step, on Alex's card: it is never shown at once.
-    assert card.invitation_token is None
-    assert [step for step, _ in link_buttons(card.html)] == [1]
-    # The owner's yes runs the rest; the owner is shown no link and no button.
-    answer = await owner_chat.post(f"/confirmations/{cid}/approve")
-    assert status_of(answer) == "executed" and "/invite/" not in answer.text
-    assert 'data-action="show-link"' not in answer.text
-    assert await count_invitations() == 1 and await count_notes() == 1
-
-
-async def test_a_chain_that_waits_again_or_is_refused_keeps_the_buttons_of_the_steps_done(
-    child_chat, adult_chat, owner_chat, grant, steps_rows, count_invitations, confirmation_status
-):
-    sam = child_chat.person
-    await grant("household.invite", person=sam, access="allow")
-    reply = await child_chat.say_with_tool(
-        TOOL,
-        chain(
-            ("household_invite", {"display_name": "Jo", "role": "guest"}),
-            ("note_leave", {"recipient": "Owner", "text": "Jo arrive."}),
-        ),
-    )
-    cid = reply.pending_confirmation_id
-    assert reply.model_results[-1]["by"] == "an adult"
-    # The owner now wants to say yes to Sam's notes: Alex's yes makes the invitation (its link
-    # is Sam's, behind a button on Sam's card), then the chain waits for the owner.
-    await grant("note.leave", person=sam, approver="owner")
-    answer = await adult_chat.post(f"/confirmations/{cid}/approve")
-    assert status_of(answer) == "approver_changed"
-    assert "/invite/" not in answer.text and 'data-action="show-link"' not in answer.text
-    assert steps_of_rows(await steps_rows(cid)) == [(0, "done"), (1, "planned")]
-    assert await count_invitations() == 1
-    # While it waits for the owner, the button of the step done is on Sam's card, and Sam's only.
-    assert [step for step, _ in link_buttons((await child_chat.get("/chat")).text)] == [1]
-    # The owner says no: what was done stays done, and so does its button, which still works. The
-    # card says that the rest was refused, not that nothing was done.
-    answer = await owner_chat.post(f"/confirmations/{cid}/refuse")
-    assert status_of(answer) == "refused" and 'data-action="show-link"' not in answer.text
-    assert await confirmation_status(cid) == "refused"
-    page = (await child_chat.get("/chat")).text
-    assert t("confirmation.card.refused.rest", "en") in page
-    assert t("confirmation.card.refused", "en") not in page
-    ((step, invitation),) = link_buttons(page)
-    assert step == 1
-    shown = await child_chat.post(f"/invitations/{invitation}/link")
-    assert shown.status_code == 200 and "/invite/" in shown.text
-
-
-async def test_the_key_button_of_a_chain_that_waits_again_still_opens_the_form(
-    adult_chat, owner_chat, grant, gk_mock, steps_rows, session_factory
-):
-    alex = adult_chat.person
-    await grant("model.rekey", person=alex, access="allow")
-    # Only the one who gave a key gives it again: Alex's own key (0.6.0).
-    alex_key = (await add_key(session_factory, alex.id)).id
-    reply = await adult_chat.say_with_tool(
-        TOOL,
-        chain(
-            ("model_rekey", {}),
-            ("note_leave", {"recipient": "Owner", "text": "La clé est changée."}),
-        ),
-    )
-    cid = reply.pending_confirmation_id
-    # The owner now wants to say yes to Alex's notes: the chain waits for the owner after the form
-    # is left on Alex's card, and the yes Alex gave is no longer kept on the request.
-    await grant("note.leave", person=alex, approver="owner")
-    card = await adult_chat.confirm_last(reply)
-    assert card.status == "approver_changed"
-    assert steps_of_rows(await steps_rows(cid)) == [(0, "done"), (1, "planned")]
-    async with session_factory() as reader:
-        found = await reader.execute(
-            text("SELECT decided_by, decided_at FROM confirmations WHERE id = :id"), {"id": cid}
-        )
-        assert tuple(found.one()) == (None, None)
-    url = f"/chat/key/{alex_key}/form?confirmation={cid}"
-    assert rekey_buttons(card.html) == [url] and not gk_mock.secret_requests.called
-    form = await adult_chat.post(url)
-    assert form.status_code == 200 and 'src="/vault/r/token-req1"' in form.text
-    # It is Alex's form: the owner cannot open it under Alex's chain.
-    assert (await owner_chat.post(url)).status_code == 403
-
-
 @pytest.mark.parametrize("saved_under", ["old", "new"])
 async def test_a_key_saved_under_a_chain_spends_the_requests_a_replacement_links_it_to(
     adult_chat,
-    owner_member,
+    owner_chat,
     child_member,
-    grant,
     gk_mock,
     session_factory,
     confirmation_status,
     saved_under,
 ):  # Ruling R22: one form per yes
     alex = adult_chat.person
-    await grant("model.rekey", person=alex, access="allow")
+    # The judge asks a yes of Alex's chain: the owner's, for the house.
+    await judged_for(session_factory, alex, "model.rekey", "note.leave")
     alex_key = (await add_key(session_factory, alex.id)).id
     reply = await adult_chat.say_with_tool(
         TOOL,
@@ -892,17 +792,20 @@ async def test_a_key_saved_under_a_chain_spends_the_requests_a_replacement_links
             ("model_rekey", {}),
             ("note_leave", {"recipient": "Sam", "text": "La clé est changée."}),
         ),
+        judge=ASK,
     )
     old = reply.pending_confirmation_id
     assert old is not None
-    # Sam leaves before the yes: the form is left on Alex's card, then the note stops the chain.
+    # Sam leaves before the owner's yes: the form is left on Alex's card, then the note stops
+    # the chain.
     await remove(session_factory, child_member.person, adult_chat.clock)
-    assert (await adult_chat.confirm_last(reply)).status == "failed"
+    assert status_of(await owner_chat.post(f"/confirmations/{old}/approve")) == "failed"
     # Taken up again with a change: a new request replaces the chain, its step done copied.
     note = {"recipient": "Owner", "text": "La clé est changée."}
     taken = await adult_chat.say_with_tool(
         CONTINUE,
         {"request_id": str(old), "steps": [{"tool": "note_leave", "arguments": note}]},
+        judge=ASK,
     )
     new = uuid.UUID(taken.model_results[-1]["request_id"])
     assert await confirmation_status(old) == "replaced"
@@ -926,11 +829,11 @@ async def test_a_key_saved_under_a_chain_spends_the_requests_a_replacement_links
     assert len(gk_mock.refs) == 1  # no other form was asked of the vault
 
 
-async def test_a_chain_that_ends_with_steps_done_says_only_the_rest_was_not_done(
-    adult_chat, owner_member, grant, set_setting, clock
+async def test_a_chain_refused_before_any_step_says_that_nothing_was_done(
+    adult_chat, owner_chat, session_factory
 ):
     alex = adult_chat.person
-    await grant("household.invite", person=alex, access="allow")
+    await judged_for(session_factory, alex, "household.invite")
     # Nothing done yet: refused, it says that nothing was done, as any request does.
     untouched = await adult_chat.say_with_tool(
         TOOL,
@@ -938,39 +841,21 @@ async def test_a_chain_that_ends_with_steps_done_says_only_the_rest_was_not_done
             ("household_invite", {"display_name": "Kim", "role": "guest"}),
             ("note_leave", {"recipient": "Owner", "text": "Kim arrive."}),
         ),
+        judge=ASK,
     )
-    answer = await adult_chat.post(f"/confirmations/{untouched.pending_confirmation_id}/refuse")
+    answer = await owner_chat.post(f"/confirmations/{untouched.pending_confirmation_id}/refuse")
     assert status_of(answer) == "refused"
     assert t("confirmation.card.refused", "en") in answer.text
     assert t("confirmation.card.refused.rest", "en") not in answer.text
-    # Its first step done, the chain waits for the owner, then expires: only its rest was not done.
-    reply = await adult_chat.say_with_tool(
-        TOOL,
-        chain(
-            ("household_invite", {"display_name": "Jo", "role": "guest"}),
-            ("note_leave", {"recipient": "Owner", "text": "Jo arrive."}),
-        ),
-    )
-    cid = reply.pending_confirmation_id
-    await grant("note.leave", person=alex, approver="owner")
-    assert (await adult_chat.confirm_last(reply)).status == "approver_changed"
-    await set_setting("confirmation_max_lifetime_hours", 1)
-    clock.advance(timedelta(hours=2))
-    page = (await adult_chat.get("/chat")).text
-    (card,) = [c for c in confirmation_cards(page) if f'data-confirmation-id="{cid}"' in c]
-    assert 'data-confirmation-status="expired"' in card
-    assert t("confirmation.card.expired.rest", "en") in card
-    assert t("confirmation.card.expired", "en") not in card
-    assert [step for step, _ in link_buttons(card)] == [1]
 
 
-async def test_the_yes_of_the_most_demanding_approver_covers_every_step(
-    adult_chat, owner_chat, grant, count_notes, count_invitations
+async def test_the_yes_of_the_one_a_step_asks_covers_every_step(
+    adult_chat, owner_chat, lock_access, count_notes, count_invitations
 ):
     alex = adult_chat.person
-    # Alex's notes wait for Alex's own yes, Alex's invitations for the owner's: the chain waits
-    # for the owner, whose one yes covers both steps.
-    await grant("household.invite", person=alex, access="allow", approver="owner")
+    # Alex's notes ask nobody, Alex's invitations the owner's yes ("ask me first"): the chain
+    # waits for the owner, whose one yes covers both steps.
+    await lock_access("household.invite", person=alex, ask_me_first=True)
     reply = await adult_chat.say_with_tool(
         TOOL,
         chain(
@@ -983,33 +868,38 @@ async def test_the_yes_of_the_most_demanding_approver_covers_every_step(
     assert await count_notes() == 1 and await count_invitations() == 1
 
 
-async def test_a_right_on_chains_given_after_the_request_applies_at_the_yes(
-    adult_chat, owner_member, grant, steps_rows, count_notes
+async def test_a_lock_on_chains_set_after_the_request_applies_at_the_yes(
+    adult_chat, owner_chat, lock_access, steps_rows, count_notes, session_factory
 ):
     alex = adult_chat.person
+    await judged_for(session_factory, alex, "note.leave")
     reply = await adult_chat.say_with_tool(
         TOOL,
         chain(
             ("note_leave", {"recipient": "Owner", "text": "a"}),
             ("note_leave", {"recipient": "Owner", "text": "b"}),
         ),
+        judge=ASK,
     )
     cid = reply.pending_confirmation_id
-    await grant("chain.run", person=alex, access="deny")
-    assert (await adult_chat.confirm_last(reply)).status == "refused"
+    await lock_access("chain.run", person=alex)
+    answer = await owner_chat.post(f"/confirmations/{cid}/approve")
+    assert status_of(answer) == "refused"
     assert steps_of_rows(await steps_rows(cid)) == [(0, "planned"), (1, "planned")]
     assert await count_notes() == 0
 
 
 async def test_two_yes_on_a_chain_run_it_once(
-    owner_chat, adult_member, person_row, steps_rows, count_notes
+    owner_chat, adult_member, person_row, steps_rows, count_notes, session_factory
 ):  # Review Focus 1
+    await judged_for(session_factory, owner_chat.person, "household.change_role")
     reply = await owner_chat.say_with_tool(
         TOOL,
         chain(
             ("household_change_role", {"person": "Alex", "role": "child"}),
             ("note_leave", {"recipient": "Alex", "text": "x"}),
         ),
+        judge=ASK,
     )
     cid = reply.pending_confirmation_id
     outcomes: list[str] = []
@@ -1046,8 +936,9 @@ class RemovesTheRequester:
 
 
 async def test_a_chain_stops_when_the_requester_is_removed_meanwhile(
-    owner_chat, adult_member, chat_server, steps_rows, person_row, audit_actions
+    owner_chat, adult_member, chat_server, steps_rows, person_row, audit_actions, session_factory
 ):  # Review Focus 2
+    await judged_for(session_factory, owner_chat.person, "household.transfer_ownership")
     registry = {**TOOLS, "note_leave": RemovesTheRequester(owner_chat.person)}
     chat_server.app.dependency_overrides[get_tool_registry] = lambda: registry
     reply = await owner_chat.say_with_tool(
@@ -1057,6 +948,7 @@ async def test_a_chain_stops_when_the_requester_is_removed_meanwhile(
             ("note_leave", {"recipient": "Alex", "text": "x"}),
             ("household_remove", {"person": "Owner"}),
         ),
+        judge=ASK,
     )
     assert (await owner_chat.confirm_last(reply)).status == "failed"
     rows = await steps_rows(reply.pending_confirmation_id)
@@ -1068,8 +960,9 @@ async def test_a_chain_stops_when_the_requester_is_removed_meanwhile(
 
 
 async def test_nothing_more_is_done_for_someone_removed_while_their_chain_runs(
-    owner_chat, adult_member, child_member, chat_server, steps_rows, stored_notes
+    owner_chat, adult_member, child_member, chat_server, steps_rows, stored_notes, session_factory
 ):  # Review Focus 2: a step that would work otherwise
+    await judged_for(session_factory, owner_chat.person, "household.change_role")
     registry = {**TOOLS, "note_leave": RemovesTheRequester(owner_chat.person)}
     chat_server.app.dependency_overrides[get_tool_registry] = lambda: registry
     reply = await owner_chat.say_with_tool(
@@ -1079,6 +972,7 @@ async def test_nothing_more_is_done_for_someone_removed_while_their_chain_runs(
             ("note_leave", {"recipient": "Alex", "text": "x"}),
             ("note_leave", {"recipient": "Sam", "text": "y"}),
         ),
+        judge=ASK,
     )
     assert (await owner_chat.confirm_last(reply)).status == "failed"
     rows = await steps_rows(reply.pending_confirmation_id)
@@ -1088,14 +982,16 @@ async def test_nothing_more_is_done_for_someone_removed_while_their_chain_runs(
 
 
 async def test_a_step_whose_person_an_earlier_step_removed_stops_the_chain(
-    owner_chat, adult_member, steps_rows, count_notes
+    owner_chat, adult_member, steps_rows, count_notes, session_factory
 ):  # Review Focus 5
+    await judged_for(session_factory, owner_chat.person, "household.remove")
     reply = await owner_chat.say_with_tool(
         TOOL,
         chain(
             ("household_remove", {"person": "Alex"}),
             ("note_leave", {"recipient": "Alex", "text": "x"}),
         ),
+        judge=ASK,
     )
     assert (await owner_chat.confirm_last(reply)).status == "failed"
     rows = await steps_rows(reply.pending_confirmation_id)
@@ -1104,65 +1000,26 @@ async def test_a_step_whose_person_an_earlier_step_removed_stops_the_chain(
     assert await count_notes() == 0
 
 
-# --- the history a limit reads (spec 4.3) --------------------------------------------------------
-
-
-async def test_each_step_counts_in_the_history_a_limit_reads(
-    adult_chat, owner_member, grant, stored_notes
-):
-    await grant(
-        "note.leave",
-        person=adult_chat.person,
-        limit='history.day < 2 ? "allow" : "refuse"',
-        summary="Alex leaves two notes a day at most.",
-    )
-    note = ("note_leave", {"recipient": "Owner", "text": "x"})
-    reply = await adult_chat.say_with_tool(TOOL, chain(note, note, note), judge="do")
-    assert reply.actions == [{"tool": TOOL, "status": "failed", "reason": "limit"}]
-    result = reply.model_results[-1]
-    assert (result["stopped_at"], result["reason"], result["left"]) == (3, "limit", 0)
-    assert result["steps"][-1]["result"]["limit"] == "Alex leaves two notes a day at most."
-    assert len(await stored_notes()) == 2
-    # The notes the chain left count after it too.
-    single = await adult_chat.say_with_tool(*note)
-    assert single.model_results[-1]["reason"] == "limit"
-    assert len(await stored_notes()) == 2
+# --- a chain that ran at once ------------------------------------------------------------------
 
 
 async def test_a_chain_that_ran_at_once_and_stopped_is_done_again_with_new_calls(
-    adult_chat, owner_member, grant, stored_notes, count_confirmations
+    owner_chat, adult_member, count_notes, count_confirmations
 ):  # final review M6: it has no request that chain_continue could take up again
-    await grant(
-        "note.leave",
-        person=adult_chat.person,
-        limit='history.day < 1 ? "allow" : "refuse"',
-        summary="Alex leaves one note a day at most.",
+    # The owner's own steps go at once; the note finds Alex removed by the step before it.
+    reply = await owner_chat.say_with_tool(
+        TOOL,
+        chain(
+            ("household_remove", {"person": "Alex"}),
+            ("note_leave", {"recipient": "Alex", "text": "x"}),
+        ),
     )
-    note = ("note_leave", {"recipient": "Owner", "text": "x"})
-    reply = await adult_chat.say_with_tool(TOOL, chain(note, note), judge="do")
-    assert reply.actions == [{"tool": TOOL, "status": "failed", "reason": "limit"}]
-    assert await count_confirmations() == 0 and len(await stored_notes()) == 1
+    assert reply.actions == [{"tool": TOOL, "status": "failed", "reason": "no_longer_possible"}]
+    assert await count_confirmations() == 0 and await count_notes() == 0
     result = reply.model_results[-1]
     assert result["stopped_at"] == 2
     assert result["detail"] == STOPPED_AT_ONCE_DETAIL
     assert "chain_continue" not in result["detail"] and "chain_continue" in STOPPED_DETAIL
-
-
-async def test_the_steps_of_a_chain_that_waited_count_in_the_history(
-    adult_chat, owner_member, grant, stored_notes
-):
-    await grant(
-        "note.leave",
-        person=adult_chat.person,
-        limit='history.day < 2 ? "allow" : "refuse"',
-        summary="Alex leaves two notes a day at most.",
-    )
-    note = ("note_leave", {"recipient": "Owner", "text": "x"})
-    reply = await adult_chat.say_with_tool(TOOL, chain(note, note))
-    assert (await adult_chat.confirm_last(reply)).status == "executed"
-    assert len(await stored_notes()) == 2
-    single = await adult_chat.say_with_tool(*note)
-    assert single.model_results[-1]["reason"] == "limit"
 
 
 # --- the pieces ----------------------------------------------------------------------------------
@@ -1178,7 +1035,8 @@ def test_chain_continue_is_a_free_tool_of_the_members_that_bounds_its_own_steps(
 async def test_marking_a_step_that_does_not_exist_fails_loudly(
     owner_chat, adult_member, session_factory
 ):
-    reply = await owner_chat.say_with_tool(TOOL, DEPARTURE)
+    await judged_for(session_factory, owner_chat.person, "household.transfer_ownership")
+    reply = await owner_chat.say_with_tool(TOOL, DEPARTURE, judge=ASK)
     cid = reply.pending_confirmation_id
     assert cid is not None
     async with session_factory() as writer:
@@ -1190,8 +1048,11 @@ async def test_marking_a_step_that_does_not_exist_fails_loudly(
             )
 
 
-async def test_what_domo_reads_of_a_chain_tells_each_step(owner_chat, adult_member):
-    reply = await owner_chat.say_with_tool(TOOL, DEPARTURE)
+async def test_what_domo_reads_of_a_chain_tells_each_step(
+    owner_chat, adult_member, session_factory
+):
+    await judged_for(session_factory, owner_chat.person, "household.transfer_ownership")
+    reply = await owner_chat.say_with_tool(TOOL, DEPARTURE, judge=ASK)
     outcome, record = await yes_through_the_service(owner_chat, reply.pending_confirmation_id)
     assert outcome == "executed" and record is not None
     transfer, removal = record.model_result["steps"]

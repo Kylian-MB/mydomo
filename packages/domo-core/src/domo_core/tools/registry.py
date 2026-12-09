@@ -13,6 +13,13 @@ them: a chain of actions holds only the tools the person is shown) and are re-ex
 from collections.abc import Mapping
 from types import MappingProxyType
 
+from domo_core.tools.access_tools import (
+    AccessGive,
+    AccessLook,
+    AccessWithdraw,
+    LockLift,
+    LockSet,
+)
 from domo_core.tools.agreements import AgreementDrop, AgreementKeep
 from domo_core.tools.chain import ChainContinue, DoInOrder
 from domo_core.tools.confirmation_tools import (
@@ -23,6 +30,7 @@ from domo_core.tools.confirmation_tools import (
     ConfirmationExpire,
     ConfirmationRemind,
     ConfirmationRequireExplicit,
+    Emergency,
 )
 from domo_core.tools.context import InternalTool, InvalidArguments, tools_for
 from domo_core.tools.delivery_tools import DeliveryLook
@@ -109,7 +117,6 @@ from domo_core.tools.promise_tools import (
     PromiseKeep,
     PromisesLook,
 )
-from domo_core.tools.rights_tools import RightsApply, RightsPropose
 from domo_core.tools.role_tools import RoleChange, RoleCreate, RoleDelete, RolesLook
 from domo_core.tools.shelf_tools import ShelfLook
 from domo_core.tools.spending_tools import KeyAdmin, SpendingShow
@@ -158,12 +165,16 @@ _TOOLS: tuple[InternalTool, ...] = (
     ConfirmationAmend(),
     AskBeforeActing(),
     ActOnMyOwn(),
+    Emergency(),
+    AccessLook(),
+    AccessGive,
+    AccessWithdraw,
+    LockSet,
+    LockLift,
     AskingAgreed(),
     PolicyShow(),
     PolicyUpdate(),
     HouseName(),
-    RightsPropose(),
-    RightsApply(),
     HouseholdInvite(),
     HouseholdChangeRole(),
     HouseholdRemove(),

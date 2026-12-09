@@ -51,6 +51,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
 from domo_core.accounts.throttle import LoginThrottle, password_check_key
+from domo_core.actions.catalog import PolicyTables
 from domo_core.audit.log import append_audit
 from domo_core.chat.agent import ActionRecord
 from domo_core.confirmations.service import DecideOutcome, decide_confirmation, open_for_a_proof
@@ -58,7 +59,6 @@ from domo_core.confirmations.store import ask_of
 from domo_core.conversation.speaker import Speaker
 from domo_core.db import SessionFactory
 from domo_core.gatekeeper_client import PhraseHeldBack
-from domo_core.policy.catalog import PolicyTables
 from domo_core.proofs.kinds import PROOF_KINDS, ProofKind, ProofPlace, Weighs, login_account_of
 from domo_core.proofs.models import ProofMean
 from domo_core.tools.context import InternalTool, ToolContext

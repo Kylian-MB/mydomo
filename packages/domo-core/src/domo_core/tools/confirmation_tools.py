@@ -14,6 +14,8 @@
   as it is (the result says so: ``"already"``);
 * ``ask_before_acting``: ask more than the judge would (a yes, an explicit yes or a proof) for the
   next action Domo calls in the same answer; never less, and never what the judge refused;
+* ``emergency``: say a real danger to someone now, for the next action Domo calls (a lock on it
+  may yield if the judge agrees; the owner is told at once).
 * ``act_on_my_own``: say that the next action Domo calls in the same answer is his own idea,
   judged with his own rights and what he knows (``conversation.execution.handle_tool_call``);
 * ``asking_agreed``: after the person answered something that could not be undone, keep what
@@ -27,18 +29,16 @@
   that waits for someone else's yes needs no answer of theirs (spec 5.2): nothing runs, it makes
   a new request for the same approver. A change of a request of Domo's own, by him on his own or
   by a person who answered it "yes, but", stays his and follows the verdict (it runs, or waits for
-  a yes again). A change of rights is changed in words: the rights writer
-  drafts it again, and the new draft is judged like any other change (applied at once, or a new
-  request), or the writer asks the owner a question (spec 5.3).
+  a yes again).
 
 They act on the person's own requests that wait in this conversation, and on nothing else (but
 the two above, on a request that waits for the person's yes): an id that names anything else is
 ``not_found``. In a turn Domo acts in on his own, ``confirmation_expire`` and
 ``confirmation_amend`` act on his own requests that wait in this conversation, and on the
 person's only by a right the owner gives him (spec 12.5, ruling R30:
-``policy.catalog.ON_THEIR_REQUESTS``); showing a request again (``confirmation_remind``) and
+``actions.catalog.ON_THEIR_REQUESTS``); showing a request again (``confirmation_remind``) and
 asking more of it (``confirmation_require_explicit``) are his own on his own too, and the owner
-takes them back by a rule (``policy.catalog.NOT_ON_HIS_OWN`` holds only the person's own).
+takes them back by a rule (``actions.catalog.NOT_ON_HIS_OWN`` holds only the person's own).
 None of them approves or refuses a request: that only comes from the person (a button, their
 words read by the code or the isolated classifier). The work is done by
 ``confirmations.service``; these tools check their arguments, describe the call for the barrier
@@ -49,7 +49,11 @@ own card, as it is now (``ToolOutcome.confirmation_id``).
 import uuid
 from typing import Final, cast
 
+from domo_core.access.actor import Actor
+from domo_core.actions.catalog import EMERGENCY
+from domo_core.actions.described import DescribedAction
 from domo_core.chat.agent import ActionRecord
+from domo_core.confirmations.asks import ASKS, Ask
 from domo_core.confirmations.service import (
     MAX_APPROVER_NOTE_LENGTH,
     MAX_EXPLICIT_REASON_LENGTH,
@@ -65,10 +69,6 @@ from domo_core.confirmations.service import (
 from domo_core.confirmations.store import approves, ask_of, how_to_answer, how_to_approve
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.memory.told import agreed_asking
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.asks import ASKS, Ask
-from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import (
     MAX_IDEA_REASON_LENGTH,
     InvalidArguments,
@@ -345,6 +345,57 @@ class AskBeforeActing:
         )
 
 
+class Emergency:
+    """Say a real danger to someone now, for the next action (design of step 3, part 3.2)."""
+
+    _ARGUMENTS: Final = frozenset({"danger"})
+
+    definition = ToolDefinition(
+        name="emergency",
+        description=(
+            "A real danger to someone now (fire, someone hurt): say it just before the action that "
+            "meets it. A lock on it may then yield if your judge agrees; it is reported."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {"danger": {"type": "string", "maxLength": MAX_IDEA_REASON_LENGTH}},
+            "required": ["danger"],
+            "additionalProperties": False,
+        },
+    )
+    action_type = EMERGENCY
+
+    def _read(self, arguments: JsonObject) -> str:
+        if frozenset(arguments) != self._ARGUMENTS:
+            raise InvalidArguments("invalid", "give exactly danger")
+        danger = arguments["danger"]
+        if not isinstance(danger, str) or not danger.strip():
+            raise InvalidArguments("invalid", "danger is one sentence")
+        if len(danger) > MAX_IDEA_REASON_LENGTH:
+            raise InvalidArguments("too_long", f"danger is {MAX_IDEA_REASON_LENGTH} characters")
+        return danger.strip()
+
+    async def describe(
+        self, arguments: JsonObject, actor: Actor, ctx: ToolContext
+    ) -> DescribedAction:
+        self._read(arguments)
+        return DescribedAction(
+            connector="core",
+            action_type=self.action_type,
+            target=None,
+            effect="own_requests",
+            destination="household",
+        )
+
+    async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
+        ctx.emergency = self._read(arguments)
+        return ToolOutcome(
+            "done",
+            {"applies_to": "the next action you call in this answer"},
+            {"key": "action.card.done.confirmation.own_idea", "params": {}},
+        )
+
+
 class ActOnMyOwn:
     """Say that the next action called in this answer is Domo's own idea."""
 
@@ -523,12 +574,6 @@ _APPROVER_CHANGED: Final = (
     "nothing has happened yet: the changed action is a new request, and its yes is now someone "
     "else's than before: tell the person whose it is (answer_with)"
 )
-# The same, when the rights writer asks the owner a question instead of drafting a change of
-# rights again.
-_WRITER_ASKS: Final = (
-    "nothing has changed: the request still waits as it was. Ask the owner the question; with "
-    "their answer, propose the rights again (and drop this request)"
-)
 # The card kept with the reply for each outcome that has no record of its own.
 _OUTCOME_CARDS: Final[dict[str, JsonObject]] = {
     "asked_again": {"key": "action.card.waiting", "params": {}},
@@ -562,11 +607,7 @@ class ConfirmationAmend:
             "values; the others stay as they were. The changed action is judged again with what "
             "changed: it runs, or becomes a new request; set ask_again when you are not sure "
             "you understood. The result says whether it ran, was not done and why, or became a "
-            "new request that waits for a yes. For a change of rights, arguments "
-            'is {"change": "<what they want different, in their words>"}: the writer drafts '
-            "the rights again and the new draft is a new request (they read its examples "
-            "before saying yes); if the writer asks a question instead, the result says it, and "
-            'the request still waits. For a chain of actions, arguments is {"steps": '
+            'new request that waits for a yes. For a chain of actions, arguments is {"steps": '
             "[...]}, the whole chain as the person wants it now: change a step's arguments, "
             "remove, add or reorder steps, the steps already done first, as they were; it is "
             "judged again as a whole. Only when the person answers someone "
@@ -658,14 +699,10 @@ class ConfirmationAmend:
         if outcome in ("asked_again", "approver_changed") and request is not None:
             # How the new request is answered (final review Important 1): as it asks (a plain yes
             # does not give an explicit yes, nor a proof).
-            async with ctx.session_factory() as session:
-                rights = await load_rights(session)
             if request.requester_id != ctx.person.id and approves(
                 request.approver_kind,
                 ctx.person,
                 request.requester_id,
-                rights=rights,
-                policy=ctx.policy,
             ):
                 # It still waits for this person's yes, as an approver (spec 5.1).
                 answer_with = how_to_approve(ask_of(request))
@@ -693,17 +730,11 @@ def _amend_outcome(
     """What the model and the people are told of a change: the outcome; what the changed call
     gave back when it ran, or why it was refused (for a chain, with the step that refused it; for
     the judge's refusal, its reason and what Domo is to do); the new request when it asks again,
-    how it is answered (``answer_with``), who asked its yes and why (``asked``); the rights
-    writer's question (``writer_asks``), whose card names no request: the one that still waits is
-    not presented again. For a request of someone else (``someone_elses``: an approver changed
-    it, spec 5.1), the model of the approver is never told what the changed call gave back: it is
-    the one who asked's (what the steps of a chain read, a note they left included: D4), told to
-    their Domo when he is woken."""
+    how it is answered (``answer_with``), who asked its yes and why (``asked``). For a request of
+    someone else (``someone_elses``: an approver changed it, spec 5.1), the model of the approver is
+    never told what the changed call gave back: it is the one who asked's (what the steps of a chain
+    read, a note they left included: D4), told to their Domo when he is woken."""
     result: JsonObject = {"outcome": outcome}
-    if outcome == "writer_asks" and record is not None:
-        result["question"] = record.model_result.get("question")
-        result["detail"] = _WRITER_ASKS
-        return ToolOutcome("done", result, dict(record.card))
     card: JsonObject = dict(_OUTCOME_CARDS.get(outcome, _DONE))
     card_once: JsonObject | None = None
     if record is not None:
@@ -716,9 +747,9 @@ def _amend_outcome(
                 value = record.model_result.get(told)
                 if value is not None:
                     result[told] = value
-        elif record.model_result.get("reason") in ("weighing", "weighed"):
-            # The assistant weighs, or weighed, the yes of the change (``confirmations.weighing``).
-            for told in ("detail", "by", "why"):
+        elif record.model_result.get("reason") == "weighed":
+            # The assistant weighed the yes of the change and sent it to the owner.
+            for told in ("by", "why"):
                 value = record.model_result.get(told)
                 if value is not None:
                     result[told] = value

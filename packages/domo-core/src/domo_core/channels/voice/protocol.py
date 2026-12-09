@@ -5,12 +5,13 @@ by the route (``channels.voice.routes``) and written by whoever speaks to the pa
 From the page, text frames (JSON, at most ``MAX_TEXT_BYTES``), each one exactly:
 
 * ``{"type": "hello", "microphone": "<id>", "person": "<uuid>"}``: first, once. ``microphone`` is
-  the id the page made for its microphone (1 to 80 of ``A-Z a-z 0-9 . _ : -``): the page's claim,
-  never a proof of a place. ``person`` is the id of the person the page was rendered for (the
-  value the page already sends as ``X-Domo-Page-Person`` with its requests, Task 16): a tab left
-  open for one person after another signed in, in another tab, shares the other's cookie, and
-  its socket is closed with ``CLOSE_ANOTHER_PERSON`` (the page then reloads). It is sent in the
-  message, never in the address: the address reaches the access log;
+  the short part that tells the browser's inputs apart (1 to 80 of ``A-Z a-z 0-9 . _ : -``): the
+  route makes the microphone's id of it and the browser's secret (``channels.voice.microphone``), so
+  a page never names another browser's microphone. ``person`` is the id of the person the page was
+  rendered for (the value the page already sends as ``X-Domo-Page-Person`` with its requests, Task
+  16): a tab left open for one person after another signed in, in another tab, shares the other's
+  cookie, and its socket is closed with ``CLOSE_ANOTHER_PERSON`` (the page then reloads). It is sent
+  in the message, never in the address: the address reaches the access log;
 * ``{"type": "speech_start"}``, then the sound as binary frames, then ``{"type": "speech_end"}``:
   one moment of speech; the sound is PCM, 16-bit little-endian, 16 000 Hz, mono, each frame at
   most ``MAX_FRAME_BYTES`` and a whole number of samples;

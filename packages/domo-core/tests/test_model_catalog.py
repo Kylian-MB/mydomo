@@ -224,9 +224,10 @@ def test_the_tasks_table() -> None:
     assert TASKS["conversation"] == TaskSpec(True, "medium", None)
     assert TASKS["upkeep"] == TaskSpec(True, "small", None)
     assert TASKS["key_check"] == TaskSpec(True, "small", None)
-    assert TASKS["intent"] == TaskSpec(False, "medium", "medium")
-    assert TASKS["rights_writer"] == TaskSpec(True, "medium", "medium")
-    assert {"judge", "intent", "rights_writer", "tool_review"} == PROTECTED
+    # The reader of a yes and the writer of rights left with the old rights (design of step 3,
+    # part 3.8): the one judge reads what they read.
+    assert "intent" not in TASKS and "rights_writer" not in TASKS
+    assert {"judge", "tool_review"} == PROTECTED
     assert TASKS["writing"] == TaskSpec(True, "small", None)
     assert TASKS["checking"] == TaskSpec(True, "medium", None)
     assert TASKS["arrival"] == TaskSpec(True, "small", None)

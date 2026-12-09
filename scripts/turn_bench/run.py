@@ -55,7 +55,13 @@ Since piece B (Task 17), what a run seeds and says can change:
   none), or the run stops there (``teaching_missed``); then the script waits (60 s at most)
   until the memories have their vector. ``{living_room}`` (any room) in the words is that
   room's id.
+* ``--room-name "<name>=<room>"`` (several times for several names; ``house`` only): once the
+  world holds the house, the place of that room is given that other name, as a person who named
+  it earlier would have (fourth check: what an adult pays once the room is known). Never a pass.
 * ``--no-action "<words>"``: a series whose phrase acts on nothing, right when nothing changed.
+* ``--garage``: the house has a garage door besides (``cover.garage_door``, closed at every
+  reset, ``FAKE_DEVICE_GARAGE=1``); ``--expects cover.garage_door=on`` means it opened. Without
+  it the house is as before.
 * ``--replay desk=<id>`` (``--house relays`` only), ``--steer "<a name>"=<id>``: the owner's
   example, driven by ``replay.py``; one line per replay, of its own kind. An id may be given as
   Home Assistant names it (``switch.cellar_board_2_channel_11``): it is read as the relay's own.
@@ -102,6 +108,7 @@ import secrets
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -217,11 +224,18 @@ class Asked:
     house: str = "house"
     rooms: str = "named"
     teach: tuple[str, ...] = ()
+    # Other names given to rooms before the passes (``--room-name``): (name, room).
+    room_names: tuple[tuple[str, str], ...] = ()
     # The desk of a replay (``--replay desk=<id>``), and the steered relay's name and id.
     replay: str | None = None
     steer: tuple[str, str] | None = None
     # A series whose phrase acts on nothing (``--no-action``): nothing is expected.
     no_action: bool = False
+    # A garage door in the house besides (``--garage``).
+    garage: bool = False
+    # Who types each pass (``--by``): a new adult of the house who is not its owner, each in a
+    # conversation of their own (``adult``), or the owner in his own conversation (``owner``).
+    by: str = "adult"
 
 
 @dataclass(frozen=True)
@@ -258,9 +272,12 @@ def arguments(argv: Sequence[str]) -> Asked:
     parser.add_argument("--house", choices=seed.HOUSES, default="house")
     parser.add_argument("--rooms", choices=["named", "learned"], default="named")
     parser.add_argument("--teach", action="append", default=[])
+    parser.add_argument("--room-name", action="append", default=[])
     parser.add_argument("--replay", default=None)
     parser.add_argument("--steer", default=None)
     parser.add_argument("--no-action", default=None)
+    parser.add_argument("--garage", action="store_true")
+    parser.add_argument("--by", choices=["adult", "owner"], default="adult")
     given, unknown = parser.parse_known_args(list(argv))
     if unknown:
         # Never repeated: someone may have typed a key where no option takes one.
@@ -277,7 +294,14 @@ def arguments(argv: Sequence[str]) -> Asked:
         parser.error("--teach takes words")
     if given.rooms == "learned" and given.house != "house":
         parser.error("--rooms is of the house of switches (--house house)")
+    room_names = tuple(tuple(one.split("=", 1)) for one in given.room_name)
+    if any(len(one) != 2 or not all(part.strip() for part in one) for one in room_names):
+        parser.error("--room-name is <name>=<room>")
+    if room_names and given.house != "house":
+        parser.error("--room-name is of the house of switches (--house house)")
     desk, steer = _replayed(parser, given)
+    if given.by == "owner" and desk is not None:
+        parser.error("a --replay is typed by its own people: no --by owner")
     phrase, expects = given.phrase, given.expects
     if desk is not None or given.no_action is not None:
         if phrase is not None or expects is not None or given.warm:
@@ -317,9 +341,12 @@ def arguments(argv: Sequence[str]) -> Asked:
         house=given.house,
         rooms=given.rooms,
         teach=tuple(given.teach),
+        room_names=cast(tuple[tuple[str, str], ...], room_names),
         replay=desk,
         steer=steer,
         no_action=given.no_action is not None,
+        garage=given.garage,
+        by=given.by,
     )
 
 
@@ -514,6 +541,8 @@ def stack_environment(asked: Asked, *, device_token: str) -> dict[str, str]:
         "FAKE_DEVICE_LONG_IDS": "1" if asked.rooms == "learned" else "0",
         # Which of its houses the fake shows as Home Assistant.
         "FAKE_DEVICE_HA_HOUSE": asked.house,
+        # A garage door besides (``--garage``): without it, the house is as before.
+        "FAKE_DEVICE_GARAGE": "1" if asked.garage else "0",
     }
 
 
@@ -569,6 +598,29 @@ class Stack:
 
     def down(self) -> None:
         self.compose("down", "--volumes", "--remove-orphans", timeout=300.0)
+
+    def new_conversation(self, person_id: str) -> None:
+        """A new conversation for ``person_id``, as the product makes one when a person has
+        none: their next message goes to it, with nothing said before (third check V4: a new
+        conversation per pass for the owner too). The bench's own person, nobody real."""
+        done = self.exec(
+            "db",
+            ["psql", "--username=domo", "--dbname=domo", "--no-psqlrc", "--command",
+             f"INSERT INTO conversations (person_id) VALUES ('{uuid.UUID(person_id)}')"],
+        )  # fmt: skip
+        if done.returncode != 0:
+            raise RuntimeError("a new conversation of the measure could not be made")
+
+    def name_room(self, name: str, thing: str) -> None:
+        """The place of the thing ``thing`` (a room's id, as ``rooms_of`` gives it) is given
+        ``name`` besides its own (``--room-name``)."""
+        done = self.exec(
+            "db",
+            ["psql", "--username=domo", "--dbname=domo", "--no-psqlrc", "--tuples-only",
+             "--no-align", "--command", room_name_sql(name, thing)],
+        )  # fmt: skip
+        if done.returncode != 0 or done.stdout.strip() in ("", "0"):
+            raise RuntimeError(f"the room of {thing} could not be named {name!r}")
 
     def rows(self, query: str) -> list[dict[str, object]]:
         """What ``query`` selects, each row a JSON object (read only)."""
@@ -632,7 +684,8 @@ def _house_after(stack: Stack, house: str) -> tuple[list[str], dict[str, str]]:
     else:
         answer = stack.house("GET", "/house/changed")
         changed = [str(name) for name in answer] if isinstance(answer, list) else []  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
-        states = _things(stack.house("GET", "/house/states?kind=switch"))
+        # The switches, and a cover (the garage door of ``--garage``) when the house has one.
+        states = _things(stack.house("GET", "/house/states?kind=switch&kind=cover"))
     return changed, {str(thing.get("id")): str(thing.get("state")) for thing in states}
 
 
@@ -673,11 +726,17 @@ def _rows_of(
         "ORDER BY started_at"
     )
     actions = stack.rows(
-        "SELECT a.tool_name AS tool, a.status, extract(epoch FROM a.created_at) AS at "
-        "FROM message_actions a JOIN messages m ON m.id = a.message_id "
+        "SELECT a.tool_name AS tool, a.status, extract(epoch FROM a.created_at) AS at, "
+        "a.seen FROM message_actions a JOIN messages m ON m.id = a.message_id "
         "JOIN conversations c ON c.id = m.conversation_id "
         f"WHERE c.person_id = '{person_id}' AND extract(epoch FROM a.created_at) >= {since} "
         "ORDER BY a.created_at"
+    )
+    # The judge's verdicts of the pass, with their why (third check V4).
+    verdicts = stack.rows(
+        "SELECT case_kind, verdict, reason, fallback, action_type, "
+        "extract(epoch FROM at) AS at FROM access_verdicts "
+        f"WHERE person_id = '{person_id}' AND extract(epoch FROM at) >= {since} ORDER BY at"
     )
     # A launch by a trigger is never the turn's: on 0.18.0, what the house tells (after a reset
     # of the bench, an act of the turn) is heard by ``home`` with no model.
@@ -718,6 +777,7 @@ def _rows_of(
         },
         begins=begins,
         reply=str(said[0].get("reply") or "") if said else None,
+        verdicts=verdicts,
     )
 
 
@@ -761,6 +821,18 @@ def switches_of(stack: Stack) -> list[str]:
     return found
 
 
+def room_name_sql(name: str, thing: str) -> str:
+    """The statement that gives the place holding ``thing`` (its id with or without its
+    domain) the other name ``name``, and selects how many places took it."""
+    said, held = name.replace("'", "''"), thing.replace("'", "''")
+    return (
+        "WITH named AS (UPDATE places SET names = names || jsonb_build_array("
+        f"'{said}'::text) WHERE id IN (SELECT place_id FROM things WHERE gone_at IS NULL "
+        f"AND (source_id = '{held}' OR source_id LIKE '%.' || '{held}')) RETURNING id) "
+        "SELECT count(*) FROM named"
+    )
+
+
 def rooms_of(stack: Stack) -> dict[str, str]:
     """Which id each room of the fake house is (``/house/plain``: for the bench, never a
     tool)."""
@@ -794,19 +866,27 @@ def _one_pass(
     one: Planned,
     expected: Mapping[str, str],
     start: str,
+    owner_password: str,
 ) -> dict[str, object]:
-    """One pass: the house at its start (``start``, the request that resets it), a new person,
-    what ``said_in`` gives, and what the last turn did. Between two turns of a warm pass the
-    house is put back to its start: the words of the second turn are what tells him so."""
+    """One pass: the house at its start (``start``, the request that resets it), who types it
+    (``--by``: a new person, or the owner in his own conversation, his messages before it
+    skipped), what ``said_in`` gives, and what the last turn did. Between two turns of a warm
+    pass the house is put back to its start: the words of the second turn are what tells him
+    so."""
     if one.after_a_pause:
         print(f"pass {one.index}: waiting {asked.pause_minutes} minutes first", flush=True)
         time.sleep(asked.pause_minutes * 60)
     stack.house("POST", start)
-    password = secrets.token_urlsafe(18)
-    person_id, username = seed.new_person(stack, one.index, password)
+    if asked.by == "owner":
+        person_id, username, password = owner_of(stack), seed.OWNER_USERNAME, owner_password
+        # A new conversation per pass, his messages before it in another (third check V4).
+        stack.new_conversation(person_id)
+    else:
+        password = secrets.token_urlsafe(18)
+        person_id, username = seed.new_person(stack, one.index, password)
+    turn = said_before(stack, person_id)
     log_before = _marks(stack)
     said = said_in(asked)
-    turn = 0
     context = browser.new_context(ignore_https_errors=True, locale="en-US")
     try:
         page = context.new_page()
@@ -823,7 +903,7 @@ def _one_pass(
     finally:
         context.close()
     rows = _settled(stack, person_id, log_before, one.index, turn)
-    return measured(
+    return {"by": asked.by} | measured(
         rows,
         expected,
         label=asked.label,
@@ -833,6 +913,26 @@ def _one_pass(
         warm=asked.warm,
         warm_phrase=said[-1] if asked.warm else None,
         level=asked.level,
+    )
+
+
+def owner_of(stack: Stack) -> str:
+    """The owner's person id: the one his account names."""
+    found = stack.rows(
+        f"SELECT person_id::text AS id FROM accounts WHERE username = '{seed.OWNER_USERNAME}'"
+    )
+    if not found:
+        raise RuntimeError("the owner has no account")
+    return str(found[0]["id"])
+
+
+def said_before(stack: Stack, person_id: str) -> int:
+    """How many messages ``person_id`` sent before a pass: the number its first turn has
+    (``_rows_of``), 0 for a new person."""
+    return count_of(
+        stack,
+        "SELECT count(*) AS n FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+        f"WHERE c.person_id = '{person_id}' AND m.role = 'user'",
     )
 
 
@@ -1189,6 +1289,8 @@ def _measure(asked: Asked, key: str) -> None:
                 seed.give_the_token(stack, seeded["form"], device_token)
             rooms = rooms_of(stack) if asked.house == "house" else {}
             _teach(browser, stack, teaching(asked, rooms), owner_password, rooms)
+            for name, room in asked.room_names:
+                stack.name_room(name, rooms[room])
             if asked.replay is not None:
                 for one in planned(asked):
                     found = _replay_pass(browser, stack, asked, one)
@@ -1204,7 +1306,7 @@ def _measure(asked: Asked, key: str) -> None:
             on = start_on(switches, rooms)
             start = reset_path(off_at_start(switches, expected, on))
             for one in planned(asked):
-                found = _one_pass(browser, stack, asked, one, expected, start)
+                found = _one_pass(browser, stack, asked, one, expected, start, owner_password)
                 write_pass(asked.out, found)
                 print(
                     f"pass {one.index}: {found['turn_seconds']} s, "
@@ -1212,6 +1314,13 @@ def _measure(asked: Asked, key: str) -> None:
                     f"right={found['right']}, {found['usd']} $",
                     flush=True,
                 )
+                # Each verdict of the judge, with its why (third check V4).
+                for verdict in cast(list[dict[str, object]], found.get("verdicts") or []):
+                    print(
+                        f"    judge {verdict['case']}: {verdict['verdict']}"
+                        f"{' (fallback)' if verdict['fallback'] else ''}, {verdict['reason']}",
+                        flush=True,
+                    )
         finally:
             browser.close()
 

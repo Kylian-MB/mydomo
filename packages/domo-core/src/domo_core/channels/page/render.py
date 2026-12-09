@@ -49,7 +49,6 @@ from domo_core.chat.agent import ActionRecord
 from domo_core.chat.models import Message, MessageAction
 from domo_core.chat.store import ConversationStore
 from domo_core.confirmations.describe import (
-    draft_lines_of,
     step_lines_of,
     successor_lines_of,
     waiting_names_of,
@@ -82,12 +81,9 @@ from domo_core.conversation.events import (
     Words,
 )
 from domo_core.db import SessionFactory
+from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.llm.types import JsonObject
 from domo_core.naming import name_shown
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.rights import RightsTable, load_rights
-from domo_core.policy.settings import PolicySettings, load_policy_settings
 from domo_core.texts.cards import KeptHead, head_of, heads_of
 from domo_core.texts.view import Texts
 from domo_core.tools.model_key import KEY_FORM_PATH
@@ -279,7 +275,7 @@ async def cards_of(
 ) -> dict[uuid.UUID, list[ActionCard | ConfirmationCard]]:
     """The cards of the actions of the replies among ``messages`` (oldest first), as ``person``
     sees them at ``now``, by reply (none for an action that is never shown,
-    ``policy.catalog.SILENT_ACTIONS``, nor for a failed attempt the same reply made good,
+    ``actions.catalog.SILENT_ACTIONS``, nor for a failed attempt the same reply made good,
     ``conversation.cards.shown_actions``): an action that asked for a yes shows its request, as
     it is now (or, under the reply that answered the person's words deciding it, what came of
     it). The buttons the steps of a chain left are on the request's own card: under the reply
@@ -288,7 +284,7 @@ async def cards_of(
     offers the means the person has where their page was opened (``site``, F12)."""
     store = ConversationStore(session)
     stored = await store.actions_of(m.id for m in messages if m.role == "assistant")
-    # What is never shown (Domo's memory, ``policy.catalog.SILENT_ACTIONS``), and a failed
+    # What is never shown (Domo's memory, ``actions.catalog.SILENT_ACTIONS``), and a failed
     # attempt the same answer made good (spec 6.7), have no card (``shown_actions``).
     actions = {
         message_id: shown_ones
@@ -300,18 +296,10 @@ async def cards_of(
         session,
         (a.confirmation_id for taken in actions.values() for a in taken if a.confirmation_id),
     )
-    # The settings, the rights and the catalog serve only the cards of requests: read only then.
+    # The settings serve only the cards of requests: read only then.
     settings = await load_policy_settings(session) if requests else PolicySettings({})
-    rights, policy = (
-        (await load_rights(session), await load_policy(session))
-        if requests
-        else (RightsTable(()), DEFAULT_POLICY)
-    )
     replaced = await predecessors_of(session, requests)
     changers = await changers_of(session, requests.values(), replaced)
-    drafts = await draft_lines_of(
-        session, requests.values(), texts, name_shown(person.calls_domo, settings.house_domo_name)
-    )
     successors = await successor_lines_of(session, requests.values(), texts, now)
     steps = await step_lines_of(session, requests.values(), texts, now)
     waiting = await waiting_names_of(session, requests.values())
@@ -364,7 +352,7 @@ async def cards_of(
                 for_requester=True,
                 head=heads.get(action.id),
             )
-        if not may_see(request_of, person, now, rights=rights, policy=policy):
+        if not may_see(request_of, person, now):
             return not_yours_card(request_of.id, texts)
         # The reply that answered the person's words deciding the request (a yes, a no, or a
         # change Domo applied) shows what came of it: the request's own card is under the
@@ -392,10 +380,7 @@ async def cards_of(
             settings=settings,
             texts=texts,
             now=now,
-            rights=rights,
-            policy=policy,
             replaced=replaced.get(request_of.id),
-            draft=drafts.get(request_of.id),
             successors=successors.get(request_of.id),
             steps=steps.get(request_of.id, ()),
             waiting_for=waiting.get(request_of.id),

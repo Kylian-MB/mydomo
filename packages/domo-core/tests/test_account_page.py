@@ -29,6 +29,7 @@ from domo_core.accounts.sessions import (
     revoke_other_sessions,
     session_id_of,
 )
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.household.service import (
     NameInUse,
     create_invitation,
@@ -37,7 +38,6 @@ from domo_core.household.service import (
     resolve_invitation,
     resolve_person,
 )
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.tools import household_admin
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.registry import TOOLS

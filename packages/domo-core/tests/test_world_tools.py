@@ -8,6 +8,7 @@ from typing import Any, cast
 
 import pytest
 from domo_common.sandbox_api import JsonObject
+from domo_core.actions.subjects import keys_of
 from domo_core.chat.models import Message
 from domo_core.conversation.speaker import Speaker
 from domo_core.llm.types import ChatChunk, ToolCall, ToolResult
@@ -16,7 +17,6 @@ from domo_core.madetools.models import MadeTool
 from domo_core.madetools.offered import MadeToolOffer
 from domo_core.madetools.risks import OperationsNotRight, kept_operations, read_operations
 from domo_core.memory import service as memory_service
-from domo_core.policy.subjects import keys_of
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.registry import TOOLS
 from domo_core.tools.world_tools import READ_AS_SOURCE
@@ -231,6 +231,74 @@ async def test_world_set_owner_is_the_house_or_a_person(ctx: ToolContext):
     assert shown["thing"]["owner"] == ctx.person.display_name
     shown = await call(ctx, "world_set", thing="lights:light.desk", owner="house")
     assert shown["thing"]["owner"] is None
+
+
+async def test_world_set_corrects_a_thing_s_two_marks_and_whose_a_room_is(
+    ctx: ToolContext, session_factory
+):
+    await call(ctx, "world_set", thing="lights:light.desk", by_hand="no", danger="harms")
+    await call(ctx, "world_set", place_name="Office", owner=ctx.person.display_name)
+    async with session_factory() as reader:
+        desk = await reader.scalar(select(Thing).where(Thing.source_id == "light.desk"))
+        assert desk is not None and (desk.by_hand, desk.harms_or_opens) == (False, "harms")
+        office = await reader.scalar(select(Place).where(Place.name == "Office"))
+        assert office is not None and office.owner_person_id == ctx.person.id
+    await call(ctx, "world_set", thing="lights:light.desk", by_hand="kind", danger="kind")
+    await call(ctx, "world_set", place_name="Office", owner="house")
+    async with session_factory() as reader:
+        desk = await reader.scalar(select(Thing).where(Thing.source_id == "light.desk"))
+        assert desk is not None and (desk.by_hand, desk.harms_or_opens) == (None, None)
+        office = await reader.scalar(select(Place).where(Place.name == "Office"))
+        assert office is not None and office.owner_person_id is None
+    with pytest.raises(InvalidArguments):
+        await TOOLS["world_set"].describe(
+            {"thing": "lights:light.desk", "danger": "fire"}, ctx.actor, ctx
+        )
+
+
+async def test_what_opens_rights_says_so_and_a_kind_s_names_do_not(ctx: ToolContext):
+    tool = TOOLS["world_set"]
+    moved = await tool.describe({"thing": "lights:light.desk", "place": "Hall"}, ctx.actor, ctx)
+    named = await tool.describe({"kind": "light", "kind_names": ["lampe"]}, ctx.actor, ctx)
+    assert moved.facts == {"opens_rights": True} and named.facts == {}
+
+
+async def test_in_a_turn_marked_by_words_from_outside_a_name_is_judged_and_a_why_read_alone(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+):
+    # Review-3 X5: a name is free, but not after words from outside (a device that names itself
+    # « lumière du salon » must not get a lock that name); there it opens rights.
+    from dataclasses import replace
+
+    from access_support import judge_with
+    from domo_core.access.decide import Verdict
+
+    tool = TOOLS["world_set"]
+    name = {"thing": "lights:light.desk", "names": ["lumière du salon"]}
+    why = {"thing": "lights:light.desk", "danger": "opens", "why": "it opens the garden gate"}
+    assert (await tool.describe(name, ctx.actor, ctx)).facts == {}
+    assert (await tool.describe(why, ctx.actor, ctx)).facts == {}
+    ctx.raise_outside_text()
+    assert (await tool.describe(name, ctx.actor, ctx)).facts == {"opens_rights": True}
+    # A mark made more careful is never held back by its why (wave-5 H2): the call is decided
+    # without it, and its words are read alone.
+    assert (await tool.describe(why, ctx.actor, ctx)).facts == {}
+    # Their own words of this turn, a passage of one message, are theirs: kept, unjudged.
+    theirs = replace(ctx, said="Mark it as opening: it opens the garden gate.")
+    judge = judge_with(monkeypatch, Verdict("do_not"))
+    done = await tool.execute(why, theirs)
+    assert "why" not in done.model_result and judge.asked == []
+    # Their words picked and put in another order are not their words (review-5): judged.
+    picked = replace(ctx, said="It does not open the garden gate, it opens the shed.")
+    for verdict in (Verdict("do_not"), Verdict("ask"), Verdict("do", fallback=True)):
+        judge.answers(verdict)
+        kept = await tool.execute(why, picked)
+        assert kept.status == "done" and kept.model_result["why"].startswith("not written")
+    # His own do writes it.
+    judge.answers(Verdict("do"))
+    read = await tool.execute(why, picked)
+    assert read.status == "done" and "why" not in read.model_result
+    assert len(judge.asked) == 4
 
 
 async def test_bad_arguments_are_the_model_s_form(ctx: ToolContext):
@@ -574,21 +642,20 @@ class Obeys(Told):
     "obeyed",
     [
         {"thing": "lights:light.lamp", "place": "garage"},
-        {"thing": "lights:light.lamp", "name": "Lampe du garage"},
         {"thing": "lights:light.lamp", "owner": "house"},
         {"here": {"person": None, "place": "garage"}},
-        # A name the source wrote points a household phrase at another thing.
-        {"thing": "lights:light.lamp", "names": ["lumière du salon"]},
-        {"thing": "lights:light.lamp", "drop_names": ["lampe"]},
-        {"place_name": HOSTILE_ROOM, "names": ["salon"]},
+        # Whose a room is opens rights (natural access: design of step 3, 3.7); so do the marks,
+        # when they loosen (a lamp has nothing to loosen: ``test_access_attacks``,
+        # ``test_harm_list``).
+        {"place_name": HOSTILE_ROOM, "owner": "house"},
     ],
-    ids=["move", "rename", "owner", "presence", "alias", "alias_dropped", "place_alias"],
+    ids=["move", "owner", "presence", "room_owner"],
 )
 async def test_a_turn_told_hostile_names_has_what_it_changes_of_the_world_judged(
     chat_server, owner_member, settings, gk_client, obeyed: JsonObject
 ):
-    """He reads the names and does what they say: after outside words, a move, a rename, an owner
-    changed or a presence set is no longer "changes nothing". The judge is asked, told the turn
+    """He reads the names and does what they say: after outside words, a move, an owner changed or
+    a presence set is no longer "changes nothing". The judge is asked, told the turn
     carries outside words; it says no, and the world is as it was."""
     turns = Turns(chat_server, owner_member, settings, gk_client)
     await a_hostile_house(chat_server.session_factory, chat_server.clock)
@@ -603,6 +670,56 @@ async def test_a_turn_told_hostile_names_has_what_it_changes_of_the_world_judged
     assert await world_rows(chat_server.session_factory) == before
     async with chat_server.session_factory() as reader:
         assert (await reader.scalars(select(Presence))).all() == []
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        {"thing": "lights:light.lamp", "name": "Lampe du garage"},
+        # A name the source wrote may point a household phrase at another thing: that thing keeps
+        # its marks, and what harms or opens is judged when it is acted on.
+        {"thing": "lights:light.lamp", "names": ["lumière du salon"]},
+        {"thing": "lights:light.lamp", "drop_names": ["lampe"]},
+        {"place_name": HOSTILE_ROOM, "names": ["salon"]},
+    ],
+    ids=["rename", "alias", "alias_dropped", "place_alias"],
+)
+async def test_a_name_written_after_outside_words_is_judged_as_before(
+    chat_server, owner_member, settings, gk_client, named: JsonObject
+):
+    """A name is no right (review S2), but after outside words it is judged as before
+    (review-3 X5): a device that names itself must not get a lock its name. The judge says no
+    here: nothing is written."""
+    turns = Turns(chat_server, owner_member, settings, gk_client)
+    await a_hostile_house(chat_server.session_factory, chat_server.clock)
+    look = ToolCall("c1", "world_look", '{"words": "lamp"}')
+    name = ToolCall("c2", "world_set", json.dumps(named))
+    model = Obeys([look], [name], ["Voilà."])
+    await turns.run(model, "Qu'est-ce qu'il y a comme lampes ?")
+    assert model.judged == 1
+    assert await turns.actions() == [("world.look", "done"), ("world.set", "refused")]
+
+
+@pytest.mark.parametrize(
+    ("said", "judged"),
+    [("Allume le salon.", 0), ("Allume la cuisine.", 1)],
+    ids=["their_word", "not_their_word"],
+)
+async def test_a_room_s_other_name_the_person_said_is_written_after_outside_words(
+    chat_server, owner_member, settings, gk_client, said: str, judged: int
+):
+    """Third check V3: « allume le salon », the room is the Living room; « salon » given to it
+    after the tool's words is the person's own word, written with no judge, and the next one who
+    says it finds the room. A name they did not say is judged as before (review-3 X5)."""
+    turns = Turns(chat_server, owner_member, settings, gk_client)
+    await a_hostile_house(chat_server.session_factory, chat_server.clock)
+    look = ToolCall("c1", "world_look", '{"words": "lamp"}')
+    name = ToolCall("c2", "world_set", json.dumps({"place_name": HOSTILE_ROOM, "names": ["salon"]}))
+    model = Obeys([look], [name], ["Voilà."])
+    await turns.run(model, said)
+    assert model.judged == judged
+    written = "done" if judged == 0 else "refused"
+    assert await turns.actions() == [("world.look", "done"), ("world.set", written)]
 
 
 async def test_naming_a_kind_after_outside_words_still_changes_nothing(

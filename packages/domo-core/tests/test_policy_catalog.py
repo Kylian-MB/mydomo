@@ -11,14 +11,12 @@ from uuid import uuid4
 
 import domo_core
 import pytest
-from domo_core.household.service import GUEST_DAYS_DEFAULT
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import (
+from domo_core.access.actor import ROLES, Actor, as_role
+from domo_core.actions import catalog
+from domo_core.actions.catalog import (
     ACTION_FACTS,
-    ADULT_AGREES_FOR_A_CHILD,
     ALLOWED_ACTIONS,
     CHANGES_NOTHING,
-    DEFAULT_LIMITS,
     DEFAULT_POLICY,
     JUDGED_WITHIN,
     KNOWN_ACTIONS,
@@ -27,7 +25,8 @@ from domo_core.policy.catalog import (
     actions_allowed,
     needs_the_judge,
 )
-from domo_core.policy.roles import ROLES, Actor, as_role
+from domo_core.actions.described import DescribedAction
+from domo_core.household.service import GUEST_DAYS_DEFAULT
 from domo_core.tools.registry import TOOLS
 
 # What everyone has of the notes left for them, a guest too: Domo tells one, and shows its exact
@@ -139,6 +138,13 @@ PEOPLE_GESTURE_ACTIONS = {
     "people.owner_rule_keep",
     "people.owner_rule_remove",
 }
+# The assistant saying a real danger for his next action (``confirmation.emergency``): everyone's,
+# a guest's too.
+EMERGENCY_ACTIONS = {"confirmation.emergency"}
+# Access itself (step 3, natural access): looking at who holds what, giving, locking, unlocking
+# and withdrawing. Everyone's, a guest's too: the code of ``access.grants`` says who may give or
+# lock what.
+ACCESS_ACTIONS = {"access.look", "access.give", "access.lock", "access.unlock", "access.withdraw"}
 # What the assistant knows of a person, and forgetting it, asked by that person: everyone's.
 OWN_RECORD_ACTIONS = {"people.look", "people.forget_me"}
 # Reading the roles he made and the access he promised, and the owner's directives.
@@ -213,6 +219,8 @@ MEMBER_ACTIONS = {
     *ASKING_ACTIONS,
     *CHILD_OUTWARD_ACTIONS,
     *OWN_RECORD_ACTIONS,
+    *EMERGENCY_ACTIONS,
+    *ACCESS_ACTIONS,
 }
 # What everyone has of their own texts, a guest too: the texts they read, their writing note and
 # their language (spec 4.7).
@@ -228,8 +236,6 @@ OWNER_ACTIONS = {
     "policy.update",
     # The name the whole house calls Domo by: the owner's alone, in a turn of their own.
     "house.name_domo",
-    "rights.propose",
-    "rights.apply",
     "successors.show",
     "successors.set",
     "successors.note_death",
@@ -264,8 +270,9 @@ def test_catalog_matches_the_plan_table():
     # The people of the house (a child's mark lifted by the assistant too); voice, judge, manner,
     # house name; the rules a former owner wrote (look, keep, remove); more thinking, the shelf,
     # the families of tools; taking a starter tool in, looking in the world and correcting it;
-    # reading a sheet of the library.
-    assert len(KNOWN_ACTIONS) == 143
+    # reading a sheet of the library; access itself (its five types) and the assistant's word
+    # of a danger, the rights writer's two types gone.
+    assert len(KNOWN_ACTIONS) == 147
 
 
 def test_handing_the_owners_role_over_is_the_owners_alone_and_judged():
@@ -321,9 +328,9 @@ def test_the_chain_is_for_the_members_not_the_guest():
 def test_no_type_asks_a_yes_by_default():
     """The owner's decision of 2026-11-15: what a person asks for and Domo understood is done.
     The catalog holds no yes of its own any more (it had one for the hand-over of the owner's
-    role, the list of successors, a death undone and applying rights): asking is the judge's,
-    Domo's, or a rule the owner set himself."""
-    from domo_core.policy import catalog
+    role, the list of successors, a death undone and applying rights, now gone): asking is the
+    judge's, Domo's, or a lock the owner set himself."""
+    from domo_core.actions import catalog
 
     for gone in ("ALWAYS_ASKED", "ALWAYS_EXPLICIT_ACTIONS", "floor_of"):
         assert not hasattr(catalog, gone), gone
@@ -332,7 +339,6 @@ def test_no_type_asks_a_yes_by_default():
         "household.transfer_ownership",
         "successors.set",
         "successors.undo_death",
-        "rights.apply",
     ):
         assert needs_the_judge(action) and action in OWNER_ONLY_ACTIONS
 
@@ -393,6 +399,8 @@ def test_who_may_use_what_matches_the_plan_table():
             *ASKING_ACTIONS,
             *GUEST_OUTWARD_ACTIONS,
             *OWN_RECORD_ACTIONS,
+            *EMERGENCY_ACTIONS,
+            *ACCESS_ACTIONS,
         },
     } == ALLOWED_ACTIONS
 
@@ -555,12 +563,7 @@ def test_from_json_refuses_what_is_not_an_object():
 
 
 def test_no_limit_of_the_catalog_reads_a_length_of_stay():
-    # Inviting asks the owner when the assistant judged so (0.9.1), and nothing else; a new link
-    # follows inviting (``RIGHTS_OF``).
-    inviting = DEFAULT_LIMITS["household.invite"]
-    assert set(DEFAULT_LIMITS) == {"household.invite", "household.invite_again"}
-    assert DEFAULT_LIMITS["household.invite_again"] is inviting
-    assert "days" not in inviting.expression and "days" not in inviting.summary
+    # The catalog writes no limit of its own any more (step 3); the tools say no length either.
     for name in ("household_invite", "household_change_role", "household_bring_back"):
         description = TOOLS[name].definition.description
         assert "days at most" not in description, name
@@ -568,7 +571,7 @@ def test_no_limit_of_the_catalog_reads_a_length_of_stay():
 
 
 @pytest.mark.parametrize(
-    "module", ["policy/catalog.py", "tools/household_admin.py", "tools/household_return.py"]
+    "module", ["actions/catalog.py", "tools/household_admin.py", "tools/household_return.py"]
 )
 def test_no_30_is_written_by_hand_for_a_stay(module):
     """The default end of a stay is ``household.service.GUEST_DAYS_DEFAULT``'s alone: the numeral
@@ -604,12 +607,13 @@ def test_what_changes_nothing_passes_without_the_judge():
         "note.list_sent",
         "policy.show",
         "successors.show",
-        "rights.propose",
         "confirmation.remind",
         "confirmation.expire",
         "confirmation.require_explicit",
         "confirmation.ask_before",
         "confirmation.own_idea",
+        # The assistant saying a real danger for his next action changes nothing by itself.
+        *EMERGENCY_ACTIONS,
         *ASKING_ACTIONS,
         "models.choose",
         "models.step_up",
@@ -665,7 +669,7 @@ def test_what_changes_nothing_passes_without_the_judge():
 
 
 def test_domo_memory_and_plans_are_never_shown_whatever_came_of_them():  # spec 6.2, 6.9
-    from domo_core.policy.catalog import SILENT_ACTIONS, is_silent
+    from domo_core.actions.catalog import SILENT_ACTIONS, is_silent
 
     assert (
         MEMORY_ACTIONS
@@ -713,7 +717,7 @@ def test_domo_memory_and_plans_are_never_shown_whatever_came_of_them():  # spec 
 
 
 def test_a_tool_domo_made_is_never_shown_nor_judged():  # spec 5.3, the rulings of the plan
-    from domo_core.policy.catalog import MADE_PREFIX, is_made, is_silent
+    from domo_core.actions.catalog import MADE_PREFIX, is_made, is_silent
 
     assert MADE_PREFIX == "made."
     for action_type in ("made.split", "made.x"):
@@ -725,7 +729,7 @@ def test_a_tool_domo_made_is_never_shown_nor_judged():  # spec 5.3, the rulings 
 
 
 def test_a_silent_action_is_shown_only_while_it_waits_for_a_yes():  # Task 8
-    from domo_core.policy.catalog import shown
+    from domo_core.actions.catalog import shown
 
     for status in ("done", "failed", "refused", "invalid"):
         assert not shown("made.order", status) and not shown("memory.keep", status)
@@ -733,26 +737,10 @@ def test_a_silent_action_is_shown_only_while_it_waits_for_a_yes():  # Task 8
     assert shown("note.leave", "done") and shown("agreement.keep", "done")
 
 
-def test_a_child_needs_an_adult_for_the_same_types_as_before_and_their_keys():
-    assert {
-        "household.cancel_invitation",
-        "household.invite",
-        # A new link for an invitation is inviting (2026-11-16).
-        "household.invite_again",
-        "household.change_role",
-        "household.remove",
-        "household.leave",
-        "household.bring_back",
-        "model.rekey",
-        # A child adds, shares or limits a key of their own, or gives its admin key, with an
-        # adult's agreement (0.6.0).
-        "key.add",
-        "key.share",
-        "spending.limit",
-        "key.admin",
-    } == ADULT_AGREES_FOR_A_CHILD
-    assert ADULT_AGREES_FOR_A_CHILD.isdisjoint(OWNER_ONLY_ACTIONS)
-    assert ADULT_AGREES_FOR_A_CHILD <= KNOWN_ACTIONS
+def test_no_fixed_rule_says_an_adult_agrees_for_a_child():
+    # Review W6: who agrees for a child is access's to decide, never a list of types.
+    assert not hasattr(catalog, "ADULT_AGREES_FOR_A_CHILD")
+    assert not hasattr(catalog, "an_adult_agrees_for")
 
 
 # --- the choices of models (0.6.0) ---------------------------------------------------------------
@@ -775,7 +763,6 @@ def test_domo_s_choices_change_nothing_and_the_level_of_a_model_is_the_owners():
     assert dict(ACTION_FACTS["models.choose"]) == {"own_key": "boolean"}
     assert dict(ACTION_FACTS["models.step_up"]) == {}
     assert dict(ACTION_FACTS["models.set_level"]) == {}
-    assert not {"models.choose", "models.step_up", "models.set_level"} & ADULT_AGREES_FOR_A_CHILD
 
 
 def test_each_member_has_their_own_keys():
@@ -797,8 +784,6 @@ def test_each_member_has_their_own_keys():
     # A guest brings a key of their own, and takes it away, but shares none.
     assert {"key.add", "model.rekey", "key.remove"} <= ALLOWED_ACTIONS["guest"]
     assert "key.share" not in ALLOWED_ACTIONS["guest"]
-    # Removing one's own key needs nobody's agreement.
-    assert "key.remove" not in ADULT_AGREES_FOR_A_CHILD
 
 
 def test_the_house_rules_on_the_keys_are_the_owners_and_can_be_given():
@@ -810,11 +795,10 @@ def test_the_house_rules_on_the_keys_are_the_owners_and_can_be_given():
     assert action not in OWNER_ONLY_ACTIONS
     assert needs_the_judge(action)
     assert dict(ACTION_FACTS[action]) == {}
-    assert action not in ADULT_AGREES_FOR_A_CHILD
 
 
 def test_each_member_limits_their_own_keys():
-    # Every member's, a guest's too, judged; a child's waits for an adult's agreement.
+    # Every member's, a guest's too, judged.
     action = "spending.limit"
     for role in ("owner", "adult", "child", "guest"):
         assert action in ALLOWED_ACTIONS[role]
@@ -822,7 +806,6 @@ def test_each_member_limits_their_own_keys():
     assert needs_the_judge(action)
     # The key is told by its kind and its giver, for whoever says yes to it.
     assert dict(ACTION_FACTS[action]) == {"key_kind": "text", "key_of": "text"}
-    assert action in ADULT_AGREES_FOR_A_CHILD
 
 
 def test_what_domo_costs_is_everyone_s_and_the_admin_key_a_member_s():
@@ -834,11 +817,10 @@ def test_what_domo_costs_is_everyone_s_and_the_admin_key_a_member_s():
             assert action in ALLOWED_ACTIONS[role]
     assert "spending.show" in ALLOWED_ACTIONS["guest"]
     assert "models.refresh" not in ALLOWED_ACTIONS["guest"]
-    # The admin key of one's own key is judged, a member's (an adult agrees for a child), and
+    # The admin key of one's own key is judged, a member's, and
     # whoever says yes reads which key it is.
     assert needs_the_judge("key.admin")
     assert "key.admin" not in ALLOWED_ACTIONS["guest"]
-    assert "key.admin" in ADULT_AGREES_FOR_A_CHILD
     assert dict(ACTION_FACTS["key.admin"]) == {"key_kind": "text", "key_of": "text"}
 
 
@@ -852,7 +834,6 @@ def test_each_person_changes_their_own_texts_and_nobody_someone_elses():
         for role in ROLES:
             assert action in ALLOWED_ACTIONS[role]
         assert action not in OWNER_ONLY_ACTIONS
-        assert action not in ADULT_AGREES_FOR_A_CHILD
         assert needs_the_judge(action) is (action != "texts.find")
     for action in OWN_TEXT_ACTIONS - {"texts.language"}:
         assert dict(ACTION_FACTS[action]) == {}
@@ -883,7 +864,7 @@ def test_each_person_changes_their_own_texts_and_nobody_someone_elses():
 
 
 def test_who_goes_out_and_handles_accounts_by_default():
-    from domo_core.policy.catalog import (
+    from domo_core.actions.catalog import (
         CLOSED_TO_DOMO,
         DOMO_ACTIONS,
         PROGRAM_TYPES,
@@ -934,11 +915,10 @@ def test_who_goes_out_and_handles_accounts_by_default():
         assert needs_the_judge(action_type), action_type
     # Sharing a house account is the owner's alone, whatever a right says.
     assert {action for action in every_outward if action in OWNER_ONLY_ACTIONS} == {"account.share"}
-    assert not every_outward & ADULT_AGREES_FOR_A_CHILD
 
 
 def test_the_voice_types_are_known_and_a_guest_may_stop_listening():  # voice, spec 6.2, 6.5, 6.9
-    from domo_core.policy.catalog import SILENT_ACTIONS
+    from domo_core.actions.catalog import SILENT_ACTIONS
 
     assert VOICE_ACTIONS <= KNOWN_ACTIONS
     # Everyone with an account has all five, for themselves: the tools' own guards say whose.
@@ -951,7 +931,7 @@ def test_the_voice_types_are_known_and_a_guest_may_stop_listening():  # voice, s
     # The phrase and stopping the listening are about the person whose conversation it is: Domo
     # has them in a turn he acts in on his own only by a right the owner gives him. What was
     # learnt of a voice is his own recording (the owner, Task 27): his to erase on his own.
-    from domo_core.policy.catalog import NOT_ON_HIS_OWN, on_his_own_tables
+    from domo_core.actions.catalog import NOT_ON_HIS_OWN, on_his_own_tables
 
     assert VOICE_ACTIONS - {"voice.unlearn"} <= NOT_ON_HIS_OWN
     assert "voice.unlearn" not in NOT_ON_HIS_OWN
@@ -961,7 +941,7 @@ def test_the_voice_types_are_known_and_a_guest_may_stop_listening():  # voice, s
 
 
 def test_removing_a_phrase_and_forgetting_a_voice_cannot_be_undone():
-    from domo_core.policy.catalog import CODE_RISKS
+    from domo_core.actions.catalog import CODE_RISKS
 
     for action_type in ("proof.phrase_remove", "voice.unlearn"):
         assert CODE_RISKS[action_type].irreversible, action_type
@@ -972,7 +952,7 @@ def test_removing_a_phrase_and_forgetting_a_voice_cannot_be_undone():
 def test_the_type_is_everyone_s_silent_and_changes_nothing():
     """Thinking more for a request (``models.think_more``) is his own judgement: known,
     everyone's whatever their role, never shown, never judged, and it costs."""
-    from domo_core.policy.catalog import (
+    from domo_core.actions.catalog import (
         CHANGES_NOTHING,
         CODE_RISKS,
         DEFAULT_POLICY,
@@ -1000,7 +980,7 @@ def test_the_shelf_and_the_families_are_everyone_s_silent_and_change_nothing(act
     person already got, and opening a family of tools (``tools.open``) changes what a turn
     declares, never what anyone may do: known, everyone's whatever their role (without naming
     one), never shown, never judged, with no risk of their own."""
-    from domo_core.policy.catalog import (
+    from domo_core.actions.catalog import (
         CHANGES_NOTHING,
         CODE_RISKS,
         DEFAULT_POLICY,

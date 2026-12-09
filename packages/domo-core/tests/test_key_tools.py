@@ -21,26 +21,26 @@ import pytest
 from chat_support import Card, dump
 from domo_common.gatekeeper_api import FORM_TEXT_KEYS, ProviderRoute, SecretRequestCreate
 from domo_common.i18n import t
+from domo_core.access.grants import Bounds
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.models import AuditEntry
 from domo_core.confirmations.chain import newly_warned
 from domo_core.confirmations.describe import describe_type
-from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.steps import PlannedStep
-from domo_core.conversation import execution
+from domo_core.conversation import access_step
 from domo_core.llm.key_flow import KEY_NEW_PATH
 from domo_core.llm.models import Provider, ProviderModel, ProviderUser, new_provider_id
 from domo_core.llm.provider_keys import binding_for, general_when_none
 from domo_core.llm.router import usable_keys
 from domo_core.llm.spending_models import ModelCall
-from domo_core.policy.actions import DescribedAction
 from domo_core.texts.models import WrittenText
 from domo_core.texts.view import CatalogTexts
 from fakes import LISTED_MODELS, FakeChatModel
 from gatekeeper_support import form_texts
 from sqlalchemy import delete, select, update
+from support_batch1 import ASK, add_key, judged_for
 from test_judge_decides import judge_cases
-from test_spending import add_key
 from web_support import in_language, reads_in
 
 # --- adding a key --------------------------------------------------------------------------------
@@ -201,11 +201,21 @@ async def test_a_server_without_a_list_is_asked_the_name_of_its_model(
     assert (await last_audit_entry("key.added")).details["host"] == "192.168.1.10"
 
 
-async def test_a_child_adding_a_key_needs_an_adult(child_chat, adult_chat, gk_mock):
+@pytest.fixture
+async def owner_asks_first(child_chat, lock_access):
+    """The owner's "ask me first" on the child's keys: Sam's adding or sharing a key waits for
+    the owner's yes (no protection of a child is fixed in code: the owner's lock sets it)."""
+    for action_type in ("key.add", "key.share"):
+        await lock_access(action_type, person=child_chat.person, ask_me_first=True)
+
+
+async def test_a_child_adding_a_key_waits_for_the_owner_s_yes(
+    child_chat, owner_chat, owner_asks_first, gk_mock
+):
     reply = await child_chat.say_with_tool("key_add", {"kind": "openai"})
     assert reply.actions == [{"tool": "key_add", "status": "waiting"}]
     cid = reply.pending_confirmation_id
-    answer = await adult_chat.post(f"/confirmations/{cid}/approve")
+    answer = await owner_chat.post(f"/confirmations/{cid}/approve")
     assert 'data-outcome="executed"' in answer.text
     # The form is the child's: nothing is asked of the vault until they press the button.
     assert not gk_mock.secret_requests.called and "/vault/r/" not in answer.text
@@ -226,11 +236,11 @@ async def test_a_child_adding_a_key_needs_an_adult(child_chat, adult_chat, gk_mo
 
 
 async def test_one_yes_adds_one_key_even_when_the_page_is_opened_twice(
-    child_chat, adult_chat, gk_mock, last_audit_entry
+    child_chat, owner_chat, owner_asks_first, gk_mock, last_audit_entry
 ):
     reply = await child_chat.say_with_tool("key_add", {"kind": "openai"})
     cid = reply.pending_confirmation_id
-    await adult_chat.post(f"/confirmations/{cid}/approve")
+    await owner_chat.post(f"/confirmations/{cid}/approve")
     button = f"{KEY_NEW_PATH}?confirmation={cid}"
     form = await child_chat.post(button, data={"kind": "openai"})
     assert form.status_code == 200 and 'src="/vault/r/token-req1"' in form.text
@@ -265,9 +275,11 @@ async def test_one_yes_adds_one_key_even_when_the_page_is_opened_twice(
 async def test_a_key_added_in_words_under_a_yes_is_that_yes_s_one_key(
     adult_chat, gk_mock, last_audit_entry
 ):
-    # Alex's own yes shows the form at once: the key it started is the key of that request.
+    # Alex's own yes shows the form at once: the key it started is the key of that request (the
+    # judge asked it: a condition in words of the owner's on Alex's keys).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "key.add")
     card = await adult_chat.confirm_last(
-        await adult_chat.say_with_tool("key_add", {"kind": "openai"})
+        await adult_chat.say_with_tool("key_add", {"kind": "openai"}, judge=ASK)
     )
     assert card.status == "executed" and 'src="/vault/r/token-req1"' in card.html
     [started] = await keys_of(adult_chat)
@@ -285,9 +297,9 @@ async def test_a_key_added_in_words_under_a_yes_is_that_yes_s_one_key(
 
 
 async def test_the_new_key_page_needs_the_same_agreement_as_the_tool(
-    child_chat, adult_chat, gk_mock
+    child_chat, owner_chat, adult_chat, owner_asks_first, gk_mock
 ):
-    # A child's key waits for an adult: the page does not skip that.
+    # A child's key waits for the owner's yes: the page does not skip that.
     assert (await child_chat.get(KEY_NEW_PATH)).status_code == 403
     assert (await child_chat.post(KEY_NEW_PATH, data={"kind": "openai"})).status_code == 403
     reply = await child_chat.say_with_tool("key_add", {"kind": "openai"})
@@ -296,7 +308,7 @@ async def test_the_new_key_page_needs_the_same_agreement_as_the_tool(
     assert (await child_chat.post(waiting, data={"kind": "openai"})).status_code == 403
     for odd in ("not-an-id", str(uuid.uuid4())):
         assert (await child_chat.get(f"{KEY_NEW_PATH}?confirmation={odd}")).status_code == 403
-    await adult_chat.post(f"/confirmations/{reply.pending_confirmation_id}/approve")
+    await owner_chat.post(f"/confirmations/{reply.pending_confirmation_id}/approve")
     # The yes is for the one who asked, and no one else.
     assert (await adult_chat.get(waiting)).status_code == 403
     assert (await child_chat.get(waiting)).status_code == 200
@@ -305,14 +317,18 @@ async def test_the_new_key_page_needs_the_same_agreement_as_the_tool(
     assert (await adult_chat.get(KEY_NEW_PATH)).status_code == 200
 
 
-async def test_a_chain_leaves_the_form_of_a_new_key_behind_its_button(adult_chat, gk_mock):
+async def test_a_chain_leaves_the_form_of_a_new_key_behind_its_button(
+    adult_chat, owner_chat, gk_mock, confirmation_status
+):
+    # Alex's chain waits for the owner's yes (a chain is the house's, and the judge asked one).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "key.add")
     reply = await adult_chat.say_with_tool(
-        "do_in_order", {"steps": [{"tool": "key_add", "arguments": {"kind": "openai"}}]}
+        "do_in_order", {"steps": [{"tool": "key_add", "arguments": {"kind": "openai"}}]}, judge=ASK
     )
     cid = reply.pending_confirmation_id
-    card = await adult_chat.confirm_last(reply)
+    await owner_chat.post(f"/confirmations/{cid}/approve")
     # A step of a chain never opens the vault at once: its button, which names the chain, does.
-    assert card.status == "executed" and not gk_mock.secret_requests.called
+    assert await confirmation_status(cid) == "executed" and not gk_mock.secret_requests.called
     button = f"{KEY_NEW_PATH}?confirmation={cid}"
     assert key_new_button_url((await adult_chat.get("/chat")).text) == button
     form = await adult_chat.post(button, data={"kind": "openai"})
@@ -331,7 +347,7 @@ async def test_the_last_key_is_described_with_last_key_true_not_refused(owner_ch
     # The owner's decision D6: never a flat refusal. The judge reads that it is the last key.
     general = owner_chat.server.provider_id
     reply = await owner_chat.say_with_tool(
-        "key_remove", {"key": general}, judge="warn: nobody could talk with me after it"
+        "key_remove", {"key": general}, judge="ask: nobody could talk with me after it"
     )
     assert reply.actions == [{"tool": "key_remove", "status": "waiting"}]
     assert facts_judged(owner_chat) == {"last_key": True, "general_key_without_heir": True}
@@ -351,7 +367,7 @@ async def test_warned_and_still_wanted_it_is_removed(
 ):
     general = owner_chat.server.provider_id
     reply = await owner_chat.say_with_tool(
-        "key_remove", {"key": general}, judge="warn: nobody could talk with me after it"
+        "key_remove", {"key": general}, judge="ask: nobody could talk with me after it"
     )
     cid = reply.pending_confirmation_id
     card = await owner_chat.confirm_last(reply)
@@ -382,7 +398,7 @@ async def test_the_general_key_without_an_heir_is_warned_about_then_removed_on_a
     assert general in {key.id for key in await all_keys(owner_chat)}
     # Warned, and still wanted: it goes, and nothing takes its place.
     reply = await owner_chat.say_with_tool(
-        "key_remove", {"key": general}, judge="warn: I could no longer answer whoever uses it"
+        "key_remove", {"key": general}, judge="ask: I could no longer answer whoever uses it"
     )
     card = await owner_chat.confirm_last(reply)
     assert card.status == "executed"
@@ -397,7 +413,7 @@ async def test_a_key_that_became_the_last_after_the_yes_is_not_removed(
     # given knowing it would be the last, so nothing is removed and they are asked again.
     general = owner_chat.server.provider_id
     other = await add_key(owner_chat.server.session_factory, owner_chat.person.id)
-    reply = await owner_chat.say_with_tool("key_remove", {"key": other.id}, judge="yes: sure?")
+    reply = await owner_chat.say_with_tool("key_remove", {"key": other.id}, judge="ask: sure?")
     assert facts_judged(owner_chat)["last_key"] is False
     async with session_factory() as writer:
         # The general key lists no model any more: it no longer counts as a key that works.
@@ -441,7 +457,7 @@ async def test_the_general_key_goes_to_another_key_of_the_one_who_gave_it(
     await set_role(adult_chat.person, "owner")
     alexs = await add_key(factory, adult_chat.person.id)
     # Alex's key does not count as one to take over: the judge is told so.
-    await owner_chat.say_with_tool("key_remove", {"key": general}, judge="warn: hmm")
+    await owner_chat.say_with_tool("key_remove", {"key": general}, judge="ask: hmm")
     assert facts_judged(owner_chat)["general_key_without_heir"] is True
 
     theirs = await add_key(factory, owner_chat.person.id)
@@ -670,7 +686,9 @@ def test_a_share_that_does_not_read_gets_the_general_sentence():
         )
 
 
-async def test_a_child_s_shared_key_is_read_whole_by_the_adult(child_chat, adult_chat):
+async def test_a_child_s_shared_key_is_read_whole_by_the_approver(
+    child_chat, adult_chat, owner_chat, owner_asks_first
+):
     sams = await add_key(child_chat.server.session_factory, child_chat.person.id)
     reply = await child_chat.say_with_tool(
         "key_share", {"key": sams.id, "with": "person", "person": "Alex", "allowed": True}
@@ -678,7 +696,7 @@ async def test_a_child_s_shared_key_is_read_whole_by_the_adult(child_chat, adult
     assert reply.actions == [{"tool": "key_share", "status": "waiting"}]
     sentence = f"Let “Alex” use the Other server (OpenAI-compatible) key of “Sam” ({sams.id})."
     assert sentence in unescape(reply.cards_html)
-    assert sentence in unescape((await adult_chat.get("/approvals")).text)
+    assert sentence in unescape((await owner_chat.get("/approvals")).text)
 
 
 # --- helpers of this file ------------------------------------------------------------------------
@@ -749,7 +767,7 @@ async def test_a_last_key_removed_on_a_yes_leaves_a_wake_that_ends_cleanly(owner
     # breaking anything (he cannot speak: he warned of it).
     general = owner_chat.server.provider_id
     reply = await owner_chat.say_with_tool(
-        "key_remove", {"key": general}, judge="warn: nobody could talk with me after it"
+        "key_remove", {"key": general}, judge="ask: nobody could talk with me after it"
     )
     card = await owner_chat.confirm_last(reply)
     assert card.status == "executed"
@@ -787,7 +805,7 @@ async def test_a_chain_said_yes_to_asks_again_when_a_step_became_the_last_key(
         {"tool": "key_remove", "arguments": {"key": general}},
     ]
     reply = await owner_chat.say_with_tool(
-        "do_in_order", {"steps": steps}, judge="yes: two keys at once?"
+        "do_in_order", {"steps": steps}, judge="ask: two keys at once?"
     )
     cid = reply.pending_confirmation_id
     await owner_chat.confirm_last(reply)
@@ -819,46 +837,44 @@ def test_a_step_checked_in_its_turn_that_is_now_the_last_key_is_warned():
     assert not newly_warned(calm, unknown)
 
 
-async def test_a_silent_judge_under_the_owners_conditions_still_asks_a_yes(
-    owner_chat, grant, confirmation_ask
-):
-    # Review point 4: the owner's "do not ask me, unless..." is no "never ask" outright: a
-    # silent judge on the last key asks a plain yes all the same.
-    await grant("key.remove", person=owner_chat.person.id, ask="judge", ask_when="only for guests")
+async def test_a_silent_judge_keeps_the_owners_lock_with_words(owner_chat, lock_access):
+    # Review point 4: a condition in words the owner set on his own removals is the judge's to
+    # read; a silent judge leaves the lock holding and asks the one who set it (part 3.2, B1b):
+    # the last key is not removed before his yes.
+    await lock_access(
+        "key.remove", person=owner_chat.person, bounds=Bounds(words="only for guests")
+    )
     general = owner_chat.server.provider_id
     reply = await owner_chat.say_with_tool("key_remove", {"key": general}, judge="maybe")
     assert reply.actions == [{"tool": "key_remove", "status": "waiting"}]
-    assert await confirmation_ask(reply.pending_confirmation_id) == ("yes", "judge", None)
     assert [key.id for key in await all_keys(owner_chat)] == [general]
 
 
-async def test_a_key_that_became_the_last_while_the_judge_answered_asks_a_yes(
-    owner_chat, gk_mock, confirmation_ask, monkeypatch
+async def test_a_key_that_became_the_last_while_the_judge_answered_is_not_removed(
+    owner_chat, gk_mock, monkeypatch
 ):
     # Review point 5: what runs is what was judged. The other key stops working between the
-    # judge's do and the run: the general key is now the last, and a plain yes is asked.
+    # judge's do and the run: the general key is now the last, so nothing is removed and the
+    # assistant is told it changed, to ask again.
     factory = owner_chat.server.session_factory
     general = owner_chat.server.provider_id
     other = await add_key(factory, owner_chat.person.id)
-    decided_again = execution._decided_again
+    decided = access_step.decided
 
     async def other_key_stops(*args, **kwargs):
+        # Access decides with the facts of the moment; the other key stops just after.
+        outcome = await decided(*args, **kwargs)
         async with factory() as writer:
             await writer.execute(delete(ProviderModel).where(ProviderModel.provider_id == other.id))
             await writer.commit()
-        return await decided_again(*args, **kwargs)
+        return outcome
 
-    monkeypatch.setattr(execution, "_decided_again", other_key_stops)
+    monkeypatch.setattr(access_step, "decided", other_key_stops)
     reply = await owner_chat.say_with_tool("key_remove", {"key": general}, judge="do")
     assert facts_judged(owner_chat) == {"last_key": False, "general_key_without_heir": False}
-    assert reply.actions == [{"tool": "key_remove", "status": "waiting"}]
-    cid = reply.pending_confirmation_id
-    assert await confirmation_ask(cid) == ("yes", "judge", None)
+    assert reply.actions == [{"tool": "key_remove", "status": "failed", "reason": "changed"}]
+    assert reply.pending_confirmation_id is None
     assert general in {key.id for key in await all_keys(owner_chat)}
-    # The request holds the action as it is now: its yes is given knowing it is the last key.
-    async with factory() as reader:
-        stored = await reader.scalar(select(Confirmation).where(Confirmation.id == cid))
-        assert stored is not None and stored.action["facts"]["last_key"] is True
 
 
 async def test_the_owners_new_key_becomes_the_general_key_when_there_is_none(

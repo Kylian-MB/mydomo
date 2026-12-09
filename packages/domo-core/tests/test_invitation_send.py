@@ -14,8 +14,12 @@ from typing import Any, cast
 from urllib.parse import quote
 
 import pytest
+from access_support import LIVE, judge_with, mark
+from access_support import people_of as _people
+from access_support import turn_of as _turn
 from domo_common.gatekeeper_api import OutRequest, OutResponse
 from domo_common.sandbox_api import JsonObject, RunRequest
+from domo_core.access.actor import domo_actor
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
 from domo_core.chat.models import MessageAction
@@ -32,13 +36,9 @@ from domo_core.people import directives
 from domo_core.people.acts import AUDIT_ACTION
 from domo_core.people.models import PersonAct
 from domo_core.people.sealed import MARKER_PREFIX, SealedLinks
-from domo_core.policy.roles import domo_actor
 from fakes import FakeAsk, FakeRefused, FakeSandbox
 from sqlalchemy import select
-from test_concerned_person import _judge, _people, _turn
-from test_madetools_handover import add_tool, all_audit, audit_of
-from test_madetools_out import LIGHTS, PORT, FakeOut, going_out, opened
-from test_own_idea import LIVE, mark
+from support_batch1 import LIGHTS, PORT, FakeOut, add_tool, all_audit, audit_of, going_out, opened
 
 ORIGIN = "https://home.example"
 MAILER = "mailer"
@@ -143,7 +143,7 @@ async def _household(session_factory: Any, monkeypatch: Any, program: Any, gatek
     for its link; the assistant's tool ``mailer`` with its address open."""
     people = await _people(session_factory, ("Alex", "owner"))
     alex = people["Alex"]
-    _judge(monkeypatch)
+    judge_with(monkeypatch)
     async with session_factory() as writer:
         sam = Person(
             display_name="Sam",
@@ -483,11 +483,12 @@ async def test_sending_to_someone_withdrawn_is_refused_before_any_launch(
             now=LIVE,
         )
         await writer.commit()
-    # His own idea: the barrier refuses it before any judgement.
+    # His own idea: the owner's directive holds it back before the tool runs (level 0 reads the
+    # owner's directives for the assistant too), and nothing is made nor sent.
     await handle_tool_call(mark(REASON), ctx=ctx, reply_id=reply_id)
     his = await handle_tool_call(send_call(reason=REASON), ctx=ctx, reply_id=reply_id)
-    assert his.model_result.get("reason") == "owner_directive", his.model_result
-    # The owner's own word passes the barrier, yet nothing is made nor sent.
+    assert (his.status, his.model_result["reason"]) == ("refused", "owner_directive")
+    # The owner's own word passes access, yet nothing is made nor sent.
     owners = await handle_tool_call(send_call(), ctx=ctx, reply_id=reply_id)
     assert _sent(owners) == {"sent": False, "why": "owner_directive"}
     assert _sandbox(deps).runs == [] and gatekeeper.asked == []
@@ -504,7 +505,7 @@ async def test_a_send_with_no_link_that_waits_is_known_before_any_judgement(
     ctx, reply_id, _, _, invitation_id, deps = await _household(
         session_factory, monkeypatch, program, gatekeeper
     )
-    judged = _judge(monkeypatch)
+    judged = judge_with(monkeypatch)
     async with session_factory() as writer:
         found = await writer.get(Invitation, invitation_id)
         assert found is not None
@@ -513,15 +514,18 @@ async def test_a_send_with_no_link_that_waits_is_known_before_any_judgement(
     await handle_tool_call(mark(REASON), ctx=ctx, reply_id=reply_id)
     his = await handle_tool_call(send_call(reason=REASON), ctx=ctx, reply_id=reply_id)
     assert his.model_result.get("reason") == "not_found", his.model_result
-    assert judged.cases == []
+    assert judged.asked == []
     assert _sandbox(deps).runs == [] and gatekeeper.asked == []
 
 
-async def test_someone_without_the_right_learns_nothing_of_a_link(session_factory, monkeypatch):
-    """Dana may not send links: "send Sam his link" is refused on her right, whether a link waits
-    for Sam or not, so she learns nothing of it."""
+async def test_someone_without_the_right_learns_nothing_of_a_link(
+    session_factory, monkeypatch, lock_access
+):
+    """Dana may not send links (a lock of the owner's): "send Sam his link" is refused on it,
+    whether a link waits for Sam or not, so she learns nothing of it."""
     people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
-    _judge(monkeypatch)
+    await lock_access("household.send_link", person=people["Dana"])
+    judge_with(monkeypatch)
     async with session_factory() as writer:
         writer.add(
             Person(
@@ -625,7 +629,7 @@ async def test_a_send_that_failed_gives_back_the_link_that_was_there(session_fac
 
 
 async def test_a_send_that_needs_a_yes_keeps_nothing_to_run_again(
-    session_factory, monkeypatch, grant
+    session_factory, monkeypatch, lock_access
 ):
     """The owner asked to be asked before the assistant's tools begin anything: the sealed launch
     stops, but no stop is kept (its relaunch could only send the marker), nobody is asked, and the
@@ -635,7 +639,7 @@ async def test_a_send_that_needs_a_yes_keeps_nothing_to_run_again(
     ctx, reply_id, _, _, invitation_id, deps = await _household(
         session_factory, monkeypatch, program, gatekeeper
     )
-    await grant("program.begin", for_domo=True, ask="yes")
+    await lock_access("program.begin", subject="assistant", ask_me_first=True)
     record = await handle_tool_call(send_call(), ctx=ctx, reply_id=reply_id)
     assert _sent(record) == {"sent": False, "why": "needs_yes"}
     assert gatekeeper.asked == []

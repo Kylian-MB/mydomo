@@ -219,7 +219,26 @@ async def test_the_opening_is_sent_with_the_secret_put_in_and_events_come_projec
     assert far.received[1]["type"] == "subscribe_events"
     # Only the kept paths, under the names the core gave them.
     assert events == [{"entity": "light.kitchen", "state": "on"}]
-    assert batches[-1].state == "open" and batches[-1].dropped == 0
+    # The first opening is said once (R36), in the batch that brings the event or before it;
+    # every other batch is open (review W9: no state but these two, and never twice opened).
+    states = [batch.state for batch in batches]
+    assert states.count("opened") == 1 and set(states) <= {"open", "opened"}
+    assert batches[-1].dropped == 0
+
+
+async def test_the_first_opening_is_said_once_the_subscription_holds(vault):
+    # What changed in the house before the subscription held is missed: the first opening is
+    # news too (``opened``, said once), so the core has the tool catch up after it (R36).
+    put_token(vault)
+    async with FarSide(a_house_script([])) as far, listening(vault) as listens:
+        await listens.open(listen_to(far.port))
+        _, batches = await batches_until(
+            listens, "home.events", lambda _, b: b[-1].state != "opening"
+        )
+        assert far.received[1]["type"] == "subscribe_events"
+        assert batches[-1].state == "opened" and batches[-1].reason is None
+        after = await listens.next("home.events", batches[-1].last)
+    assert after is not None and after.state == "open"
 
 
 async def test_only_messages_matching_when_are_kept(vault):
@@ -459,6 +478,28 @@ async def test_a_closed_listen_is_no_longer_held(vault):
         assert await listens.close("home.events") is True
         assert await listens.next("home.events", 0) is None
         assert await listens.close("home.events") is False
+
+
+async def test_a_subscription_the_house_refuses_closes_the_listen(vault):
+    """The opening ends on the subscription's answer: a house that refuses it closes the listen,
+    never one left open that hears nothing."""
+
+    async def refusing(connection: ServerConnection) -> None:
+        await connection.send(json.dumps({"type": "auth_required"}))
+        await connection.recv()
+        await connection.send(json.dumps({"type": "auth_ok"}))
+        await connection.recv()  # the subscription
+        refused = {"id": 1, "type": "result", "success": False, "error": {"code": "unknown"}}
+        await connection.send(json.dumps(refused))
+        await hold(connection)
+
+    put_token(vault)
+    async with FarSide(refusing) as far, listening(vault) as listens:
+        await listens.open(listen_to(far.port))
+        _, batches = await batches_until(
+            listens, "home.events", lambda _, b: b[-1].state != "opening"
+        )
+    assert (batches[-1].state, batches[-1].reason) == ("closed", "not_expected")
 
 
 def per_connection(*sent: Sequence[Any]) -> Script:

@@ -42,8 +42,7 @@ from domo_core.trust.models import TrustFact
 from fakes import FakeChatModel, FakeSandbox, fake_factory
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from test_madetools_in_turn import add_tool, answers, done, from_program
-from test_plans_after_build import open_build
+from support_batch1 import ASK, add_tool, answers, done, from_program, judged_for, open_build
 
 
 async def test_a_turn_gives_words_then_ends(
@@ -630,9 +629,11 @@ async def test_a_former_owner_s_rule_to_judge_brings_the_household_family(
     assert {"owner_rules_look", "owner_rule_keep", "owner_rule_remove"} <= set(declared_in(call))
 
 
-async def test_a_waiting_request_brings_the_requests_family(adult_chat: ChatPilot):
-    # A tool that was not declared is still his to call: renaming waits for a yes.
-    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+async def test_a_waiting_request_brings_the_requests_family(adult_chat: ChatPilot, session_factory):
+    # A tool that was not declared is still his to call: renaming, held by the judge, waits for a
+    # yes (a person's own name otherwise goes at once).
+    await judged_for(session_factory, adult_chat.person, "profile.rename")
+    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=ASK)
     assert reply.pending_confirmation_id is not None
     model = adult_chat.use_model(FakeChatModel(["ok"]))
 
@@ -672,10 +673,12 @@ async def test_what_went_wrong_lately_brings_the_memory_family(
 
 
 async def test_a_request_made_in_the_turn_brings_the_requests_family_at_the_next_call(
-    adult_chat: ChatPilot,
+    adult_chat: ChatPilot, session_factory
 ):
     """« Ask Dana, and remind her tomorrow »: the request is made at the first step, and what he
     may do about it is declared from the next, with no opening."""
+    # Held by the judge, the rename waits for a yes (the fake judge's "yes" asks one).
+    await judged_for(session_factory, adult_chat.person, "profile.rename")
     model = adult_chat.use_model(
         FakeChatModel(
             tool_script=[ToolCall("c1", "profile_rename", json.dumps({"name": "Alex B"})), "ok"]
@@ -783,17 +786,20 @@ async def test_the_context_still_names_what_he_may_use(owner_chat: ChatPilot, a_
 async def test_a_tool_that_is_not_theirs_called_wrong_keeps_its_ordinary_refusal(
     guest_chat: ChatPilot,
 ):
-    """``not_open`` is for a tool the person may use: one the rights keep from them, called with
-    arguments it cannot read, answers as it always did, with no parameters, and its family is
-    not opened for nothing."""
-    assert "household_invite" not in turn_tools("guest")["offered"]
+    """``not_open`` is for a tool the person may use: one the base keeps from them (handing the
+    house over is the owner's alone), called with arguments it cannot read, answers as it always
+    did, with no parameters, and its family is not opened for nothing."""
+    assert "household_transfer_ownership" not in turn_tools("guest")["offered"]
     model = guest_chat.use_model(
         FakeChatModel(
-            tool_script=[ToolCall("c1", "household_invite", json.dumps({"who": 3})), "Sorry."]
+            tool_script=[
+                ToolCall("c1", "household_transfer_ownership", json.dumps({"who": 3})),
+                "Sorry.",
+            ]
         )
     )
 
-    await guest_chat.say("Invite Tom.")
+    await guest_chat.say("Hand the house to Tom.")
 
     [result] = tool_results(model.calls)
     assert result.get("reason") != "not_open"

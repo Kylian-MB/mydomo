@@ -24,7 +24,7 @@ that waits for a yes is about the device it named then (``described_target``). T
 (``device.entrusted``, ``device.paired``, ``device.removed``, ``devices.service``) hold
 identifiers only: never a code, a secret or a device's name.
 
-Who may use them is the catalog's business (``policy.catalog``): the owner and the adults may
+Who may use them is the catalog's business (``actions.catalog``): the owner and the adults may
 entrust a device, a child or a guest only by a right the owner gives; everyone lists their own
 and takes their own back.
 """
@@ -36,7 +36,9 @@ from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor, actor_label
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction, FactValue, Present
 from domo_core.devices.models import Device
 from domo_core.devices.service import (
     MAX_DEVICE_NAME,
@@ -47,8 +49,6 @@ from domo_core.devices.service import (
 )
 from domo_core.household.service import resolve_person
 from domo_core.llm.types import JsonObject, ToolDefinition
-from domo_core.policy.actions import DescribedAction, FactValue, Present
-from domo_core.policy.roles import Actor, actor_label
 from domo_core.text import name_key
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.household_admin import card_date, described_target, name_from

@@ -18,7 +18,9 @@ other):
 
 1. "connecte Home Assistant": Domo opens the address for ``home`` and asks for its token; the
    owner types it in the form; Domo syncs: the world has the 1 800 things, the listen is open,
-   and the first sync wakes Domo, who names the living room "salon";
+   and the first sync wakes Domo, who names the living room "salon": after the words of a tool,
+   a name opens rights (a name a tool wrote may read as an order), so the judge reads it and
+   asks, and the owner's "oui" names it;
 2. "allume le salon": one direct act of ``home``, read back, and the living room is on;
 3. "éteins tout": one program, which looks and acts through ``home``, and every switch is off;
 4. an event of the house changes a thing and a presence in the world within seconds, with no
@@ -44,7 +46,13 @@ import pytest
 from playwright.sync_api import Browser, expect
 
 from tests.fakes.fake_device.app import SWITCHES_TEMPLATE
-from tests.fakes.fake_llm.app import STEPS_PREFIX, SUBMIT_MARKER, TOOL_RESULT_PREFIX, WAKE_PATH
+from tests.fakes.fake_llm.app import (
+    DECIDED_PREFIX,
+    STEPS_PREFIX,
+    SUBMIT_MARKER,
+    TOOL_RESULT_PREFIX,
+    WAKE_PATH,
+)
 from tests.stack.stack_support import (
     FAKE_LLM_COMPOSE_FILES,
     FAKE_LLM_KEY_VARIABLE,
@@ -494,13 +502,21 @@ def test_connecting_home_assistant_in_the_conversation(household: Household):
             f"JOIN made_tools t ON t.id = l.tool_id WHERE t.name = '{HOME}'"
         )
         wait_for(stack, listen, "open -", HEARD_S)
-        named = "SELECT names::text FROM places WHERE name = 'Living room' AND gone_at IS NULL"
-        wait_for(stack, named, json.dumps([SALON]), WOKEN_S)
-        expect(owner.locator(".message.assistant", has_text="Le salon, c'est noté.")).to_have_count(
-            1, timeout=WOKEN_S * 1000
-        )
+        woken = owner.locator(".message.assistant", has_text="Le salon, c'est noté.")
+        expect(woken).to_have_count(1, timeout=WOKEN_S * 1000)
     finally:
         wake_script(stack)
+    # The name came after the words of a tool: after words from outside a name is judged
+    # (review-3 X5), even for the owner; the judge reads it and asks (the fake's default), and
+    # the request waits for the owner's own yes, on the card of the reply that woke.
+    named = "SELECT names::text FROM places WHERE name = 'Living room' AND gone_at IS NULL"
+    assert database_text(stack, named) == "[]"
+    expect(woken.locator(".confirmation-card")).to_have_attribute(
+        "data-confirmation-status", "pending", timeout=T
+    )
+    yes = send_and_wait(owner, "oui")
+    expect(reply_text(yes)).to_have_text(DECIDED_PREFIX + "executed", timeout=T)
+    wait_for(stack, named, json.dumps([SALON]), WOKEN_S)
 
 
 # --- 2. "allume le salon" -----------------------------------------------------------------------
@@ -737,6 +753,12 @@ def test_domo_builds_his_own_connection_from_the_project_s_means(household: Hous
         f"FROM listens l JOIN made_tools t ON t.id = l.tool_id WHERE t.name = '{OWN}'"
     )
     wait_for(stack, listen, f"open sync {OWN_ACCOUNT['name']}", HEARD_S)
+    # Once its first opening is said, the listen catches up once: a second sync (cd029ef).
+    syncs = (
+        "SELECT count(*) FROM audit_log WHERE action = 'madetool.out_done' "
+        f"AND details->>'tool' = '{OWN}' AND details->>'operation' = 'sync'"
+    )
+    wait_for(stack, syncs, "2", HEARD_S)
     kitchen = "switch.kitchen"
     assert database_text(stack, own_state_of(kitchen)) == "on"
 
@@ -748,7 +770,7 @@ def test_domo_builds_his_own_connection_from_the_project_s_means(household: Hous
     expect(reply_text(dark)).to_have_text(
         made({"things": [{"id": kitchen, "wanted": "off", "got": "off"}]}), timeout=T
     )
-    assert own_requests(stack) == ["sync POST 200", "act POST 200"]
+    assert own_requests(stack) == ["sync POST 200", "sync POST 200", "act POST 200"]
     assert kitchen not in switches_on(stack)
     wait_for(stack, own_state_of(kitchen), "off", HEARD_S)
     calls_before = quiet_turns(stack)
@@ -760,5 +782,10 @@ def test_domo_builds_his_own_connection_from_the_project_s_means(household: Hous
     restarted = stack.compose("restart", "device")
     assert restarted.returncode == 0, restarted.stderr
     wait_for(stack, own_state_of(kitchen), "on", WOKEN_S)
-    assert own_requests(stack)[:3] == ["sync POST 200", "act POST 200", "sync POST 200"]
+    assert own_requests(stack)[:4] == [
+        "sync POST 200",
+        "sync POST 200",
+        "act POST 200",
+        "sync POST 200",
+    ]
     assert turns(stack) == calls_before

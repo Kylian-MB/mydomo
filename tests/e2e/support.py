@@ -1,17 +1,17 @@
 """The steps of the first launch, as a person takes them in a browser, and what the end-to-end tests
 share: the values they type, and the locators of the page's hooks. Then what the household journey
 (``test_household.py``) adds: the people the owner invites, a browser context for each of them
-(``Household``), the messages that make the fake model call a tool (and, for the rights, the
-draft the fake rights writer makes), what the fake yes-judge answers of the action a message asks
-for (``judged``), how a person proves on a card that it is them (``prove_with_the_password``,
-``prove_with_the_passkey``), what a person who comes back chooses, how a page hears from Domo
-after a button, a proof or an arrival (he is woken, and the page asks for what he says), the link
-each step of a chain leaves behind its own button (``show_link``), and what a passkey needs (a
-virtual authenticator, and the keys of the stack's certificate authority). And for the scenarios
-of the models (``test_models.py``), on an instance of their own: its first launch, finished from a
-fixture (``finish_the_first_launch``), and someone the owner invites and who joins at once
-(``invite_and_join``). And for the story of going out (``test_going_out.py``): its stack's names,
-and how a person gives an account in its one-time form (``account_form_link``,
+(``Household``), the messages that make the fake model call a tool, or several in one turn
+(``calls``: Domo asking more before he acts, ``asking_first``), what the fake judge answers of the
+action a message asks for (``judged``), how a person proves on a card that it is them
+(``prove_with_the_password``, ``prove_with_the_passkey``), what a person who comes back chooses,
+how a page hears from Domo after a button, a proof or an arrival (he is woken, and the page asks
+for what he says), the link each step of a chain leaves behind its own button (``show_link``), and
+what a passkey needs (a virtual authenticator, and the keys of the stack's certificate authority).
+And for the scenarios of the models (``test_models.py``), on an instance of their own: its first
+launch, finished from a fixture (``finish_the_first_launch``), and someone the owner invites and
+who joins at once (``invite_and_join``). And for the story of going out (``test_going_out.py``):
+its stack's names, and how a person gives an account in its one-time form (``account_form_link``,
 ``give_the_account``).
 
 They are here, and not in ``conftest.py``, so that the test module and the fixtures can both
@@ -36,7 +36,7 @@ from domo_common.i18n import t
 from domo_common.meanings import default_text
 from playwright.sync_api import Browser, BrowserContext, Locator, Page, expect
 
-from tests.fakes.fake_llm.app import JUDGE_PREFIX
+from tests.fakes.fake_llm.app import CALLS_COMMAND, CALLS_PREFIX, JUDGE_PREFIX
 from tests.stack.stack_support import StackInfo
 
 OWNER_DISPLAY_NAME = "Owner"
@@ -234,7 +234,7 @@ def tool_message(name: str, arguments: Mapping[str, Any]) -> str:
 
 
 def judged(verdict: str, message: str) -> str:
-    """``message`` with what the fake yes-judge answers of the action it makes Domo call
+    """``message`` with what the fake judge answers of the action it makes Domo call
     (``tests/fakes/fake_llm``): ``/judge <verdict> <message>``, where ``verdict`` may carry a
     reason (``"do_not: that sounds unkind"``). The judge reads it in the person's last words; every
     other rule of the fake reads the message without it. Without it, the judge asks a plain yes
@@ -242,12 +242,44 @@ def judged(verdict: str, message: str) -> str:
     return f"{JUDGE_PREFIX}{verdict} {message}"
 
 
-def draft_in_words(words: str, draft: Mapping[str, Any]) -> str:
-    """The owner's ``words`` for ``rights_propose``, then ``/draft`` and the draft that the fake
-    rights writer will make of them (``tests/fakes/fake_llm``: the writer is a call of its own to
-    the model, which sees these words and the household, and answers with the JSON that follows
-    ``/draft``). The core checks that draft as it checks a real writer's."""
-    return f"{words} /draft {json.dumps(draft, ensure_ascii=False, separators=(',', ':'))}"
+def calls(*steps: tuple[str, Mapping[str, Any]]) -> str:
+    """The command that makes the fake model make the calls ``steps`` (a tool's name and its
+    arguments) one after the other, in the same turn (``tests/fakes/fake_llm``)."""
+    script = [{"tool": name, "arguments": dict(arguments)} for name, arguments in steps]
+    return CALLS_COMMAND + json.dumps(script, ensure_ascii=False, separators=(",", ":"))
+
+
+def said_of(*statuses: str) -> str:
+    """What the fake says at the end of a turn of several calls that ended with ``statuses``."""
+    return CALLS_PREFIX + ", ".join(statuses)
+
+
+# Why Domo asks before acting, in the scenarios where he asks more than his judge would.
+ASKED_FIRST_REASON = "I want to be sure it is what you want."
+
+
+def asking_first(
+    name: str,
+    arguments: Mapping[str, Any],
+    ask: str = "yes",
+    reason: str = ASKED_FIRST_REASON,
+) -> str:
+    """The command that makes Domo ask ``ask`` (``yes``, ``explicit_yes`` or ``proof``) before he
+    calls the tool ``name`` with ``arguments``, in the same turn: ``ask_before_acting``, then the
+    call (``calls``). Since step 3, what the owner asks goes at once and only Domo asks a firm yes
+    or a proof (``ask_before_acting``): this is how a scenario has a request wait for one. The
+    turn ends with ``said_of("done", "waiting_for_confirmation")``; the request's card says Domo
+    asked it (``confirmation.asked.domo.<ask>``, with ``reason``)."""
+    return calls(("ask_before_acting", {"ask": ask, "reason": reason}), (name, arguments))
+
+
+# What the fake says of a turn that asked first (``asking_first``).
+ASKED_FIRST_SAID = CALLS_PREFIX + "done, waiting_for_confirmation"
+
+
+def asked_first_head(ask: str = "yes", reason: str = ASKED_FIRST_REASON) -> str:
+    """The head of the card of a request Domo asked more for (``asking_first``), in English."""
+    return t(f"confirmation.asked.domo.{ask}", "en", reason=reason)
 
 
 def send_and_wait(page: Page, text: str) -> Locator:
@@ -531,8 +563,9 @@ class Household:
 
 
 def invite_and_join(household: Household, member: Member) -> Page:
-    """The owner invites ``member`` (an adult or a child), which the judge lets through: it is done
-    at once, with no card, and the reply's card shows the link once. ``member`` joins with it, in
+    """The owner invites ``member`` (an adult or a child): what the owner asks is done at once,
+    with no request, and the reply's card shows the link once (the judge's ``do`` the message
+    carries is never read for him). ``member`` joins with it, in
     a browser of their own. Returns their page, on the chat."""
     invitation = {"display_name": member.display_name, "role": member.role}
     reply = send_and_wait(

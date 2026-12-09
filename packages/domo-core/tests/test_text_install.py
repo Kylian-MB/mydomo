@@ -19,6 +19,7 @@ import pytest
 from domo_common import meanings
 from domo_core.audit.models import AuditEntry
 from domo_core.conversation.starts import Wakes
+from domo_core.household.settings import HOUSE_LANGUAGE, update_policy_setting
 from domo_core.llm.levels import Level
 from domo_core.llm.models import Provider, ProviderModel, new_provider_id
 from domo_core.llm.spending_models import ModelCall
@@ -33,7 +34,6 @@ from domo_core.llm.types import (
     ToolChoice,
     ToolDefinition,
 )
-from domo_core.policy.settings import HOUSE_LANGUAGE, update_policy_setting
 from domo_core.texts.install import (
     HouseWriting,
     house_models,

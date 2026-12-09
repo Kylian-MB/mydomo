@@ -67,6 +67,7 @@ from domo_common.gatekeeper_api import OpenAddress
 from domo_common.sandbox_api import ANSWER_CEILING_BYTES, JsonObject, RunRequest, ScanFinding
 from pydantic import JsonValue
 
+from domo_core.access.actor import domo_actor
 from domo_core.conversation.seen import NOT_KEPT, SCALAR_CHARS, names_a_secret, short_scalars
 from domo_core.llm.levels import Level
 from domo_core.llm.tasks import TaskKind
@@ -81,7 +82,6 @@ from domo_core.memory.service import (
     refuses_secret_shapes,
     refuses_secrets_beside_thing_ids,
 )
-from domo_core.policy.roles import domo_actor
 from domo_core.sandbox_client import SandboxNotHere, SandboxUnavailable
 from domo_core.text import is_plain_line
 

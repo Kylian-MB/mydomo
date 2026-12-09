@@ -7,8 +7,9 @@ spec 6.10). Until then no record is opened: the voice has its reference alone.
 
 The voice session comes here once the proof windows weighed the sentence by code and the quick
 judgement said it is for him (``channels.voice.session``). ``answer_a_stranger`` makes ONE call of
-a model (task ``conversation``, on the key the page's person may use and counted for them, ruling
-R11), with no tool and nothing of anybody of the house: no discussion, memory, note, plan, request
+a model (task ``conversation``, on the key the page's person may use and counted for them),
+with no tool offered and nothing of anybody of the house: no discussion, memory, note,
+plan, request
 or name, but the assistant's own name in the house (``house.domo_name``, else the default). It
 is given, as data, what the
 voice just said, the last ``EXCHANGES_KEPT`` exchanges with this same reference that are not
@@ -44,12 +45,16 @@ flood bound is reached, and never
 two within ``NOTE_EVERY``: each answer writes the whole word again (he is given the one so far),
 the code keeps the last one in memory and leaves it then. It goes through the notes' own path
 (``tools.notes.NoteLeave``), as a note of the assistant's own in a turn he acts in on his own:
-decided for him by the barrier (``decide_now`` with ``domo_actor``, his rights and limits,
-``on_his_own_tables``), audited, and left only when it is allowed with no rule asking first. Its
+decided for him by access (``conversation.access_step``, the assistant's own act outside any
+turn), and left only when access lets it go now: nobody can be asked a yes here. Its
 reader's turn is one of words from outside, as with any note (``ToolContext.told_outside``): the
-voice's words never count as the page's person's own, nor as an order. A word a rule holds back
+voice's words never count as the page's person's own, nor as an order. A word access holds back
 is tried again every ``NOTE_EVERY`` for ``HELD_WORD_LASTS``, then dropped with one line in the
 journal (never its words).
+
+One gesture of the house is all he may do for the voice (design of step 3, 3.2): he writes it in
+his answer (``gesture``), and ``stranger_gesture`` makes it in the microphone's room when access
+lets it go, his ``say_if_not`` said instead when it does not.
 
 Nothing else is kept: the exchanges, the counts and the word waiting live in this process's memory
 only, are never logged nor written, and no ``repr`` shows a word of them.
@@ -69,27 +74,28 @@ from typing import Final, Literal, cast
 import anyio
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import domo_actor
+from domo_core.access.decide import Go, Stop
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.catalog import on_his_own_tables
+from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.log import append_audit
 from domo_core.channels.voice.deps import VoiceDeps
 from domo_core.channels.voice.hearing import HeardUtterance
 from domo_core.channels.voice.listener import VoiceListener
 from domo_core.channels.voice.prints import warned_at
+from domo_core.channels.voice.stranger_gesture import Gesture, make_the_gesture, read_gesture
+from domo_core.conversation import access_step
 from domo_core.conversation.channel import ListenerGone
 from domo_core.conversation.events import Ended, Words
 from domo_core.conversation.execution import execute_allowed
 from domo_core.conversation.service import Conversation
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.person_picker import person_picker
 from domo_core.llm.types import ChatChunk, ChatMessage, ChatModel, JsonObject, ModelCallError
 from domo_core.naming import name_shown
-from domo_core.policy.barrier import Allow, Refuse, record_decision
-from domo_core.policy.catalog import on_his_own_tables
-from domo_core.policy.decision import decide_now
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.roles import domo_actor
-from domo_core.policy.settings import load_policy_settings
 from domo_core.prompts import build_stranger_prompt
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.notes import MAX_NOTE_LENGTH, NoteLeave
@@ -464,6 +470,12 @@ async def _answer(
     if answer is None:
         return False
     say, word = answer.say, answer.word
+    if answer.gesture is not None:
+        done = await make_the_gesture(
+            deps, page_person, heard.microphone, answer.gesture, said=heard.text, models=picker
+        )
+        if done != "done":
+            say = answer.say_if_not or say
     STRANGERS.add(reference, Exchange(heard.text, say, now))
     if not answer.go_on:
         # His own judgement: no model for this voice until the pause he chose ends; on a
@@ -508,6 +520,10 @@ class Answer:
     word: str = field(repr=False)
     go_on: bool = True
     pause: timedelta = EXCHANGE_LASTS
+    # The one gesture of the house the voice asked (``stranger_gesture``), and what he says
+    # instead of ``say`` when it is not done.
+    gesture: Gesture | None = None
+    say_if_not: str = field(default="", repr=False)
 
 
 async def _ask(model: ChatModel, asked: str, name: str) -> Answer | None:
@@ -535,7 +551,8 @@ async def _ask(model: ChatModel, asked: str, name: str) -> Answer | None:
 
 
 def read_answer(answer: str) -> Answer | None:
-    """``{"say", "note", "go_on", "pause_minutes"}`` in ``answer`` (the first object in it);
+    """``{"say", "note", "go_on", "pause_minutes"}`` in ``answer`` (the first object in it), and
+    the gesture asked with what to say if it is not done (``gesture``, ``say_if_not``);
     ``None`` when there is none. ``go_on`` is false only when it is ``false``: missing or anything
     else, he goes on. ``pause_minutes`` is a number kept within ``PAUSE_LEAST`` and
     ``PAUSE_MOST``; missing or not a number, ``EXCHANGE_LASTS``."""
@@ -552,11 +569,14 @@ def read_answer(answer: str) -> Answer | None:
     pause = EXCHANGE_LASTS
     if isinstance(minutes, (int, float)) and not isinstance(minutes, bool) and minutes == minutes:
         pause = timedelta(minutes=int(min(PAUSE_MOST, max(PAUSE_LEAST, minutes))))
+    instead = read.get("say_if_not")
     return Answer(
         say.strip() if isinstance(say, str) else "",
         word.strip() if isinstance(word, str) else "",
         go_on=read.get("go_on") is not False,
         pause=pause,
+        gesture=read_gesture(read.get("gesture")),
+        say_if_not=instead.strip() if isinstance(instead, str) else "",
     )
 
 
@@ -600,9 +620,10 @@ async def _leave_word(
     deps: VoiceDeps, page_person_id: uuid.UUID, text: str
 ) -> Literal["left", "waits", "dropped"]:
     """Leave ``text`` to the page's person as a note of the assistant's own, through the notes'
-    path, decided for him as any note of his (see the module docstring): ``left``; ``waits`` when
-    a rule asks first (the request for a yes is made in a turn, which this is not: the word is
-    tried again later, for ``HELD_WORD_LASTS``); ``dropped`` when refused or the person is gone."""
+    path, decided by access (see the module docstring): ``left``; ``waits`` when access would ask
+    first or could not decide (a request for a yes is made in a turn, which this is not: the word
+    is tried again later, for ``HELD_WORD_LASTS``); ``dropped`` when refused or the person is
+    gone."""
     turn = deps.turn
     now = turn.clock()
     async with turn.session_factory() as session:
@@ -634,15 +655,17 @@ async def _leave_word(
     except InvalidArguments as error:
         logger.info("A word about a voice nobody knows was not left (%s)", error.code)
         return "dropped"
-    async with turn.session_factory() as session:
-        decision = await decide_now(session, domo, action, policy, now)
-        await record_decision(session, domo, action, decision, tool_name=name)
-        await session.commit()
-    if isinstance(decision, Refuse):
-        logger.info("A word about a voice nobody knows was refused (%s)", decision.reason)
+    outcome = await access_step.decided(
+        ctx, tool, arguments, action, domo, idea=None, in_their_turn=False
+    )
+    if isinstance(outcome, Stop):
+        logger.info("A word about a voice nobody knows was refused (%s)", outcome.reason)
         return "dropped"
-    if not isinstance(decision, Allow) or decision.rule is not None or decision.judge_identity:
-        logger.info("A word about a voice nobody knows waits (%s)", type(decision).__name__)
+    if not isinstance(outcome, Go):
+        logger.info(
+            "A word about a voice nobody knows waits (%s)",
+            outcome if isinstance(outcome, str) else type(outcome).__name__,
+        )
         return "waits"
     record = await execute_allowed(tool, name, tool.action_type, arguments, ctx)
     if record.status != "done":

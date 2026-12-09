@@ -85,13 +85,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domo_core.accounts.models import Person
 from domo_core.audit.log import append_audit
 from domo_core.db import SessionFactory
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.catalog_store import current_catalog
 from domo_core.llm.factory import ModelFactory
 from domo_core.llm.models import Provider
 from domo_core.llm.picker import ModelPicker
 from domo_core.llm.router import Route, choose_key, text_keys
 from domo_core.llm.spending import at_limit
-from domo_core.policy.settings import load_policy_settings
 from domo_core.texts import cards
 from domo_core.texts.cards import CardFacts, CardOf, head_of, write_card_head
 from domo_core.texts.install import house_models

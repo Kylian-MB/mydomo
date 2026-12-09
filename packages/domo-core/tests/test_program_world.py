@@ -153,7 +153,7 @@ async def test_a_put_naming_another_tool_s_thing_changes_nothing_of_it(
                 source_id="light.only_home",
                 kind="light",
                 names=[],
-                locked=[],
+                pinned=[],
                 state={"state": "off"},
             )  # fmt: skip
         )

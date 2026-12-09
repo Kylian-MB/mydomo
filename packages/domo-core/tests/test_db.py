@@ -52,8 +52,6 @@ def test_every_table_is_declared_on_the_shared_base():
         "webauthn_credentials",
         "webauthn_challenges",
         "policy_settings",
-        "policy_rights",
-        "policy_rights_drafts",
         "successors",
         "confirmation_steps",
         "provider_models",
@@ -88,7 +86,6 @@ def test_every_table_is_declared_on_the_shared_base():
         "tool_builds",
         "tools_spaces",
         "launch_stops",
-        "standing_agreements",
         "declared_spending",
         "tool_settings",
         "made_tool_launches",
@@ -102,7 +99,6 @@ def test_every_table_is_declared_on_the_shared_base():
         "went_wrong",
         # The people the assistant makes: roles, who is whom to whom, what was promised.
         "roles",
-        "role_accesses",
         "person_links",
         "access_promises",
         "owner_directives",
@@ -117,8 +113,14 @@ def test_every_table_is_declared_on_the_shared_base():
         "world_kinds",
         "presence",
         "microphone_places",
+        "microphones_given",
         # The ways of a request (migration 0085).
         "request_ways",
+        "access_grants",
+        "access_locks",
+        "access_lock_uses",
+        "person_roles",
+        "access_verdicts",
     }
 
 

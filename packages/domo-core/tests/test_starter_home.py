@@ -79,6 +79,8 @@ class StubDomo(types.ModuleType):
         # The listens asked (``domo.listen``, as its arguments), and a refusal for the next.
         self.listened: list[dict[str, Any]] = []
         self.refuse_listen: str | None = None
+        # The bodies of the requests out, in order.
+        self.bodies: list[str | None] = []
 
     def begin(self, operation: str, amount_cents: int | None = None) -> None:
         self.begun.append(operation)
@@ -95,6 +97,7 @@ class StubDomo(types.ModuleType):
         if self.refuse is not None:
             raise Refused(self.refuse)
         self.asked.append((method, url.partition("//")[2].partition("/")[2]))
+        self.bodies.append(body)
         if self.dry:
             return None
         sent = dict(headers or {})
@@ -367,6 +370,16 @@ def test_act_with_a_service_and_data(home: Home):
     assert found["things"][0]["got"] == fake_states()["switch.office"]["state"]
 
 
+def test_an_act_sends_no_target_hidden_in_its_data(home: Home):
+    # Review N5: the living room's lamp named, and the garage hidden in data as an area: the
+    # house is asked about the lamp alone, as the launch was decided on it.
+    hidden = {"brightness": 50, "area_id": "garage", "device_id": "d", "floor_id": "f",
+              "label_id": "l", "entity_id": ["cover.garage_door"]}  # fmt: skip
+    home.call(do="act", ids=["switch.office"], state="on", data=hidden)
+    [body] = [json.loads(sent) for sent in home.stub.bodies if sent is not None]
+    assert body == {"brightness": 50, "entity_id": ["switch.office"]}
+
+
 def test_act_on_the_relays_tells_the_sensor_did_not_change(on_relays: Home):
     found = on_relays.call(do="act", ids=["switch.r03", RELAY_SENSOR], state="on")
     by_id = {thing["id"]: thing for thing in found["things"]}
@@ -586,6 +599,8 @@ def test_sync_opens_the_listen_with_the_secret_by_reference(home: Home):
             {"send": {"type": "auth", "access_token": "$secret"}},
             {"expect": {"type": "auth_ok"}},
             {"send": {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}},
+            # Open once Home Assistant says it listens.
+            {"expect": {"id": 1, "type": "result", "success": True}},
         ],
         "keep": {
             "id": "event.data.entity_id",
@@ -876,6 +891,11 @@ def test_the_first_sync_wakes_domo_with_places_and_kinds_and_the_second_does_not
         "world_set": [
             {"place_name": "<a place above>", "names": ["<its name in the household's language>"]},
             {"kind": "<a kind above>", "kind_names": ["<its name in the household's language>"]},
+            {
+                "thing": "<one that can harm, world_look: an oven, a heater on a switch>",
+                "danger": "harms",
+                "why": "<a few words>",
+            },
         ]
     }
     assert content["places"] == [one["name"] for one in plan["floors"] + plan["areas"]]
@@ -1025,6 +1045,7 @@ def test_act_on_neither_ids_nor_place_acts_on_the_whole_house(home: Home):
     gesture and is not already in the state asked is acted on, a nameless switch as well as a
     named one (in the live bench, Domo's own pick left two nameless switches on)."""
     app.reset_house()
+    home.call(do="sync")
     switches = [name for name in fake_states() if name.startswith("switch.")]
     on = ["switch.kitchen", "switch.hall", "switch.r0007", "switch.r0031"]
     app.reset_house([name for name in switches if name not in on])
@@ -1052,8 +1073,22 @@ def test_act_on_neither_ids_nor_place_acts_on_the_whole_house(home: Home):
 
 def test_act_on_the_whole_house_is_bounded(home: Home):
     app.reset_house()
+    home.call(do="sync")
     found = home.call(do="act", service="toggle")
     assert len(found["things"]) == 50 and found["more"] == 14
+
+
+def test_act_on_the_whole_house_never_acts_on_what_the_world_does_not_hold(home: Home):
+    """Review-4 F2: the launch of « éteins tout » is decided on the things the world holds; a
+    thing the house added since the last sync is not acted on, and it is said."""
+    app.reset_house()
+    home.call(do="sync")
+    added = next(name for name in fake_states() if name.startswith("switch."))
+    del home.stub.things[added]
+    found = home.call(do="act", state="off")
+    assert added not in {one["id"] for one in found["things"]}
+    assert found["not_synced"] == 1
+    assert fake_states()[added]["state"] == "on"
 
 
 def test_sync_makes_one_request_to_the_house(home: Home):
@@ -1159,6 +1194,30 @@ def test_a_name_over_the_world_s_bound_is_cut_and_said_never_the_whole_sync_lost
     assert len(home.stub.things["light.long"]["name"]) == 300
     assert "light.plain" in home.stub.things
     assert len(home.stub.places["area:big"]["name"]) == 300
+
+
+def test_a_cover_that_opens_the_house_is_a_garage_door_and_a_shutter_stays_a_cover(home: Home):
+    """A garage, a gate or a door that moves is what opens the house (``access.marks``): its kind
+    says so; a shutter stays a cover."""
+    house = app.ha_places()
+    things = [
+        {"id": "cover.garage", "name": "Garage", "state": "closed", "class": "garage",
+         "area": None},
+        {"id": "cover.gate", "name": "Gate", "state": "closed", "class": "gate", "area": None},
+        {"id": "cover.shutter", "name": "Shutter", "state": "open", "class": "", "area": None},
+        {"id": "binary_sensor.front", "name": "Front", "state": "off", "class": "door",
+         "area": None},
+    ]  # fmt: skip
+    body = json.dumps({**house, "floors": [], "areas": [], "things": things})
+    answering(home, {"floors": {"status": 200, "headers": {}, "body": body}})
+    assert "error" not in home.call(do="sync")
+    kinds = {key: one["kind"] for key, one in home.stub.things.items()}
+    assert kinds == {
+        "cover.garage": "garage_door",
+        "cover.gate": "garage_door",
+        "cover.shutter": "cover",
+        "binary_sensor.front": "door",
+    }
 
 
 def test_a_house_with_no_floors_is_synced_with_its_rooms(home: Home):

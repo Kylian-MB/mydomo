@@ -1,39 +1,29 @@
 """The places that write the assistant's name outside the pages and the prompt: the API channel,
 the notes he leaves, the requests that wait for a yes, the passkey prompt, the installed app's
-manifest, the journal and the examples of a draft of rights. Each reads the person's own name for
+manifest and the journal. Each reads the person's own name for
 him (``calls_domo``), else the house's (``house.domo_name``), else "Domo"; the passkey prompt and
 the manifest, which have no reader, the house's else "Domo".
 """
 
 import json
-import uuid
 from datetime import timedelta
 
 from api_support import API, ApiPilot, pairing_code, plain_client
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
 from domo_core.accounts.passkeys import RP_NAME, registration_options
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
-from domo_core.chat.models import Conversation
-from domo_core.confirmations.describe import example_situation
-from domo_core.confirmations.routes import card_now
+from domo_core.confirmations.asks import Asked
 from domo_core.confirmations.store import awaiting_approval, create_confirmation
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.asks import Asked
-from domo_core.policy.models import RightsDraft
-from domo_core.policy.rights_drafts import Draft, Example, draft_as_json
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import load_policy_settings, update_policy_setting
-from domo_core.texts.view import REFERENCE
+from domo_core.household.settings import load_policy_settings, update_policy_setting
 from domo_core.tools.notes import notes_to_tell
 from domo_core.tools.registry import TOOLS
 from sqlalchemy import update
+from support_batch1 import alone, call_context, leave
 from test_audit_page import lines_of, plain
-from test_notes import call_context
-from test_notes_of_domo import alone, leave
 from test_passkeys import NOW
-from test_rights_writer import context as writer_context
-from test_rights_writer import domo_change, domo_leaves_a_note
 from web_support import ADULT_PASSWORD, ADULT_USERNAME, in_words, log_in
 
 TRICKY = 'Max "&" <b>'
@@ -253,71 +243,3 @@ async def test_the_journal_escapes_the_house_name(client, owner_account, session
     page = (await client.get("/audit")).text
     assert "Max &#34;&amp;&#34; &lt;b&gt;" in page
     assert "<b>" not in page
-
-
-# --- the examples of a draft of rights ---------------------------------------------------------
-
-
-def test_an_example_about_him_says_the_name_the_reader_sees():
-    example = Example(
-        person_id=None, action_type="note.leave", facts={}, expected="refused", for_domo=True
-    )
-    names: dict[str, str] = {str(uuid.uuid4()): "Alex"}
-    default = example_situation(example, names, REFERENCE)
-    assert default.startswith("Domo")
-    assert example_situation(example, names, REFERENCE, domo="Friday").startswith("Friday")
-    assert example_situation(example, names, REFERENCE, domo="Brenda").startswith("Brenda")
-
-
-async def test_the_card_of_a_draft_names_him_as_its_reader_does(session_factory, clock):
-    async with session_factory() as writer:
-        alex = Person(display_name="Alex", role="owner", calls_domo="Brenda")
-        writer.add(alex)
-        await writer.flush()
-        conversation = Conversation(person_id=alex.id)
-        draft = RightsDraft(
-            created_by=alex.id,
-            owner_words="No more notes of your own",
-            content=draft_as_json(
-                Draft((domo_change(),), (domo_leaves_a_note("refused"),)), writer_context()
-            ),
-        )
-        writer.add_all([conversation, draft])
-        await writer.flush()
-        request = await create_confirmation(
-            writer,
-            requester=Actor(alex.id, "owner"),
-            tool_name="rights_apply",
-            arguments={"draft": str(draft.id)},
-            action=DescribedAction(
-                "core", "rights.apply", f"draft:{draft.id}", "permissions", "household"
-            ),
-            approver="self",
-            asked=Asked("yes", "judge"),
-            conversation_id=conversation.id,
-            message_id=None,
-            now=clock(),
-        )
-        await update_policy_setting(
-            writer, key="house.domo_name", value="Friday", by=alex.id, now=clock()
-        )
-        await writer.commit()
-
-    async def situation() -> str:
-        reader = await _fresh(session_factory, alex)
-        card = await card_now(
-            session_factory, request.id, viewer=reader, texts=REFERENCE, now=clock()
-        )
-        assert card is not None and card.draft is not None
-        return card.draft.examples[0].situation
-
-    # Their own name for him, else the house's, else the default.
-    assert (await situation()).startswith("Brenda")
-    await calls_him(session_factory, alex, None)
-    assert (await situation()).startswith("Friday")
-    async with session_factory() as writer:
-        await update_policy_setting(
-            writer, key="house.domo_name", value=None, by=alex.id, now=clock()
-        )
-        await writer.commit()
-    assert (await situation()).startswith("Domo")

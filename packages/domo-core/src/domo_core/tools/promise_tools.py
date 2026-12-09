@@ -25,8 +25,10 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.household.service import (
     InvitationUnavailable,
@@ -40,8 +42,6 @@ from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import directives, made_roles, promises, records, whose
 from domo_core.people.acts import note_act, tell_owner
 from domo_core.people.models import AccessPromise
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 from domo_core.tools.household_admin import (
     audit_end_set,
@@ -208,7 +208,7 @@ class AccessPromiseTool:
         async with ctx.session_factory() as session:
             role, _ = await role_named(session, arguments["role"])
         # The role and the stay it promises: a right or a limit on promising reads them as on
-        # inviting (a stay with no end is longer than any limit on days: ``policy.facts``).
+        # inviting (a stay with no end is longer than any limit on days: ``access.question``).
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
@@ -373,7 +373,7 @@ class PromiseKeep:
                 "days": lasts,
                 "no_end": no_end,
                 # Whose words it carries out, and whether the stay is the one they promised: the
-                # barrier reads their own rules on promising too (``policy.decision``).
+                # access reads their own rules on promising too (``access.decide``).
                 "asked_by": None if asker is None else f"person:{asker.id}",
                 "as_promised": _as_promised(promised, lasts, no_end),
                 # Whose yes it was made with, when it waited for someone else's: the very stay

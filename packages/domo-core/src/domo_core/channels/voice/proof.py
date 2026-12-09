@@ -46,13 +46,13 @@ from sqlalchemy import or_, select, update
 
 from domo_core.accounts.actors import actor_of as sure_actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.open_catalog import load_policy
 from domo_core.channels.voice.abilities import VOICE
 from domo_core.channels.voice.deps import VoiceDeps
 from domo_core.channels.voice.models import VoiceMoment
 from domo_core.channels.voice.moments import advance, close_moment, moment_of
 from domo_core.chat.agent import ActionRecord
-from domo_core.confirmations.case import RightsSay, YesTold
-from domo_core.confirmations.chain import request_told
 from domo_core.confirmations.describe import description_for_a_model
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.service import (
@@ -62,17 +62,13 @@ from domo_core.confirmations.service import (
     requester_context,
 )
 from domo_core.confirmations.store import ask_of, conversation_made_in
-from domo_core.confirmations.weighing import owner_judge
-from domo_core.conversation.execution import consult_the_judge
+from domo_core.conversation.access_step import judged_once
 from domo_core.conversation.prepare import made_tool_deps, made_tool_finder
 from domo_core.conversation.service import Conversation
 from domo_core.conversation.speaker import Speaker, actor_of
 from domo_core.gatekeeper_client import GatekeeperClient, GatekeeperError
 from domo_core.llm.person_picker import person_picker
 from domo_core.llm.picker import ModelPicker
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.rights import load_rights
 from domo_core.proofs.kinds import MAX_HEARD_LENGTH, ProofPlace, phrase_ref
 from domo_core.proofs.service import (
     NotAnAnswer,
@@ -210,9 +206,7 @@ async def request_waits(
         c = (await confirmations_by_id(session, [confirmation_id])).get(confirmation_id)
         if c is None or c.status != "pending":
             return False
-        rights = await load_rights(session)
-        policy = await load_policy(session, deps.turn.policy)
-        if not may_decide(c, person, now, rights=rights, policy=policy):
+        if not may_decide(c, person, now):
             return False
         try:
             return ask_of(c) == "proof"
@@ -298,21 +292,16 @@ async def give_the_phrase(
     return Weighed("decided", outcome, record)
 
 
-# The judge's verdicts that let a proof given against the voice stand: anything that asks no more
-# than an explicit yes (the proof gave more). A proof asked, a ``do_not``, or a silent judge: no.
-_THE_PROOF_STANDS: Final = frozenset({"do", "yes", "warn", "explicit_yes"})
-
-
 async def _the_judge_lets_it(
     deps: VoiceDeps, context: ToolContext, confirmation_id: uuid.UUID, speaker: Speaker
 ) -> bool:
     """Whether the proof of ``confirmation_id`` that just held stands, though the voice that gave
     it weighs against the person (``speaker``'s clues): the judge reads the request, that a proof
-    was just given, and who probably spoke (``consult_the_judge`` with the doubt on who asks, on
-    the person's own key: a judge that does not answer asks another proof). Never raises: what
-    cannot be read lets nothing stand."""
+    was just given, and who probably spoke (``access_step.judged_once``, the doubt on who speaks,
+    on the person's own key). It stands on his ``do``, or on an ``ask`` that doubts only the thing
+    (the proof gave more than a yes); an ``ask`` on who speaks, a ``do_not``, or facts that cannot
+    be read ask another proof. Never raises: what cannot be read lets nothing stand."""
     person = context.person
-    now = context.clock()
     try:
         async with deps.turn.session_factory() as session:
             c = (await confirmations_by_id(session, [confirmation_id])).get(confirmation_id)
@@ -320,33 +309,31 @@ async def _the_judge_lets_it(
                 return False
             action = DescribedAction.from_json(c.action)
             made_in = await conversation_made_in(session, c)
-            told = replace(
-                await request_told(session, c, before=(), after=(), now=now),
-                yes=YesTold(when="just now", by="the person", how="proof"),
-            )
         actor = actor_of(speaker, person)
         ctx = replace(
             context,
             actor=actor,
             speaker=speaker,
             conversation_id=made_in or context.conversation_id,
-            models=await _models_of(deps, person),
         )
-        judgement = await consult_the_judge(
+        verdict = await judged_once(
             ctx,
-            actor=actor,
-            action=action,
+            actor,
+            action,
             says=description_for_a_model(c),
-            rights=RightsSay(allowed=True, needs=None, question=None),
-            request=told,
-            identity_doubted=True,
+            why=("a proof was just given for this waiting request, by a voice unlike theirs",),
+            doubt="who",
+            extra={"proof": "just given"},
+            call=(c.tool_name, c.amended_arguments or c.arguments),
         )
     except Exception as error:
         logger.error(
             "A proof given against the voice could not be judged (%s)", type(error).__name__
         )
         return False
-    return judgement.verdict in _THE_PROOF_STANDS
+    if isinstance(verdict, str):
+        return False
+    return verdict.verdict == "do" or (verdict.verdict == "ask" and verdict.doubt == "thing")
 
 
 async def _models_of(deps: VoiceDeps, person: Person) -> ModelPicker | None:
@@ -368,7 +355,9 @@ async def _moment_of_the_decision(
     deps: VoiceDeps, person: Person, confirmation_id: uuid.UUID, origin: str
 ) -> ToolContext:
     """The moment of the decision a proof makes (``decide_confirmation``'s), made the
-    requester's by ``requester_context``, as the API's proof makes it."""
+    requester's by ``requester_context``, as the API's proof makes it: the judge that weighs a
+    yes for someone else, or the voice that gave it, has the models of the one who proves
+    (``judge_models``); the stored call never runs on them."""
     turn = deps.turn
     async with turn.session_factory() as session:
         policy = await load_policy(session, turn.policy)
@@ -391,6 +380,5 @@ async def _moment_of_the_decision(
         abilities=VOICE,
         made_tool_named=made_tool_finder(turn),
         launch_deps=made_tool_deps(turn),
-        # Someone else's yes is weighed on the owner's model (``confirmations.weighing``).
-        owner_judge=owner_judge(turn.session_factory, lambda: turn.model_factory, turn.clock),
+        judge_models=await _models_of(deps, person),
     )

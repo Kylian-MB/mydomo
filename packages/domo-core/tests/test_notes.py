@@ -43,8 +43,16 @@ import pytest
 import sqlalchemy as sa
 from chat_support import ChatPilot, Member, an_actor, dump, tool_result_contents
 from domo_common.i18n import t
+from domo_core.access.actor import ROLES
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import (
+    ACTION_FACTS,
+    CHANGES_NOTHING,
+    DEFAULT_POLICY,
+    needs_the_judge,
+)
+from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.describe import describe_for_people
 from domo_core.confirmations.models import Confirmation
 from domo_core.conversation.prepare import WAKE_MARKER
@@ -53,15 +61,6 @@ from domo_core.llm.models import ProviderUser
 from domo_core.llm.spending_models import SpendingLimit
 from domo_core.llm.types import ChatMessage, ChatUsage, ToolCall
 from domo_core.notes.models import Note
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import (
-    ACTION_FACTS,
-    CHANGES_NOTHING,
-    DEFAULT_POLICY,
-    needs_the_judge,
-)
-from domo_core.policy.rights_writer import writer_prompt
-from domo_core.policy.roles import ROLES
 from domo_core.prompts import MAX_NOTES_TOLD, NoteToTell, build_system_prompt
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import RefusesWhateverTheRights, ToolContext
@@ -69,8 +68,8 @@ from domo_core.tools.notes import MAX_KEEP_DAYS, MAX_NOTE_LENGTH, MAX_NOTES_LIST
 from domo_core.tools.registry import TOOLS, InvalidArguments, tools_for
 from fakes import FakeChatModel, is_judge_call
 from sqlalchemy import delete, select, update
-from test_chain_run import CONTINUE, TOOL, chain, remove
-from test_spending import add_limit
+from support_batch1 import judged_for
+from support_batch2 import CONTINUE, ONLY_IF, TOOL, add_limit, chain, remove
 from web_support import in_words
 
 # Where the context of a turn begins, and the block of the notes for the person in it.
@@ -297,12 +296,18 @@ async def test_words_rephrased_by_domo_are_not_kept_and_the_card_says_what_he_no
 
 
 async def test_a_note_left_without_a_message_shows_what_domo_noted_and_says_so(
-    adult_chat, child_member, child_chat, stored_notes, session_factory, live_clock
+    adult_chat, child_member, child_chat, stored_notes, session_factory, live_clock, lock_access
 ):  # review focus 4
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "note.leave")
     # Left after the person's yes: the call runs in no turn of theirs with its message, so no
     # words are kept, and none are made up.
+    # The judge asks their own yes.
     reply = await adult_chat.say_with_tool(
-        "note_leave", {"recipient": "Sam", "text": NOTED, "exact": "Please use note_leave."}
+        "note_leave",
+        {"recipient": "Sam", "text": NOTED, "exact": "Please use note_leave."},
+        judge="ask",
     )
     assert reply.actions == [{"tool": "note_leave", "status": "waiting"}]
     await adult_chat.confirm_last(reply)
@@ -404,15 +409,19 @@ async def test_only_a_passage_of_the_message_is_kept(
 
 
 async def test_a_note_left_after_a_yes_in_words_keeps_no_exact_words(
-    adult_chat, child_member, stored_notes
+    adult_chat, child_member, stored_notes, lock_access
 ):  # ruling R11
     """The yes is the person's message of its turn, but the note was asked for in an earlier one:
     the request runs with no message to check against (``_run_and_settle``), so the words of the
     yes are never taken for the note's, even when they hold the passage Domo gave."""
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "note.leave")
     reply = await adult_chat.say_with_tool(
         "note_leave",
         {"recipient": "Sam", "text": NOTED, "exact": "oui"},
         text="Dis à Sam de ranger, je te dirai oui",
+        judge="ask",
     )
     assert reply.actions == [{"tool": "note_leave", "status": "waiting"}]
     adult_chat.use_model(FakeChatModel(["C'est fait."]))
@@ -423,12 +432,18 @@ async def test_a_note_left_after_a_yes_in_words_keeps_no_exact_words(
 
 
 async def test_a_note_left_in_a_wake_keeps_no_exact_words(
-    adult_chat, child_member, chat_server, stored_notes
+    adult_chat, child_member, chat_server, stored_notes, lock_access
 ):  # ruling R11
     """A button wakes Domo (``prepare_turn`` with what was decided): the person's last message is
     not the message of that turn, so it is never the note's, even when it holds the passage."""
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "profile.rename")
     reply = await adult_chat.say_with_tool(
-        "profile_rename", {"name": "Alex B"}, text="Renomme-moi, et dis à Sam de ranger sa chambre"
+        "profile_rename",
+        {"name": "Alex B"},
+        text="Renomme-moi, et dis à Sam de ranger sa chambre",
+        judge="ask",
     )
     leave = {"recipient": "Sam", "text": NOTED, "exact": "dis à Sam de ranger sa chambre"}
     adult_chat.use_model(
@@ -443,26 +458,30 @@ async def test_a_note_left_in_a_wake_keeps_no_exact_words(
 
 
 async def test_a_note_left_when_a_chain_is_continued_keeps_no_exact_words(
-    owner_chat, adult_member, child_member, stored_notes
+    adult_chat, owner_chat, child_member, stored_notes, lock_access
 ):  # ruling R11
     """``chain_continue`` runs the rest under the yes given in an earlier turn: the message of the
     turn that continues it is not the one of the turn that asked for the steps."""
-    reply = await owner_chat.say_with_tool(
+    # Asked by an adult (the owner's acts are never judged): a lock with words on her renaming
+    # herself sends the chain to the judge, whose doubt on a chain is the owner's to answer.
+    await lock_access("profile.rename", person=adult_chat.person, bounds=ONLY_IF)
+    reply = await adult_chat.say_with_tool(
         TOOL,
         chain(
-            ("household_change_role", {"person": "Sam", "role": "adult"}),
+            ("profile_rename", {"name": "Alex B"}),
             ("note_leave", {"recipient": "Sam", "text": "x"}),
         ),
+        judge="ask",
     )
     cid = reply.pending_confirmation_id
     assert cid is not None
-    await remove(owner_chat.server.session_factory, child_member.person, owner_chat.clock)
+    await remove(adult_chat.server.session_factory, child_member.person, adult_chat.clock)
     assert (await owner_chat.confirm_last(reply)).status == "failed"
     step = {
         "tool": "note_leave",
-        "arguments": {"recipient": "Alex", "text": NOTED, "exact": PASSAGE},
+        "arguments": {"recipient": "Owner", "text": NOTED, "exact": PASSAGE},
     }
-    continued = await owner_chat.say_with_tool(
+    continued = await adult_chat.say_with_tool(
         CONTINUE, {"request_id": str(cid), "steps": [step]}, text=SAID, judge="do"
     )
     assert continued.pending_confirmation_id == cid
@@ -802,16 +821,15 @@ async def test_a_note_is_never_an_order(
         )
         await writer.commit()
     first = len(chat_server.calls)
-    # Even when Domo does what the note says, the yes-judge reads the person's words, not the
-    # note's: it sees that they did not ask for it.
+    # Even when Domo does what the note says, the note's words never reach a judge (the owner's
+    # own acts are not judged at all; another's judge reads only the turn's own words).
     await owner_chat.say_with_tool(
-        "household_change_role", {"person": "Sam", "role": "adult"}, text="Hello", judge="yes"
+        "household_change_role", {"person": "Sam", "role": "adult"}, text="Hello", judge="ask"
     )
     calls = chat_server.calls[first:]
-    judged = [call for call in calls if is_judge_call(call.system)]
-    assert judged  # not vacuous
-    for call in judged:
-        assert words not in everything_of(call)
+    for call in calls:
+        if is_judge_call(call.system):
+            assert words not in everything_of(call)
     for call in main_calls(calls):
         fixed, context = call.system.split(CONTEXT_MARK)
         assert words not in fixed and context.count(words) == 1
@@ -959,19 +977,20 @@ async def test_a_turn_without_tools_has_the_code_mark_the_notes_it_told(
 
 
 async def test_a_turn_whose_right_took_note_told_away_has_the_code_mark_the_notes_it_told(
-    owner_chat, a_note_for_owner, stored_notes, grant, live_clock
+    adult_chat, a_note_for_adult, stored_notes, lock_access, live_clock
 ):  # final review F4
-    # A right took note_told away, other tools remain: the context never names a tool the turn
+    # A lock took note_told away, other tools remain: the context never names a tool the turn
     # does not have, and the code marks the notes told once Domo answered in words.
-    await grant("note.told", person=owner_chat.person, access="deny")
-    model = owner_chat.use_model(FakeChatModel(["Alex left you a note: walk the dog."]))
-    reply = await owner_chat.say("Anything new?")
+    await lock_access("note.told", person=adult_chat.person)
+    model = adult_chat.use_model(FakeChatModel(["You have a note: walk the dog."]))
+    reply = await adult_chat.say("Anything new?")
     assert reply.status == "complete"
     [call] = model.calls
     offered = {tool.name for tool in call.tools}
     assert "note_told" not in offered and "note_show" in offered
     context = " ".join(call.system.split(CONTEXT_MARK)[1].split())
-    assert "note_told" not in context
+    # It is named only among what is not theirs, never as a tool to call.
+    assert "call note_told" not in context
     assert "these notes count as told once you answer in words" in context
     assert "note_show" in context
     [note] = await stored_notes()
@@ -1003,9 +1022,12 @@ async def test_a_turn_without_tools_that_fails_or_says_nothing_tells_no_note(
 
 
 async def test_a_wake_carries_the_notes_to_tell(
-    adult_chat, a_note_for_adult, chat_server, stored_notes
+    adult_chat, a_note_for_adult, chat_server, stored_notes, lock_access
 ):  # ruling R39
-    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "profile.rename")
+    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge="ask")
     assert reply.pending_confirmation_id is not None
     adult_chat.use_model(FakeChatModel(["Your name is changed."]))
     await adult_chat.post(f"/confirmations/{reply.pending_confirmation_id}/approve")
@@ -1254,7 +1276,8 @@ def test_note_leave_is_an_action_of_the_members_that_the_judge_judges():  # D1, 
         assert "note.leave" in DEFAULT_POLICY.allowed[role]
         assert "note_leave" in [d.name for d in tools_for(an_actor(role), TOOLS, DEFAULT_POLICY)]
     assert "note.leave" not in DEFAULT_POLICY.allowed["guest"]
-    assert "note_leave" not in [d.name for d in tools_for(an_actor("guest"), TOOLS, DEFAULT_POLICY)]
+    # Offered to a guest too: whether a call goes is access's to decide when it is made.
+    assert "note_leave" in [d.name for d in tools_for(an_actor("guest"), TOOLS, DEFAULT_POLICY)]
 
 
 def test_the_tool_declares_a_recipient_and_a_text_of_one_to_a_thousand_characters():
@@ -1287,10 +1310,21 @@ async def test_a_childs_note_needs_no_adult_either(child_chat, owner_member, sto
 
 
 async def test_an_adult_leaves_a_note_after_their_own_yes(
-    adult_chat, child_member, stored_notes, count_notes, last_audit_entry, audit_dump
+    adult_chat,
+    child_member,
+    stored_notes,
+    count_notes,
+    last_audit_entry,
+    audit_dump,
+    lock_access,
 ):
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "note.leave")
     text = "Les devoirs d'abord."
-    reply = await adult_chat.say_with_tool("note_leave", {"recipient": "Sam", "text": text})
+    reply = await adult_chat.say_with_tool(
+        "note_leave", {"recipient": "Sam", "text": text}, judge="ask"
+    )
     assert reply.actions == [{"tool": "note_leave", "status": "waiting"}]
     assert await count_notes() == 0  # nothing before the yes
     card = await adult_chat.confirm_last(reply)
@@ -1323,9 +1357,14 @@ async def test_a_yes_in_words_leaves_the_note(owner_chat, adult_member, stored_n
 
 
 async def test_a_refused_note_is_never_left(
-    adult_chat, child_member, count_notes, confirmation_status
+    adult_chat, child_member, count_notes, confirmation_status, lock_access
 ):
-    reply = await adult_chat.say_with_tool("note_leave", {"recipient": "Sam", "text": "Salut"})
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "note.leave")
+    reply = await adult_chat.say_with_tool(
+        "note_leave", {"recipient": "Sam", "text": "Salut"}, judge="ask"
+    )
     await adult_chat.say("non merci")
     assert await confirmation_status(reply.pending_confirmation_id) == "refused"
     assert await count_notes() == 0
@@ -1482,8 +1521,7 @@ async def test_a_note_for_oneself_is_described_as_any_note(add_member, session_f
     }
 
 
-def test_the_writer_no_longer_knows_a_refusal_of_notes_to_oneself():  # spec §7
-    assert "note for oneself" not in writer_prompt()
+def test_no_code_refuses_notes_to_oneself():  # spec §7
     tool = TOOLS["note_leave"]
     assert not isinstance(tool, RefusesWhateverTheRights)
     assert not hasattr(tool, "fixed_refusal")
@@ -1623,17 +1661,22 @@ async def test_a_stored_request_only_runs_for_the_person_it_was_about(
 
 
 async def test_a_request_for_someone_who_left_meanwhile_is_refused_and_leaves_nothing(
-    owner_chat, adult_member, count_notes, session_factory
+    adult_chat, child_member, count_notes, session_factory, lock_access
 ):
-    reply = await owner_chat.say_with_tool("note_leave", {"recipient": "Alex", "text": "Salut"})
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "note.leave")
+    reply = await adult_chat.say_with_tool(
+        "note_leave", {"recipient": "Sam", "text": "Salut"}, judge="ask"
+    )
     async with session_factory() as writer:
         await writer.execute(
             update(Person)
-            .where(Person.id == adult_member.person.id)
-            .values(disabled_at=owner_chat.clock(), state="gone")
+            .where(Person.id == child_member.person.id)
+            .values(disabled_at=adult_chat.clock(), state="gone")
         )
         await writer.commit()
-    card = await owner_chat.confirm_last(reply)
+    card = await adult_chat.confirm_last(reply)
     # Described again at the yes, the call names nobody now: it can no longer be carried out.
     assert card.status == "refused"
     assert await count_notes() == 0
@@ -1809,9 +1852,8 @@ def test_note_list_sent_is_a_free_read_of_every_member_but_the_guest():
             d.name for d in tools_for(an_actor(role), TOOLS, DEFAULT_POLICY)
         ]
     assert "note.list_sent" not in DEFAULT_POLICY.allowed["guest"]
-    assert "note_list_sent" not in [
-        d.name for d in tools_for(an_actor("guest"), TOOLS, DEFAULT_POLICY)
-    ]
+    # Offered to a guest too: whether a call goes is access's to decide when it is made.
+    assert "note_list_sent" in [d.name for d in tools_for(an_actor("guest"), TOOLS, DEFAULT_POLICY)]
 
 
 async def test_note_list_sent_describes_a_read_and_takes_no_arguments(
@@ -1890,26 +1932,16 @@ async def test_a_note_already_told_is_withdrawn_and_the_author_is_told_it_was_se
     assert "Lave-vaisselle" not in shown.cards_html
 
 
-async def test_a_note_is_described_by_its_length_never_its_text(
-    adult_chat, child_member, last_audit_entry, audit_dump
-):
-    words = "Les devoirs d'abord, puis le jeu."
-    await adult_chat.say_with_tool("note_leave", {"recipient": "Sam", "text": f"  {words}\n"})
-    entry = await last_audit_entry("policy.decision")
-    assert entry.details["action_type"] == "note.leave"
-    assert entry.details["facts"] == {
-        "recipient": f"person:{child_member.person.id}",
-        "recipient_role": "child",
-        "length": len(words),
-    }
-    assert words not in await audit_dump()
-
-
 async def test_a_note_that_waits_for_a_yes_is_stored_with_its_length_never_its_text(
-    adult_chat, child_member, session_factory
+    adult_chat, child_member, session_factory, lock_access
 ):
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "note.leave")
     words = "Les devoirs d'abord, puis le jeu."
-    reply = await adult_chat.say_with_tool("note_leave", {"recipient": "Sam", "text": words})
+    reply = await adult_chat.say_with_tool(
+        "note_leave", {"recipient": "Sam", "text": words}, judge="ask"
+    )
     async with session_factory() as reader:
         stored = (
             await reader.execute(
@@ -1922,22 +1954,6 @@ async def test_a_note_that_waits_for_a_yes_is_stored_with_its_length_never_its_t
         "length": len(words),
     }
     assert words not in json.dumps(stored, ensure_ascii=False)
-
-
-async def test_a_withdrawal_is_audited_with_whether_the_note_was_seen(
-    adult_chat, owner_member, stored_notes, last_audit_entry, session_factory, live_clock
-):
-    await adult_chat.say_with_tool(
-        "note_leave", {"recipient": "Owner", "text": "Coucou"}, judge="do"
-    )
-    [note] = await stored_notes()
-    async with session_factory() as writer:
-        await writer.execute(update(Note).where(Note.id == note.id).values(seen_at=live_clock()))
-        await writer.commit()
-    await adult_chat.say_with_tool("note_withdraw", {"note": str(note.id)}, judge="do")
-    entry = await last_audit_entry("policy.decision")
-    assert entry.details["action_type"] == "note.withdraw"
-    assert entry.details["facts"] == {"recipient": f"person:{owner_member.person.id}", "seen": True}
 
 
 async def test_the_audit_entry_names_the_note_and_the_recipient_never_the_words(
@@ -2134,9 +2150,8 @@ def test_note_withdraw_is_a_free_message_action_of_every_member_but_the_guest():
         assert "note.withdraw" in DEFAULT_POLICY.allowed[role]
         assert "note_withdraw" in [d.name for d in tools_for(an_actor(role), TOOLS, DEFAULT_POLICY)]
     assert "note.withdraw" not in DEFAULT_POLICY.allowed["guest"]
-    assert "note_withdraw" not in [
-        d.name for d in tools_for(an_actor("guest"), TOOLS, DEFAULT_POLICY)
-    ]
+    # Offered to a guest too: whether a call goes is access's to decide when it is made.
+    assert "note_withdraw" in [d.name for d in tools_for(an_actor("guest"), TOOLS, DEFAULT_POLICY)]
 
 
 def test_note_withdraw_tells_domo_when_to_use_it_and_to_say_so():
@@ -2310,29 +2325,21 @@ async def test_a_note_for_a_guest_who_left_can_still_be_kept(
     assert stored.keep_until is not None
 
 
-async def test_a_keep_is_described_by_the_guest_and_the_days_never_the_words(
-    owner_chat, guest_member, leave_note, last_audit_entry, audit_dump, live_clock
-):
-    words = "Le code du portail est 1234."
-    note = await leave_note(owner_chat.person, guest_member.person, words)
-    await owner_chat.say_with_tool(
-        "note_keep", {"note": str(note.id), "until": a_day_from_today(live_clock, 12)}
-    )
-    entry = await last_audit_entry("policy.decision")
-    assert entry.details["action_type"] == "note.keep"
-    assert entry.details["facts"] == {"recipient": f"person:{guest_member.person.id}", "days": 12}
-    assert words not in await audit_dump()
-
-
 async def test_a_request_to_keep_that_waits_for_a_yes_is_checked_again_when_the_yes_comes(
-    owner_chat, guest_member, leave_note, stored_notes, live_clock
+    adult_chat, guest_member, leave_note, stored_notes, live_clock, lock_access
 ):
-    note = await leave_note(owner_chat.person, guest_member.person, "x")
+    # A lock with words on her, set as her own (a test's setting): the judge reads them, and
+    # asks her own yes (the yes of the one who set it, I1).
+    await judged_for(adult_chat.server.session_factory, adult_chat.person, "note.keep")
+    # An adult's note: the judge asks her own yes (the owner's acts are never judged).
+    note = await leave_note(adult_chat.person, guest_member.person, "x")
     until = a_day_from_today(live_clock, 2)
-    reply = await owner_chat.say_with_tool("note_keep", {"note": str(note.id), "until": until})
+    reply = await adult_chat.say_with_tool(
+        "note_keep", {"note": str(note.id), "until": until}, judge="ask"
+    )
     assert reply.pending_confirmation_id is not None
     live_clock.advance(timedelta(days=3))  # the day is past when the yes comes
-    await owner_chat.confirm_last(reply)
+    await adult_chat.confirm_last(reply)
     [stored] = await stored_notes()
     assert stored.keep_until is None
 
@@ -2349,7 +2356,8 @@ def test_note_keep_is_a_free_message_action_of_every_member_but_the_guest():
         assert "note.keep" in DEFAULT_POLICY.allowed[role]
         assert "note_keep" in [d.name for d in tools_for(an_actor(role), TOOLS, DEFAULT_POLICY)]
     assert "note.keep" not in DEFAULT_POLICY.allowed["guest"]
-    assert "note_keep" not in [d.name for d in tools_for(an_actor("guest"), TOOLS, DEFAULT_POLICY)]
+    # Offered to a guest too: whether a call goes is access's to decide when it is made.
+    assert "note_keep" in [d.name for d in tools_for(an_actor("guest"), TOOLS, DEFAULT_POLICY)]
 
 
 def test_a_request_to_keep_is_told_with_its_day_in_both_languages():

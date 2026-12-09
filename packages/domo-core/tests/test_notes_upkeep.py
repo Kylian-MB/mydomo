@@ -18,14 +18,13 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 
 import anyio
+from domo_core.access.models import STARTING_ROLES, AccessGrant
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
 from domo_core.household.service import disable
 from domo_core.household.upkeep import departures_pass, pause_rights_of_those_who_left
 from domo_core.notes.models import Note
 from domo_core.notes.upkeep import erase_notes_of_departed_guests, notes_pass
-from domo_core.policy.catalog import ACTION_FACTS, DEFAULT_POLICY
-from domo_core.policy.models import PolicyRight
 from domo_core.upkeep import UPKEEP_SECONDS, run_upkeep
 from domo_core.web.app import create_app
 from domo_core.web.deps import get_clock
@@ -57,10 +56,7 @@ async def erasures(session) -> list[AuditEntry]:
 
 
 async def test_a_guest_may_receive_a_note(adult_chat, guest_member, stored_notes):
-    # The household's old rule is gone: the catalog has no limit left for a note.
-    assert "note.leave" not in DEFAULT_POLICY.limits
-    # A limit of the owner's can still read who the note is for.
-    assert ACTION_FACTS["note.leave"]["recipient_role"] == "role"
+    # No rule of the code keeps a note from a guest: the judge weighs it like any other.
     reply = await adult_chat.say_with_tool(
         "note_leave", {"recipient": "Robin", "text": "Bienvenue"}, judge="do"
     )
@@ -262,26 +258,40 @@ async def test_a_kept_note_of_someone_who_is_not_a_guest_is_left_alone(session, 
 # --- the rights of the people who left -----------------------------------------------------------
 
 
-def a_right(owner: Person, person: Person | None, action_type: str, **more) -> PolicyRight:
-    """A right of the owner for ``person`` (or, without one, for the role ``more`` names)."""
-    return PolicyRight(
-        person_id=None if person is None else person.id,
-        action_type=action_type,
-        access="allow",
-        summary="a right",
-        owner_words="",
-        created_by=owner.id,
-        **more,
+def a_right(
+    owner: Person,
+    person: Person | None,
+    action_type: str,
+    *,
+    role: str | None = None,
+    ended_at: datetime | None = None,
+) -> AccessGrant:
+    """A grant of the owner to ``person`` (or, without one, to the starting ``role``), ended at
+    ``ended_at`` when it is given."""
+    subject: dict[str, object] = (
+        {"subject_kind": "person", "person_id": person.id}
+        if person is not None
+        else {"subject_kind": "role", "role_id": STARTING_ROLES[role or "guest"]}
+    )
+    return AccessGrant(
+        **subject,
+        scope_kind="type",
+        scope=action_type,
+        reason="a right",
+        set_by=f"person:{owner.id}",
+        ended_at=ended_at,
     )
 
 
-async def paused_rights_of(session) -> dict[str, set[str]]:
-    """The action types of the rights that are paused (and not revoked), by person id."""
-    found = await session.execute(
-        select(PolicyRight.person_id, PolicyRight.action_type).where(
-            PolicyRight.paused_at.is_not(None), PolicyRight.revoked_at.is_(None)
-        )
+async def paused_rights_of(session, since: datetime | None = None) -> dict[str, set[str]]:
+    """The action types of the grants to a person that ended (after ``since``, when given: an
+    older end is not the pass's), by person id."""
+    query = select(AccessGrant.person_id, AccessGrant.scope).where(
+        AccessGrant.subject_kind == "person", AccessGrant.ended_at.is_not(None)
     )
+    if since is not None:
+        query = query.where(AccessGrant.ended_at > since)
+    found = await session.execute(query)
     paused: dict[str, set[str]] = {}
     for person_id, action_type in found.all():
         paused.setdefault(str(person_id), set()).add(action_type)
@@ -336,14 +346,15 @@ async def test_only_the_rights_of_the_people_who_left_are_paused(session, add_pe
             owner,
             leaving_now,
             "note.leave",
-            revoked_at=clock() - timedelta(days=2),  # taken away already: it stays so
+            ended_at=clock() - timedelta(days=2),  # taken away already: it stays so
         )
     )
     await session.flush()
 
     assert await pause_rights_of_those_who_left(session, clock()) == 1
 
-    assert await paused_rights_of(session) == {str(leaving_now.id): {"household.invite"}}
+    since = clock() - timedelta(days=1)
+    assert await paused_rights_of(session, since) == {str(leaving_now.id): {"household.invite"}}
     [entry] = await pauses(session)
     assert entry.details == {"person_id": str(leaving_now.id), "count": 1}
 

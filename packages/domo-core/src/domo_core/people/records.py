@@ -29,11 +29,14 @@ from uuid import UUID
 from sqlalchemy import delete, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import DOMO_LABEL
 from domo_core.accounts.models import Account, Person, Standing
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.subjects import owner_of_now
 from domo_core.household.models import Invitation
 from domo_core.household.nicknames import PersonNickname
 from domo_core.household.service import MemberRole, Removed, disable
+from domo_core.household.settings import load_policy_settings
 from domo_core.memory.models import Memory
 from domo_core.memory.service import visible_to
 from domo_core.people import directives, made_roles
@@ -46,9 +49,6 @@ from domo_core.people.models import (
     PersonLink,
 )
 from domo_core.people.news import news_for
-from domo_core.policy.roles import DOMO_LABEL
-from domo_core.policy.settings import load_policy_settings
-from domo_core.policy.subjects import owner_of_now
 from domo_core.text import display_name_value
 from domo_core.trust.models import TrustFact
 

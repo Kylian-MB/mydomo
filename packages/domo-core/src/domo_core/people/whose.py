@@ -15,8 +15,8 @@ judge and the action's ``idea_reason``, and to the tool, for the trace of the pe
 from typing import Final
 from uuid import UUID
 
+from domo_core.access.actor import Actor, actor_label
 from domo_core.llm.types import JsonObject
-from domo_core.policy.roles import Actor, actor_label
 from domo_core.tools.context import InvalidArguments, ToolContext, acts_alone
 
 __all__ = [
@@ -52,7 +52,7 @@ REASON_PROPERTY: Final[JsonObject] = {
     "minLength": 1,
     "maxLength": MAX_REASON_LENGTH,
 }
-# The closing sentence of every tool of ``policy.catalog.PEOPLE_GESTURES``, written once: a
+# The closing sentence of every tool of ``actions.catalog.PEOPLE_GESTURES``, written once: a
 # gesture on people nobody asked for is his own idea, marked first in a person's turn.
 HIS_OWN_IDEA: Final = (
     "When nobody asked for it, the idea is yours: in someone's turn call act_on_my_own right "

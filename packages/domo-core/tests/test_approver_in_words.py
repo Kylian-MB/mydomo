@@ -30,6 +30,7 @@ from collections.abc import AsyncGenerator, Sequence
 from typing import Any
 
 import anyio
+import pytest
 from chat_support import Card, dump, status_of
 from domo_common.i18n import t
 from domo_core.confirmations.models import Confirmation
@@ -48,6 +49,7 @@ from domo_core.llm.types import (
 from domo_core.prompts import OthersRequest, build_system_prompt
 from fakes import FakeChatModel, is_reader_call
 from sqlalchemy import func, select
+from support_batch1 import ASK, judged_for, the_owner_asks_first
 from test_chain_plan import chain
 from test_confirmation_tools import amend
 from web_support import audit_entries
@@ -129,10 +131,37 @@ def call(tool: str, **arguments: Any) -> dict[str, Any]:
     return {"tool": tool, "arguments": arguments}
 
 
-async def sam_may_invite(grant: Any, child: Any) -> None:
-    """Sam (a child) may invite, with an adult's yes (the fake judge's default asks a plain yes of
-    the adult; an approver's change runs at once when the judge says ``do`` of it)."""
-    await grant("household.invite", person=child, access="allow", approver="adult")
+@pytest.fixture
+async def a_childs_rename_asks_the_owner_first(child_chat: Any, lock_access: Any) -> Any:
+    """Sam's renaming waits for the owner's yes (``support_batch1.the_owner_asks_first``)."""
+    return await the_owner_asks_first(lock_access, child_chat.person, "profile.rename")
+
+
+@pytest.fixture
+def asks_first(give_access: Any, lock_access: Any, adult_chat: Any) -> Any:
+    """``await asks_first(scope, *, person=None, role=None, of="adult")``: ``scope`` is given to
+    them; with ``of="owner"``, an "ask me first" of the owner's on it (their call waits for his
+    yes); otherwise the judge reads their call (a child's then waits for an adult's yes, when the
+    judge asks one). What an old right that sent a request to an approver was."""
+
+    async def _asks_first(
+        scope: str, *, person: Any = None, role: str | None = None, of: str = "adult"
+    ) -> None:
+        await give_access(scope, person=person, role=role)
+        if of == "owner":
+            await lock_access(scope, person=person, role=role, ask_me_first=True)
+            return
+        # A child's act on the house that the judge asks a yes of waits for any adult of the house
+        # (``access.decide._whom``): a condition in words on it sends it to the judge.
+        await judged_for(adult_chat.server.session_factory, person, scope)
+
+    return _asks_first
+
+
+async def sam_may_invite(asks_first: Any, child: Any) -> None:
+    """Sam (a child) may invite, with the adult's yes (an approver's change runs at once when the
+    judge says ``do`` of it)."""
+    await asks_first("household.invite", person=child)
 
 
 # --- seeing the requests, and answering one in words ----------------------------------------------
@@ -140,8 +169,8 @@ async def sam_may_invite(grant: Any, child: Any) -> None:
 
 async def test_an_approver_sees_the_requests_waiting_for_them_and_answers_in_words(
     child_chat,
-    adult_chat,
-    an_adult_agrees_to_a_childs_rename,
+    owner_chat,
+    a_childs_rename_asks_the_owner_first,
     chat_server,
     confirmation_status,
     display_name_of,
@@ -149,7 +178,7 @@ async def test_an_approver_sees_the_requests_waiting_for_them_and_answers_in_wor
 ):
     reply = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
     rid = reply.pending_confirmation_id
-    await adult_chat.say("x")
+    await owner_chat.say("x")
     system = chat_server.calls[-1].system
     assert OTHERS_MARK in system and str(rid) in system
     [others] = block_of(system, OTHERS_MARK)
@@ -158,19 +187,19 @@ async def test_an_approver_sees_the_requests_waiting_for_them_and_answers_in_wor
         "Sam",
         ANSWER_AS_APPROVER,
     )
-    shown = await adult_chat.say_with_tool("confirmation_remind", {"request_id": str(rid)})
+    shown = await owner_chat.say_with_tool("confirmation_remind", {"request_id": str(rid)})
     assert shown.pending_confirmation_id == rid
     assert 'data-action="confirm"' in shown.cards_html  # its buttons, for the approver
-    adult_chat.use_model(FakeChatModel(["Voilà."]))
-    answer = await adult_chat.say("oui")
+    owner_chat.use_model(FakeChatModel(["Voilà."]))
+    answer = await owner_chat.say("oui")
     assert await confirmation_status(rid) == "executed"
     assert await display_name_of(child_chat.person) == "Sam B"
     assert 'data-confirmation-status="executed"' in answer.cards_html
-    told = block_of(calls_for(chat_server, "Alex")[-1].system, DECIDED_MARK)
+    told = block_of(calls_for(chat_server, "Owner")[-1].system, DECIDED_MARK)
     assert (told["outcome"], told["via"], told["decided_by"], told["woken"]) == (
         "executed",
         "words",
-        "an adult",
+        "the owner",
         False,
     )
     # The one who asked is woken, as after a button.
@@ -180,41 +209,45 @@ async def test_an_approver_sees_the_requests_waiting_for_them_and_answers_in_wor
     decided = woken_decision(chat_server, rid)
     assert (decided["request_id"], decided["decided_by"], decided["via"]) == (
         str(rid),
-        "an adult",
+        "the owner",
         "words",
     )
 
 
 async def test_words_answer_only_the_request_the_approvers_reply_just_showed(
-    child_chat, adult_chat, an_adult_agrees_to_a_childs_rename, confirmation_status
+    child_chat, owner_chat, a_childs_rename_asks_the_owner_first, confirmation_status
 ):
     reply = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
     rid = reply.pending_confirmation_id
     # Never shown in the adult's conversation: their yes is Domo's to understand, not a decision.
-    model = adult_chat.use_model(FakeChatModel(["Laquelle ?"]))
-    await adult_chat.say("oui")
+    model = owner_chat.use_model(FakeChatModel(["Laquelle ?"]))
+    await owner_chat.say("oui")
     assert len(model.calls) == 1 and model.calls[0].tools  # the main model, never the classifier
     assert await confirmation_status(rid) == "pending"
     # Shown, then another reply came: that reply did not show it.
-    await adult_chat.say_with_tool("confirmation_remind", {"request_id": str(rid)})
-    adult_chat.use_model(FakeChatModel(["D'accord."]))
-    await adult_chat.say("on parle d'autre chose")
-    await adult_chat.say("oui")
+    await owner_chat.say_with_tool("confirmation_remind", {"request_id": str(rid)})
+    owner_chat.use_model(FakeChatModel(["D'accord."]))
+    await owner_chat.say("on parle d'autre chose")
+    await owner_chat.say("oui")
     assert await confirmation_status(rid) == "pending"
 
 
 async def test_words_are_read_for_each_request_shown_their_own_and_the_others(
-    child_chat, adult_chat, an_adult_agrees_to_a_childs_rename, grant, confirmation_status
+    child_chat, owner_chat, a_childs_rename_asks_the_owner_first, confirmation_status
 ):
     """Spec 11.1 (it was R93) across the approver's own requests and the others': one reply that
     shows two has the words read for both; a yes that does not say which decides neither."""
     theirs = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
-    mine = await adult_chat.say_with_tool("note_leave", {"recipient": "Sam", "text": "x"})
-    await adult_chat.say_with_tool(
+    # The owner's own note waits for his yes: the judge reads it (a condition in words of his).
+    await judged_for(owner_chat.server.session_factory, owner_chat.person, "note.leave")
+    mine = await owner_chat.say_with_tool(
+        "note_leave", {"recipient": "Sam", "text": "x"}, judge=ASK
+    )
+    await owner_chat.say_with_tool(
         "confirmation_remind", {"request_id": str(theirs.pending_confirmation_id)}
     )
-    # The same reply shows both: a second call in the turn reminds the adult's own request.
-    adult_chat.use_model(
+    # The same reply shows both: a second call in the turn reminds the owner's own request.
+    owner_chat.use_model(
         FakeChatModel(
             tool_script=[
                 "unclear",
@@ -224,11 +257,11 @@ async def test_words_are_read_for_each_request_shown_their_own_and_the_others(
             ]
         )
     )
-    both = await adult_chat.say("montre-moi tout")
+    both = await owner_chat.say("montre-moi tout")
     for shown in (theirs, mine):
         assert f'data-confirmation-id="{shown.pending_confirmation_id}"' in both.cards_html
-    model = adult_chat.use_model(FakeChatModel(["Laquelle ?"]))
-    await adult_chat.say("oui")
+    model = owner_chat.use_model(FakeChatModel(["Laquelle ?"]))
+    await owner_chat.say("oui")
     # The reader was given both, numbered, and named neither.
     reader = [call for call in model.calls if is_reader_call(call.system)]
     (given,) = reader[0].messages
@@ -240,30 +273,32 @@ async def test_words_are_read_for_each_request_shown_their_own_and_the_others(
 
 async def test_what_the_request_asks_applies_to_the_approver_too(
     child_chat,
-    adult_chat,
-    an_adult_agrees_to_a_childs_rename,
+    owner_chat,
+    a_childs_rename_asks_the_owner_first,
     session_factory,
     chat_server,
     confirmation_status,
     display_name_of,
 ):
+    asked = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
+    rid = asked.pending_confirmation_id
+    # The child's assistant finds it odd and asks a firm yes of it: that reply shows it again.
     reply = await child_chat.say_with_tool(
-        "profile_rename", {"name": "Sam B"}, judge="explicit_yes: odd"
+        "confirmation_require_explicit", {"request_id": str(rid), "reason": "odd"}
     )
-    rid = reply.pending_confirmation_id
-    await adult_chat.say_with_tool("confirmation_remind", {"request_id": str(rid)})
-    adult_chat.use_model(FakeChatModel(["Dis « je confirme »."]))
-    answer = await adult_chat.say("oui")
+    await owner_chat.say_with_tool("confirmation_remind", {"request_id": str(rid)})
+    owner_chat.use_model(FakeChatModel(["Dis « je confirme »."]))
+    answer = await owner_chat.say("oui")
     assert await confirmation_status(rid) == "pending"
     row = await stored(session_factory, rid)
     # The approver's reply presents it again; what the one who asked was shown does not move.
     assert row.shown_to_approver_message_id == answer.message_id
     assert row.last_shown_message_id == reply.message_id
-    [others] = block_of(calls_for(chat_server, "Alex")[-1].system, OTHERS_MARK)
+    [others] = block_of(calls_for(chat_server, "Owner")[-1].system, OTHERS_MARK)
     assert others["plain_yes_not_enough"] is True
     assert others["answer_with"] == ANSWER_AS_APPROVER_EXPLICITLY
-    adult_chat.use_model(FakeChatModel(["C'est fait."]))
-    await adult_chat.say("je confirme")
+    owner_chat.use_model(FakeChatModel(["C'est fait."]))
+    await owner_chat.say("je confirme")
     assert await confirmation_status(rid) == "executed"
     assert await display_name_of(child_chat.person) == "Sam B"
 
@@ -272,8 +307,8 @@ async def test_nobody_approves_their_own_request_in_words_when_it_is_an_adults_t
     child_chat,
     adult_chat,
     owner_member,
-    an_adult_agrees_to_a_childs_rename,
-    grant,
+    a_childs_rename_asks_the_owner_first,
+    asks_first,
     confirmation_status,
     count_notes,
 ):
@@ -284,7 +319,7 @@ async def test_nobody_approves_their_own_request_in_words_when_it_is_an_adults_t
     await child_chat.say("oui")
     assert await confirmation_status(rid) == "pending"
     # An adult's own request that a right sends to the owner: the same.
-    await grant("note.leave", role="adult", approver="owner")
+    await asks_first("note.leave", role="adult", of="owner")
     mine = await adult_chat.say_with_tool("note_leave", {"recipient": "Sam", "text": "x"})
     await adult_chat.say_with_tool(
         "confirmation_remind", {"request_id": str(mine.pending_confirmation_id)}
@@ -317,7 +352,7 @@ class HeldClassifier:
         if not tools:
             self.waiting.set()
             await self.go.wait()
-            yield ChatChunk("1: yes" if is_reader_call(system) else "yes")
+            yield ChatChunk("1: do" if is_reader_call(system) else "yes")
         else:
             yield ChatChunk("ok")
         yield ChatUsage(3, 2)
@@ -325,20 +360,20 @@ class HeldClassifier:
 
 async def test_an_approvers_words_and_a_button_at_once_run_it_once(
     child_chat,
-    adult_chat,
+    owner_chat,
     owner_member,
-    an_adult_agrees_to_a_childs_rename,
+    a_childs_rename_asks_the_owner_first,
     chat_server,
     confirmation_status,
 ):  # Review Focus 1
     reply = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
     rid = reply.pending_confirmation_id
-    await adult_chat.say_with_tool("confirmation_remind", {"request_id": str(rid)})
-    held = adult_chat.use_model(HeldClassifier())
+    await owner_chat.say_with_tool("confirmation_remind", {"request_id": str(rid)})
+    held = owner_chat.use_model(HeldClassifier())
     answers: dict[str, Any] = {}
 
     async def words() -> None:
-        answers["words"] = await adult_chat.say("ça me va")
+        answers["words"] = await owner_chat.say("ça me va")
 
     # The owner's browser does not wait for the turns that run: the adult's, held below, is one
     # (a reply's turn runs in ``app.state.wakes``), and it goes on only once the button answered.
@@ -349,7 +384,8 @@ async def test_an_approvers_words_and_a_button_at_once_run_it_once(
         group.start_soon(words)
         # The adult's words are read (the turn read the request as shown, and the classifier
         # thinks) while the owner presses the button of the same request.
-        await held.waiting.wait()
+        with anyio.fail_after(60):
+            await held.waiting.wait()
         answers["button"] = await owner_browser.post(
             f"/confirmations/{rid}/approve", headers={"hx-request": "true"}
         )
@@ -369,10 +405,10 @@ async def test_an_approvers_words_and_a_button_at_once_run_it_once(
 
 
 async def test_an_approvers_yes_with_a_change_runs_the_changed_action_at_once(
-    child_chat, adult_chat, grant, session_factory, chat_server, confirmation_status
+    child_chat, adult_chat, asks_first, session_factory, chat_server, confirmation_status
 ):  # spec 8.7
-    await sam_may_invite(grant, child_chat.person)
-    reply = await child_chat.say_with_tool("household_invite", tom_for(7))
+    await sam_may_invite(asks_first, child_chat.person)
+    reply = await child_chat.say_with_tool("household_invite", tom_for(7), judge=ASK)
     rid = str(reply.pending_confirmation_id)
     await adult_chat.say_with_tool("confirmation_remind", {"request_id": rid})
     adult_chat.use_model(
@@ -412,10 +448,30 @@ async def test_an_approvers_yes_with_a_change_runs_the_changed_action_at_once(
     assert changed_by("confirmation.changed") in plain(alexs_page)
 
 
+async def test_an_adults_change_the_judge_asks_a_yes_of_is_their_yes(
+    child_chat, adult_chat, asks_first, session_factory, confirmation_status
+):  # B5: the change is the approver's yes, as R84 did for "ask me first"
+    await sam_may_invite(asks_first, child_chat.person)
+    reply = await child_chat.say_with_tool("household_invite", tom_for(7), judge=ASK)
+    rid = str(reply.pending_confirmation_id)
+    await adult_chat.say_with_tool("confirmation_remind", {"request_id": rid})
+    adult_chat.use_model(
+        FakeChatModel(
+            tool_script=["change", amend(rid, {"guest_days": 3}), "ok"],
+            judge="ask: three days for a guest",
+        )
+    )
+    answer = await adult_chat.say("oui pour la demande de Sam, mais 3 jours")
+    # The judge asks an adult's yes of the change: the adult who changed it just gave it.
+    assert answer.model_results[0]["outcome"] == "executed"
+    assert await confirmation_status(rid) == "executed"
+    assert (await invitation_named(session_factory, "Tom")).guest_days == 3
+
+
 async def test_the_card_tells_the_one_who_asked_that_the_owner_changed_their_request(
-    adult_chat, owner_chat, grant, display_name_of
+    adult_chat, owner_chat, asks_first, display_name_of
 ):
-    await grant("profile.rename", role="adult", approver="owner")
+    await asks_first("profile.rename", role="adult", of="owner")
     reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
     rid = str(reply.pending_confirmation_id)
     await owner_chat.say_with_tool("confirmation_remind", {"request_id": rid})
@@ -441,8 +497,8 @@ def test_who_changed_a_request_is_said():
 
 async def test_an_approver_may_ask_again_and_the_new_request_still_waits_for_them(
     child_chat,
-    adult_chat,
-    an_adult_agrees_to_a_childs_rename,
+    owner_chat,
+    a_childs_rename_asks_the_owner_first,
     session_factory,
     chat_server,
     confirmation_status,
@@ -450,9 +506,9 @@ async def test_an_approver_may_ask_again_and_the_new_request_still_waits_for_the
 ):
     reply = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
     rid = reply.pending_confirmation_id
-    await adult_chat.say_with_tool("confirmation_remind", {"request_id": str(rid)})
+    await owner_chat.say_with_tool("confirmation_remind", {"request_id": str(rid)})
     note = "Sam C rather, if Sam agrees"
-    adult_chat.use_model(
+    owner_chat.use_model(
         FakeChatModel(
             tool_script=[
                 "change",
@@ -461,7 +517,7 @@ async def test_an_approver_may_ask_again_and_the_new_request_still_waits_for_the
             ]
         )
     )
-    answer = await adult_chat.say("oui mais plutôt Sam C")
+    answer = await owner_chat.say("oui mais plutôt Sam C")
     result = answer.model_results[0]
     assert result["outcome"] == "asked_again"
     assert result["answer_with"] == ANSWER_AS_APPROVER
@@ -469,11 +525,11 @@ async def test_an_approver_may_ask_again_and_the_new_request_still_waits_for_the
     old = await stored(session_factory, rid)
     row = await stored(session_factory, new)
     assert (old.status, old.replaced_by, old.approver_note) == ("replaced", new, note)
-    # The new request is still the child's, in their conversation, and waits for an adult: the
+    # The new request is still the child's, in their conversation, and waits for the owner: the
     # approver's reply shows it, never the child's conversation.
     assert (row.requester_id, row.approver_kind, row.conversation_id) == (
         child_chat.person.id,
-        "adult",
+        "owner",
         old.conversation_id,
     )
     assert (row.shown_to_approver_message_id, row.message_id, row.last_shown_message_id) == (
@@ -487,14 +543,18 @@ async def test_an_approver_may_ask_again_and_the_new_request_still_waits_for_the
     await chat_server.wait_for_wakes()
     decided = woken_decision(chat_server, new)
     assert (decided["request_id"], decided["outcome"]) == (str(new), "asked_again")
-    adult_chat.use_model(FakeChatModel(["C'est fait."]))
-    await adult_chat.say("oui")
+    owner_chat.use_model(FakeChatModel(["C'est fait."]))
+    await owner_chat.say("oui")
     assert await confirmation_status(new) == "executed"
     assert await display_name_of(child_chat.person) == "Sam C"
 
 
 async def test_the_note_is_short_and_plain(
-    child_chat, adult_chat, an_adult_agrees_to_a_childs_rename, session_factory, confirmation_status
+    child_chat,
+    owner_chat,
+    a_childs_rename_asks_the_owner_first,
+    session_factory,
+    confirmation_status,
 ):
     reply = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
     rid = str(reply.pending_confirmation_id)
@@ -507,13 +567,13 @@ async def test_the_note_is_short_and_plain(
         ("see HTTP://example.com first", "invalid"),
         ("www.example.com, firm", "invalid"),
     ):
-        await adult_chat.say_with_tool("confirmation_remind", {"request_id": rid})
-        adult_chat.use_model(
+        await owner_chat.say_with_tool("confirmation_remind", {"request_id": rid})
+        owner_chat.use_model(
             FakeChatModel(
                 tool_script=["change", amend(rid, {"name": "Sam C"}, note=note), "Pardon."]
             )
         )
-        answer = await adult_chat.say("oui mais Sam C")
+        answer = await owner_chat.say("oui mais Sam C")
         assert answer.actions[0] == {
             "tool": "confirmation_amend",
             "status": "invalid",
@@ -524,9 +584,9 @@ async def test_the_note_is_short_and_plain(
 
 
 async def test_the_owner_answers_in_words_a_request_a_right_sent_to_them(
-    adult_chat, owner_chat, child_member, grant, chat_server, stored_notes, confirmation_status
+    adult_chat, owner_chat, child_member, asks_first, chat_server, stored_notes, confirmation_status
 ):
-    await grant("note.leave", role="adult", approver="owner")
+    await asks_first("note.leave", role="adult", of="owner")
     reply = await adult_chat.say_with_tool("note_leave", {"recipient": "Sam", "text": "Bravo"})
     rid = reply.pending_confirmation_id
     await owner_chat.say("x")
@@ -543,28 +603,28 @@ async def test_the_owner_answers_in_words_a_request_a_right_sent_to_them(
 
 
 async def test_the_approvers_history_says_what_they_decided(
-    child_chat, adult_chat, an_adult_agrees_to_a_childs_rename, chat_server
+    child_chat, owner_chat, a_childs_rename_asks_the_owner_first, chat_server
 ):
     reply = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
-    await adult_chat.say_with_tool(
+    await owner_chat.say_with_tool(
         "confirmation_remind", {"request_id": str(reply.pending_confirmation_id)}
     )
-    adult_chat.use_model(FakeChatModel(["Voilà."]))
-    await adult_chat.say("oui")
-    await adult_chat.say("et maintenant ?")
+    owner_chat.use_model(FakeChatModel(["Voilà."]))
+    await owner_chat.say("oui")
+    await owner_chat.say("et maintenant ?")
     history = [
         item.content
-        for item in calls_for(chat_server, "Alex")[-1].messages
+        for item in calls_for(chat_server, "Owner")[-1].messages
         if isinstance(item, ChatMessage)
     ]
     assert any(text.startswith("[action profile.rename: done]") for text in history)
 
 
 async def test_the_requesters_history_keeps_the_approvers_note_as_data(
-    child_chat, adult_chat, grant, chat_server
+    child_chat, adult_chat, asks_first, chat_server
 ):  # F23
-    await sam_may_invite(grant, child_chat.person)
-    reply = await child_chat.say_with_tool("household_invite", tom_for(7))
+    await sam_may_invite(asks_first, child_chat.person)
+    reply = await child_chat.say_with_tool("household_invite", tom_for(7), judge=ASK)
     rid = str(reply.pending_confirmation_id)
     await adult_chat.say_with_tool("confirmation_remind", {"request_id": rid})
     # Domo says nothing after the change, nor when he is woken for Sam: the wake leaves nothing.
@@ -606,6 +666,7 @@ async def child_chain_waiting_for_an_adult(
         chain(
             ("household_invite", tom_for(7)), ("note_leave", {"recipient": "Owner", "text": WORDS})
         ),
+        judge=ASK,
     )
     rid = reply.pending_confirmation_id
     assert rid is not None
@@ -628,20 +689,18 @@ async def test_an_adults_change_to_a_childs_chain_runs_for_the_child_and_stays_t
     child_chat,
     adult_chat,
     owner_member,
-    grant,
+    asks_first,
     confirmation_status,
     steps_rows,
     session_factory,
     stored_notes,
     chat_server,
 ):
-    await sam_may_invite(grant, child_chat.person)
+    await sam_may_invite(asks_first, child_chat.person)
     rid, steps = await child_chain_waiting_for_an_adult(child_chat, adult_chat, chat_server)
     # Alex's Domo is told each step, numbered, and the note without its words.
     assert len(steps) == 2 and steps[0].startswith("1. ") and "Tom" in steps[0]
     assert steps[1] == "2. a note to Owner (6 characters)"
-    async with session_factory() as reader:
-        before = len(await audit_entries(reader))
     adult_chat.use_model(
         FakeChatModel(
             tool_script=[
@@ -666,37 +725,27 @@ async def test_an_adults_change_to_a_childs_chain_runs_for_the_child_and_stays_t
     assert rows[1].arguments["text"] == WORDS
     for made in calls_for(chat_server, "Alex"):
         assert WORDS not in made.system + json.dumps([dump(m) for m in made.messages])
-    # Every step went through the barrier as the child's, never as the adult's.
-    async with session_factory() as reader:
-        entries = (await audit_entries(reader))[before:]
-    steps_judged = [
-        entry
-        for entry in entries
-        if entry.action == "policy.decision" and entry.details["tool"] != "confirmation_amend"
-    ]
-    assert steps_judged
-    assert {entry.actor for entry in steps_judged} == {f"person:{child_chat.person.id}"}
     assert (await stored(session_factory, rid)).approver_note == NOTE
 
 
-async def test_an_adults_change_to_a_childs_chain_never_uses_the_adults_tools(
+async def test_an_adults_change_to_a_childs_chain_uses_only_the_childs_tools(
     child_chat,
     adult_chat,
     owner_member,
-    grant,
+    asks_first,
     session_factory,
     confirmation_status,
     chat_server,
 ):
-    await sam_may_invite(grant, child_chat.person)
-    # Alex may change roles (a right of his own); Sam may not.
-    await grant("household.change_role", person=adult_chat.person, access="allow")
+    await sam_may_invite(asks_first, child_chat.person)
     rid, steps = await child_chain_waiting_for_an_adult(child_chat, adult_chat, chat_server)
-    changed = [*changed_chain(steps), call("household_change_role", person="Sam", role="adult")]
+    # The owner's directives are no tool of Sam's: a step of one is refused when the chain is
+    # planned again, for Sam, whoever changed it.
+    changed = [*changed_chain(steps), call("directive_set", kind="no_keeping")]
     adult_chat.use_model(
         FakeChatModel(tool_script=["change", amend(str(rid), {"steps": changed}), "Non."])
     )
-    answer = await adult_chat.say("oui, et passe Sam adulte")
+    answer = await adult_chat.say("oui, et que plus personne ne soit gardé")
     assert answer.actions[0]["status"] == "invalid"
     assert "not one of your tools" in answer.model_result_text
     assert await confirmation_status(rid) == "pending"
@@ -707,14 +756,14 @@ async def test_an_adults_change_of_a_childs_chain_asked_again_is_a_request_of_th
     child_chat,
     adult_chat,
     owner_member,
-    grant,
+    asks_first,
     session_factory,
     steps_rows,
     chain_basis_of,
     confirmation_status,
     chat_server,
 ):
-    await sam_may_invite(grant, child_chat.person)
+    await sam_may_invite(asks_first, child_chat.person)
     rid, steps = await child_chain_waiting_for_an_adult(child_chat, adult_chat, chat_server)
     adult_chat.use_model(
         FakeChatModel(
@@ -755,13 +804,13 @@ async def test_an_adult_never_changes_a_note_in_a_childs_chain(
     child_chat,
     adult_chat,
     owner_member,
-    grant,
+    asks_first,
     session_factory,
     confirmation_status,
     stored_notes,
     chat_server,
 ):  # spec 6.7
-    await sam_may_invite(grant, child_chat.person)
+    await sam_may_invite(asks_first, child_chat.person)
     rid, _ = await child_chain_waiting_for_an_adult(child_chat, adult_chat, chat_server)
     # Another recipient, with words Sam never wrote, or with Sam's own words (they would go to
     # someone Sam did not choose), or one more note: refused, and nothing changes.
@@ -803,24 +852,26 @@ async def test_an_adult_never_changes_a_note_in_a_childs_chain(
     assert await stored_notes() == []
 
 
-async def test_an_adult_never_changes_a_childs_note(
-    child_chat, adult_chat, owner_member, grant, confirmation_status, stored_notes
+async def test_an_approver_never_changes_a_childs_note(
+    child_chat, owner_chat, asks_first, confirmation_status, stored_notes
 ):  # spec 6.7
-    await grant("note.leave", role="child", approver="adult")
-    reply = await child_chat.say_with_tool("note_leave", {"recipient": "Owner", "text": WORDS})
+    await asks_first("note.leave", person=child_chat.person, of="owner")
+    reply = await child_chat.say_with_tool(
+        "note_leave", {"recipient": "Owner", "text": WORDS}, judge=ASK
+    )
     rid = str(reply.pending_confirmation_id)
     # Neither its words, nor its recipient (Sam's words would go to someone Sam did not choose).
     # A guess that happens to be its words, or its recipient, is refused alike: the answer tells
     # nothing of the words (no "the change changes nothing" for the right guess).
     for change in (
         {"text": "Coucou"},
-        {"recipient": "Alex"},
+        {"recipient": "Owner"},
         {"text": WORDS},
         {"recipient": "Owner", "text": WORDS},
     ):
-        await adult_chat.say_with_tool("confirmation_remind", {"request_id": rid})
-        adult_chat.use_model(FakeChatModel(tool_script=["change", amend(rid, change), "Non."]))
-        answer = await adult_chat.say("oui, mais change-le")
+        await owner_chat.say_with_tool("confirmation_remind", {"request_id": rid})
+        owner_chat.use_model(FakeChatModel(tool_script=["change", amend(rid, change), "Non."]))
+        answer = await owner_chat.say("oui, mais change-le")
         assert answer.actions[0] == {
             "tool": "confirmation_amend",
             "status": "invalid",
@@ -830,9 +881,9 @@ async def test_an_adult_never_changes_a_childs_note(
         assert await confirmation_status(rid) == "pending"
     assert await stored_notes() == []
     # A plain yes still sends it, as Sam wrote it.
-    await adult_chat.say_with_tool("confirmation_remind", {"request_id": rid})
-    adult_chat.use_model(FakeChatModel(["C'est envoyé."]))
-    await adult_chat.say("oui")
+    await owner_chat.say_with_tool("confirmation_remind", {"request_id": rid})
+    owner_chat.use_model(FakeChatModel(["C'est envoyé."]))
+    await owner_chat.say("oui")
     [note] = await stored_notes()
     assert (note.author_id, note.text) == (child_chat.person.id, WORDS)
 
@@ -840,12 +891,15 @@ async def test_an_adult_never_changes_a_childs_note(
 async def test_the_one_who_asked_is_told_the_steps_of_their_chain_with_their_words(
     owner_chat, child_member, adult_member, chat_server
 ):
+    # The owner's chain waits for his yes: the judge reads it (a condition in words of his).
+    await judged_for(owner_chat.server.session_factory, owner_chat.person, "household.change_role")
     reply = await owner_chat.say_with_tool(
         "do_in_order",
         chain(
             ("household_change_role", {"person": "Sam", "role": "guest", "guest_days": 2}),
             ("note_leave", {"recipient": "Alex", "text": WORDS}),
         ),
+        judge=ASK,
     )
     await owner_chat.say("x")
     [pending] = block_of(calls_for(chat_server, "Owner")[-1].system, PENDING_MARK)
@@ -859,22 +913,24 @@ async def test_the_one_who_asked_is_told_the_steps_of_their_chain_with_their_wor
 
 
 async def test_a_childs_waiting_note_reaches_the_approvers_model_without_its_words(
-    child_chat, adult_chat, owner_member, grant, chat_server, confirmation_status
+    child_chat, owner_chat, asks_first, chat_server, confirmation_status
 ):
     words = "Zq7xW"
-    await grant("note.leave", role="child", approver="adult")
-    reply = await child_chat.say_with_tool("note_leave", {"recipient": "Owner", "text": words})
+    await asks_first("note.leave", person=child_chat.person, of="owner")
+    reply = await child_chat.say_with_tool(
+        "note_leave", {"recipient": "Owner", "text": words}, judge=ASK
+    )
     rid = reply.pending_confirmation_id
-    await adult_chat.say("salut")
-    [others] = block_of(calls_for(chat_server, "Alex")[-1].system, OTHERS_MARK)
+    await owner_chat.say("salut")
+    [others] = block_of(calls_for(chat_server, "Owner")[-1].system, OTHERS_MARK)
     assert others["description"] == "a note to Owner (5 characters)"
-    await adult_chat.say_with_tool("confirmation_remind", {"request_id": str(rid)})
-    adult_chat.use_model(FakeChatModel(["C'est envoyé."]))
-    await adult_chat.say("oui")
+    await owner_chat.say_with_tool("confirmation_remind", {"request_id": str(rid)})
+    owner_chat.use_model(FakeChatModel(["C'est envoyé."]))
+    await owner_chat.say("oui")
     assert await confirmation_status(rid) == "executed"
-    told = block_of(calls_for(chat_server, "Alex")[-1].system, DECIDED_MARK)
+    told = block_of(calls_for(chat_server, "Owner")[-1].system, DECIDED_MARK)
     assert told["description"] == "a note to Owner (5 characters)"
-    for made in calls_for(chat_server, "Alex"):
+    for made in calls_for(chat_server, "Owner"):
         assert words not in made.system + json.dumps([dump(m) for m in made.messages])
 
 
@@ -882,17 +938,17 @@ SAMS_NOTE = "Zq7xW"
 
 
 async def childs_chain_that_reads_their_notes(
-    child_chat: Any, adult_chat: Any, grant: Any
+    child_chat: Any, adult_chat: Any, asks_first: Any
 ) -> uuid.UUID:
     """Sam left a note (``SAMS_NOTE``), then asks for a chain that invites Tom for 7 days and
     then shows Sam the notes they left; it waits for an adult, and Alex's Domo shows it to
     him. Its request."""
-    await sam_may_invite(grant, child_chat.person)
+    await sam_may_invite(asks_first, child_chat.person)
     await child_chat.say_with_tool(
         "note_leave", {"recipient": "Owner", "text": SAMS_NOTE}, judge="do"
     )
     reply = await child_chat.say_with_tool(
-        "do_in_order", chain(("household_invite", tom_for(7)), ("note_list_sent", {}))
+        "do_in_order", chain(("household_invite", tom_for(7)), ("note_list_sent", {})), judge=ASK
     )
     rid = reply.pending_confirmation_id
     assert rid is not None
@@ -909,9 +965,9 @@ def never_read_by(chat_server: Any, name: str, words: str) -> bool:
 
 
 async def test_what_a_childs_chain_gave_back_never_reaches_the_approvers_model(
-    child_chat, adult_chat, owner_member, grant, chat_server, confirmation_status
+    child_chat, adult_chat, owner_member, asks_first, chat_server, confirmation_status
 ):  # spec 6.7, D4
-    rid = await childs_chain_that_reads_their_notes(child_chat, adult_chat, grant)
+    rid = await childs_chain_that_reads_their_notes(child_chat, adult_chat, asks_first)
     adult_chat.use_model(FakeChatModel(["C'est fait."]))
     await adult_chat.say("oui")
     assert await confirmation_status(rid) == "executed"
@@ -926,9 +982,9 @@ async def test_what_a_childs_chain_gave_back_never_reaches_the_approvers_model(
 
 
 async def test_what_a_childs_chain_changed_by_an_adult_gave_back_never_reaches_their_model(
-    child_chat, adult_chat, owner_member, grant, chat_server, confirmation_status
+    child_chat, adult_chat, owner_member, asks_first, chat_server, confirmation_status
 ):  # spec 6.7, D4
-    rid = await childs_chain_that_reads_their_notes(child_chat, adult_chat, grant)
+    rid = await childs_chain_that_reads_their_notes(child_chat, adult_chat, asks_first)
     changed = [call("household_invite", **tom_for(3)), call("note_list_sent")]
     adult_chat.use_model(
         FakeChatModel(

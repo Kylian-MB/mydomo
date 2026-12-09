@@ -1,7 +1,8 @@
 """Stored actions and waiting requests carry their subject key, and a request that has a person
 concerned is that person's alone to answer ("Domo judges first", task 4).
 
-The turns run on the chat pilots' live server (``chat_support``); the yes-judge is the fake's."""
+The turns run on the chat pilots' live server (``chat_support``); the judge of access is the
+fake's."""
 
 import uuid
 from datetime import UTC, datetime
@@ -12,8 +13,6 @@ from domo_core.accounts.models import Person
 from domo_core.chat.models import MessageAction
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.service import may_decide, may_see
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.rights import NO_RIGHTS
 from sqlalchemy import select
 
 NOW = datetime(2030, 1, 7, 9, 0, tzinfo=UTC)
@@ -66,7 +65,7 @@ async def test_a_plan_set_is_stored_with_the_key_of_its_result(owner_chat: ChatP
 
 
 async def test_a_waiting_request_keeps_the_subject_key_of_its_action(owner_chat: ChatPilot):
-    reply = await owner_chat.say_with_tool("address_open", ASKED, judge="yes")
+    reply = await owner_chat.say_with_tool("address_open", ASKED, judge="ask: a first time")
     assert [a["status"] for a in reply.actions] == ["waiting"]
     async with owner_chat.server.session_factory() as session:
         waiting = await session.get(Confirmation, reply.pending_confirmation_id)
@@ -84,28 +83,18 @@ def test_a_request_with_a_person_concerned_is_theirs_alone_to_answer():
     alex, dana, sam = person("Alex", "owner"), person("Dana", "adult"), person("Sam", "adult")
     paul = person("Paul", "child")
     waiting = request(paul, "adult", concerned_id=dana.id)
-    assert may_decide(waiting, dana, NOW, rights=NO_RIGHTS, policy=DEFAULT_POLICY)
-    assert not may_decide(waiting, alex, NOW, rights=NO_RIGHTS, policy=DEFAULT_POLICY)
-    assert not may_decide(waiting, sam, NOW, rights=NO_RIGHTS, policy=DEFAULT_POLICY)
+    assert may_decide(waiting, dana, NOW)
+    assert not may_decide(waiting, alex, NOW)
+    assert not may_decide(waiting, sam, NOW)
     # They see it; the one who asked sees it too; another does not.
-    assert may_see(waiting, dana, NOW, rights=NO_RIGHTS, policy=DEFAULT_POLICY) and may_see(
-        waiting, paul, NOW, rights=NO_RIGHTS, policy=DEFAULT_POLICY
-    )
-    assert not may_see(waiting, alex, NOW, rights=NO_RIGHTS, policy=DEFAULT_POLICY) and not may_see(
-        waiting, sam, NOW, rights=NO_RIGHTS, policy=DEFAULT_POLICY
-    )
+    assert may_see(waiting, dana, NOW) and may_see(waiting, paul, NOW)
+    assert not may_see(waiting, alex, NOW) and not may_see(waiting, sam, NOW)
 
 
 def test_the_person_concerned_answers_only_while_in_the_household():
     dana = person("Dana", "adult", disabled_at=NOW, state="gone")
     paul = person("Paul", "child")
-    assert not may_decide(
-        request(paul, "adult", concerned_id=dana.id),
-        dana,
-        NOW,
-        rights=NO_RIGHTS,
-        policy=DEFAULT_POLICY,
-    )
+    assert not may_decide(request(paul, "adult", concerned_id=dana.id), dana, NOW)
 
 
 @pytest.mark.parametrize(
@@ -124,5 +113,5 @@ def test_a_request_without_one_is_answered_as_before(approver_kind, answers, doe
     }
     waiting = request(people["requester"], approver_kind)
     assert waiting.concerned_id is None
-    assert may_decide(waiting, people[answers], NOW, rights=NO_RIGHTS, policy=DEFAULT_POLICY)
-    assert not may_decide(waiting, people[does_not], NOW, rights=NO_RIGHTS, policy=DEFAULT_POLICY)
+    assert may_decide(waiting, people[answers], NOW)
+    assert not may_decide(waiting, people[does_not], NOW)

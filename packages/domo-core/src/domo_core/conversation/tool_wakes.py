@@ -14,7 +14,8 @@ rights of now. A launch for the house wakes him in the owner's conversation, on 
 wakes a chain of launches for the house gathered): nobody asked, so every call of that turn is
 judged with his own rights (``tools.context.ToolContext.on_his_own``,
 ``conversation.execution.judged_actor_of``), what is about the owner's own profile, texts,
-devices seen, nicknames and spending is not his by default there (``policy.catalog.NOT_ON_HIS_OWN``:
+devices seen, nicknames and spending is not his by default there
+(``actions.catalog.NOT_ON_HIS_OWN``:
 his memory, plans and chains are his own), and what he launches there is for the house. What
 he says there is said to the owner, whose conversation it is. The same wake of the house tells him,
 on his own, that one of his tools is in trouble (``madetools.troubles``: set aside, or a build

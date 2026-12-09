@@ -16,6 +16,7 @@ from domo_common.gatekeeper_api import ProviderRoute, SecretRequestCreate
 from domo_common.i18n import t
 from domo_core.accounts.models import Person
 from domo_core.audit.log import ChainCheck, verify_audit_chain
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.models import Provider, ProviderModel
 from domo_core.llm.provider_kinds import PROVIDER_KINDS
 from domo_core.llm.speech.home_key import HOME_SPEECH_ID
@@ -28,7 +29,6 @@ from domo_core.llm.types import (
     ToolChoice,
     ToolDefinition,
 )
-from domo_core.policy.settings import load_policy_settings
 from domo_core.setup_flow.models import SetupState
 from domo_core.setup_flow.state import setup_stage
 from domo_core.texts.models import WrittenText

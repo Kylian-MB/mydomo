@@ -21,7 +21,16 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from chat_support import Card, an_actor
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
+from domo_core.access.grants import NotAllowed
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import (
+    ACTION_FACTS,
+    DEFAULT_POLICY,
+    OWNER_ONLY_ACTIONS,
+    needs_the_judge,
+)
+from domo_core.actions.described import DescribedAction
 from domo_core.confirmations.describe import describe_for_people
 from domo_core.confirmations.store import ANSWER_EXPLICITLY
 from domo_core.household.service import disable, rename_person, transfer_ownership
@@ -36,19 +45,14 @@ from domo_core.household.succession import (
     successors_in_words,
     undo_death,
 )
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import (
-    ACTION_FACTS,
-    DEFAULT_POLICY,
-    OWNER_ONLY_ACTIONS,
-    needs_the_judge,
-)
-from domo_core.policy.roles import Actor
+from domo_core.llm.types import ToolCall
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import InvalidArguments, ToolContext
 from domo_core.tools.registry import TOOLS, tools_for
 from fakes import FakeChatModel, is_judge_call
 from sqlalchemy import text
+from support_batch1 import ASK, judged_for
+from support_batch2 import ask_before
 from web_support import in_language, in_words, reads_in
 
 SHOW, SET, DEATH, UNDO = (
@@ -133,10 +137,34 @@ def today(live_clock) -> str:
     return live_clock().astimezone(UTC).date().isoformat()
 
 
-# --- the owner changes the list: done when the judge lets it go, asked when it asks --------------
+async def asked(owner_chat, tool: str, arguments: dict):
+    """The owner asks ``tool``: his own act goes at once (natural access, design of step 3), so a
+    condition in words on its type sends it to the judge, who asks a yes: the request waits."""
+    await judged_for(owner_chat.server.session_factory, owner_chat.person, TOOLS[tool].action_type)
+    return await owner_chat.say_with_tool(tool, arguments, judge=ASK)
 
-# A judge that asks a firm yes, of its own judgement: the code asks none by default (2026-11-15).
-FIRM = "explicit_yes: a big step"
+
+async def asked_firmly(owner_chat, tool: str, arguments: dict):
+    """The owner asks ``tool``, and Domo asks a firm yes of it first, of his own judgement
+    (``ask_before_acting``): neither a rule nor the judge asks a firm yes any more. The model
+    that was in the slot is put back."""
+    previous = owner_chat.server.model
+    owner_chat.use_model(
+        FakeChatModel(
+            tool_script=[
+                ask_before("explicit_yes", "a big step"),
+                ToolCall("s1", tool, json.dumps(arguments)),
+                "Il faut le confirmer.",
+            ]
+        )
+    )
+    try:
+        return await owner_chat.say("change it")
+    finally:
+        owner_chat.server.model = previous
+
+
+# --- the owner changes the list: done when the judge lets it go, asked when it asks --------------
 
 
 async def test_a_list_asked_for_and_understood_is_set_and_a_death_undone_without_a_request(
@@ -167,9 +195,9 @@ async def test_the_owner_sets_the_list_with_an_explicit_yes_and_reads_before_and
             {"name": "Paul", "relation": "my brother", "access": "paper_code"},
         ]
     }
-    reply = await owner_chat.say_with_tool(SET, listed, judge=FIRM)
-    assert reply.actions == [{"tool": SET, "status": "waiting"}]
-    # Domo is told how the yes can be given: the firm yes the judge asked.
+    reply = await asked_firmly(owner_chat, SET, listed)
+    assert reply.actions[-1] == {"tool": SET, "status": "waiting"}
+    # Domo is told how the yes can be given: the firm yes he asked.
     assert reply.model_results[-1]["answer_with"] == ANSWER_EXPLICITLY
     assert "confirmation-successors-after" in reply.cards_html and "Paul" in reply.cards_html
     words = plain(reply.cards_html)
@@ -207,7 +235,7 @@ async def test_the_button_is_enough_and_the_card_tells_the_list_before_and_after
     owner_chat, adult_member, put_successors
 ):
     await put_successors(outsider("Paul"))
-    reply = await owner_chat.say_with_tool(SET, {"successors": [{"person": "Alex"}]})
+    reply = await asked(owner_chat, SET, {"successors": [{"person": "Alex"}]})
     card = await owner_chat.confirm_last(reply)
     assert card.status == "executed"
     words = plain(card.html)
@@ -220,7 +248,7 @@ async def test_the_card_of_a_request_that_waits_shows_the_list_as_it_is_now(
     owner_chat, adult_member, put_successors
 ):
     await put_successors(outsider("Paul", "my brother"))
-    reply = await owner_chat.say_with_tool(SET, {"successors": [{"person": "Alex"}]})
+    reply = await asked(owner_chat, SET, {"successors": [{"person": "Alex"}]})
     page = (await owner_chat.get("/chat")).text
     assert 'class="confirmation-successors-before"' in page
     words = plain(page)
@@ -235,7 +263,7 @@ async def test_the_card_of_a_request_that_waits_shows_the_list_as_it_is_now(
 
 async def test_the_list_can_be_emptied(owner_chat, put_successors, last_audit_entry):
     await put_successors(outsider("Paul"))
-    reply = await owner_chat.say_with_tool(SET, {"successors": []})
+    reply = await asked(owner_chat, SET, {"successors": []})
     words = plain(reply.cards_html)
     assert t("confirmation.successors.after", "en", list=t("successors.none", "en")) in words
     card = await owner_chat.confirm_last(reply)
@@ -256,7 +284,7 @@ async def test_the_card_speaks_french_to_someone_who_reads_french(
     owner_chat, adult_member, put_successors, session_factory
 ):
     await put_successors(outsider("Paul", "mon frère", "paper_code"))
-    await owner_chat.say_with_tool(SET, {"successors": [{"person": "Alex"}]})
+    await asked(owner_chat, SET, {"successors": [{"person": "Alex"}]})
     async with session_factory() as writer:
         await reads_in(writer, owner_chat.person, "fr")
         await writer.commit()
@@ -287,7 +315,7 @@ async def test_the_tools_tell_domo_what_each_one_is_for():
     for words in ("by mistake", "back", "successors_show"):
         assert words in undo, words
     # They announced a firm yes by default: nothing is asked by default any more (2026-11-15).
-    for description in (setter, undo, TOOLS["rights_apply"].definition.description):
+    for description in (setter, undo):
         for gone in ("firm yes", "I confirm", "lifted", "waits for their yes"):
             assert gone not in description, gone
     assert TOOLS[UNDO].definition.parameters["required"] == ["name"]
@@ -300,7 +328,7 @@ async def test_the_tools_tell_domo_what_each_one_is_for():
 
 
 async def test_only_the_owner_sees_or_changes_the_list(
-    adult_chat, owner_member, adult_member, grant, put_successors
+    adult_chat, owner_member, adult_member, give_access, put_successors
 ):
     await put_successors(outsider("Paul"))
     calls = (
@@ -316,13 +344,12 @@ async def test_only_the_owner_sees_or_changes_the_list(
     model = adult_chat.use_model(FakeChatModel(["ok"]))
     await adult_chat.say("hello")
     assert not {tool.name for tool in model.calls[0].tools} & {SHOW, SET, DEATH, UNDO}
-    # No right gives them: they are the owner's whatever the owner wrote.
+    # No grant gives them: they are the owner's alone (the base), and none can be written.
     for action_type in THE_FOUR:
-        await grant(action_type, person=adult_member.person, access="allow")
-        await grant(action_type, role="adult", access="allow")
-    for tool, arguments in calls:
-        reply = await adult_chat.say_with_tool(tool, arguments)
-        assert reply.actions == [{"tool": tool, "status": "refused", "reason": "not_allowed"}]
+        with pytest.raises(NotAllowed):
+            await give_access(action_type, person=adult_member.person)
+        with pytest.raises(NotAllowed):
+            await give_access(action_type, role="adult")
     # Neither an adult nor a child is offered any of the four.
     for role in ("adult", "child"):
         offered = {tool.name for tool in tools_for(an_actor(role), TOOLS, DEFAULT_POLICY)}
@@ -462,9 +489,9 @@ async def test_the_owner_undoes_a_death_noted_by_mistake_with_an_explicit_yes(
     assert (await owner_chat.say_with_tool(DEATH, {"name": "Alex"}, judge="do")).actions == [
         {"tool": DEATH, "status": "done"}
     ]
-    reply = await owner_chat.say_with_tool(UNDO, {"name": "Alex"}, judge=FIRM)
-    assert reply.actions == [{"tool": UNDO, "status": "waiting"}]
-    # Domo is told how the yes can be given: the firm yes the judge asked.
+    reply = await asked_firmly(owner_chat, UNDO, {"name": "Alex"})
+    assert reply.actions[-1] == {"tool": UNDO, "status": "waiting"}
+    # Domo is told how the yes can be given: the firm yes he asked.
     assert reply.model_results[-1]["answer_with"] == ANSWER_EXPLICITLY
     assert t("action.describe.successors.undo_death", "en", name="Alex") in plain(reply.cards_html)
 
@@ -488,7 +515,7 @@ async def test_the_button_is_enough_to_undo_a_death_and_the_card_says_so(
 ):
     await put_successors(outsider("Paul"))
     await owner_chat.say_with_tool(DEATH, {"name": "Paul"}, judge="do")
-    card = await owner_chat.confirm_last(await owner_chat.say_with_tool(UNDO, {"name": "paul"}))
+    card = await owner_chat.confirm_last(await asked(owner_chat, UNDO, {"name": "paul"}))
     assert card.status == "executed"
     assert t("action.card.done.successors.undo_death", "en", name="Paul") in plain(card.html)
     async with owner_chat.server.session_factory() as writer:
@@ -557,8 +584,8 @@ async def test_a_yes_to_undoing_a_death_that_is_not_noted_anymore_changes_nothin
 ):
     await put_successors(outsider("Paul"))
     await owner_chat.say_with_tool(DEATH, {"name": "Paul"}, judge="do")
-    first = await owner_chat.say_with_tool(UNDO, {"name": "Paul"})
-    second = await owner_chat.say_with_tool(UNDO, {"name": "Paul"})
+    first = await asked(owner_chat, UNDO, {"name": "Paul"})
+    second = await asked(owner_chat, UNDO, {"name": "Paul"})
     assert (await owner_chat.confirm_last(first)).status == "executed"
     # The second yes finds the death already undone: nothing more is done.
     assert (await owner_chat.confirm_last(second)).status != "executed"
@@ -594,8 +621,9 @@ async def test_a_child_or_someone_who_left_stays_on_the_list_and_the_context_say
     owner_chat, child_member, adult_member, chat_server, put_successors, today
 ):
     await put_successors(member(child_member.person), member(adult_member.person))
+    # The owner's removal goes at once (natural access, design of step 3).
     removed = await owner_chat.say_with_tool("household_remove", {"person": "Alex"})
-    assert (await owner_chat.confirm_last(removed)).status == "executed"
+    assert removed.actions == [{"tool": "household_remove", "status": "done"}]
     await owner_chat.say("hello")
     sam, alex = successors_in(chat_server.calls[-1].system)
     assert (sam["name"], sam["rank"], sam["role"], sam["in_household"]) == ("Sam", 1, "child", True)
@@ -610,11 +638,10 @@ async def test_someone_who_left_can_stay_on_the_list_when_the_owner_changes_it(
     owner_chat, adult_member, child_member, put_successors, today
 ):
     await put_successors(member(adult_member.person), member(child_member.person))
+    # The owner's removal goes at once (natural access, design of step 3).
     removed = await owner_chat.say_with_tool("household_remove", {"person": "Alex"})
-    assert (await owner_chat.confirm_last(removed)).status == "executed"
-    reply = await owner_chat.say_with_tool(
-        SET, {"successors": [{"person": "Sam"}, {"person": "alex"}]}
-    )
+    assert removed.actions == [{"tool": "household_remove", "status": "done"}]
+    reply = await asked(owner_chat, SET, {"successors": [{"person": "Sam"}, {"person": "alex"}]})
     assert reply.actions == [{"tool": SET, "status": "waiting"}]
     left = in_words(date.fromisoformat(today))
     after = f"1. Sam (child) ; 2. Alex (left the household on {left})"
@@ -637,12 +664,12 @@ async def test_someone_who_left_and_is_not_on_the_list_is_nobody(
             by=adult_member.person.id,
         )
         await writer.commit()
-    reply = await owner_chat.say_with_tool(SET, {"successors": [{"person": "Alex"}]})
+    reply = await asked(owner_chat, SET, {"successors": [{"person": "Alex"}]})
     assert reply.actions == [{"tool": SET, "status": "invalid", "reason": "not_found"}]
 
 
 async def test_a_child_is_accepted_as_a_successor(owner_chat, child_member):
-    reply = await owner_chat.say_with_tool(SET, {"successors": [{"person": "Sam"}]})
+    reply = await asked(owner_chat, SET, {"successors": [{"person": "Sam"}]})
     assert reply.actions == [{"tool": SET, "status": "waiting"}]
     assert "Sam (child)" in plain(reply.cards_html)
 
@@ -660,8 +687,10 @@ async def test_the_list_is_rewritten_and_keeps_who_died(
 ):
     await put_successors(member(adult_member.person), outsider("Paul"))
     await owner_chat.say_with_tool(DEATH, {"name": "Paul"}, judge="do")
-    reply = await owner_chat.say_with_tool(
-        SET, {"successors": [{"name": "  paul ", "relation": "my brother"}, {"person": "Alex"}]}
+    reply = await asked(
+        owner_chat,
+        SET,
+        {"successors": [{"name": "  paul ", "relation": "my brother"}, {"person": "Alex"}]},
     )
     assert (await owner_chat.confirm_last(reply)).status == "executed"
     shown = await owner_chat.say_with_tool(SHOW, {})
@@ -706,7 +735,7 @@ async def test_a_list_that_makes_no_sense_is_not_asked_a_yes_for(
 
 async def test_the_most_successors_are_ten(owner_chat):
     ten = {"successors": [{"name": f"P{n}"} for n in range(10)]}
-    reply = await owner_chat.say_with_tool(SET, ten)
+    reply = await asked(owner_chat, SET, ten)
     assert reply.actions == [{"tool": SET, "status": "waiting"}]
 
 
@@ -714,7 +743,7 @@ async def test_a_list_that_waited_is_refused_if_a_person_on_it_left_meanwhile(
     owner_chat, adult_member, session_factory, live_clock, confirmation_status
 ):
     """The yes was given to the list as it read: when Alex left meanwhile, nothing is changed."""
-    reply = await owner_chat.say_with_tool(SET, {"successors": [{"person": "Alex"}]})
+    reply = await asked(owner_chat, SET, {"successors": [{"person": "Alex"}]})
     async with session_factory() as writer:
         await disable(
             writer,
@@ -823,7 +852,7 @@ async def test_the_old_owner_does_not_read_the_list_on_a_request_they_left_waiti
     owner_chat, adult_member, put_successors
 ):
     await put_successors(outsider("Paul"))
-    await owner_chat.say_with_tool(SET, {"successors": []})
+    await asked(owner_chat, SET, {"successors": []})
     assert "Paul" in (await owner_chat.get("/chat")).text
     handed = await owner_chat.say_with_tool("household_transfer_ownership", {"person": "Alex"})
     assert (await owner_chat.confirm_last(handed)).status == "executed"
@@ -1162,7 +1191,7 @@ async def test_another_member_who_has_the_address_of_a_card_learns_nothing_of_th
     owner_chat, adult_member, put_successors, live_adult_client, confirmation_status
 ):
     await put_successors(outsider("Paul"))
-    reply = await owner_chat.say_with_tool(SET, {"successors": [{"person": "Alex"}]})
+    reply = await asked(owner_chat, SET, {"successors": [{"person": "Alex"}]})
     # Another member who has the card's address learns nothing of the list.
     answered = await live_adult_client.post(
         f"/confirmations/{reply.pending_confirmation_id}/approve", headers={"hx-request": "true"}

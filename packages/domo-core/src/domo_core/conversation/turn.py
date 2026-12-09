@@ -15,7 +15,7 @@ A turn that answers the person's message starts by reading it as an answer to th
 wait for them (decision D2, spec 11.1): those the reply just before their message showed (their
 own in this conversation, R74, or someone else's that waits for their yes as its approver, spec
 5.1), one or several ("yes, both", "yes, the first one"). The words are read by the code and,
-failing that, by the isolated reader (``confirmations.intent.read_replies``), given who speaks,
+failing that, by the isolated reader (``confirmations.replies.read_replies``), given who speaks,
 the requests shown and the person's few messages before, never by the main model. Each yes or no
 is carried out (``decide_confirmation``), in the order shown, and recorded with the reply, as one
 step shielded from the cancellation of the turn, and ``Decided`` is given; someone else's request
@@ -53,7 +53,7 @@ reads the turn any more (``Listener.reading``), what the call would show only on
 person's card (``ToolContext.no_reader``). The head of a card Domo writes on the moment is
 written before its event is given (``TurnDeps.card_heads``: a hook of the application, the
 heads being texts of the page), whoever listens. An action that is never shown (Domo's memory,
-``policy.catalog.SILENT_ACTIONS``) gives no event and no head at all; once a turn that kept or
+``actions.catalog.SILENT_ACTIONS``) gives no event and no head at all; once a turn that kept or
 changed a memory is over, the vectors the memories lack are computed in a task of the application
 (``memory_vectors``), never in the turn.
 
@@ -121,7 +121,12 @@ import anyio
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from domo_core.access.actor import Actor, Role
+from domo_core.access.gate import gates_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import MADE_PREFIX, PROGRAM_RUN, WEAKLY_FINE, is_made, is_silent
+from domo_core.actions.catalog import shown as action_shown
+from domo_core.actions.described import DescribedAction
 from domo_core.audit.log import append_audit
 from domo_core.chat.agent import (
     TOGETHER_AT_ONCE,
@@ -136,20 +141,20 @@ from domo_core.chat.agent import (
 )
 from domo_core.chat.models import Message
 from domo_core.chat.store import ConversationStore
-from domo_core.confirmations.case import RightsSay
-from domo_core.confirmations.chain import just_decided, request_told
+from domo_core.confirmations.asks import Ask, most_demanding
+from domo_core.confirmations.chain import just_decided
 from domo_core.confirmations.describe import (
     description_for_a_model,
     request_description,
     waiting_since,
 )
-from domo_core.confirmations.intent import (
+from domo_core.confirmations.models import Confirmation
+from domo_core.confirmations.replies import (
     ReplySource,
     ShownRequest,
     read_replies,
     reader_needed,
 )
-from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.service import (
     MAX_APPROVALS_SHOWN,
     AmendOutcome,
@@ -178,6 +183,7 @@ from domo_core.confirmations.store import (
     still_nudged,
     who_answers,
 )
+from domo_core.conversation.access_step import judged_once
 from domo_core.conversation.cards import card_sentence, made_good, storable
 from domo_core.conversation.channel import NOBODY_LISTENS, Abilities, Listener, ListenerGone
 from domo_core.conversation.done_check import NO_REACH, EarlierReach, said_done
@@ -193,7 +199,6 @@ from domo_core.conversation.events import (
     Words,
 )
 from domo_core.conversation.execution import (
-    consult_the_judge,
     failed_record,
     handle_tool_call,
     read_the_person_again,
@@ -205,6 +210,7 @@ from domo_core.conversation.shelf import set_aside
 from domo_core.conversation.speaker import joined_by
 from domo_core.conversation.visits import clear_news
 from domo_core.db import SessionFactory
+from domo_core.household.settings import PolicySettings
 from domo_core.learning.record import note_went_wrong
 from domo_core.llm.catalog import Catalog
 from domo_core.llm.costs import estimate_tokens
@@ -226,19 +232,11 @@ from domo_core.llm.types import (
 from domo_core.madetools.library_index import library_for, note_way, tools_named_in, way_of
 from domo_core.madetools.models import OFFERED_PREFIX
 from domo_core.madetools.offered import YES_FOR
+from domo_core.madetools.outcome import effect_unknown, kept_own, left_nothing
 from domo_core.memory.embedder import Embedder
 from domo_core.memory.search import embed_missing
 from domo_core.memory.service import mark_served
 from domo_core.people.directives import for_others
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.asks import Ask, most_demanding
-from domo_core.policy.catalog import MADE_PREFIX, PROGRAM_RUN, is_made, is_silent
-from domo_core.policy.catalog import shown as action_shown
-from domo_core.policy.decision import doubted
-from domo_core.policy.facts import effect_unknown, kept_own, left_nothing
-from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Actor, Role
-from domo_core.policy.settings import PolicySettings
 from domo_core.prompts import (
     NO_MEMORY,
     AboutToExpire,
@@ -267,7 +265,6 @@ from domo_core.prompts import (
     ToolWake,
     UnansweredMoment,
     WentWrongShown,
-    WriterTime,
     build_system_prompt,
     build_upkeep_prompt,
     gap_message,
@@ -447,8 +444,6 @@ _DECIDED_REPLIES: Final[Mapping[str, str]] = {
     "expired": "confirmation.reply.expired",
     "already_decided": "confirmation.reply.already_decided",
     "paused": "confirmation.reply.paused",
-    # Someone else's yes is held while the assistant weighs it (``confirmations.weighing``).
-    "weighing": "confirmation.reply.weighing",
 }
 # The fixed sentence of a yes the replay refused, by the reason its record gives (``weighed``: the
 # assistant weighed it and declined it).
@@ -461,11 +456,9 @@ _REROUTED_REPLIES: Final[Mapping[object, str]] = {
     approver: f"confirmation.reply.approver_changed.{approver}"
     for approver in ("self", "adult", "owner")
 }
-# The same when the assistant weighed the yes and asks the owner, or another adult, instead
-# (``confirmations.weighing``).
-_WEIGHED_REPLIES: Final[Mapping[object, str]] = {
-    approver: f"confirmation.reply.weighed.{approver}" for approver in ("adult", "owner")
-}
+# The same when the assistant weighed the yes and asks the owner instead
+# (``confirmations.service._weighed_now``).
+_WEIGHED_REPLIES: Final[Mapping[object, str]] = {"owner": "confirmation.reply.weighed.owner"}
 # What the reply's action says of a decision that changed the request.
 _DECIDED_ACTIONS: Final[Mapping[str, ActionStatus]] = {
     "executed": "done",
@@ -515,12 +508,11 @@ class Prompt:
     (spec 6.7); ``house_calls`` and ``house_called_before`` are the names the house calls him by
     now and before, ``same_name`` says whose name a person of the house has too.
 
-    ``writer_time`` (the time the rights writer has, and how often it ran out of it), ``ownership``
-    (the note for a new owner) and ``successors`` (the list of successors, each place as
-    ``SuccessorShown.as_json`` tells it, empty when the owner chose nobody) are the owner's only:
+    ``ownership`` (the note for a new owner) and ``successors`` (the list of successors, each place
+    as ``SuccessorShown.as_json`` tells it, empty when the owner chose nobody) are the owner's only:
     ``None`` for anyone else; so are ``promises``, the promises of access that wait
-    (``people.promises.shown``), empty for anyone else. ``directives`` are the owner's directives
-    in force (``people.directives.shown``): all of them for him, only that nobody new is kept for
+    (``people.promises.shown``), empty for anyone else. ``directives`` are the owner's directives in
+    force (``people.directives.shown``): all of them for him, only that nobody new is kept for
     anyone else (``people.directives.for_others``). ``today`` is the day and hour of the turn, in
     the household's time zone or in UTC, ``household`` the active people of the house (with where
     each stands, the child mark, the role made for them and whether they have an account in the
@@ -528,32 +520,31 @@ class Prompt:
     alone, empty otherwise), ``nicknames`` the names the person uses for some of them, each with the
     whole name it means (spec 6.7), and ``memory`` what Domo is given of his memory (his core, what
     he remembers about what the person said lately, spec 6.4), ``plans`` the plans he set for the
-    person that wait, the soonest first (spec 6.9).
-    ``spending`` is where the limits the person set stand, ``newcomers`` who began using a key
-    they gave (told once), ``keys`` the keys they may use and those the request passed over at
-    their limit, ``models`` the key and the model the request talks on, ``lessons`` what Domo
-    learned of the models lately, ``went_wrong`` the last things that went wrong for the person
-    and in his own acts (``prompts.WentWrongShown``).
-    ``notes_to_tell`` are the notes left for the person that Domo has not told them yet (spec
-    4.8), the oldest first, and ``unanswered`` the moments he could not answer them since his last
+    person that wait, the soonest first (spec 6.9). ``spending`` is where the limits the person set
+    stand, ``newcomers`` who began using a key they gave (told once), ``keys`` the keys they may use
+    and those the request passed over at their limit, ``models`` the key and the model the request
+    talks on, ``lessons`` what Domo learned of the models lately, ``went_wrong`` the last things
+    that went wrong for the person and in his own acts (``prompts.WentWrongShown``).
+    ``notes_to_tell`` are the notes left for the person that Domo has not told them yet (spec 4.8),
+    the oldest first, and ``unanswered`` the moments he could not answer them since his last
     complete reply (spec 4.10). ``arrival`` is what he is told when the person just came back (spec
     4.9). ``reads`` is the language the person reads (theirs, else the house's, spec 5.3).
     ``upkeep`` is that language for an upkeep turn (``None`` for any other): its prompt is the
     upkeep's (``prompts.build_upkeep_prompt``). ``offered`` are the names of the tools the turn
     offers, ``kept`` those of the household the rights keep from them (``tools_kept_from``), and
-    ``abilities`` what the channel of the request can do (the context says how Domo is
-    heard there: ``prompts.abilities_line``). ``due_plans`` are the plans whose time came, for a
-    turn one woke Domo for (spec 6.9), and ``woke_today`` how many times he woke by himself for
-    the person today. ``changes`` is what someone else changed for them since Domo last spoke
-    with them (``conversation.changes``). ``trust`` is what the person's word has been worth so
-    far (``trust.shown.trust_shown``, spec 6.4), ``None`` when it could not be read. ``aside`` are
-    the tools Domo made for them, or that they asked for, that are set aside, with why
-    (``madetools.offered.set_aside_for``). ``tool_wakes`` are what tools of Domo woke him with,
-    for a turn they woke him for (``conversation.tool_wakes.tool_wake_turn``). ``building`` are the
+    ``abilities`` what the channel of the request can do (the context says how Domo is heard there:
+    ``prompts.abilities_line``). ``due_plans`` are the plans whose time came, for a turn one woke
+    Domo for (spec 6.9), and ``woke_today`` how many times he woke by himself for the person today.
+    ``changes`` is what someone else changed for them since Domo last spoke with them
+    (``conversation.changes``). ``trust`` is what the person's word has been worth so far
+    (``trust.shown.trust_shown``, spec 6.4), ``None`` when it could not be read. ``aside`` are the
+    tools Domo made for them, or that they asked for, that are set aside, with why
+    (``madetools.offered.set_aside_for``). ``tool_wakes`` are what tools of Domo woke him with, for
+    a turn they woke him for (``conversation.tool_wakes.tool_wake_turn``). ``building`` are the
     builds of tools they opened that are in progress (``madetools.offered.being_built_for``).
     ``speaking`` is who probably speaks, when the code is not sure of it
-    (``prompts.speaking_line``), ``None`` when it is. ``shelf`` are the results kept aside in
-    the conversation that can still be looked in (``conversation.shelf``), the oldest first."""
+    (``prompts.speaking_line``), ``None`` when it is. ``shelf`` are the results kept aside in the
+    conversation that can still be looked in (``conversation.shelf``), the oldest first."""
 
     display_name: str
     role: Role
@@ -563,7 +554,6 @@ class Prompt:
     house_calls: str | None = None
     house_called_before: str | None = None
     same_name: Literal["house", "theirs", "both"] | None = None
-    writer_time: WriterTime | None = None
     ownership: OwnershipNote | None = None
     successors: tuple[JsonObject, ...] | None = None
     promises: tuple[JsonObject, ...] = ()
@@ -634,7 +624,6 @@ class Prompt:
             house_called_before=self.house_called_before,
             same_name=self.same_name,
             pending=pending,
-            writer_time=self.writer_time,
             ownership=self.ownership,
             successors=self.successors,
             promises=self.promises,
@@ -764,7 +753,7 @@ class Prepared:
     spoken: bool = False
     # The types of what he did in the earlier replies whose acts the history details, the newest
     # first (types only), but a launch of his tools that acted on nothing
-    # (``policy.facts.left_nothing``): told to the check of an answer and in what he is handed
+    # (``madetools.outcome.left_nothing``): told to the check of an answer and in what he is handed
     # back, so that "yes, it is sent" about an earlier act is not read as a claim about now, and
     # a false one is.
     earlier: tuple[str, ...] = ()
@@ -986,7 +975,7 @@ class Turn:
         # The check of an answer that says done (``_gap``). ``_effects``: the type of each call
         # that ended done or waiting for a yes, but a launch of his tools that acted on nothing,
         # told apart (``_reached_nothing``; ``_kept_own``: it only kept its own records,
-        # ``policy.facts.kept_own``). ``_acts``: one of them acts on anything
+        # ``madetools.outcome.kept_own``). ``_acts``: one of them acts on anything
         # (``conversation.seen.acts_on_the_world``), or a call was given up on because it took
         # too long (whether it happened is unknown): such a turn is never checked, so nothing is
         # ever "done again" because of a gap. ``_gap_came_to``: what the log tells. While
@@ -1037,6 +1026,9 @@ class Turn:
             notify=prepared.tool_context.notify,
             thinking_carried=prepared.thinking_carried,
         )
+        # The judge of access asks the turn's models from the start: a yes in words decided
+        # before the turn's own calls (``_decide_and_record``) is weighed with them too.
+        self._ctx = replace(self._ctx, judge_models=self._models)
 
     async def run(self, listener: Listener) -> TurnEnd:
         """Run the turn, giving its events to ``listener``; let go of the claim on the reply
@@ -1224,7 +1216,7 @@ class Turn:
     @property
     def acted(self) -> bool:
         """Whether the turn, once it ran, took an action that is shown (an action that is never
-        shown, ``policy.catalog.SILENT_ACTIONS``, does not count), whatever came of it."""
+        shown, ``actions.catalog.SILENT_ACTIONS``, does not count), whatever came of it."""
         return self._acted
 
     @property
@@ -1410,7 +1402,7 @@ class Turn:
             await self._as_they_are_now()
         pending = self._pending_requests(read)
         others = self._requests_of_others(read)
-        # The models of the turn, for what calls one apart (the yes judge, the rights writer).
+        # The models of the turn, for what calls one apart (the judge).
         # Not before: a yes that the person's words carried out runs without them.
         self._ctx = replace(self._ctx, models=self._models)
         if read.change_grant is not None:
@@ -1716,7 +1708,7 @@ class Turn:
         the context of the turn's calls is theirs as they are now). When their role changed (they
         handed the owner's role over), the rest of the turn is the turn of who they are now:
         Domo is told that role and offered its tools, and what is told to the owner alone (the
-        writer's time, the note of a new owner, the successors) is no longer told. The turn was
+        note of a new owner, the successors) is no longer told. The turn was
         prepared before the yes: in the owner's trial of 0.8.0, Domo, still told "owner" and
         offered the hand-over, called it again, and the barrier refused it. The requests of
         others that wait for their yes are read again too: those that waited for the owner are
@@ -1743,7 +1735,7 @@ class Turn:
             if prompted_as(self._p.prompt, ctx.actor) or self._p.prompt.upkeep is not None:
                 return
             async with self._deps.session_factory() as session:
-                rights = await load_rights(session)
+                gates = await gates_of(session, ctx.actor, ctx.policy, ctx.clock())
                 to_approve, _ = await awaiting_approval(
                     session,
                     ctx.person,
@@ -1752,12 +1744,12 @@ class Turn:
                     limit=MAX_APPROVALS_SHOWN,
                 )
                 # The library's index as who they are now may use it.
-                library = await library_for(session, ctx.actor, rights, ctx.policy)
+                library = await library_for(session, gates.person)
         except Exception as error:
             logger.error("The person's role could not be read again (%s)", type(error).__name__)
             return
-        tools = tools_for(ctx.actor, ctx.registry, ctx.policy, rights=rights)
-        kept = tools_kept_from(ctx.actor, ctx.registry, ctx.policy, rights=rights)
+        tools = tools_for(ctx.actor, ctx.registry, ctx.policy, gates=gates)
+        kept = tools_kept_from(ctx.actor, ctx.registry, ctx.policy, gates=gates)
         prompt = replace(
             self._p.prompt,
             role=role,
@@ -1771,12 +1763,11 @@ class Turn:
         # more (the barrier refuses it at the call all the same).
         for name in list(ctx.opened_tools):
             made = f"{MADE_PREFIX}{name.removeprefix(OFFERED_PREFIX)}"
-            if not rights.resolve(ctx.actor, made, ctx.policy).allowed:
+            if not gates.person.open(made):
                 del ctx.opened_tools[name]
         if role != "owner":
             prompt = replace(
                 prompt,
-                writer_time=None,
                 ownership=None,
                 successors=None,
                 promises=(),
@@ -1804,7 +1795,6 @@ class Turn:
             can_act=False,
             offered=frozenset(),
             kept=(),
-            writer_time=None,
             ownership=None,
             successors=None,
             promises=(),
@@ -1843,7 +1833,7 @@ class Turn:
         """Give the action of ``record``. Its head is written first, when Domo writes such cards
         on the moment (``TurnDeps.card_heads``): a request's for each of its readers, the person of
         this turn waiting a moment at most for theirs; an action's for the person of this turn. An
-        action that is never shown (``policy.catalog.SILENT_ACTIONS``) gives nothing."""
+        action that is never shown (``actions.catalog.SILENT_ACTIONS``) gives nothing."""
         if not action_shown(record.action_type or "", record.status):
             # Never shown, whatever came of it (spec 6.2): no head asked of a model, no event.
             return
@@ -2009,7 +1999,7 @@ class Turn:
         (R74): their own in this conversation (``last_shown_message_id``), and those of others
         that wait for their yes, which only a reply of theirs shows
         (``shown_to_approver_message_id``, spec 5.1); never a chain paused until someone's
-        arrival. Every request shown is read, numbered as shown (``confirmations.intent``: "yes,
+        arrival. Every request shown is read, numbered as shown (``confirmations.replies``: "yes,
         both" answers two, "yes, the first one" one), and who may decide each is the code's to say
         (``decide_confirmation``), never the reader's. A yes with a change is taken only when one
         request was shown; with several, none is decided and Domo is told the words asked a change
@@ -2045,7 +2035,9 @@ class Turn:
         # The reading of a yes in words never takes a model under medium: without one, the words
         # are unclear and the requests wait for their buttons. A phrase the code knows, that says
         # all there is to say of the one request shown, needs none.
-        model = await self._models.model_for("intent") if reader_needed(answer.text, told) else None
+        model = await self._models.model_for("judge") if reader_needed(answer.text, told) else None
+        # When the reader is silent, the turn's own model reads the reply (B7).
+        in_context = None if model is None else await self._models.model_for(self._models.main_task)
         speaker = self._ctx.speaker
         readings = await read_replies(
             answer.text,
@@ -2053,6 +2045,7 @@ class Turn:
             speaker=None if speaker is None else speaker.as_json(self._ctx.clock()),
             before=self._said_since(shown),
             model=model,
+            in_context=in_context,
         )
         if any(reading.verdict == "change" for reading in readings):
             if len(shown) == 1:
@@ -2171,11 +2164,11 @@ class Turn:
     async def _who_agrees_weighed(self, request: Confirmation) -> Ask | None:
         """What an agreement in words to ``request`` asks more, because the code is not sure that
         the one who said it is the person of the turn (``Actor.trusted``: unsure, or a voice too
-        short to tell): ``None`` for a sure speaker, and for what is ordinary as the barrier reads
-        it (``policy.decision.doubted``: the owner's ``"judge"`` setting included). Otherwise the
-        judge weighs who agrees from the clues (``consult_the_judge`` with the doubt on who asks):
-        what his verdict asks (a ``do_not`` asks a proof: the request stays theirs); silent, a
-        proof. A request whose action cannot be read asks a proof."""
+        short to tell): ``None`` for a sure speaker, and for what is ordinary
+        (``actions.catalog.WEAKLY_FINE``) when they speak as themselves. Otherwise the judge weighs
+        who agrees from the clues (``access_step.judged_once``, the doubt on who speaks): his ``do``
+        asks nothing more, an ``ask`` on the thing an explicit yes, any other verdict a proof (the
+        request stays theirs). A request whose action cannot be read asks a proof."""
         ctx = self._ctx
         if ctx.actor.trusted:
             return None
@@ -2183,20 +2176,22 @@ class Turn:
             action = DescribedAction.from_json(request.action)
         except ValueError:
             return "proof"
-        async with ctx.session_factory() as session:
-            if not await doubted(session, ctx.actor, action, ctx.policy):
-                return None
-            told = await request_told(session, request, before=(), after=(), now=ctx.clock())
-        judgement = await consult_the_judge(
-            self._weighing(),
-            actor=ctx.actor,
-            action=action,
+        if ctx.actor.page_person_id is None and action.action_type in WEAKLY_FINE:
+            return None
+        verdict = await judged_once(
+            self._ctx,
+            ctx.actor,
+            action,
             says=description_for_a_model(request),
-            rights=RightsSay(allowed=True, needs=None, question=None),
-            request=told,
-            identity_doubted=True,
+            why=("a yes in words to a waiting request, from a voice not sure to be theirs",),
+            doubt="who",
+            call=(request.tool_name, request.amended_arguments or request.arguments),
         )
-        return "proof" if judgement.verdict == "do_not" else judgement.as_ask()
+        if isinstance(verdict, str) or verdict.verdict == "do_not":
+            return "proof"
+        if verdict.verdict == "do":
+            return None
+        return "proof" if verdict.doubt == "who" else "explicit_yes"
 
     async def _a_no_taken(self, request: Confirmation, *, as_approver: bool) -> bool:
         """Whether a no in words to ``request`` is taken for the one whose answer it is, the
@@ -2204,8 +2199,8 @@ class Turn:
         from a speaker the code is sure of; otherwise (unsure, a voice too short to tell, to be
         learnt again, at another person's page) the judge weighs, with the clues of the speaker,
         that dropping it is really their wish (``confirmation.expire`` on that request). Only his
-        ``do`` takes it; any other verdict, his silence or a judge that fails leaves it waiting
-        (a waiting request does nothing by itself: it lapses or is answered again)."""
+        own ``do`` takes it; any other verdict, his fallback or facts that cannot be read leave it
+        waiting (a waiting request does nothing by itself: it lapses or is answered again)."""
         ctx = self._ctx
         if ctx.actor.trusted:
             return True
@@ -2221,22 +2216,16 @@ class Turn:
             if as_approver
             else "their own waiting request"
         )
-        judgement = await consult_the_judge(
-            self._weighing(),
-            actor=ctx.actor,
-            action=action,
+        verdict = await judged_once(
+            self._ctx,
+            ctx.actor,
+            action,
             says=f"Refuses with a no in words {whose}, which would: "
             + description_for_a_model(request),
-            rights=RightsSay(allowed=True, needs=None, question=None),
-            identity_doubted=True,
+            why=("a no in words from a voice not sure to be theirs",),
+            doubt="who",
         )
-        return judgement.verdict == "do" and judgement.fallback is None
-
-    def _weighing(self) -> ToolContext:
-        """The turn's context with its models, for the judge that weighs who said a yes or a no
-        in words while the answer is read: the turn's own context gets them only after (a yes
-        carried out runs without them), and without them the judge would always be silent."""
-        return replace(self._ctx, models=self._models)
+        return not isinstance(verdict, str) and verdict.verdict == "do" and not verdict.fallback
 
     async def _ask_at_least(self, confirmation_id: uuid.UUID, asks: Ask) -> None:
         """The request ``confirmation_id``, while it waits, asks at least ``asks``, as the judge
@@ -2261,7 +2250,7 @@ class Turn:
     def _said_since(self, shown: Sequence[Confirmation]) -> tuple[str, ...]:
         """The person's own messages since the requests ``shown`` were asked, oldest first, but
         the one this turn answers: the reader of their reply may read the last few of them
-        (``confirmations.intent.READ_BEFORE``). Words said before a request existed never count
+        (``confirmations.replies.READ_BEFORE``). Words said before a request existed never count
         for it (ruling R59); with several requests, since the latest was asked (R60). A request is
         dated by the reply that asked it, in this conversation; one asked elsewhere (someone
         else's, or made in someone else's turn) by the reply here that showed it last, so only

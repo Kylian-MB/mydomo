@@ -73,8 +73,6 @@ from domo_core.conversation.events import (
 )
 from domo_core.db import SessionFactory
 from domo_core.llm.types import JsonObject
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.rights import load_rights
 from domo_core.proofs.kinds import ProofPlace
 from domo_core.proofs.service import offers
 from domo_core.texts.view import Texts
@@ -205,11 +203,10 @@ async def request_of(
     c = (await confirmations_by_id(session, [confirmation_id])).get(confirmation_id)
     if c is None or c.status != "pending":
         return None
-    rights, policy = await load_rights(session), await load_policy(session)
-    if not may_see(c, viewer, now, rights=rights, policy=policy):
+    if not may_see(c, viewer, now):
         return None
     try:
-        if may_decide(c, viewer, now, rights=rights, policy=policy):
+        if may_decide(c, viewer, now):
             answer_with = ask_of(c) or "yes"
         else:
             approver = approver_of(c)
@@ -405,7 +402,7 @@ async def stored_messages(
     """``messages`` as the conversation keeps them (oldest first): ``{"id", "role", "text",
     "cards"}``, the cards of a reply's actions in words, in order, each request's as it is now
     (``_card_of``; what is shown only once was never kept), none for an action that is never shown
-    (``policy.catalog.SILENT_ACTIONS``) nor for a failed attempt the same reply made good
+    (``actions.catalog.SILENT_ACTIONS``) nor for a failed attempt the same reply made good
     (``conversation.cards.shown_actions``, spec 6.7)."""
     async with session_factory() as session:
         actions = await ConversationStore(session).actions_of(

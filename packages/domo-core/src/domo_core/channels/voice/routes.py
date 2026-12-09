@@ -4,19 +4,21 @@ The security middleware (``web.security``) only looks at ``http`` scopes, so thi
 handshake itself, before anything is accepted: exactly one ``Origin`` naming the ``Host`` the
 browser used (``web.security.is_same_origin``; no ``Referer`` stands in for it, a browser always
 sends ``Origin`` with a socket), then the page's session cookie, read as the pages read it
-(``accounts.sessions.resolve_session``). Anything else is closed with ``CLOSE_POLICY`` before it is
-accepted, which a server answers 403: the browser learns nothing of why. Whoever the session is, is
-the socket's person.
+(``accounts.sessions.resolve_session``), and the browser's microphone secret, which the core gave it
+with the conversation's page (``channels.voice.microphone``). Anything else is closed with
+``CLOSE_POLICY`` before it is accepted, which a server answers 403: the browser learns nothing of
+why. Whoever the session is, is the socket's person.
 
-Once accepted, the page says ``hello`` (within ``HELLO_SECONDS``) with the id of its microphone and
-the id of the person it was rendered for. A tab rendered for someone else than the session's
-person (another person signed in since, in another tab) is closed with ``CLOSE_ANOTHER_PERSON``:
-it reloads. When the application serves no voice session (``app.state.voice_sessions`` unset,
-as in tests of the route alone), the socket is accepted and closed with ``CLOSE_NOT_YET``, a code
-the page can read. Otherwise the socket is handed to a voice session
-(``VoiceSessionFactory``): the route reads the frames (``channels.voice.protocol``), gathers the
-sound of each moment of speech and gives it whole (``VoiceSession.heard``); the session speaks to
-the page through the ``VoiceSink`` it is given.
+Once accepted, the page says ``hello`` (within ``HELLO_SECONDS``) with the short part that tells its
+input apart, and the id of the person it was rendered for: the microphone's id is made here, of the
+browser's secret and that part (``microphone_id``), never taken from the page. A tab rendered for
+someone else than the session's person (another person signed in since, in another tab) is closed
+with ``CLOSE_ANOTHER_PERSON``: it reloads. When the application serves no voice session
+(``app.state.voice_sessions`` unset, as in tests of the route alone), the socket is accepted and
+closed with ``CLOSE_NOT_YET``, a code the page can read. Otherwise the socket is handed to a voice
+session (``VoiceSessionFactory``): the route reads the frames (``channels.voice.protocol``), gathers
+the sound of each moment of speech and gives it whole (``VoiceSession.heard``); the session speaks
+to the page through the ``VoiceSink`` it is given.
 
 Bounds, for a socket any signed-in browser can open: a text frame is a message of the protocol or
 the socket is closed; a binary frame is sound, inside a moment of speech only, at most
@@ -64,6 +66,7 @@ from domo_core.accounts.sessions import SESSION_COOKIE, resolve_session
 from domo_core.channels.page.speaker import signed_in_at_of_token
 from domo_core.channels.voice import protocol
 from domo_core.channels.voice.listener import SinkClosed, VoiceSink
+from domo_core.channels.voice.microphone import MICROPHONE_COOKIE, given, microphone_id
 from domo_core.channels.voice.protocol import (
     CLOSE_ANOTHER_PERSON,
     CLOSE_ERROR,
@@ -143,13 +146,13 @@ class VoiceSession(Protocol):
 
 
 class VoiceSessionFactory(Protocol):
-    """Opens the voice session of a socket. ``person_id`` is the id of the page's signed-in
-    person: an id, not a person read once, for their rights and role are read again at each turn
-    (and the route reads again that they are still there). ``microphone`` is the id the page gave
-    its microphone: the page's claim, never a proof of a place. ``origin`` is the address the page
-    was reached at (its checked ``Origin``, with a ``/``: the links a turn makes). ``sink`` is the
-    way back to the page. ``signed_in_at`` is when the page's session was opened (``None`` when it
-    cannot be read): the date of the session's clue."""
+    """Opens the voice session of a socket. ``person_id`` is the id of the page's signed-in person:
+    an id, not a person read once, for their rights and role are read again at each turn (and the
+    route reads again that they are still there). ``microphone`` is the id the core made for the
+    browser's microphone (``channels.voice.microphone``): the page does not choose it. ``origin`` is
+    the address the page was reached at (its checked ``Origin``, with a ``/``: the links a turn
+    makes). ``sink`` is the way back to the page. ``signed_in_at`` is when the page's session was
+    opened (``None`` when it cannot be read): the date of the session's clue."""
 
     async def __call__(
         self,
@@ -304,6 +307,13 @@ class _Signed:
             return await signed_in_at_of_token(session, self.token)
 
 
+async def _given(websocket: WebSocket, secret: str) -> bool:
+    """Whether the core gave the microphone's ``secret`` (``microphone.given``)."""
+    session_factory: SessionFactory = websocket.app.state.session_factory
+    async with session_factory() as session:
+        return await given(session, secret)
+
+
 @router.websocket(VOICE_PATH)
 async def voice_socket(
     websocket: WebSocket,
@@ -312,12 +322,19 @@ async def voice_socket(
 ) -> None:
     headers = Headers(scope=websocket.scope)
     token = websocket.cookies.get(SESSION_COOKIE)
-    if len(headers.getlist("origin")) != 1 or not is_same_origin(headers) or not token:
+    secret = websocket.cookies.get(MICROPHONE_COOKIE)
+    if (
+        len(headers.getlist("origin")) != 1
+        or not is_same_origin(headers)
+        or not token
+        or secret is None
+        or microphone_id(secret, "x") is None
+    ):
         await websocket.close(CLOSE_POLICY)
         return
     signed = _Signed(websocket, token, clock)
     person_id = await signed.person_id()
-    if person_id is None:
+    if person_id is None or not await _given(websocket, secret):
         await websocket.close(CLOSE_POLICY)
         return
     if sessions is None:
@@ -383,7 +400,7 @@ async def voice_socket(
             group.start_soon(until_signed_out)
             try:
                 code = await _Reading(
-                    websocket, sessions, person_id, origin, signed, sink, enter
+                    websocket, sessions, person_id, origin, signed, sink, enter, secret
                 ).run()
             except _Closing as closing:
                 logger.info("A voice socket was closed: %s", closing)
@@ -435,8 +452,10 @@ class _Reading:
         signed: _Signed,
         sink: _Sink,
         enter: Callable[[], None],
+        secret: str,
     ) -> None:
         self._websocket = websocket
+        self._secret = secret
         self._enter = enter
         self._sessions = sessions
         self._person_id = person_id
@@ -474,11 +493,14 @@ class _Reading:
             raise _Closing(CLOSE_POLICY, "no hello")
         if hello.person != self._person_id:
             raise _Closing(CLOSE_ANOTHER_PERSON, "a tab of another person")
+        microphone = microphone_id(self._secret, hello.microphone)
+        if microphone is None:  # pragma: no cover - the handshake checked the secret
+            raise _Closing(CLOSE_POLICY, "no microphone")
         self._enter()
         try:
             self._session = session = await self._sessions(
                 person_id=self._person_id,
-                microphone=hello.microphone,
+                microphone=microphone,
                 origin=self._origin,
                 sink=self._sink,
                 signed_in_at=await self._signed.signed_in_at(),

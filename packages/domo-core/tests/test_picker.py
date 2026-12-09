@@ -4,13 +4,14 @@ each call, and a model too small for the history is left out."""
 
 import uuid
 from collections.abc import Sequence
-from dataclasses import replace
 
 import pytest
 from domo_core.accounts.actors import actor_of
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.chat.agent import TurnFailed, run_turn
-from domo_core.confirmations.judge import RightsSay
-from domo_core.conversation.execution import consult_the_judge
+from domo_core.confirmations.service import requester_context
+from domo_core.conversation.access_step import judged_once
 from domo_core.llm import picker as picker_module
 from domo_core.llm.models import (
     ModelChoices,
@@ -22,8 +23,6 @@ from domo_core.llm.models import (
 from domo_core.llm.picker import MAX_THINK_UPS, MID_TURN_RAISE, ModelPicker, Raised
 from domo_core.llm.spending_models import CatalogSnapshot
 from domo_core.llm.types import THINKING_ROOM, ChatMessage, ModelCallError, Thinking
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel, fake_factory
@@ -80,8 +79,6 @@ async def test_the_judge_never_takes_a_model_below_medium(owner, session_factory
     picker = picker_on(key, session_factory, clock, factory)
 
     assert await picker.model_for("judge") is None
-    assert await picker.model_for("intent") is None
-    assert await picker.model_for("rights_writer") is None
     assert factory.requested == []
 
     ctx = ToolContext(
@@ -99,26 +96,43 @@ async def test_the_judge_never_takes_a_model_below_medium(owner, session_factory
         models=picker,
     )
     rename = DescribedAction("core", "profile.rename", None, "self_profile", "household")
-    allowed = RightsSay(allowed=True, needs=None, question=None)
-    judgement = await consult_the_judge(
-        ctx, actor=ctx.actor, action=rename, says="rename themselves", rights=allowed
-    )
-    # As when the judge does not answer: nothing is asked (2026-11-15). The model was never called.
-    assert (judgement.verdict, judgement.source) == ("do", "fallback")
-    assert factory.requested == []
-    # In a turn that answers no message of theirs, nobody is known to have asked: a yes.
-    on_his_own = await consult_the_judge(
-        replace(ctx, reply_message_id=None),
-        actor=ctx.actor,
-        action=rename,
-        says="rename themselves",
-        rights=allowed,
-    )
-    assert (on_his_own.verdict, on_his_own.source) == ("yes", "fallback")
+    judgement = await judged_once(ctx, ctx.actor, rename, says="rename themselves")
+    # As when the judge does not answer: its rule decides (what is undone, free and their own
+    # goes: design of step 3, part 3.4). The model was never called.
+    assert not isinstance(judgement, str)
+    assert (judgement.verdict, judgement.fallback) == ("do", True)
     assert factory.requested == []
     # The conversation is no protected task: it takes the small model.
     await picker.conversation()
     assert factory.requested == [(key.id, "x-haiku")]
+
+
+async def test_someone_elses_request_never_runs_on_the_deciders_models(
+    owner, add_member, session_factory, clock
+):
+    # The one who decides lends the judge their models; the request runs as the one who asked's,
+    # reading its key from what it stores (``confirmations.service.requester_context``).
+    key = await add_key(session_factory, owner.id)
+    picker = picker_on(key, session_factory, clock, fake_factory(FakeChatModel(["ok"])))
+    dana = await add_member("Dana", "adult")
+    ctx = ToolContext(
+        session_factory=session_factory,
+        actor=actor_of(owner),
+        person=owner,
+        conversation_id=uuid.uuid4(),
+        origin="https://domo.example.com/",
+        gatekeeper=None,  # type: ignore[arg-type]
+        clock=clock,
+        registry=TOOLS,
+        policy=DEFAULT_POLICY,
+        reply_message_id=uuid.uuid4(),
+        models=picker,
+        judge_models=picker,
+    )
+    build = requester_context(ctx)
+    theirs = build(dana, uuid.uuid4())
+    assert (theirs.models, theirs.judge_models) == (None, picker)
+    assert build(owner, uuid.uuid4()).models is picker
 
 
 async def test_each_task_gets_its_route(owner, session_factory, clock):
@@ -127,9 +141,8 @@ async def test_each_task_gets_its_route(owner, session_factory, clock):
     picker = picker_on(key, session_factory, clock, factory)
 
     await picker.conversation()
-    for task in ("judge", "intent", "rights_writer"):
-        assert await picker.model_for(task) is not None
-    assert factory.requested == [(key.id, "example-sonnet-1")] * 4
+    assert await picker.model_for("judge") is not None
+    assert factory.requested == [(key.id, "example-sonnet-1")] * 2
     route = picker.conversation_route
     assert route is not None
     assert (route.provider.id, route.model_id, route.level, route.task) == (

@@ -4,9 +4,8 @@ name a reader sees (``naming.name_shown``)."""
 import uuid
 
 import pytest
-from domo_core.naming import DEFAULT_NAME, MAX_DOMO_NAME_LENGTH, is_domo_name, name_shown
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import (
+from domo_core.access.actor import Actor
+from domo_core.household.settings import (
     HOUSE_DOMO_NAME,
     HOUSE_DOMO_NAME_BEFORE,
     NAME_SETTINGS,
@@ -14,6 +13,7 @@ from domo_core.policy.settings import (
     PolicySettings,
     validate_setting,
 )
+from domo_core.naming import DEFAULT_NAME, MAX_DOMO_NAME_LENGTH, is_domo_name, name_shown
 from domo_core.tools.profile import MAX_DOMO_NAME_LENGTH as PROFILE_MAX
 from domo_core.tools.registry import TOOLS, InvalidArguments
 

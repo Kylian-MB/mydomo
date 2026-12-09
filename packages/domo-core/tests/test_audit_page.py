@@ -20,10 +20,10 @@ import domo_core
 import pytest
 from domo_common.i18n import t
 from domo_common.meanings import SIGN, all_keys, has_meaning, holes
+from domo_core.access.models import Verdict
 from domo_core.accounts.sessions import SESSION_COOKIE, create_session
 from domo_core.audit import routes as audit_routes
 from domo_core.audit.log import FORBIDDEN_DETAIL_KEYS, append_audit
-from domo_core.confirmations.judge import Verdict
 from domo_core.confirmations.service import AmendOutcome, DecideOutcome
 from domo_core.people.acts import AUDIT_ACTION
 from domo_core.people.models import Act
@@ -205,6 +205,27 @@ async def test_each_audit_line_is_said_in_domo_words(
             when=local_date(refresh.ts, language="fr", zone=ZoneInfo("UTC")),
             count="42",
         )
+    )
+
+
+async def test_a_decision_of_the_code_reads_as_one_line(client, owner_account, session):
+    # B9: the code's decisions are written again, one entry each, and read in words.
+    await log_in(client)
+    owner = "Owner"
+    entry = await append_audit(
+        session,
+        actor=f"person:{owner_account.person_id}",
+        action="access.decision",
+        details={"action_type": "note.leave", "target": None, "decision": "stop",
+                 "reason": "lock", "rule_id": None},
+    )  # fmt: skip
+    lines = lines_of((await client.get("/audit")).text)
+    assert lines[entry.id] == t(
+        "audit.line.access.decision",
+        "en",
+        who=owner,
+        when=in_words(entry.ts),
+        decision=t("audit.barrier.stop", "en"),
     )
 
 

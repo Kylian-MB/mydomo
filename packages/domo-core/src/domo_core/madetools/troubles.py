@@ -36,6 +36,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.household.settings import load_policy_settings
 from domo_core.madetools.handover import AskingTool, wake_for, wake_with
 from domo_core.madetools.launch import LaunchDeps
 from domo_core.madetools.models import (
@@ -45,7 +46,6 @@ from domo_core.madetools.models import (
     ToolTroubleDay,
 )
 from domo_core.madetools.settings import held, hit, value
-from domo_core.policy.settings import load_policy_settings
 
 logger = logging.getLogger(__name__)
 

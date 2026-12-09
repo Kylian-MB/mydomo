@@ -211,6 +211,7 @@ from domo_core.conversation.visits import (
     arrival_is_due,
     what_is_new,
 )
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.choices import load_choices
 from domo_core.llm.router import text_keys
 from domo_core.madetools.models import BuildState
@@ -223,7 +224,6 @@ from domo_core.plans.service import (
     served_by_its_build,
     time_served,
 )
-from domo_core.policy.settings import load_policy_settings
 from domo_core.prompts import AboutToExpire, ArrivalNote, DuePlan
 from domo_core.texts.view import REFERENCE
 from domo_core.tools.context import MAX_IDEA_REASON_LENGTH, Notify

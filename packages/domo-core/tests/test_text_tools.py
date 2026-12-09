@@ -19,9 +19,10 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from chat_support import ChatServer, an_actor
+from chat_support import ChatServer
 from domo_common.i18n import t
 from domo_common.meanings import keys_of_group
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
@@ -38,8 +39,6 @@ from domo_core.llm.types import (
     ToolChoice,
     ToolDefinition,
 )
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.roles import Actor
 from domo_core.texts.languages import known_languages
 from domo_core.texts.models import WrittenText
 from domo_core.texts.scheduler import reads_another_language
@@ -47,7 +46,7 @@ from domo_core.texts.store import Reader
 from domo_core.texts.view import REFERENCE, person_texts
 from domo_core.tools import text_tools
 from domo_core.tools.context import ToolContext
-from domo_core.tools.registry import TOOLS, tools_for
+from domo_core.tools.registry import TOOLS
 from fakes import FakeChatModel, TextChecker, TextWriter, is_text_writer_call
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import DBAPIError
@@ -438,11 +437,12 @@ async def test_the_owners_change_of_language_says_the_house_follows(tool_context
         )
 
 
-async def test_someone_elses_texts_need_a_right(
-    adult_chat, owner_chat, child_member, session_factory, person_row, grant, last_audit_entry
+async def test_someone_elses_texts_go_by_the_judge_or_a_grant(
+    adult_chat, owner_chat, child_member, session_factory, person_row, give_access, last_audit_entry
 ):
-    # Scenario 29: in Alex's conversation, Domo cannot change Sam's texts, writing note or
-    # language; nor the owner's, by default.
+    # Scenario 29: in Alex's conversation, Sam's texts, writing note or language are someone
+    # else's: never natural access, the judge weighs it (design of step 3, part 3.3); for the
+    # owner too.
     server = adult_chat.server
     texts = server.text_model = texts_model(writer=follows_the_indication)
     sam = child_member.person
@@ -454,18 +454,17 @@ async def test_someone_elses_texts_need_a_right(
     ):
         arguments = {"person": "Sam", "what": what, **more}
         for chat in (adult_chat, owner_chat):
-            reply = await chat.say_with_tool("texts_for_someone", arguments, judge="do")
+            reply = await chat.say_with_tool(
+                "texts_for_someone", arguments, judge="do_not: they are Sam's"
+            )
             assert reply.actions == [
-                {"tool": "texts_for_someone", "status": "refused", "reason": "not_allowed"}
+                {"tool": "texts_for_someone", "status": "refused", "reason": "judge"}
             ], (what, chat.person.display_name)
     row = await person_row(sam)
     assert (row.language, row.writing_note) == (None, None)
-    assert "texts_for_someone" not in [
-        tool.name for tool in tools_for(an_actor("adult"), TOOLS, DEFAULT_POLICY)
-    ]
 
-    # With a right of the owner, Alex may.
-    await grant("texts.for_someone", person=adult_chat.person, access="allow")
+    # With a grant of the owner, Alex may, and the judge is not asked.
+    await give_access("texts.for_someone", person=adult_chat.person)
     # Sam has texts of his own; Alex has a key of his own, which Sam may not use.
     async with server.browser(child_member) as sams_browser:
         await sams_browser.get("/chat")
@@ -475,7 +474,7 @@ async def test_someone_elses_texts_need_a_right(
     reply = await adult_chat.say_with_tool(
         "texts_for_someone",
         {"person": "Sam", "what": "rewrite", "groups": ["chat"], "indication": INDICATION},
-        judge="do",
+        judge="do_not: they are Sam's",
     )
     assert reply.actions == [{"tool": "texts_for_someone", "status": "done"}]
     assert reply.model_results[0]["count"] == len(keys_of_group("chat"))
@@ -496,12 +495,14 @@ async def test_someone_elses_texts_need_a_right(
     reply = await adult_chat.say_with_tool(
         "texts_for_someone",
         {"person": "Sam", "what": "note", "note": "Short sentences."},
-        judge="do",
+        judge="do_not: they are Sam's",
     )
     assert reply.actions == [{"tool": "texts_for_someone", "status": "done"}]
     assert "Short sentences." not in json.dumps(reply.model_results)
     reply = await adult_chat.say_with_tool(
-        "texts_for_someone", {"person": "Sam", "what": "language", "language": "fr"}, judge="do"
+        "texts_for_someone",
+        {"person": "Sam", "what": "language", "language": "fr"},
+        judge="do_not: they are Sam's",
     )
     assert reply.actions == [{"tool": "texts_for_someone", "status": "done"}]
     row = await person_row(sam)
@@ -550,21 +551,18 @@ async def test_a_child_changes_their_own_texts(
     assert (await person_row(sam)).writing_note is None
 
 
-async def test_only_the_owner_rewrites_a_language_version_by_default(
-    owner_chat, adult_chat, session_factory, grant, last_audit_entry
+async def test_an_adult_s_rewrite_of_a_language_version_goes_by_the_judge_or_a_grant(
+    owner_chat, adult_chat, session_factory, give_access, last_audit_entry
 ):
     server = owner_chat.server
     server.text_model = texts_model(writer=follows_the_indication)
     arguments = {"language": "en", "keys": ["chat.send"], "indication": INDICATION}
-    reply = await adult_chat.say_with_tool("texts_rewrite_language", arguments, judge="do")
+    # The house's texts: the owner's by the base; an adult without a grant is weighed.
+    reply = await adult_chat.say_with_tool(
+        "texts_rewrite_language", arguments, judge="do_not: the house's texts"
+    )
     assert reply.actions == [
-        {"tool": "texts_rewrite_language", "status": "refused", "reason": "not_allowed"}
-    ]
-    assert "texts_rewrite_language" in [
-        tool.name for tool in tools_for(an_actor("owner"), TOOLS, DEFAULT_POLICY)
-    ]
-    assert "texts_rewrite_language" not in [
-        tool.name for tool in tools_for(an_actor("adult"), TOOLS, DEFAULT_POLICY)
+        {"tool": "texts_rewrite_language", "status": "refused", "reason": "judge"}
     ]
 
     reply = await owner_chat.say_with_tool("texts_rewrite_language", arguments, judge="do")
@@ -581,10 +579,12 @@ async def test_only_the_owner_rewrites_a_language_version_by_default(
     ]
     assert await version_texts(session_factory, "it") == {}
 
-    # Given like any right.
-    await grant("texts.language_version", person=adult_chat.person, access="allow")
+    # Given like any grant: then the judge is not asked.
+    await give_access("texts.language_version", person=adult_chat.person)
     reply = await adult_chat.say_with_tool(
-        "texts_rewrite_language", {"language": "en", "keys": ["chat.title"]}, judge="do"
+        "texts_rewrite_language",
+        {"language": "en", "keys": ["chat.title"]},
+        judge="do_not: the house's texts",
     )
     assert reply.actions == [{"tool": "texts_rewrite_language", "status": "done"}]
 
@@ -631,11 +631,11 @@ async def test_writing_choices_are_saved_and_audited(
         assert reply.actions == [
             {"tool": "writing_choose", "status": "invalid", "reason": "invalid"}
         ], wrong
-    # Not a guest's.
-    reply = await guest_chat.say_with_tool("writing_choose", {"arrival": "never", "why": WHY})
-    assert reply.actions == [
-        {"tool": "writing_choose", "status": "refused", "reason": "not_allowed"}
-    ]
+    # A guest holds no grant for the house's choices: the judge weighs it, and may refuse.
+    reply = await guest_chat.say_with_tool(
+        "writing_choose", {"arrival": "never", "why": WHY}, judge="do_not: the house's choice"
+    )
+    assert reply.actions == [{"tool": "writing_choose", "status": "refused", "reason": "judge"}]
 
 
 async def test_the_writing_note_never_reaches_the_audit(

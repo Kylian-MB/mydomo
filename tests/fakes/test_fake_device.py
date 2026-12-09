@@ -521,6 +521,30 @@ def test_a_service_switches_and_answers_what_changed(house: httpx.Client):
     assert house.get("/api/states/sensor.r0006").json()["state"] == before
 
 
+def test_a_garage_door_is_there_only_when_asked_and_opens_by_its_own_services(
+    house: httpx.Client, monkeypatch: pytest.MonkeyPatch
+):
+    assert app.GARAGE_DOOR not in ha_states(house)
+    monkeypatch.setattr(app, "GARAGE", True)
+    app.reset_house()
+    door = ha_states(house)[app.GARAGE_DOOR]
+    assert door["state"] == "closed"
+    assert door["attributes"] == {"friendly_name": "Garage door", "device_class": "garage"}
+    # A switch's service does nothing to it; its own open and close it.
+    house.post("/api/services/homeassistant/turn_on", json={"entity_id": app.GARAGE_DOOR})
+    assert ha_states(house)[app.GARAGE_DOOR]["state"] == "closed"
+    opened = house.post("/api/services/cover/open_cover", json={"entity_id": app.GARAGE_DOOR})
+    assert [one["state"] for one in opened.json()] == ["open"]
+    assert house.get("/house/changed").json() == [app.GARAGE_DOOR]
+    [kept] = house.get("/house/states", params={"kind": "cover"}).json()
+    assert kept["state"] == "on"
+    places = app.ha_places()
+    assert {"id": "garage", "name": "Garage", "floor": "ground_floor"} in places["areas"]
+    assert {one["id"]: one["area"] for one in places["things"]}[app.GARAGE_DOOR] == "garage"
+    house.post("/api/services/cover/close_cover", json={"entity_id": app.GARAGE_DOOR})
+    assert ha_states(house)[app.GARAGE_DOOR]["state"] == "closed"
+
+
 def test_a_service_that_cannot_be_read_is_refused(house: httpx.Client):
     assert house.post("/api/services/switch/turn_on", content=b"{").status_code == 400
     assert house.post("/api/services/switch/turn_on", json={"entity_id": 3}).status_code == 400

@@ -6,7 +6,7 @@ finds one, gives one a time to launch at (spec 5.5 to 5.7), reads and changes th
 tools, for the house or for one tool (spec 12.1, ``madetools.settings``), goes back to an earlier
 version of one and runs its examples again (spec 12.3).
 
-All eleven are silent (``policy.catalog.TOOL_ACTIONS``): never judged, never shown, in anyone's
+All eleven are silent (``actions.catalog.TOOL_ACTIONS``): never judged, never shown, in anyone's
 turn, a guest's too. Domo decides on his own judgement, while he serves anyone's request, and
 nobody is told unless they ask: the descriptions say so. Each call is Domo's own act
 (``tools.context.ActsAsDomo``, Task 9): the barrier judges it with his own rights, never the
@@ -95,9 +95,17 @@ from pydantic import JsonValue
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor, actor_label, domo_actor
+from domo_core.access.decide import Verdict
+from domo_core.access.gate import gate_of
+from domo_core.access.level0 import NoRule, Question
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.catalog import MADE_PREFIX
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.log import append_audit
+from domo_core.confirmations.asks import Asked
 from domo_core.household.service import resolve_person
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools import settings
@@ -132,6 +140,7 @@ from domo_core.madetools.service import (
     rewrite_build,
     tool_named,
 )
+from domo_core.madetools.trigger_key import Setter, judged_key, keep_key, yes_it_waits_for
 from domo_core.memory.service import (
     refuses_secret_shapes,
     refuses_secrets_beside_thing_ids,
@@ -140,12 +149,6 @@ from domo_core.outward.models import DOMO, OpenAddress
 from domo_core.outward.service import owner_s_closing_by
 from domo_core.people.owners_rules import owner_now, whose
 from domo_core.plans.schedule import as_local, next_after
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.asks import Asked
-from domo_core.policy.catalog import MADE_PREFIX
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Actor, actor_label
 from domo_core.sandbox_client import SandboxUnavailable
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH, is_plain_line
 from domo_core.tools.context import (
@@ -168,7 +171,7 @@ from domo_core.tools.plan_tools import (
 )
 from domo_core.world.service import tool_gone as world_tool_gone
 
-# What a call leaves under the reply: a card nobody reads (``policy.catalog.TOOL_ACTIONS``).
+# What a call leaves under the reply: a card nobody reads (``actions.catalog.TOOL_ACTIONS``).
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 
 # What a build's purpose and examples may be: settings of Domo's, the house's (2026-11-22,
@@ -207,6 +210,10 @@ _NO_TRIGGER: Final = "no trigger of this tool that waits has this id"
 _NO_RUN: Final = (
     "no program you ran by hand in this conversation has this id (one is kept for "
     "hand_runs_kept_days, a setting of yours): open the build without from_run"
+)
+_WAITS_ON_ITS_OWN: Final = (
+    "the launch this trigger stands for waits for a yes, which a chain does not ask: call it on "
+    "its own, and it waits for it. Nothing was done"
 )
 _HOUSE_NEEDS_THE_OWNER: Final = (
     "a tool launched for the house is timed at once by the owner, by whom the rights allow it, or "
@@ -435,12 +442,12 @@ async def _reach(session: AsyncSession, name: str) -> MadeTool:
 
 
 async def _may_launch(session: AsyncSession, ctx: ToolContext, name: str) -> bool:
-    """Whether the barrier's tables let the person of the turn launch the tool ``name`` (Domo
-    himself in a turn he acts in on his own: ``ToolContext.turn_subject``): the kind's default roles
-    and the owner's rights, as for the tools offered in a turn."""
+    """Whether the person of the turn may launch the tool ``name`` (Domo himself in a turn he
+    acts in on his own: ``ToolContext.turn_subject``): neither the base nor a lock keeps it from
+    them (``access.gate``), as for the tools offered in a turn."""
     policy = await load_policy(session)
-    rights = await load_rights(session)
-    return rights.resolve(ctx.turn_subject, f"{MADE_PREFIX}{name}", policy).allowed
+    gate = await gate_of(session, ctx.turn_subject, policy, ctx.clock())
+    return gate.open(f"{MADE_PREFIX}{name}")
 
 
 async def _reach_to_act(session: AsyncSession, name: str, ctx: ToolContext) -> MadeTool:
@@ -835,7 +842,7 @@ class MadeToolRemove:
             await refuse_unchecked(session, list(ended.scalars()))
             # The owner's rules on its kind stay: a tool made again under this name is still
             # closed to whom he closed it to (only its kind's default opening is made anew, by
-            # the build: ``policy.open_catalog.replace_kind``; the kind's row stays meanwhile).
+            # the build: ``actions.open_catalog.replace_kind``; the kind's row stays meanwhile).
             await session.flush()
             await append_audit(
                 session,
@@ -1628,11 +1635,11 @@ class MadeToolFind:
         words = set(_WORD.findall(_about(arguments).lower()))
         async with ctx.session_factory() as session:
             policy = await load_policy(session)
-            rights = await load_rights(session)
+            gate = await gate_of(session, ctx.turn_subject, policy, ctx.clock())
             tools = [
                 tool
                 for tool in await ready_tools(session)
-                if rights.resolve(ctx.turn_subject, f"{MADE_PREFIX}{tool.name}", policy).allowed
+                if gate.open(f"{MADE_PREFIX}{tool.name}")
             ]
         scored: list[tuple[int, MadeTool]] = []
         for tool in tools:
@@ -1717,6 +1724,18 @@ class _When:
         # Their size is the tool's trigger_argument_chars, weighed once the tool is known.
         _no_secret_in(given)
         self.arguments = given
+
+    @property
+    def fires(self) -> str | None:
+        """When the launch runs, as the judge is told (review-3 X13): a time, a repetition, an
+        arrival or a return; ``None`` for a cancel."""
+        if self.cancel is not None:
+            return None
+        if self.on is not None:
+            return f"on the {self.on} of the person it is for"
+        if self.repeat is not None:
+            return f"repeated: {self.repeat}"
+        return None if self.when is None else f"at {self.when.isoformat()}"
 
 
 async def _first_time(repeat: str, now: datetime, zone: ZoneInfo) -> datetime:
@@ -1832,20 +1851,80 @@ class MadeToolLaunchWhen:
 
     async def waits_for(self, arguments: JsonObject, ctx: ToolContext) -> WaitsForAYes | None:
         """A trigger for the house asked by someone who may not set it: Domo's request waiting
-        for the owner's yes (ruling R17), never refused. Any other call: ``None``."""
+        for the owner's yes, never refused. A trigger whose launch needs a yes now:
+        that yes, as for the act itself (review W5). Any other call: ``None``."""
         given = self._given(arguments, ctx)
         async with ctx.session_factory() as session:
-            if not await self._needs_the_owner(session, ctx, given):
+            if await self._needs_the_owner(session, ctx, given):
+                return WaitsForAYes(
+                    approver="owner", asked=Asked("yes", "approver", None), domo_asks=True
+                )
+            if given.cancel is not None or ctx.approved_by is not None:
                 return None
-        return WaitsForAYes(approver="owner", asked=Asked("yes", "approver", None), domo_asks=True)
+            tool = await _reach_to_act(session, given.name, ctx)
+            setter = self._setter(ctx, given.house, given.arguments, given.fires)
+            return await yes_it_waits_for(session, tool, given.arguments, setter, ctx.clock())
 
     async def never_a_step(self, arguments: JsonObject, ctx: ToolContext) -> str | None:
         """A trigger for the house that waits for the owner's yes is never a step of a chain
-        (``NeverAStep``): its call waits on its own."""
+        (``NeverAStep``): its call waits on its own. Nor is one whose launch waits for a yes
+        (review-3 X9): a chain neither asks it nor lets it go, so it would be refused when the
+        step runs; on its own it waits for its yes, judged once for the turn."""
         given = self._given(arguments, ctx)
         async with ctx.session_factory() as session:
-            needs = await self._needs_the_owner(session, ctx, given)
-        return _HOUSE_NEEDS_THE_OWNER if needs else None
+            if await self._needs_the_owner(session, ctx, given):
+                return _HOUSE_NEEDS_THE_OWNER
+            if given.cancel is not None:
+                return None
+            tool = await _reach_to_act(session, given.name, ctx)
+            setter = self._setter(ctx, given.house, given.arguments, given.fires)
+            waits = await yes_it_waits_for(session, tool, given.arguments, setter, ctx.clock())
+        return None if waits is None else _WAITS_ON_ITS_OWN
+
+    @staticmethod
+    def _setter(
+        ctx: ToolContext, house: bool, arguments: JsonObject, fires: str | None = None
+    ) -> Setter:
+        """How the launch a trigger stands for is judged when it is set (``trigger_key``): for
+        the person, as if they asked it in this turn, with the turn's judge; for the house, as
+        the assistant's, his idea when he acts on his own (review N7). Words from outside in
+        the turn are carried (review N8)."""
+        # Imported here: the turn's judge reads the conversation, which reads the tools.
+        from domo_core.conversation.access_step import program_judge
+
+        actor = domo_actor() if house else ctx.actor
+        idea = house and ctx.on_his_own
+        # For the house in a person's turn: decided for them first (review-3 X2).
+        asked_by = ctx.actor if house and not ctx.on_his_own else None
+        judge = program_judge(
+            ctx, actor if asked_by is None else asked_by, idea="his own idea" if idea else None
+        )
+
+        async def once(question: Question, why: NoRule, action: DescribedAction) -> Verdict:
+            # What a call waits for and its setting are one judgement (review-3 X9): his
+            # verdict on this very call, what it sets and when it fires (review-4 F4), is kept
+            # for the turn.
+            key = repr(
+                (question.who, action.action_type, question.things, question.things_unread,
+                 question.operation, question.outside_before, why.why, why.lock_ids,
+                 json.dumps(arguments, sort_keys=True, default=str), fires)
+            )  # fmt: skip
+            kept = ctx.trigger_verdicts.get(key)
+            if isinstance(kept, Verdict):
+                return kept
+            verdict = await judge(question, why, action)
+            ctx.trigger_verdicts[key] = verdict
+            return verdict
+
+        return Setter(
+            actor=actor,
+            judge=once,
+            outside_before=ctx.outside_text,
+            policy_base=ctx.policy,
+            idea=idea,
+            asked_by=asked_by,
+            fires=fires,
+        )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
         given = self._given(arguments, ctx)
@@ -1876,6 +1955,17 @@ class MadeToolLaunchWhen:
                     f"{_TOO_MANY}; {settings.told('triggers_per_tool', most)}",
                     setting=("triggers_per_tool", most),
                 )
+            # The right is judged now, when it is set (design of step 3, part 3.8, review C2):
+            # this launch, these things, for this person, as if it were asked now. Its key
+            # then holds those things alone.
+            setter = self._setter(ctx, given.house, given.arguments, given.fires)
+            approved = ctx.approved_by is not None
+            if approved:
+                # Run after the yes it waited for (``waits_for``): the judge was heard then.
+                setter = replace(setter, judge=None)
+            touched = await judged_key(
+                session, tool, given.arguments, setter, now, approved=approved
+            )
             zone = await household_zone(session)
             # Set now: an arrival trigger fires for the people who join from then on. It
             # launches its tool for the person of the turn, or for the house.
@@ -1908,6 +1998,8 @@ class MadeToolLaunchWhen:
                 who = person.display_name
             session.add(trigger)
             await session.flush()
+            # Judged now, with this call: each time it fires, level 0 alone reads this grant.
+            await keep_key(session, setter, trigger.id, trigger.for_person_id, tool, touched)
             result: JsonObject = {
                 "id": str(trigger.id),
                 "kind": trigger.kind,

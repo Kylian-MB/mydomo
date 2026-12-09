@@ -66,7 +66,7 @@ which never makes the turn one of words from outside (``ToolContext.told_outside
 upkeep turn is not given; what the person's word has been worth so far, and next to each unconfirmed
 memory what the word of who said it has (spec 6.4, ``trust.shown``: data, never read by the barrier;
 the yes-judge weighs the facts in its own case); the plans Domo set for the person that wait (spec
-6.9, ``plans_shown``), theirs alone; and, for the owner alone, the writer's time, the note of a role
+6.9, ``plans_shown``), theirs alone; and, for the owner alone, the note of a role
 handed over and the list of successors. An arrival (spec 4.9) is offered the person's tools, as any
 turn of theirs: each call goes through the barrier and the judge as any call of a turn Domo started.
 The ready tools Domo made that the person may see (theirs and the house's) join the tools of the
@@ -96,9 +96,13 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Role, as_role
+from domo_core.access.gate import gates_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.passkeys import PasskeySite
 from domo_core.accounts.sessions import active_at
+from domo_core.actions.catalog import MADE_PREFIX, PolicyTables, on_his_own_tables, shown
+from domo_core.actions.open_catalog import load_policy
 from domo_core.chat.agent import MAX_CALLS_PER_ANSWER
 from domo_core.chat.context_window import merge_consecutive_roles, select_history
 from domo_core.chat.models import Message, MessageAction
@@ -115,7 +119,6 @@ from domo_core.confirmations.service import (
     request_state,
 )
 from domo_core.confirmations.store import paused_chains_of, pending_for_others
-from domo_core.confirmations.weighing import owner_judge
 from domo_core.conversation.changes import changes_for
 from domo_core.conversation.channel import Abilities, Listener
 from domo_core.conversation.done_check import EARLIER_TYPES, EarlierReach
@@ -134,6 +137,7 @@ from domo_core.db import SessionFactory, read_or_nothing
 from domo_core.gatekeeper_client import GatekeeperClient
 from domo_core.household import nicknames
 from domo_core.household.service import name_in_use, ownership_note
+from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.household.succession import list_successors
 from domo_core.identity.clues import kept_clues
 from domo_core.learning.shown import went_wrong_shown
@@ -160,6 +164,7 @@ from domo_core.madetools.launch import LaunchDeps
 from domo_core.madetools.library_index import connected_tools, index_of
 from domo_core.madetools.models import OFFERED_PREFIX
 from domo_core.madetools.offered import being_built_for, offer_named, offers, set_aside_for
+from domo_core.madetools.outcome import effect_unknown, left_nothing
 from domo_core.madetools.risks import operations_of, reaches_told
 from domo_core.madetools.service import ready_tools
 from domo_core.madetools.settings import SETTINGS, value
@@ -176,12 +181,6 @@ from domo_core.people.reach import has_account, known_records
 from domo_core.plans.models import Plan
 from domo_core.plans.schedule import as_local
 from domo_core.plans.service import builds_waited_on, waiting_of
-from domo_core.policy.catalog import MADE_PREFIX, PolicyTables, on_his_own_tables, shown
-from domo_core.policy.facts import effect_unknown, left_nothing
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.rights import RightsTable, load_rights
-from domo_core.policy.roles import Actor, Role, as_role, domo_actor
-from domo_core.policy.settings import PolicySettings, load_policy_settings
 from domo_core.prompts import (
     MAX_FORMER_RULES_SHOWN,
     MAX_OWED_SHOWN,
@@ -203,7 +202,6 @@ from domo_core.prompts import (
     ShelfLine,
     SpendingNote,
     ToolWake,
-    WriterTime,
     elsewhere_line,
     speaking_line,
     today_of,
@@ -233,7 +231,6 @@ from domo_core.tools.families import (
 )
 from domo_core.tools.notes import from_unknown_among, notes_to_tell
 from domo_core.tools.registry import InternalTool, tools_for
-from domo_core.tools.rights_tools import writer_timeouts
 from domo_core.toolsdb.store import ToolsBase
 from domo_core.trust.service import Trust
 from domo_core.trust.shown import trust_shown
@@ -295,7 +292,7 @@ class TurnDeps:
     is built and its models listed, the replies being written (``streaming_replies``: one process
     writes them, claimed there), the settings, the gatekeeper, the clock, the tools and the
     catalog of the barrier (``policy``: each turn lays the open kinds over it once,
-    ``policy.open_catalog.load_policy``, and keeps that in ``ToolContext.policy``), what writes
+    ``actions.open_catalog.load_policy``, and keeps that in ``ToolContext.policy``), what writes
     people's texts (``None``: nothing is written), the tasks
     the turns run in (``wakes``), what writes the heads of the cards a turn shows (``None``: none
     is written), the arrival turns that run (``None``: Domo is offered none) and whoever
@@ -654,7 +651,8 @@ async def upkeep_key(session: AsyncSession) -> Provider | None:
 
 def _timed_out(card: Mapping[str, object] | None) -> bool:
     """Whether a stored card is that of an action whose effect is unknown: given up on because it
-    took too long, or a launch whose requests may already have left (``facts.effect_unknown``)."""
+    took too long, or a launch whose requests may already have left
+    (``madetools.outcome.effect_unknown``)."""
     return effect_unknown(card)
 
 
@@ -834,7 +832,7 @@ def _as_the_model_sees_it(
     A reply cut short is an answer, as far as it went. A reply starts with one line per action it
     took, in order (``_HistoryRequests.line``): those stay even when the reply failed.
 
-    An action has a line when it is shown (``policy.catalog.shown``) or kept something of its
+    An action has a line when it is shown (``actions.catalog.shown``) or kept something of its
     call (``MessageAction.seen``): a launch of one of his own tools, a program run by hand, a
     change of a tool are silent on the page and had no line at all, so a reply that switched a
     thing stood alone in the history with nothing of what was done; they have their line from
@@ -1165,24 +1163,12 @@ def wave_of(places: int) -> int:
     return max(1, min(places, MAX_CALLS_PER_ANSWER))
 
 
-def launched_together(
-    registry: ToolRegistry, actor: Actor, policy: PolicyTables, rights: RightsTable
-) -> frozenset[str]:
+def launched_together(registry: ToolRegistry) -> frozenset[str]:
     """The names of the assistant's own tools in ``registry`` whose launches of one answer may
-    run at the same time (``Turn._together``): those no limit applies to, for ``actor`` nor for
-    the assistant himself (a launch for the house is judged as his). A limit, whatever it
-    answers (refuse, ask the owner, the judge), may count the launches already recorded
-    (``policy.facts``: ``history``): launches that run together are decided before any of them
-    is recorded, so a tool under a limit is launched one call after the other, as before. A
-    tool found past the ones offered is not here: it runs alone too."""
-    domo = domo_actor()
-    return frozenset(
-        name
-        for name, tool in registry.items()
-        if name.startswith(OFFERED_PREFIX)
-        and rights.resolve(actor, tool.action_type, policy).limit is None
-        and rights.resolve(domo, tool.action_type, policy).limit is None
-    )
+    run at the same time (``Turn._together``): every one offered. What a grant lets pass is
+    counted under the spending's lock (``madetools.means``), so launches that run together never
+    use a grant twice. A tool found past the ones offered is not here: it runs alone."""
+    return frozenset(name for name in registry if name.startswith(OFFERED_PREFIX))
 
 
 async def prepare_turn(
@@ -1221,7 +1207,7 @@ async def prepare_turn(
     upkeep turn. With ``on_his_own`` (a launch for the house woke him, in the owner's
     conversation: spec 5.1, 5.8) Domo acts on his own: every call of the turn is judged with his
     own rights (``ToolContext.on_his_own``), what is about the person's own things is not his by
-    default there (``policy.catalog.on_his_own_tables``), the tools offered are those his rights
+    default there (``actions.catalog.on_his_own_tables``), the tools offered are those his rights
     give him, the notes left for the person wait for a turn of theirs, and what he launches is for
     the house.
 
@@ -1510,23 +1496,15 @@ async def prepare_turn(
                 session, [*for_others, *(c for c, _ in to_approve)], someone_else=True
             ),
         }
-        # The owner's rights (read again at every turn): the tools shown are this person's.
-        rights = await load_rights(session)
+        # The base and the locks (read again at every turn): the tools shown are this person's.
+        gates = await gates_of(session, actor_of(speaker, person), policy, now)
         role = as_role(person.role)
         owner = role == "owner"
         same_name = await _same_name(
             session, person, role, policy_settings, now=now, on_his_own=on_his_own
         )
-        # The owner, and nobody else, is told the writer's time and how often it ran out of it
-        # lately, whether the role was handed to them lately, and their list of successors.
-        writer_time = (
-            WriterTime(
-                seconds=policy_settings.writer_seconds,
-                timeouts=await writer_timeouts(session, deps.clock()),
-            )
-            if owner
-            else None
-        )
+        # The owner, and nobody else, is told whether the role was handed to them lately, and
+        # their list of successors.
         ownership = await ownership_note(session, person.id, deps.clock()) if owner else None
         successors = (
             tuple([place.as_json() for place in await list_successors(session, deps.clock())])
@@ -1717,20 +1695,15 @@ async def prepare_turn(
     # A tool of Domo past the ones offered is found when the model calls it.
     made_tool_named: Callable[[str], Awaitable[InternalTool | None]] | None = made_tool_finder(deps)
     acting = actor_of(speaker, person)
-    tools = tools_for(acting, registry, policy, rights=rights, on_his_own=on_his_own)
+    tools = tools_for(acting, registry, policy, gates=gates, on_his_own=on_his_own)
     # The library's index: every ready tool the turn may launch, one line each (decision 0028).
-    launcher = domo_actor() if on_his_own else acting
+    launcher = gates.assistant if on_his_own else gates.person
     library = index_of(
-        [
-            tool
-            for tool in ready
-            if rights.resolve(launcher, f"{MADE_PREFIX}{tool.name}", policy).allowed
-        ],
-        connected,
+        [tool for tool in ready if launcher.open(f"{MADE_PREFIX}{tool.name}")], connected
     )
-    # What exists in the household and the rights keep from them: Domo says whose it is, never
-    # that a tool is missing (the owner's trial of 0.9.1).
-    kept = tools_kept_from(acting, registry, policy, rights=rights, on_his_own=on_his_own)
+    # What exists in the household and the base or a lock keep from them: Domo says whose it is,
+    # never that a tool is missing (the owner's trial of 0.9.1).
+    kept = tools_kept_from(acting, registry, policy, gates=gates, on_his_own=on_his_own)
     # The person's message the reply answers: none when Domo speaks first (a wake, an arrival,
     # a plan).
     unprompted = (
@@ -1834,9 +1807,6 @@ async def prepare_turn(
         shelf=shelf,
         recent=recent,
         record_listeners=deps.record_listeners,
-        # Someone else's yes said in words is weighed on the owner's model
-        # (``confirmations.weighing``).
-        owner_judge=owner_judge(deps.session_factory, lambda: deps.model_factory, deps.clock),
     )
     prepared = Prepared(
         person_id=person.id,
@@ -1855,7 +1825,6 @@ async def prepare_turn(
             house_calls=policy_settings.house_domo_name,
             house_called_before=policy_settings.house_domo_name_before,
             same_name=same_name,
-            writer_time=writer_time,
             ownership=ownership,
             successors=successors,
             promises=promised,
@@ -1927,7 +1896,7 @@ async def prepare_turn(
         news_seen=news_seen,
         thinking_carried=thinking_carried,
         needs=frozenset(needs),
-        together=launched_together(registry, acting, policy, rights),
+        together=launched_together(registry),
         together_at_once=at_once,
         spoken=request.abilities.spoken,
         earlier=earlier,
@@ -2015,11 +1984,12 @@ async def _upkeep_turn(
         raise NoKey
     policy_settings = await load_policy_settings(session)
     catalog = await current_catalog(session)
-    rights = await load_rights(session)
     role = as_role(person.role)
     only = {name: tool for name, tool in deps.registry.items() if name == _UPKEEP_TOOL}
     speaking = actor_of(speaker, person)
-    tools = tools_for(speaking, only, policy, rights=rights)
+    tools = tools_for(
+        speaking, only, policy, gates=await gates_of(session, speaking, policy, deps.clock())
+    )
     tool_context = ToolContext(
         session_factory=deps.session_factory,
         actor=speaking,

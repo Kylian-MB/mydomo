@@ -9,18 +9,21 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from chat_support import an_actor
+from domo_core.access.actor import ROLES, Actor, domo_actor
+from domo_core.access.gate import Gate, Gates, bare_gate
+from domo_core.access.level0 import Rule
+from domo_core.access.question import who_of
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
-from domo_core.household.models import Invitation
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import (
+from domo_core.actions.catalog import (
     DEFAULT_POLICY,
     KNOWN_ACTIONS,
     OWNER_ONLY_ACTIONS,
     PolicyTables,
+    rights_type,
 )
-from domo_core.policy.rights import Right, RightsTable
-from domo_core.policy.roles import ROLES, Actor
+from domo_core.actions.described import DescribedAction
+from domo_core.household.models import Invitation
 from domo_core.tools.context import ToolContext, ToolOutcome
 from domo_core.tools.registry import TOOLS, InternalTool, InvalidArguments, tools_for
 from sqlalchemy import select
@@ -71,13 +74,20 @@ REQUEST_TOOLS = [
     "ask_before_acting",
     # Domo says his next action is his own idea (spec part 7): everyone's, a guest's too.
     "act_on_my_own",
+    # "Stop!": the assistant halts what acts on the house at once (an urgency is everyone's).
+    "emergency",
+    # Natural access in words: looking at what someone may do, giving and taking back a grant,
+    # and setting or lifting a lock.
+    "access_look",
+    "access_give",
+    "access_withdraw",
+    "lock_set",
+    "lock_lift",
     # What the person agreed about being asked again before what cannot be undone (Task 26).
     "asking_agreed",
 ]
 # The tools with which the owner reads and changes their rules (task 8, decision D8).
 POLICY_TOOLS = ["policy_show", "policy_update", "house_name"]
-# The tools with which the owner changes the rights in words (spec 5.6).
-RIGHTS_TOOLS = ["rights_propose", "rights_apply"]
 # The tools with which the owner changes who is in the household (task 9, decisions D1 and D3).
 HOUSEHOLD_TOOLS = [
     "household_invite",
@@ -241,7 +251,6 @@ def test_the_registry_knows_its_tools_by_the_name_the_model_uses():
         *RECEIVED_NOTE_TOOLS,
         *REQUEST_TOOLS,
         *POLICY_TOOLS,
-        *RIGHTS_TOOLS,
         *HOUSEHOLD_TOOLS,
         *MODEL_TOOLS,
         *HOUSE_KEY_TOOLS,
@@ -284,12 +293,16 @@ def test_every_tool_is_an_action_of_the_catalog():
         "confirmation.amend",
         "confirmation.ask_before",
         "confirmation.own_idea",
+        "confirmation.emergency",
+        "access.look",
+        "access.give",
+        "access.withdraw",
+        "access.lock",
+        "access.unlock",
         "confirmation.agree_asking",
         "policy.show",
         "policy.update",
         "house.name_domo",
-        "rights.propose",
-        "rights.apply",
         "household.invite",
         "household.change_role",
         "household.remove",
@@ -540,7 +553,7 @@ def test_the_owners_own_tools_never_say_the_owner():  # F9, spec 5.7.3
         "domo_core.confirmations.steps",
         "domo_core.confirmations.describe",
         "domo_core.channels.page.key_routes",
-        "domo_core.policy.key_forms",
+        "domo_core.channels.page.key_forms",
         "domo_core.household.service",
         "domo_core.household.succession",
         "domo_core.household.routes",
@@ -567,166 +580,16 @@ def test_the_registry_cannot_be_changed():
         TOOLS["rm_rf"] = TOOLS["household_list"]  # type: ignore[index]
 
 
-@pytest.mark.parametrize(
-    ("role", "expected"),
-    [
-        (
-            "owner",
-            [
-                "household_list",
-                *OWN_TOOLS,
-                *NOTE_TOOLS,
-                *RECEIVED_NOTE_TOOLS,
-                *REQUEST_TOOLS,
-                *POLICY_TOOLS,
-                *RIGHTS_TOOLS,
-                *HOUSEHOLD_TOOLS,
-                *MODEL_TOOLS,
-                *HOUSE_KEY_TOOLS,
-                *CHOICE_TOOLS,
-                *OWN_TEXT_TOOLS,
-                "texts_rewrite_language",
-                "writing_choose",
-                *SUCCESSOR_TOOLS,
-                *DEVICE_TOOLS,
-                *MEMORY_TOOLS,
-                *PLAN_TOOLS,
-                *NAME_TOOLS,
-                *DELIVERY_TOOLS,
-                *TRUST_TOOLS,
-                *LEARNING_TOOLS,
-                *MADE_TOOLS,
-                *OUTWARD_TOOLS,
-                *CHAIN_TOOLS,
-                *VOICE_TOOLS,
-                *WORLD_TOOLS,
-                *LIBRARY_TOOLS,
-            ],
-        ),
-        (
-            "adult",
-            [
-                "household_list",
-                *OWN_TOOLS,
-                *NOTE_TOOLS,
-                *RECEIVED_NOTE_TOOLS,
-                *REQUEST_TOOLS,
-                # Inviting is in no role (ruling 14): none of its tools, but the link that
-                # waits for them, shown once in words.
-                "invitation_link_show",
-                # Everyone looks at their own record.
-                "record_look",
-                "forget_me",
-                *MODEL_TOOLS,
-                *MEMBER_CHOICE_TOOLS,
-                *OWN_TEXT_TOOLS,
-                "writing_choose",
-                *DEVICE_TOOLS,
-                *MEMORY_TOOLS,
-                *PLAN_TOOLS,
-                *NAME_TOOLS,
-                *DELIVERY_TOOLS,
-                *TRUST_TOOLS,
-                *LEARNING_TOOLS,
-                *MADE_TOOLS,
-                *ADDRESS_TOOLS,
-                "account_ask",
-                "account_remove",
-                "accounts_look",
-                *CHAIN_TOOLS,
-                *VOICE_TOOLS,
-                *WORLD_TOOLS,
-                *LIBRARY_TOOLS,
-            ],
-        ),
-        (
-            "child",
-            [
-                "household_list",
-                *OWN_TOOLS,
-                *NOTE_TOOLS,
-                *RECEIVED_NOTE_TOOLS,
-                *REQUEST_TOOLS,
-                # The link that waits for them, shown once in words.
-                "invitation_link_show",
-                # Everyone looks at their own record.
-                "record_look",
-                "forget_me",
-                *MODEL_TOOLS,
-                *MEMBER_CHOICE_TOOLS,
-                *OWN_TEXT_TOOLS,
-                "writing_choose",
-                *OWN_DEVICE_TOOLS,
-                *MEMORY_TOOLS,
-                *PLAN_TOOLS,
-                *NAME_TOOLS,
-                *DELIVERY_TOOLS,
-                *TRUST_TOOLS,
-                *LEARNING_TOOLS,
-                *MADE_TOOLS,
-                *ADDRESS_TOOLS,
-                "account_ask",
-                "account_remove",
-                "accounts_look",
-                *CHAIN_TOOLS,
-                *VOICE_TOOLS,
-                *WORLD_TOOLS,
-                *LIBRARY_TOOLS,
-            ],
-        ),
-        (
-            "guest",
-            [
-                *OWN_TOOLS,
-                *RECEIVED_NOTE_TOOLS,
-                "act_on_my_own",
-                "asking_agreed",
-                # The link that waits for them (one they made with the right to invite).
-                "invitation_link_show",
-                "record_look",
-                "forget_me",
-                *GUEST_KEY_TOOLS,
-                "models_step_up",
-                "think_more",
-                *OWN_TEXT_TOOLS,
-                *OWN_DEVICE_TOOLS,
-                *MEMORY_TOOLS,
-                *PLAN_TOOLS,
-                *NAME_TOOLS,
-                *DELIVERY_TOOLS,
-                *TRUST_TOOLS,
-                *LEARNING_TOOLS,
-                *MADE_TOOLS,
-                *ADDRESS_TOOLS,
-                "accounts_look",
-                *VOICE_TOOLS,
-                *WORLD_TOOLS,
-                *LIBRARY_TOOLS,
-            ],
-        ),
-    ],
-)
-def test_each_role_sees_the_tools_its_actions_allow(role, expected):  # D1
+def _all_but_the_owner_s() -> list[str]:
+    return [name for name, tool in TOOLS.items() if tool.action_type not in OWNER_ONLY_ACTIONS]
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_each_role_sees_every_tool_the_base_does_not_keep_from_it(role):  # D1
+    # The list reads only what keeps a type from someone (the base, a lock: ``access.gate``):
+    # whether a call goes is access's to decide when it is made (design of step 3, part 3.1).
+    expected = list(TOOLS) if role == "owner" else _all_but_the_owner_s()
     assert names(tools_for(an_actor(role), TOOLS, DEFAULT_POLICY)) == expected
-
-
-def test_the_tools_follow_the_policy_they_are_given():
-    # Making his tools is Domo's own act: offered by his own rights (Task 9), none here.
-    nobody_lists = PolicyTables(
-        known=DEFAULT_POLICY.known,
-        allowed={role: frozenset({"profile.rename"}) for role in ROLES},
-        domo=frozenset(),
-    )
-    assert names(tools_for(an_actor("owner"), TOOLS, nobody_lists)) == ["profile_rename"]
-    his_own = PolicyTables(known=DEFAULT_POLICY.known, allowed={}, domo=frozenset({"tool.build"}))
-    assert names(tools_for(an_actor("guest"), TOOLS, his_own)) == ["tool_build"]
-    guests_list = PolicyTables(
-        known=DEFAULT_POLICY.known,
-        allowed={"guest": frozenset({"household.list"})},
-        domo=frozenset(),
-    )
-    assert names(tools_for(an_actor("guest"), TOOLS, guests_list)) == ["household_list"]
-    assert tools_for(an_actor("adult"), TOOLS, guests_list) == []
 
 
 def test_a_tool_whose_action_the_catalog_does_not_know_is_never_offered():
@@ -737,145 +600,51 @@ def test_a_tool_whose_action_the_catalog_does_not_know_is_never_offered():
     assert names(tools_for(an_actor("owner"), TOOLS, unknown)) == ["profile_rename"]
 
 
-def a_right(action_type: str, *, person_id=None, role=None, access=None, ask=None) -> Right:
-    return Right(
-        uuid.uuid4(), person_id, role, action_type, access, None, None, ask, None, "a right"
+def a_rule(kind: str, action_type: str, **more) -> Rule:
+    """A grant or a lock on ``action_type``, as level 0 reads it (already chosen for who asks)."""
+    return Rule(uuid.uuid4(), kind, "type", action_type, **more)  # type: ignore[arg-type]
+
+
+def gates(actor: Actor, *rules: Rule) -> Gates:
+    """The gates of a turn of ``actor`` under ``rules`` (the assistant's: the base alone)."""
+    return Gates(
+        Gate(who_of(actor), rules, DEFAULT_POLICY), bare_gate(domo_actor(), DEFAULT_POLICY)
     )
 
 
-def test_a_person_is_shown_the_tools_of_their_own_rights():  # spec 5.9
-    # A child (an adult invites by default since 0.9.1).
-    sam, jo = uuid.uuid4(), uuid.uuid4()
-    rights = RightsTable((a_right("household.invite", person_id=sam, access="allow"),))
-    shown = names(tools_for(an_actor("child", person_id=sam), TOOLS, DEFAULT_POLICY, rights=rights))
+def test_a_lock_on_a_person_hides_its_tool_from_them_alone():  # spec 5.9
+    sam = an_actor("child", person_id=uuid.uuid4())
+    jo = an_actor("child", person_id=uuid.uuid4())
+    locked = gates(sam, a_rule("lock", "household.invite"))
+    shown = names(tools_for(sam, TOOLS, DEFAULT_POLICY, gates=locked))
+    assert "household_invite" not in shown
+    # The lock covers what follows inviting's rules too (``RIGHTS_OF``: giving a link again).
+    assert "invitation_link_again" not in shown
     assert shown == [
-        "household_list",
-        *OWN_TOOLS,
-        *NOTE_TOOLS,
-        *RECEIVED_NOTE_TOOLS,
-        *REQUEST_TOOLS,
-    ] + [
-        "household_invite",
-        # The right to invite gives the link again too (F1: ``catalog.RIGHTS_OF``).
-        "invitation_link_again",
-        "invitation_link_show",
-        # Everyone looks at their own record, and may be forgotten.
-        "record_look",
-        "forget_me",
-        *MODEL_TOOLS,
-        *MEMBER_CHOICE_TOOLS,
-        *OWN_TEXT_TOOLS,
-        "writing_choose",
-        *OWN_DEVICE_TOOLS,
-        *MEMORY_TOOLS,
-        *PLAN_TOOLS,
-        *NAME_TOOLS,
-        *DELIVERY_TOOLS,
-        *TRUST_TOOLS,
-        *LEARNING_TOOLS,
-        *MADE_TOOLS,
-        *ADDRESS_TOOLS,
-        "account_ask",
-        "account_remove",
-        "accounts_look",
-        *CHAIN_TOOLS,
-        *VOICE_TOOLS,
-        *WORLD_TOOLS,
-        *LIBRARY_TOOLS,
+        name
+        for name in _all_but_the_owner_s()
+        if rights_type(TOOLS[name].action_type) != "household.invite"
     ]
-    assert "household_invite" not in names(
-        tools_for(an_actor("child", person_id=jo), TOOLS, DEFAULT_POLICY, rights=rights)
-    )
-    # Without a person, only the rights of the role count.
-    assert "household_invite" not in names(
-        tools_for(an_actor("child"), TOOLS, DEFAULT_POLICY, rights=rights)
-    )
+    assert "household_invite" in names(tools_for(jo, TOOLS, DEFAULT_POLICY, gates=gates(jo)))
 
 
-def test_a_right_of_a_role_shows_or_hides_a_tool_to_the_whole_role():
-    rights = RightsTable(
-        (
-            a_right("profile.rename", role="guest", access="deny"),
-            a_right("household.remove", role="child", access="allow"),
+def test_a_lock_with_a_condition_or_an_ask_me_first_still_shows_the_tool():
+    adult = an_actor("adult", person_id=uuid.uuid4())
+    for lock in (
+        a_rule("lock", "note.leave", ask_first_of=uuid.uuid4()),
+        a_rule("lock", "note.leave", words="not after ten in the evening"),
+    ):
+        assert "note_leave" in names(
+            tools_for(adult, TOOLS, DEFAULT_POLICY, gates=gates(adult, lock))
         )
-    )
-    assert names(
-        tools_for(an_actor("guest", person_id=uuid.uuid4()), TOOLS, DEFAULT_POLICY, rights=rights)
-    ) == [
-        "household_leave",
-        *RECEIVED_NOTE_TOOLS,
-        "act_on_my_own",
-        "asking_agreed",
-        "invitation_link_show",
-        "record_look",
-        "forget_me",
-        *GUEST_KEY_TOOLS,
-        "models_step_up",
-        "think_more",
-        *OWN_TEXT_TOOLS,
-        *OWN_DEVICE_TOOLS,
-        *MEMORY_TOOLS,
-        *PLAN_TOOLS,
-        *NAME_TOOLS,
-        *DELIVERY_TOOLS,
-        *TRUST_TOOLS,
-        *LEARNING_TOOLS,
-        *MADE_TOOLS,
-        *ADDRESS_TOOLS,
-        "accounts_look",
-        *VOICE_TOOLS,
-        *WORLD_TOOLS,
-        *LIBRARY_TOOLS,
-    ]
-    assert "household_remove" in names(
-        tools_for(an_actor("child", person_id=uuid.uuid4()), TOOLS, DEFAULT_POLICY, rights=rights)
-    )
-    assert "household_remove" not in names(
-        tools_for(an_actor("adult", person_id=uuid.uuid4()), TOOLS, DEFAULT_POLICY, rights=rights)
-    )
 
 
-def test_a_tool_shown_with_a_rule_is_still_shown():
-    rights = RightsTable((a_right("note.leave", role="adult", ask="explicit_yes"),))
-    assert "note_leave" in names(
-        tools_for(an_actor("adult", person_id=uuid.uuid4()), TOOLS, DEFAULT_POLICY, rights=rights)
-    )
-
-
-def test_no_right_shows_the_owners_tools_to_anyone_else():
-    adult = uuid.uuid4()
-    rights = RightsTable(
-        (
-            a_right("policy.update", role="adult", access="allow"),
-            a_right("policy.update", person_id=adult, access="allow"),
-        )
-    )
-    shown = names(
-        tools_for(an_actor("adult", person_id=adult), TOOLS, DEFAULT_POLICY, rights=rights)
-    )
-    assert "policy_update" not in shown
-    # Not even when the tables say so: changing the rules is the owner's.
-    everyone = PolicyTables(
-        known=DEFAULT_POLICY.known,
-        allowed={role: DEFAULT_POLICY.allowed["owner"] for role in ROLES},
-    )
-    assert "policy_update" not in names(
-        tools_for(an_actor("adult", person_id=adult), TOOLS, everyone)
-    )
-    assert "policy_update" in names(tools_for(an_actor("owner", person_id=adult), TOOLS, everyone))
-
-
-def test_someone_elses_texts_are_shown_only_to_whoever_has_the_right():  # spec 4.7, socle 8
-    for role in ROLES:
-        assert "texts_for_someone" not in names(tools_for(an_actor(role), TOOLS, DEFAULT_POLICY))
-    alex, owner = uuid.uuid4(), uuid.uuid4()
-    rights = RightsTable((a_right("texts.for_someone", person_id=alex, access="allow"),))
-    assert "texts_for_someone" in names(
-        tools_for(an_actor("adult", person_id=alex), TOOLS, DEFAULT_POLICY, rights=rights)
-    )
-    assert "texts_for_someone" not in names(
-        tools_for(an_actor("owner", person_id=owner), TOOLS, DEFAULT_POLICY, rights=rights)
-    )
+def test_no_grant_shows_the_owners_tools_to_anyone_else():
+    adult = an_actor("adult", person_id=uuid.uuid4())
+    given = gates(adult, a_rule("grant", "policy.update"))
+    assert "policy_update" not in names(tools_for(adult, TOOLS, DEFAULT_POLICY, gates=given))
+    owner = an_actor("owner", person_id=uuid.uuid4())
+    assert "policy_update" in names(tools_for(owner, TOOLS, DEFAULT_POLICY))
 
 
 def test_invalid_arguments_carry_a_code_and_maybe_a_detail():

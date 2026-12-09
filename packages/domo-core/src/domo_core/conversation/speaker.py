@@ -6,10 +6,10 @@ from datetime import datetime
 from typing import Final, Literal
 from uuid import UUID
 
+from domo_core.access.actor import Actor, Standing
 from domo_core.accounts.actors import actor_of as accounts_actor_of
 from domo_core.accounts.models import Person
 from domo_core.llm.types import JsonObject
-from domo_core.policy.roles import Actor, Standing
 
 
 @dataclass(frozen=True)
@@ -49,7 +49,7 @@ class Speaker:
     heard them, when one did (data, like ``channel``). ``voice_too_short``: the sentence was heard,
     but its voice gave no print long enough to tell who said it, even joined with the same voice
     just before (``channels.voice.speaker``): it changes nothing for what is ordinary, and makes
-    the speaker unsure for what is sensitive (``policy.barrier.decide``). ``page_person_id``: the
+    the speaker unsure for what is sensitive (``access.decide``). ``page_person_id``: the
     words were heard at a page signed in as someone else (that person), when the voice names
     another: nothing is ordinary then, and the page person's rules count too (``Actor``)."""
 

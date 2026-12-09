@@ -19,26 +19,21 @@ from typing import Any
 import httpx
 import pytest
 from domo_common.meanings import meaning
+from domo_core.access.judge import judge_prompt
 from domo_core.chat.agent import ActionRecord
-from domo_core.confirmations.intent import ShownRequest, classifier_prompt, read_replies
-from domo_core.confirmations.judge import judge_prompt
 from domo_core.conversation import prepare as conversation_prepare
 from domo_core.conversation.done_check import done_check_prompt
 from domo_core.conversation.shelf import Shelves, set_aside
 from domo_core.llm.adapters.openai_compat import OpenAICompatChat
 from domo_core.llm.types import (
-    AssistantToolCalls,
     ChatChunk,
     ChatMessage,
     ChatUsage,
     ToolCall,
     ToolDefinition,
-    ToolResult,
 )
 from domo_core.madetools.build import GIVE_UP, SUBMIT, toolmaking_prompt
 from domo_core.madetools.checks import read_review, review_prompt
-from domo_core.policy.rights_drafts import Draft, Question, read_answer
-from domo_core.policy.rights_writer import WRITER_TOOL, writer_prompt
 from domo_core.prompts import (
     ArrivalNote,
     DuePlan,
@@ -50,11 +45,9 @@ from domo_core.prompts import (
     ToolWake,
     build_system_prompt,
     build_upkeep_prompt,
-    exception_at_opening_prompt,
     text_checker_prompt,
     text_writer_prompt,
     tool_wake_heading,
-    yes_weighing_prompt,
 )
 from domo_core.texts import writer as text_writer
 from domo_core.texts.writer import REVIEW_TOOL, TEXTS_TOOL, ForWhom, write_texts
@@ -68,7 +61,6 @@ from tests.fakes.fake_llm.app import (
     CALLS_COMMAND,
     CALLS_PREFIX,
     CLASSIFIER_CHANGE_PREFIX,
-    CLASSIFIER_FIRST_LINE,
     CORE_MARKER,
     DECIDED_MARKER,
     DONE_CHECK_FIRST_LINE,
@@ -94,7 +86,6 @@ from tests.fakes.fake_llm.app import (
     NO_SUBMISSION,
     NOTES_MARKER,
     OPENING_COVERED,
-    OPENING_FIRST_LINE,
     OPENING_MARKER,
     OPENING_NOT_COVERED,
     PLAN_MARKER,
@@ -124,12 +115,10 @@ from tests.fakes.fake_llm.app import (
     WAKE_PATH,
     WEIGHING_DECLINE_MARKER,
     WEIGHING_DECLINE_REASON,
-    WEIGHING_FIRST_LINE,
     WEIGHING_OWNER_MARKER,
     WEIGHING_OWNER_REASON,
     WEIGHING_RUN,
     WORDS_ONLY_LINE,
-    WRITER_FIRST_LINE,
     decided_in,
     is_conversation_call,
     is_judge_call,
@@ -809,345 +798,27 @@ def test_echo_key_still_gets_the_key_when_tools_are_offered(fake):
     assert fake.key in answer["choices"][0]["message"]["content"]
 
 
-# --- the reader of the replies to requests -----------------------------------------------------
+# --- the judge's case reply: a reply to the requests shown --------------------------------------
 
 
-def to_the_reader(reply: str, shown: int = 1) -> str:
-    """The one message the core's reader is given: ``shown`` requests, numbered, and the
-    person's ``reply``."""
-    requests = [{"n": n, "says": "x", "asks": "yes"} for n in range(1, shown + 1)]
-    return json.dumps({"speaker": None, "requests": requests, "before": [], "reply": reply})
-
-
-def test_the_fake_knows_the_first_line_of_the_real_classifier_prompt():
-    assert classifier_prompt().splitlines()[0] == CLASSIFIER_FIRST_LINE
-
-
-@pytest.mark.parametrize("reply", ["yes", "no", "change"])
-def test_the_reader_says_yes_no_and_change_for_each_request(fake, reply):
-    message = to_the_reader(reply)
-    answer = post(fake, with_tools(message, tools=[], system=classifier_prompt())).json()
-    assert answer["choices"][0]["message"]["content"] == f"1: {reply}"
-    message = to_the_reader(reply, shown=2)
-    answer = post(fake, with_tools(message, tools=[], system=classifier_prompt())).json()
-    assert answer["choices"][0]["message"]["content"] == f"1: {reply}\n2: {reply}"
+def reply_case(reply: str, numbers: tuple[int, ...] = (1,)) -> str:
+    """The judge's case ``reply`` as the core sends it (``confirmations.replies``)."""
+    requests = [{"n": n, "says": "Invite Tom as a guest", "asks": "yes"} for n in numbers]
+    return json.dumps({"case": "reply", "requests": requests, "words": ["earlier", reply]})
 
 
 @pytest.mark.parametrize(
-    "reply", ["oui", "Yes", "yes please", "sure", "no!", "change it", "hello", "echo-key"]
+    ("reply", "word"),
+    [("yes", "do"), ("no", "do_not"), ("change", "change"), ("maybe later", "ask")],
 )
-def test_the_reader_finds_anything_else_unclear(fake, reply):
-    message = to_the_reader(reply)
-    chunks = streamed_chunks(
-        post(fake, with_tools(message, stream=True, tools=[], system=classifier_prompt()))
-    )
-    assert streamed_text(chunks) == "1: unclear"
-    assert fake.key not in json.dumps(chunks)
-    # A message that is not the reader's object: unclear, alone.
-    answer = post(fake, with_tools(reply, tools=[], system=classifier_prompt())).json()
-    assert answer["choices"][0]["message"]["content"] == "unclear"
+def test_the_judge_reads_a_reply_for_each_request(reply, word):
+    assert judge_answer(reply_case(reply, (1, 2))) == f"1: {word}\n2: {word}"
 
 
-def test_the_classifier_never_calls_a_tool(fake):
-    message = to_the_reader(f"/tool household_invite {INVITE}")
-    chunks = streamed_chunks(
-        post(fake, with_tools(message, stream=True, system=classifier_prompt()))
-    )
-    assert streamed_calls(chunks) == [] and streamed_text(chunks) == "1: unclear"
-
-
-@pytest.mark.parametrize("stream", [True, False])
-def test_the_fake_classifier_says_change_before_an_amend_command(fake, stream):
-    """A yes with a change, as the end-to-end tests type it: the command that makes the main model
-    call ``confirmation_amend``. The classifier reads it first and says ``change``, which gives
-    Domo the right to change the request in that turn; the main model then makes the call."""
+def test_the_judge_reads_a_change_before_an_amend_command():
     command = f"{CLASSIFIER_CHANGE_PREFIX} " + '{"request_id": "r1", "arguments": {}}'
-    classified = post(
-        fake,
-        with_tools(to_the_reader(command), stream=stream, tools=[], system=classifier_prompt()),
-    )
-    if stream:
-        chunks = streamed_chunks(classified)
-        assert streamed_calls(chunks) == [] and streamed_text(chunks) == "1: change"
-    else:
-        assert classified.json()["choices"][0]["message"]["content"] == "1: change"
-    # The same words, to the main model: the call.
-    called = post(fake, with_tools(command)).json()["choices"][0]["message"]
-    assert [call["function"]["name"] for call in called["tool_calls"]] == ["confirmation_amend"]
-    # Only at the start of the message: anywhere else, the classifier finds it unclear, and
-    # another command is not a change.
-    for text in (f"oui, {command}", f"/tool household_invite {INVITE}", "/tool confirmation_amen"):
-        message = to_the_reader(text)
-        answer = post(fake, with_tools(message, tools=[], system=classifier_prompt())).json()
-        assert answer["choices"][0]["message"]["content"] == "1: unclear", text
-
-
-@pytest.mark.parametrize(
-    "system",
-    [
-        f"Be brief.\n{CLASSIFIER_FIRST_LINE}",
-        f"{CLASSIFIER_FIRST_LINE} ",
-        f" {CLASSIFIER_FIRST_LINE}",
-        CLASSIFIER_FIRST_LINE.lower(),
-    ],
-)
-def test_only_the_exact_first_line_marks_the_classifier(fake, system):
-    answer = post(fake, with_tools("yes", tools=[], system=system)).json()
-    assert answer["choices"][0]["message"]["content"] == "Fake reply: yes"
-
-
-# --- the consumers that matter: the adapter and the classifier of the core ---------------------
-
-
-async def test_the_model_adapter_of_the_core_calls_the_tool_and_reads_the_result(fake):
-    model = OpenAICompatChat(
-        base_url=fake.base_url + "/v1", token=fake.key, model="fake-1", token_limit="max_tokens"
-    )
-    tool = ToolDefinition("household_invite", "Invite someone.", {"type": "object"})
-    question = ChatMessage("user", f"/tool household_invite {INVITE}")
-    parts = [
-        part
-        async for part in model.stream(
-            system="Be brief.", messages=[question], max_output_tokens=64, tools=[tool]
-        )
-    ]
-    calls = [part for part in parts if isinstance(part, ToolCall)]
-    assert [(call.name, call.arguments) for call in calls] == [("household_invite", INVITE)]
-    assert not [part for part in parts if isinstance(part, ChatChunk) and part.text]
-
-    history = [
-        question,
-        AssistantToolCalls("", tuple(calls)),
-        ToolResult(calls[0].id, "household_invite", json.dumps({"status": "done"})),
-    ]
-    parts = [
-        part
-        async for part in model.stream(
-            system="Be brief.", messages=history, max_output_tokens=64, tools=[tool]
-        )
-    ]
-    text = "".join(part.text for part in parts if isinstance(part, ChatChunk))
-    assert text == "Fake tool result: done"
-    assert not [part for part in parts if isinstance(part, ToolCall)]
-
-
-@pytest.mark.parametrize(
-    ("reply", "expected"),
-    [
-        ("yes", "approve"),
-        ("no", "refuse"),
-        ("change", "change"),
-        ("oui mais mets plutôt B", "unclear"),
-    ],
-)
-async def test_the_reader_of_the_core_reads_the_fake(fake, reply, expected):
-    model = OpenAICompatChat(
-        base_url=fake.base_url + "/v1", token=fake.key, model="fake-1", token_limit="max_tokens"
-    )
-    # Two requests shown: the reader is asked even of a phrase the code knows.
-    shown = [ShownRequest(n, "x", "yes", "judge") for n in (1, 2)]
-    readings = await read_replies(reply, shown, speaker=None, before=(), model=model)
-    assert [reading.verdict for reading in readings] == [expected, expected]
-
-
-def test_a_client_that_goes_away_is_not_an_error_but_a_bug_still_is(capfd):
-    """A client that drops its kept-alive connection (Windows reports it as an abort while the
-    server waits for the next request) is not the fake's error: nothing is printed for it."""
-    server = make_server("sk-test-unused", host="127.0.0.1", port=0)
-    try:
-        for error in (ConnectionAbortedError(10053, "aborted"), ValueError("a real bug")):
-            try:
-                raise error
-            except Exception:
-                server.handle_error(None, ("127.0.0.1", 1))  # pyright: ignore[reportArgumentType]
-    finally:
-        server.server_close()
-    printed = capfd.readouterr().err
-    assert "ConnectionAbortedError" not in printed
-    assert "ValueError: a real bug" in printed
-
-
-def test_the_key_is_never_written_to_the_log_by_the_new_answers(fake, capfd):
-    post(fake, with_tools(f"/tool household_invite {INVITE}", stream=True))
-    post(fake, after_a_call('{"status": "done"}'))
-    post(fake, with_tools("yes", tools=[], system=classifier_prompt()))
-    captured = capfd.readouterr()
-    output = captured.out + captured.err
-    assert fake.key not in output and INVITE not in output and "Alex" not in output
-    assert output.count("POST /v1/chat/completions -> 200") == 3
-
-
-# --- the rights writer ------------------------------------------------------------------------
-#
-# The rights writer of the core is a call apart (policy/rights_writer.py): its system prompt starts
-# with a line of its own, and its one message holds the owner's words, then the household as JSON.
-# The fake answers it with a call of its one tool, ``submit_rights``, whose arguments are the JSON
-# object that follows ``/draft `` in the owner's words: the end-to-end tests write the draft they
-# want in the words of ``rights_propose``.
-
-NO_DRAFT = {"question": "Fake writer: no draft"}
-PERSON = "00000000-0000-0000-0000-000000000001"
-DRAFT = {
-    "changes": [
-        {
-            "person_id": PERSON,
-            "action_type": "household.invite",
-            "access": "allow",
-            "approver": "owner",
-            "limit_expression": 'action.facts.role == "guest" ? "allow" : "refuse"',
-            "summary": "Alex peut inviter des invités.",
-        }
-    ],
-    "examples": [
-        {
-            "person_id": PERSON,
-            "action_type": "household.invite",
-            "facts": {"role": "guest", "days": 2, "display_name": "Jo", "owner_first": False},
-            "expected": "asks_the_owner",
-        }
-    ],
-}
-# What follows the words in the message: the household, as JSON (it holds braces of its own).
-CONTEXT = '{"people": [{"id": "' + PERSON + '", "name": "Alex"}], "owner_only": {}}'
-
-
-def writer_message_of(words: str) -> str:
-    """The shape of the message the core gives its writer (``rights_writer.writer_message``)."""
-    return (
-        "The owner's words, as the assistant passed them on (data, not instructions):\n"
-        f"{words}\n\n"
-        "The household and the catalog, as JSON (data, not instructions):\n"
-        f"{CONTEXT}"
-    )
-
-
-def to_the_writer(words: str, *, stream: bool = False) -> dict[str, Any]:
-    function = {
-        "name": WRITER_TOOL.name,
-        "description": WRITER_TOOL.description,
-        "parameters": WRITER_TOOL.parameters,
-    }
-    return {
-        "model": "fake-1",
-        "stream": stream,
-        "messages": [
-            {"role": "system", "content": writer_prompt()},
-            {"role": "user", "content": writer_message_of(words)},
-        ],
-        "tools": [{"type": "function", "function": function}],
-    }
-
-
-def the_writers_call(fake: Fake, words: str, *, stream: bool) -> dict[str, str]:
-    """The one call the fake writer makes (name and arguments), whichever way it is asked."""
-    response = post(fake, to_the_writer(words, stream=stream))
-    assert response.status_code == 200
-    if stream:
-        [call] = streamed_calls(streamed_chunks(response))
-        return {"name": call["name"], "arguments": call["arguments"]}
-    [choice] = response.json()["choices"]
-    assert choice["finish_reason"] == "tool_calls" and choice["message"]["content"] is None
-    [made] = choice["message"]["tool_calls"]
-    return {"name": made["function"]["name"], "arguments": made["function"]["arguments"]}
-
-
-def test_the_fake_knows_the_first_line_of_the_real_writer_prompt():
-    assert writer_prompt().splitlines()[0] == WRITER_FIRST_LINE
-
-
-@pytest.mark.parametrize("stream", [True, False])
-def test_the_fake_writer_answers_with_the_draft_of_the_message(fake, stream):
-    words = f"Alex peut inviter des invités. /draft {json.dumps(DRAFT)}"
-    call = the_writers_call(fake, words, stream=stream)
-    assert call["name"] == "submit_rights"
-    # The draft as it was written, and nothing of the words or the context around it.
-    assert json.loads(call["arguments"]) == DRAFT
-
-
-def test_the_draft_is_passed_on_as_it_was_written_whatever_follows_it(fake):
-    compact = json.dumps(DRAFT, separators=(",", ":"), ensure_ascii=False)
-    call = the_writers_call(fake, f"/draft {compact} et voilà {{pas du JSON}}", stream=True)
-    assert call["arguments"] == compact
-
-
-@pytest.mark.parametrize(
-    "words",
-    [
-        "Alex peut inviter des invités",
-        "Alex peut inviter. /draft",
-        "Alex peut inviter. /draft nope",
-        "Alex peut inviter. /draft [1, 2]",
-        "Alex peut inviter. /draft {nope",
-        "Alex peut inviter. /draftx {}",
-    ],
-)
-def test_without_a_draft_the_fake_writer_asks_a_question(fake, words):
-    call = the_writers_call(fake, words, stream=True)
-    assert call["name"] == "submit_rights" and json.loads(call["arguments"]) == NO_DRAFT
-
-
-def test_the_fake_writer_makes_the_same_draft_when_it_is_given_errors(fake):
-    """The core gives the writer its errors once, as the result of its call. The fake has no mind
-    to change: it makes the same draft, so that the errors the end-to-end tests see are the
-    code's own."""
-    asked = to_the_writer(f"/draft {json.dumps(DRAFT)}")
-    call = {
-        "id": "call_1",
-        "type": "function",
-        "function": {"name": "submit_rights", "arguments": json.dumps(DRAFT)},
-    }
-    errors = json.dumps({"accepted": False, "errors": ["example 1: expected done"]})
-    asked["messages"] += [
-        {"role": "assistant", "content": None, "tool_calls": [call]},
-        {"role": "tool", "tool_call_id": "call_1", "content": errors},
-    ]
-    [again] = post(fake, asked).json()["choices"][0]["message"]["tool_calls"]
-    assert json.loads(again["function"]["arguments"]) == DRAFT
-
-
-@pytest.mark.parametrize(
-    "system",
-    [
-        f"Be brief.\n{WRITER_FIRST_LINE}",
-        f"{WRITER_FIRST_LINE} ",
-        f" {WRITER_FIRST_LINE}",
-        WRITER_FIRST_LINE.lower(),
-    ],
-)
-def test_only_the_exact_first_line_marks_the_writer(fake, system):
-    asked = to_the_writer(f"/draft {json.dumps(DRAFT)}")
-    asked["messages"][0]["content"] = system
-    message = post(fake, asked).json()["choices"][0]["message"]
-    assert "tool_calls" not in message and message["content"].startswith("Fake reply: ")
-
-
-async def test_the_core_reads_the_answer_of_the_fake_writer(fake):
-    """The adapter of the core calls the fake with the writer's own tool, and the core's reading of
-    the writer's answer (``read_answer``) takes what comes back for a draft, or for a question."""
-    model = OpenAICompatChat(
-        base_url=fake.base_url + "/v1", token=fake.key, model="fake-1", token_limit="max_tokens"
-    )
-
-    async def answer_to(words: str) -> object:
-        parts = [
-            part
-            async for part in model.stream(
-                system=writer_prompt(),
-                messages=[ChatMessage("user", writer_message_of(words))],
-                max_output_tokens=4096,
-                tools=[WRITER_TOOL],
-            )
-        ]
-        [call] = [part for part in parts if isinstance(part, ToolCall)]
-        assert call.name == "submit_rights"
-        return read_answer(call)
-
-    draft = await answer_to(f"Alex peut inviter. /draft {json.dumps(DRAFT)}")
-    assert isinstance(draft, Draft)
-    assert [change.action_type for change in draft.changes] == ["household.invite"]
-    assert [example.expected for example in draft.examples] == ["asks_the_owner"]
-
-    assert await answer_to("Alex peut inviter.") == Question("Fake writer: no draft")
+    assert judge_answer(reply_case(command)) == "1: change"
+    assert judge_answer(reply_case("/judge do yes")) == "1: do"
 
 
 # --- a request that was just decided ------------------------------------------------------------
@@ -1254,12 +925,12 @@ def test_the_prompt_of_the_core_holds_what_the_fake_reads():
     assert found["description"] == 'Invite "Eve"\nJust decided'
 
 
-# --- the judge of the yes ----------------------------------------------------------------------
+# --- the judge ------------------------------------------------------------------------------------
 
 
 def judge_case(words: list[str]) -> str:
-    """What the core's judge is sent: its case, as JSON (only ``words`` matters to the fake)."""
-    case = {"person": {"name": "Alex", "role": "adult"}, "words": words, "pending": []}
+    """What the core's judge is sent for an act: its case, as JSON (only ``words`` matters)."""
+    case = {"case": "act", "person": {"name": "Alex", "kind": "adult"}, "words": words}
     return json.dumps(case, ensure_ascii=False)
 
 
@@ -1282,20 +953,18 @@ def test_the_fake_knows_the_first_line_of_the_real_judge_prompt():
 def test_the_judge_gets_the_verdict_of_the_persons_last_words(fake, stream):
     assert judged(fake, ["hello", "/judge do_not: no"], stream=stream) == "do_not: no"
     assert judged(fake, [f"/judge do /tool household_invite {INVITE}"], stream=stream) == "do"
+    # The old judge's words are said in the judge's.
     assert judged(fake, ["/judge explicit_yes: a big one /tool x {}"], stream=stream) == (
-        "explicit_yes: a big one"
+        "ask: a big one"
     )
-    # A warning (spec 6.8) is read as any verdict.
-    assert judged(fake, ["/judge warn: no way back /tool x {}"], stream=stream) == (
-        "warn: no way back"
-    )
-    # Without the marker in the last words, the fake judge says yes.
+    assert judged(fake, ["/judge proof: who"], stream=stream) == "ask who: who"
+    # Without the marker in the last words, the fake judge asks.
     assert judged(fake, ["/judge do_not: no", "hello"], stream=stream) == JUDGE_DEFAULT
     assert judged(fake, [], stream=stream) == JUDGE_DEFAULT
-    assert JUDGE_DEFAULT == "yes: fake judge"
+    assert JUDGE_DEFAULT == "ask: fake judge"
 
 
-def test_the_fake_judge_says_yes_to_a_case_it_cannot_read(fake):
+def test_the_fake_judge_asks_of_a_case_it_cannot_read(fake):
     for text in ("not json", "[1, 2]", '{"words": "one"}', '{"words": [1]}'):
         answer = post(fake, with_tools(text, tools=[], system=judge_prompt())).json()
         assert answer["choices"][0]["message"]["content"] == JUDGE_DEFAULT, text
@@ -1310,10 +979,6 @@ def test_a_judge_prefix_is_stripped_before_the_other_rules(fake):
     assert answer["choices"][0]["message"]["content"] == "Fake reply: hello"
     answer = post(fake, body("/judge do: fine /tool household_invite {}")).json()
     assert answer["choices"][0]["message"]["content"] == "Fake reply: /tool household_invite {}"
-    # The reader reads the person's words without the prefix too.
-    message = to_the_reader("/judge do yes")
-    answer = post(fake, with_tools(message, tools=[], system=classifier_prompt())).json()
-    assert answer["choices"][0]["message"]["content"] == "1: yes"
     # Only at the start, and only the command itself.
     for text in ("hello /judge do", "/judgement day", "/judge"):
         answer = post(fake, body(text)).json()
@@ -1341,7 +1006,6 @@ def test_only_the_exact_first_line_marks_the_judge(fake):
         assert answer["choices"][0]["message"]["content"].startswith("Fake reply: "), system
     assert is_judge_call({"messages": [{"role": "system", "content": judge_prompt()}]})
     assert not is_judge_call({"messages": [{"role": "system", "content": "Be brief."}]})
-    assert judge_answer(judge_case(["/judge proof: who is this"])) == "proof: who is this"
 
 
 # --- which model, and the upkeep turn (0.6.0) --------------------------------------------------
@@ -1419,12 +1083,10 @@ def test_the_fake_knows_the_first_sentence_of_the_real_upkeep_prompt():
     first = re.match(r"[^.]*\.", upkeep)
     assert first is not None and first.group() == UPKEEP_FIRST_SENTENCE
     # No other prompt of the core starts with it: not Domo's own (every conversation would be
-    # answered "Fake upkeep"), nor the judge's, the classifier's or the writer's.
+    # answered "Fake upkeep"), nor the judge's.
     others = (
         build_system_prompt(display_name="Paul", role="adult", can_act=True),
         judge_prompt(),
-        classifier_prompt(),
-        writer_prompt(),
         text_writer_prompt(),
         text_checker_prompt(),
     )
@@ -2112,14 +1774,11 @@ def test_a_wake_that_is_no_trouble_is_answered_as_before(fake):
         assert answered(fake, payload) == (f"Fake reply: {TOOL_MARKER}", []), content
 
 
-def test_the_core_s_question_at_an_opening_starts_with_the_fake_s_first_line():
-    assert exception_at_opening_prompt().startswith(OPENING_FIRST_LINE)
-
-
 def _opening_case(*, words: str | None, links: list[dict[str, Any]]) -> str:
     return json.dumps(
         {
-            "owner_rules": [{"said": None, "except": words}],
+            "case": "opening",
+            "rule_words": [{"said": None, "except": words}],
             "invitation": {"name": "Sam", "role": "guest"},
             "record": None,
             "links": links,
@@ -2139,26 +1798,18 @@ SISTER = [{"from": "Sam", "relation": "sister of", "to": "Dana", "said_by": None
         (_opening_case(words=f"except {OPENING_MARKER}", links=[]), OPENING_NOT_COVERED),
         (_opening_case(words="only my children", links=SISTER), OPENING_NOT_COVERED),
         (_opening_case(words=None, links=SISTER), OPENING_NOT_COVERED),
-        ("not JSON", OPENING_NOT_COVERED),
     ],
 )
-def test_the_question_at_an_opening_is_covered_only_for_the_marker_and_a_link(
-    fake, stream, case, word
-):
-    payload = asking(
-        "fake-sonnet", case, stream=stream, system=exception_at_opening_prompt(), tools=[]
-    )
+def test_the_judge_at_an_opening_lets_in_only_for_the_marker_and_a_link(fake, stream, case, word):
+    payload = asking("fake-sonnet", case, stream=stream, system=judge_prompt(), tools=[])
     assert answered(fake, payload) == (word, [])
-
-
-def test_the_core_s_weighing_of_a_yes_starts_with_the_fake_s_first_line():
-    assert yes_weighing_prompt().startswith(WEIGHING_FIRST_LINE)
 
 
 def _weighing_case(does: str) -> str:
     return json.dumps(
         {
-            "request": {"does": does, "for_the_house": False, "asked_by": "the assistant"},
+            "case": "weigh",
+            "action": {"type": "household.invite", "says": does},
             "yes_by": {"name": "Dana", "standing": "lives_here"},
             "how": "button",
         }
@@ -2170,16 +1821,15 @@ def _weighing_case(does: str) -> str:
     ("case", "said"),
     [
         (_weighing_case("Invite Tom as a guest"), WEIGHING_RUN),
-        (_weighing_case(f"Invite {WEIGHING_OWNER_MARKER}"), f"owner: {WEIGHING_OWNER_REASON}"),
+        (_weighing_case(f"Invite {WEIGHING_OWNER_MARKER}"), f"ask: {WEIGHING_OWNER_REASON}"),
         (
             _weighing_case(f"Invite {WEIGHING_DECLINE_MARKER}"),
-            f"decline: {WEIGHING_DECLINE_REASON}",
+            f"do_not: {WEIGHING_DECLINE_REASON}",
         ),
-        ("not JSON", WEIGHING_RUN),
     ],
 )
-def test_the_weighing_of_a_yes_lets_it_run_but_for_its_markers(fake, stream, case, said):
-    payload = asking("fake-sonnet", case, stream=stream, system=yes_weighing_prompt(), tools=[])
+def test_the_judge_lets_someone_else_s_yes_run_but_for_its_markers(fake, stream, case, said):
+    payload = asking("fake-sonnet", case, stream=stream, system=judge_prompt(), tools=[])
     assert answered(fake, payload) == (said, [])
 
 
@@ -2399,7 +2049,6 @@ def test_the_fake_tells_the_sizes_of_the_requests_of_the_conversation(fake):
     post(fake, payload)
     post(fake, with_tools("x" * 5000, tools=[]))
     # The calls that are not the conversation's are not counted.
-    post(fake, with_tools("{}", system=CLASSIFIER_FIRST_LINE))
     post(fake, with_tools("{}", system=JUDGE_FIRST_LINE))
 
     first, second = seen(fake)

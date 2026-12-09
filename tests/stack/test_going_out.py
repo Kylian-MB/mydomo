@@ -92,7 +92,7 @@ from domo_core.madetools.service import fingerprint
 from domo_core.outward.service import (
     PLACE, ClosedByOwner, ask_account, bindings_of, close_address, open_address,
 )
-from domo_core.policy.catalog import DEFAULT_POLICY
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.sandbox_client import SandboxClient, new_http_client
 
 GIVEN = json.loads(sys.argv[1])

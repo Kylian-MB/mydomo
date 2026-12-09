@@ -5,7 +5,8 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import CheckConstraint, ForeignKey, Index, func, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from domo_core.db import Base
@@ -60,8 +61,8 @@ class Confirmation(Base):
 
     A chain of actions (``do_in_order``, spec 4) is one request: its ``action`` is the chain's
     (``chain.run``), its steps are rows of their own (``ConfirmationStep``), and ``chain_basis`` is
-    what it remembers of the one who asked, their role and their own rights then
-    (``policy.decision.ChainBasis.as_json``). It is set for a chain and for nothing else: that is
+    what it remembers of the one who asked, their role, where they were and their grants then
+    (``access.chain.ChainBasis.as_json``). It is set for a chain and for nothing else: that is
     how a request is known to be one.
 
     A request Domo made on his own (``by_domo``, Task 9: a turn a launch for the house woke
@@ -71,7 +72,7 @@ class Confirmation(Base):
     yes (``confirmations.store.requester_of``). In a turn of his own, he drops it or changes it
     himself (spec 12.5); a person answers it yes or no.
 
-    What his history counts (the limits on his own acts read it: ``policy.facts``) is the
+    What his history counts (the limits on his own acts read it: ``access.question``) is the
     ``allow`` lines of the barrier in his name, in the audit. A request of his, or a note in his
     name a person asked for (``DescribedAction.also_domo``), is counted once:
     ``counted_for_domo`` says that a line was written for it already, when it was made (the
@@ -91,7 +92,7 @@ class Confirmation(Base):
         CheckConstraint(
             "asked_by IN ('rule', 'judge', 'domo', 'approver')", name="asked_by_values"
         ),
-        # The judge's reason, or Domo's (``confirmations.judge.MAX_JUDGE_REASON_LENGTH``).
+        # The judge's reason, or Domo's (``access.judge.MAX_REASON``).
         CheckConstraint("char_length(ask_why) <= 200", name="ask_why_length"),
         CheckConstraint(
             "status IN ('pending', 'executing', 'executed', 'refused', 'expired', 'failed', "
@@ -104,29 +105,11 @@ class Confirmation(Base):
             name="decided_via_values",
         ),
         CheckConstraint("expired_by IN ('domo', 'lifetime')", name="expired_by_values"),
-        # How the yes being weighed was given (``confirmations.weighing``): a time always with
-        # its way, a person with a time.
-        CheckConstraint(
-            "weighing_via IN ('button', 'explicit_phrase', 'phrase', 'classifier', 'change', "
-            "'proof')",
-            name="weighing_via_values",
-        ),
-        CheckConstraint(
-            "(weighing_since IS NULL) = (weighing_via IS NULL)", name="weighing_since_with_its_way"
-        ),
-        CheckConstraint(
-            "weighing_by IS NULL OR weighing_since IS NOT NULL", name="weighing_by_with_a_time"
-        ),
-        CheckConstraint(
-            "weighing_since IS NOT NULL OR (weighing_sure IS NULL AND weighing_means IS NULL "
-            "AND weighing_change IS NULL)",
-            name="weighing_held_parts_with_a_time",
-        ),
         # A right's question (``policy_rights.judge_question``) is 300 characters at most.
         CheckConstraint("char_length(ask_reason) <= 300", name="ask_reason_length"),
         # An approver's note (``confirmations.service.MAX_APPROVER_NOTE_LENGTH``).
         CheckConstraint("char_length(approver_note) <= 300", name="approver_note_length"),
-        # The assistant's reason (``confirmations.judge.MAX_JUDGE_REASON_LENGTH``).
+        # The assistant's reason (``access.judge.MAX_REASON``).
         CheckConstraint("char_length(idea_reason) <= 200", name="idea_reason_length"),
         # What a person said when they refused it.
         CheckConstraint("char_length(refusal_words) <= 300", name="refusal_words_length"),
@@ -161,6 +144,9 @@ class Confirmation(Base):
     action: Mapped[dict[str, object]] = mapped_column(JSONB)
     status: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
+    # When it was asked by the database's clock, the one a lock's ``created_at`` is written by:
+    # a chain's step stops on a lock that asks or has words set since (review A2).
+    asked_in_the_base_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
     reminder_count: Mapped[int] = mapped_column(server_default=text("0"))
     last_reminded_at: Mapped[datetime | None]
     # What the request asks for, who asked it and why (``None`` for a chain let through).
@@ -208,7 +194,7 @@ class Confirmation(Base):
     # they must know first, which ``ask_why`` tells. Their answer to it is remembered as what
     # Domo told them (``memory.told``, spec 6.8).
     warned: Mapped[bool] = mapped_column(server_default=text("false"))
-    # What the request is about (``policy.subjects.subject_of``); ``None``: not known.
+    # What the request is about (``actions.subjects.subject_of``); ``None``: not known.
     subject_key: Mapped[str | None]
     # Why the assistant asks, when it was his own idea; ``None`` for what a person asked.
     idea_reason: Mapped[str | None]
@@ -223,23 +209,14 @@ class Confirmation(Base):
     # owner answers it, and it is replayed in that turn, for that person, never on his own
     # (``store.replayed_on_his_own``).
     in_their_turn: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
-    # Someone else's yes (an adult's for a child's request, or for one about the whole house)
-    # that the assistant weighs before it runs (``confirmations.weighing``): whose, since when and
-    # how it was given; ``None`` while no yes is being weighed. The request stays ``pending``.
-    weighing_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("persons.id"))
-    weighing_since: Mapped[datetime | None]
-    weighing_via: Mapped[str | None]
-    # Whether the code was sure the yes held was theirs, and the means of its proof: its weighing
-    # again (the upkeep) takes it as it was given. ``None`` while nothing is held.
-    weighing_sure: Mapped[bool | None]
-    weighing_means: Mapped[str | None]
-    # The change a "yes, but" held asked (its arguments, its action, the note, and for a chain the
-    # steps from where they change), kept apart: the request is written with it only when its
-    # weighing lets it run (``confirmations.weighing``). ``None`` for a plain yes.
-    weighing_change: Mapped[dict[str, object] | None] = mapped_column(JSONB(none_as_null=True))
-    # The adult whose yes the assistant passed over for another adult's: the request waits for
-    # another one, and theirs no longer answers it.
+    # The adult whose yes the assistant weighed and sent to the owner
+    # (``service._weighed_now``): theirs no longer answers it, and they still see it.
     weighed_out_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("persons.id"))
+    # Who already said yes to it as the setter of an "ask me first" on it, when another's is
+    # asked next (``service._asked_next``): theirs is never asked again for it.
+    yes_of: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(PgUUID(as_uuid=True)), server_default=text("'{}'"), default=list
+    )
 
 
 class ConfirmationStep(Base):

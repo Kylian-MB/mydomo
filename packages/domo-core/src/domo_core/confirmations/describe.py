@@ -6,7 +6,7 @@ the call fill its placeholders (``{name}``...). Those arguments were written by 
 model, on a person's behalf): they are inserted as text, cut to a reasonable length, and the
 templates escape them when they are shown. A type without a sentence, or a sentence whose
 placeholders the arguments do not fill, gets the general one (``action.describe``); one of
-Domo's own tools (a kind of the open catalog, ``policy.open_catalog``) is told by the
+Domo's own tools (a kind of the open catalog, ``actions.open_catalog``) is told by the
 description Domo wrote for it, in the household's language, as it is. Each sentence
 is made with the ``Texts`` of whoever reads it (``texts.view``; "in ``texts``" below), and what a
 model reads with ``REFERENCE``, the English one.
@@ -55,10 +55,10 @@ A chain of actions (``chain.run``) says how many actions it does, in order; its 
 each step in a sentence of its own, in order, with what came of it (``step_lines_of``): a step
 described when the chain was asked for is told as its own request would be, and a step checked in
 its turn by the sentence of its type, with the words of its call, and a word that says so. A step
-that changes the rights shows the rights and the examples of its draft, and one that changes the
-list of successors, while the chain waits, the list now and as it would be: exactly as the card of
-such a request alone, so that whoever says yes to the chain reads what each step will do. A step
-taken up again after it failed, and that may have acted, says that it may already have been done.
+that changes the list of successors shows, while the chain waits, the list now and as it would
+be: exactly as the card of such a request alone, so that whoever says yes to the chain reads
+what each step will do. A step taken up again after it failed, and that may have acted, says that
+it may already have been done.
 A step that waits for someone's arrival says whom it waits for; a chain paused until then is told
 by the name of the invitation it waits for, and one that waits for a yes again once they joined by
 the name of the one who joined (``waiting_names_of``, spec 4.3b).
@@ -69,21 +69,6 @@ The model does not know what time it is, so a request's date comes with its age 
 A request that a limit sent to the owner says what Domo could not tell
 (``what_domo_could_not_tell``: the right's question, kept as ``ask_reason``), for the owner to
 read on its card.
-
-A change of rights (``rights.apply``) is shown with its draft, read from the database
-(``draft_lines_of``): each right's summary, as the owner approves it, and each example as a
-sentence the code makes from its facts (``describe_example``: ``rights.example.<type>``, a person
-told by their name; an example about a role nobody has yet names the role:
-``rights.example.as_role.<role>``; one about Domo acting on his own names him,
-``rights.example.as_domo``; an example of the owner's own actions is the owner asking)
-with the outcome the code worked out (``rights.example.outcome.<outcome>``: Domo judges whether
-to ask, it asks them first as a rule says, it waits for an adult's or the owner's agreement, or it
-is refused), and, after the sentence, the moment it was worked out at
-when a limit reads it or the writer stated it (``describe_moment``, Ruling R25: "On a Saturday at
-22:00.", "Already done 3 times in the last 7 days.", "1 guest in the household."). Of that moment,
-the card tells what the limits of the example's type name: the windows of the history, the roles
-and the kinds of count of the household, the day of an hour (everything, when they name none).
-The writer never writes those sentences: what the owner reads is what will be applied.
 """
 
 import json
@@ -91,7 +76,7 @@ import re
 import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Final, cast
 
@@ -99,11 +84,30 @@ from domo_common.meanings import has_meaning
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.actions.catalog import (
+    NO_KINDS,
+    PROGRAM_RUN,
+    TEXT_CHANGES,
+    OpenKind,
+    is_made,
+)
+from domo_core.actions.described import DescribedAction, FactValue
 from domo_core.confirmations.models import Confirmation, ConfirmationStep
 from domo_core.confirmations.steps import StepButton, button_of, maybe_done
 from domo_core.confirmations.store import action_type_of, effective_arguments
 from domo_core.household.models import Invitation
 from domo_core.household.service import GUEST_DAYS_DEFAULT
+from domo_core.household.settings import (
+    DEFAULT_TOOLS_BASE_MB,
+    HEAR_OUTSIDE_KEY,
+    LIFETIME_KEY,
+    SETTING_DEFAULTS,
+    TIME_ZONE_KEY,
+    TOOLS_BASE_KEY,
+    VOICE_GESTURE_KEY,
+    InvalidSetting,
+    validate_setting,
+)
 from domo_core.household.succession import (
     entries_from,
     list_successors,
@@ -119,33 +123,6 @@ from domo_core.llm.spending import (
 )
 from domo_core.llm.types import JsonObject
 from domo_core.madetools.models import OFFERED_PREFIX
-from domo_core.naming import DEFAULT_NAME
-from domo_core.policy.actions import DescribedAction, FactValue
-from domo_core.policy.catalog import (
-    ACTION_FACTS,
-    NO_KINDS,
-    PROGRAM_RUN,
-    TEXT_CHANGES,
-    OpenKind,
-    is_made,
-)
-from domo_core.policy.models import RightsDraft
-from domo_core.policy.open_catalog import open_kinds
-from domo_core.policy.rights_drafts import Draft, Example, ImaginedNow, Moment, stored_draft
-from domo_core.policy.roles import ROLES, Role
-from domo_core.policy.settings import (
-    DEFAULT_TOOLS_BASE_MB,
-    HEAR_OUTSIDE_KEY,
-    LIFETIME_KEY,
-    SETTING_DEFAULTS,
-    TIME_ZONE_KEY,
-    TOOLS_BASE_KEY,
-    VOICE_GESTURE_KEY,
-    VOICE_UNSURE_KEY,
-    WRITER_SECONDS_KEY,
-    InvalidSetting,
-    validate_setting,
-)
 from domo_core.texts.view import REFERENCE, Texts
 from domo_core.tools.context import InvalidArguments
 
@@ -421,11 +398,6 @@ def describe_rule_change(arguments: JsonObject, texts: Texts) -> str:
             default = SETTING_DEFAULTS[LIFETIME_KEY]
             return texts("policy.change.lifetime.default", duration=_duration(int(default), texts))
         return texts("policy.change.lifetime", duration=_duration(int(value), texts))
-    if key == WRITER_SECONDS_KEY:
-        if value is None:
-            default = SETTING_DEFAULTS[WRITER_SECONDS_KEY]
-            return texts("policy.change.writer_seconds.default", seconds=str(default))
-        return texts("policy.change.writer_seconds", seconds=str(value))
     if key in _SAID_BY_VALUE:
         # How the voice listens, or what is done for a voice he is not sure of: told by what it
         # does, a cleared one by what its default does (the judge reads it too).
@@ -442,7 +414,6 @@ def describe_rule_change(arguments: JsonObject, texts: Texts) -> str:
 _SAID_BY_VALUE: Final[Mapping[str, tuple[str, str]]] = {
     HEAR_OUTSIDE_KEY: ("no", "hear_outside"),
     VOICE_GESTURE_KEY: ("no", "voice_gesture"),
-    VOICE_UNSURE_KEY: ("do", "voice_unsure"),
 }
 
 
@@ -887,312 +858,6 @@ def what_domo_could_not_tell(
     return texts("confirmation.ask_reason", question=shown if question is None else question)
 
 
-# --- a change of rights ---------------------------------------------------------------------------
-
-# The action type whose request is shown with its draft, and the prefix of its target.
-_RIGHTS_APPLY: Final = "rights.apply"
-_DRAFT_TARGET: Final = "draft:"
-_PERSON_PREFIX: Final = "person:"
-
-
-def _fact_words(
-    name: str, kind: str, value: FactValue, names: Mapping[str, str], texts: Texts
-) -> str:
-    """One fact of an example in words: a role by its name, a person by their name (or as someone
-    the code does not know), a guest's stay in days, a yes or no."""
-    if value is None:
-        return texts("rights.example.no_end" if name == "days" else "rights.example.not_set")
-    if kind == "role":
-        return texts(f"household.role.{value}")
-    if kind == "person":
-        person = str(value).removeprefix(_PERSON_PREFIX)
-        return names.get(person) or texts("rights.example.someone")
-    if kind == "boolean":
-        return texts("rights.example.yes" if value else "rights.example.no")
-    if name == "days" and isinstance(value, int):
-        return _duration(value * 24, texts)
-    if name == "state":
-        # Where a record stands, in words (``KeyError`` for a word the catalog lacks).
-        return texts(f"rights.example.state.{value}")
-    if name == "date_from":
-        # Where a date of birth comes from, in words (``catalog.DATE_FROM``).
-        return texts(f"rights.example.date_from.{value}")
-    if name in _RULE_FACTS:
-        return _rule_words(name, str(value), names, texts)
-    return _shown(str(value))
-
-
-# The facts of a rule an owner wrote that is removed (``people.owner_rule_remove``), told in plain
-# words, never as the code's own words.
-_RULE_FACTS: Final = frozenset({"kind", "about", "access", "action_type"})
-_ROLE_PREFIX: Final = "role:"
-
-
-def _rule_words(name: str, value: str, names: Mapping[str, str], texts: Texts) -> str:
-    """A fact of a rule an owner wrote, in words: its kind, whom it is about (a person by their
-    name, a role by its name), its access, and the action it bears on (as the rights name it);
-    ``KeyError`` for a word the texts lack (the example then says the general sentence)."""
-    if name == "kind":
-        return texts(f"rights.example.rule_kind.{value}")
-    if name == "access":
-        return texts(f"rights.example.rule_access.{value or 'none'}")
-    if name == "action_type":
-        if not value:
-            return texts("rights.example.not_set")
-        label = texts(f"household.right.{value}").rstrip(".")
-        return label[:1].lower() + label[1:]
-    if value.startswith(_PERSON_PREFIX):
-        return names.get(value.removeprefix(_PERSON_PREFIX)) or texts("rights.example.someone")
-    if value.startswith(_ROLE_PREFIX):
-        role = value.removeprefix(_ROLE_PREFIX)
-        return texts(f"household.role.{role}") if role in ROLES else _shown(role)
-    return texts(f"rights.example.rule_about.{value}")
-
-
-def describe_example(
-    action_type: str,
-    facts: Mapping[str, FactValue],
-    *,
-    who: str,
-    names: Mapping[str, str],
-    texts: Texts,
-    kinds: Mapping[str, OpenKind] = NO_KINDS,
-) -> str:
-    """The situation of an example, in one sentence of ``texts``: ``who`` (the name of the person
-    who asks) and the action of ``action_type`` with its ``facts`` (``rights.example.<type>``). A
-    person in the facts is told by their name (``names``, by id), or as someone. Facts that do not
-    fit the sentence get the general one (``rights.example.generic``). A kind of the open catalog
-    (``kinds``) is told by its description (``rights.example.made``)."""
-    kind = kinds.get(action_type)
-    if kind is not None:
-        # Its description whole, on one line: Domo wrote it, 300 characters at most.
-        action = " ".join(kind.description.split())
-        return texts("rights.example.made", who=_shown(who), action=action)
-    declared = ACTION_FACTS.get(action_type, {})
-    try:
-        words = {
-            name: _fact_words(name, declared[name], value, names, texts)
-            for name, value in facts.items()
-        }
-        return texts(f"rights.example.{action_type}", who=_shown(who), **words)
-    except (KeyError, IndexError, ValueError):
-        return texts("rights.example.generic", who=_shown(who))
-
-
-def example_situation(
-    example: Example,
-    names: Mapping[str, str],
-    texts: Texts,
-    kinds: Mapping[str, OpenKind] = NO_KINDS,
-    domo: str | None = None,
-) -> str:
-    """The situation of ``example`` in one sentence of ``texts`` (``describe_example``, with the
-    open ``kinds``): who asks is told by their name (``names``, by id), or by their role for an
-    example about a role nobody has yet ("A guest"), or as Domo when he acts on his own (by the
-    name the reader sees for him, ``domo``, when it is given)."""
-    if example.for_domo:
-        # Nobody gave him a name (``DEFAULT_NAME``): the text of the language says it.
-        who = domo if domo and domo != DEFAULT_NAME else texts("rights.example.as_domo")
-    elif example.role is not None:
-        who = texts(f"rights.example.as_role.{example.role}")
-    else:
-        who = names.get(str(example.person_id)) or texts("rights.example.someone")
-    return describe_example(
-        example.action_type, example.facts, who=who, names=names, texts=texts, kinds=kinds
-    )
-
-
-# A name in an expression: what a limit names of the moment is told of it.
-_NAME: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_WINDOWS: Final = ("day", "week", "month")
-_COUNTS: Final = ("people", "invitations")
-
-
-def _counted_words(key: str, count: int, texts: Texts) -> str:
-    """``count`` with the words of ``key`` (``<key>.none``, ``.one`` or ``.many``)."""
-    form = "none" if count == 0 else "one" if count == 1 else "many"
-    return texts(f"{key}.{form}", count=str(count))
-
-
-def _listed(items: list[str], texts: Texts) -> str:
-    """``items`` as one list in words ("1 adult, 2 children and no guest")."""
-    if len(items) == 1:
-        return items[0]
-    return f"{', '.join(items[:-1])} {texts('rights.example.and')} {items[-1]}"
-
-
-def _hour_words(now: ImaginedNow, dated: bool, texts: Texts) -> str:
-    """The hour of an example ("on a Saturday at 22:00"), with its day when ``dated``."""
-    time = texts(
-        "rights.example.time.whole" if now.minute == 0 else "rights.example.time",
-        hour=str(now.hour),
-        minute=f"{now.minute:02d}",
-    )
-    weekday = texts(f"rights.example.weekday.{now.weekday}")
-    if dated and now.date is not None:
-        day = date.fromisoformat(now.date)
-        when = texts(
-            "rights.example.date",
-            day=str(day.day),
-            month=texts(f"rights.example.month.{day.month}"),
-            year=str(day.year),
-        )
-        return texts("rights.example.moment.now.dated", weekday=weekday, date=when, time=time)
-    return texts("rights.example.moment.now", weekday=weekday, time=time)
-
-
-def _household_words(counts: Mapping[Role, int], roles: list[Role], texts: Texts) -> str:
-    return _listed(
-        [
-            _counted_words(f"rights.example.count.{role}", counts.get(role, 0), texts)
-            for role in roles
-        ],
-        texts,
-    )
-
-
-def describe_moment(moment: Moment, limits: Iterable[str], texts: Texts) -> str | None:
-    """The moment of an example in one sentence of ``texts``, or ``None`` when it holds none: its
-    hour, its history and its household, as far as ``limits`` (the expressions of the limits of
-    its type) name them (see the module docstring)."""
-    named = {name for expression in limits for name in _NAME.findall(expression)}
-    parts: list[str] = []
-    if moment.now is not None:
-        parts.append(_hour_words(moment.now, "date" in named, texts))
-    if moment.history is not None:
-        done = {
-            "day": moment.history.day,
-            "week": moment.history.week,
-            "month": moment.history.month,
-        }
-        windows = [w for w in _WINDOWS if w in named] or list(_WINDOWS)
-        parts.extend(
-            _counted_words(f"rights.example.moment.history.{w}", done[w], texts) for w in windows
-        )
-    if moment.people is not None or moment.invitations is not None:
-        roles: list[Role] = [role for role in ROLES if role in named] or list(ROLES)
-        kinds = [kind for kind in _COUNTS if kind in named] or list(_COUNTS)
-        for kind, counts in (("people", moment.people), ("invitations", moment.invitations)):
-            if kind in kinds and counts is not None:
-                words = _household_words(counts, roles, texts)
-                parts.append(texts(f"rights.example.moment.{kind}", counts=words))
-    if not parts:
-        return None
-    sentence = "; ".join(parts)
-    return texts("rights.example.moment", parts=sentence[:1].upper() + sentence[1:])
-
-
-def example_moment(example: Example, draft: Draft, texts: Texts) -> str | None:
-    """The moment ``example`` of ``draft`` was worked out at, in one sentence of ``texts``
-    (``describe_moment``, with the limits of the draft's changes of its type), or ``None``."""
-    limits = [
-        change.limit_expression
-        for change in draft.changes
-        if not change.remove
-        and change.limit_expression is not None
-        and change.action_type == example.action_type
-    ]
-    return describe_moment(example.moment, limits, texts)
-
-
-@dataclass(frozen=True)
-class ExampleLine:
-    """An example as a card shows it: the situation, what happens, and the moment it was worked
-    out at, if the owner reads one (``example_moment``)."""
-
-    situation: str
-    outcome: str
-    moment: str | None = None
-
-
-@dataclass(frozen=True)
-class DraftLines:
-    """A draft of rights as a card shows it: the summary of each right, and each example."""
-
-    summaries: tuple[str, ...]
-    examples: tuple[ExampleLine, ...]
-
-
-def describe_rights_draft(
-    content: object, texts: Texts, kinds: Mapping[str, OpenKind] = NO_KINDS, domo: str | None = None
-) -> DraftLines | None:
-    """The stored ``content`` of a draft (``rights_drafts.draft_as_json``) in ``texts``, with the
-    open ``kinds`` its examples may be about, or ``None`` when it does not read back."""
-    try:
-        stored = stored_draft(content)
-    except ValueError:
-        return None
-    names = stored.names
-    return DraftLines(
-        summaries=tuple(change.summary for change in stored.draft.changes),
-        examples=tuple(
-            ExampleLine(
-                situation=example_situation(example, names, texts, kinds, domo),
-                outcome=texts(f"rights.example.outcome.{example.expected}"),
-                moment=example_moment(example, stored.draft, texts),
-            )
-            for example in stored.draft.examples
-        ),
-    )
-
-
-def _draft_in(action: Mapping[str, object] | None) -> uuid.UUID | None:
-    """The draft a stored change of rights (``rights.apply``) applies, from its action's target;
-    ``None`` for any other action."""
-    if action is None:
-        return None
-    target = action.get("target")
-    if action.get("action_type") != _RIGHTS_APPLY or not isinstance(target, str):
-        return None
-    try:
-        return uuid.UUID(target.removeprefix(_DRAFT_TARGET))
-    except ValueError:
-        return None
-
-
-def draft_of(c: Confirmation) -> uuid.UUID | None:
-    """The draft a change of rights (``rights.apply``) applies, from its stored action's target;
-    ``None`` for any other request."""
-    return _draft_in(c.action)
-
-
-async def _drafts_by_id(
-    session: AsyncSession, draft_ids: Iterable[uuid.UUID], texts: Texts, domo: str | None = None
-) -> dict[uuid.UUID, DraftLines]:
-    """These drafts, by draft id, in ``texts`` (those that do not read back are left out), with
-    the kinds of the open catalog as they are now (``open_kinds``)."""
-    wanted = set(draft_ids)
-    if not wanted:
-        return {}
-    result = await session.execute(
-        select(RightsDraft.id, RightsDraft.content).where(RightsDraft.id.in_(wanted))
-    )
-    kinds = await open_kinds(session)
-    lines: dict[uuid.UUID, DraftLines] = {}
-    for draft_id, content in result.all():
-        shown = describe_rights_draft(content, texts, kinds, domo)
-        if shown is not None:
-            lines[draft_id] = shown
-    return lines
-
-
-async def draft_lines_of(
-    session: AsyncSession,
-    requests: Iterable[Confirmation],
-    texts: Texts,
-    domo: str | None = None,
-) -> dict[uuid.UUID, DraftLines]:
-    """The drafts of the changes of rights among ``requests``, by request id, in ``texts``
-    (``domo``: the name the reader sees for him, in the examples about him)."""
-    wanted = {c.id: draft for c in requests if (draft := draft_of(c)) is not None}
-    drafts = await _drafts_by_id(session, wanted.values(), texts, domo)
-    return {
-        request_id: drafts[draft_id]
-        for request_id, draft_id in wanted.items()
-        if draft_id in drafts
-    }
-
-
 # --- a change of the list of successors -----------------------------------------------------------
 
 # The action type whose request is shown with the list before and after.
@@ -1268,7 +933,6 @@ class StepLine:
     checked_in_turn: bool
     state: str
     action_type: str
-    draft: DraftLines | None = None
     successors: SuccessorLines | None = None
     maybe_done: bool = False
     button: StepButton | None = None
@@ -1349,9 +1013,9 @@ async def step_lines_of(
     session: AsyncSession, requests: Iterable[Confirmation], texts: Texts, now: datetime
 ) -> dict[uuid.UUID, tuple[StepLine, ...]]:
     """The steps of the chains among ``requests``, by request id, in order, in ``texts`` (a
-    request that is no chain has none), each with the draft of a change of rights and, for a
-    change of the list of successors still to be done in a chain that waits, the list now (read at
-    ``now``) and as it would be. Reads only."""
+    request that is no chain has none), each, for a change of the list of successors still to be
+    done in a chain that waits, with the list now (read at ``now``) and as it would be. Reads
+    only."""
     chains = {c.id: c for c in requests if c.chain_basis is not None}
     if not chains:
         return {}
@@ -1362,13 +1026,9 @@ async def step_lines_of(
         .execution_options(populate_existing=True)
     )
     steps = list(result.scalars())
-    drafts = await _drafts_by_id(
-        session, (d for step in steps if (d := _draft_in(step.action)) is not None), texts
-    )
     before: str | None = None
     lines: dict[uuid.UUID, list[StepLine]] = {}
     for step in steps:
-        draft = _draft_in(step.action)
         successors: SuccessorLines | None = None
         if (
             step.action_type == _SUCCESSORS_SET
@@ -1385,7 +1045,6 @@ async def step_lines_of(
                 checked_in_turn=step.action is None,
                 state=step.status,
                 action_type=step.action_type,
-                draft=None if draft is None else drafts.get(draft),
                 successors=successors,
                 maybe_done=maybe_done(step),
                 button=(

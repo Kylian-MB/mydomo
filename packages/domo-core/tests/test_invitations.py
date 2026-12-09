@@ -22,10 +22,12 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from chat_support import Card, dump, live_http_client, status_of
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person, WebSession
 from domo_core.accounts.sessions import SESSION_COOKIE
 from domo_core.accounts.throttle import MAX_FAILED_ATTEMPTS, WINDOW
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.channels.page.cards import action_card
 from domo_core.conversation.visits import what_is_new
 from domo_core.household.models import Invitation
@@ -42,8 +44,6 @@ from domo_core.household.service import (
     reveal_link,
 )
 from domo_core.llm.types import ToolCall
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.roles import Actor
 from domo_core.proofs.service import means_of
 from domo_core.texts.view import CatalogTexts
 from domo_core.tools.context import InvalidArguments, ToolContext
@@ -52,6 +52,7 @@ from domo_core.web.deps import get_clock
 from domo_core.web.templating import create_templates, render_fragment
 from fakes import FakeChatModel
 from sqlalchemy import func, select, text, update
+from support_batch1 import ASK, judged_for
 from web_support import (
     audit_entries,
     house_reads,
@@ -86,6 +87,25 @@ async def join(client, token: str, username: str = "alex", password: str = PASSP
 def plain(fragment: str) -> str:
     """What a person reads in a page or a fragment."""
     return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
+
+
+def done_card(reply) -> Card:
+    """The card of an action done at once, as the reply carried it (with the link it shows): the
+    owner's own invitation goes at once (natural access, design of step 3)."""
+    assert reply.actions[-1] == {"tool": "household_invite", "status": "done"}, reply
+    token = _LINK.search(reply.cards_html)
+    return Card(
+        id=reply.message_id,
+        status="done",
+        html=reply.cards_html,
+        invitation_token=token.group(1) if token else None,
+    )
+
+
+async def asks_the_owner_first(lock_access, adult: Person):
+    """The owner's "ask me first" on the adult's invitations: they wait for his yes (what an
+    owner's right with the owner as approver was)."""
+    return await lock_access("household.invite", person=adult, ask_me_first=True)
 
 
 # --- the brief's tests ---------------------------------------------------------------------------
@@ -133,7 +153,7 @@ async def test_invitation_token_never_reaches_the_model(owner_chat, caplog, audi
         ]
     )
     owner_chat.use_model(model)
-    card = await owner_chat.confirm_last(await owner_chat.say("invite Alex"))
+    card = done_card(await owner_chat.say("invite Alex"))
     token = card.invitation_token
     assert token
     assert token not in json.dumps([dump(m) for call in model.calls for m in call.messages])
@@ -155,14 +175,14 @@ async def test_the_link_is_kept_nowhere_and_never_told_to_the_model(
             ]
         )
     )
-    card = await owner_chat.confirm_last(await owner_chat.say("invite Alex"))
+    card = done_card(await owner_chat.say("invite Alex"))
     token = card.invitation_token
-    assert card.status == "executed" and token
+    assert token
     # A later turn: the model is shown the history, with what came of the invitation.
     await owner_chat.say("merci")
     calls = owner_chat.server.calls
     later = json.dumps([dump(m) for m in calls[-1].messages], ensure_ascii=False)
-    assert "[action household.invite: done]" in later
+    assert "[action household.invite: done" in later
     everything_sent = json.dumps(
         [[call.system, [dump(m) for m in call.messages]] for call in calls], ensure_ascii=False
     )
@@ -176,11 +196,11 @@ async def test_the_link_is_kept_nowhere_and_never_told_to_the_model(
 
 
 async def test_the_owner_is_shown_the_link_as_a_link_with_its_end(owner_chat):  # R67
-    reply = await owner_chat.say_with_tool(
-        "household_invite", {"display_name": "Alex", "role": "adult"}
+    card = done_card(
+        await owner_chat.say_with_tool(
+            "household_invite", {"display_name": "Alex", "role": "adult"}
+        )
     )
-    assert reply.actions == [{"tool": "household_invite", "status": "waiting"}]
-    card = await owner_chat.confirm_last(reply)
     link = f"{owner_chat.server.base_url}/invite/{card.invitation_token}"
     assert f'<a class="action-link" href="{link}">' in card.html
     async with owner_chat.server.session_factory() as reader:
@@ -192,8 +212,15 @@ async def test_the_owner_is_shown_the_link_as_a_link_with_its_end(owner_chat):  
     assert t("action.card.once.household.invite", "en", name="Alex") in plain(card.html)
 
 
-async def test_a_link_confirmed_in_words_is_shown_in_the_answer_only(owner_chat, stored_text):
-    await owner_chat.say_with_tool("household_invite", {"display_name": "Alex", "role": "child"})
+async def test_a_link_confirmed_in_words_is_shown_in_the_answer_only(
+    owner_chat, stored_text, session_factory
+):
+    # The owner's own invitation waits only when the judge asks (a condition in words on it).
+    await judged_for(session_factory, owner_chat.person, "household.invite")
+    waiting = await owner_chat.say_with_tool(
+        "household_invite", {"display_name": "Alex", "role": "child"}, judge=ASK
+    )
+    assert waiting.actions == [{"tool": "household_invite", "status": "waiting"}]
     answer = await owner_chat.say("oui")
     token = Card.read(answer.cards_html, answer.message_id).invitation_token
     assert token
@@ -202,7 +229,7 @@ async def test_a_link_confirmed_in_words_is_shown_in_the_answer_only(owner_chat,
 
 
 async def test_the_link_shown_to_the_owner_lets_the_invitee_join(owner_chat):
-    card = await owner_chat.confirm_last(
+    card = done_card(
         await owner_chat.say_with_tool(
             "household_invite", {"display_name": "Alex", "role": "guest", "guest_days": 3}
         )
@@ -232,11 +259,11 @@ async def only_invitation(session_factory) -> Invitation:
 
 
 async def test_the_one_whose_link_the_owner_was_shown_is_told_why_and_has_news(
-    owner_chat, adult_chat, grant, session_factory
+    owner_chat, adult_chat, lock_access, session_factory
 ):
     """The owner asks to see the link that waits for Alex (the owner's answer of 2026-11-27):
     Alex's button then says that the owner was shown it, and Alex has news of it."""
-    await grant("household.invite", person=adult_chat.person, access="allow", approver="owner")
+    await asks_the_owner_first(lock_access, adult_chat.person)
     reply = await adult_chat.say_with_tool(
         "household_invite", {"display_name": "Dana", "role": "adult"}
     )
@@ -260,12 +287,12 @@ async def test_the_one_whose_link_the_owner_was_shown_is_told_why_and_has_news(
 
 
 async def test_an_invitation_someone_else_said_yes_to_shows_its_link_to_the_one_who_asked(
-    owner_chat, adult_chat, grant, session_factory, stored_text, audit_dump, last_audit_entry
+    owner_chat, adult_chat, lock_access, session_factory, stored_text, audit_dump, last_audit_entry
 ):
-    """Alex may invite, and the owner says yes: Alex wants to send the link, so the yes makes the
-    invitation without a token, and Alex's card has a button that makes the token and shows it,
-    once, to Alex alone."""
-    await grant("household.invite", person=adult_chat.person, access="allow", approver="owner")
+    """Alex asks to invite, and the owner says yes (his "ask me first"): Alex wants to send the
+    link, so the yes makes the invitation without a token, and Alex's card has a button that makes
+    the token and shows it, once, to Alex alone."""
+    await asks_the_owner_first(lock_access, adult_chat.person)
     reply = await adult_chat.say_with_tool(
         "household_invite", {"display_name": "Dana", "role": "adult"}
     )
@@ -321,24 +348,29 @@ async def test_an_invitation_someone_else_said_yes_to_shows_its_link_to_the_one_
     assert (await adult_chat.post(link_url)).status_code == 410
 
 
-async def test_an_adult_invites_by_the_owner_s_right_and_someone_else_after_the_owners_yes(
-    owner_chat, adult_chat, live_owner_client, session_factory, grant
-):
-    """Inviting is in no role (ruling 14): an adult's own call is refused, and the assistant invites
-    in his own name, or the owner opens it to that adult by a right. With it, their child at once,
-    and someone Domo judged the owner should agree to first (``owner_first``) after the owner's
-    yes, who reads who asks, whom and with what role. The link is then the adult's."""
+async def test_an_adult_invites_after_the_judge_or_by_the_owner_s_grant(adult_chat, give_access):
+    """Inviting is in no role (design of step 3, part 3.5): an adult asks, and the judge weighs
+    it (his no refuses it); the owner's grant on inviting lets their call go at once."""
     refused = await adult_chat.say_with_tool(
-        "household_invite", {"display_name": "Paul", "role": "child"}, judge="do"
+        "household_invite", {"display_name": "Paul", "role": "child"}, judge="do_not: ask first"
     )
-    assert refused.actions == [
-        {"tool": "household_invite", "status": "refused", "reason": "not_allowed"}
-    ]
-    await grant("household.invite", person=adult_chat.person, access="allow")
+    assert refused.actions == [{"tool": "household_invite", "status": "refused", "reason": "judge"}]
+    await give_access("household.invite", person=adult_chat.person)
     child = await adult_chat.say_with_tool(
-        "household_invite", {"display_name": "Paul", "role": "child"}, judge="do"
+        "household_invite", {"display_name": "Paul", "role": "child"}, judge="do_not: never asked"
     )
     assert child.actions == [{"tool": "household_invite", "status": "done"}]
+
+
+# The assistant's "the owner agrees first" on an invitation (``owner_first``) is read by access
+# again (ledger R66): what would go waits for the owner's yes.
+async def test_someone_domo_judged_the_owner_should_agree_to_waits_for_the_owners_yes(
+    owner_chat, adult_chat, live_owner_client, session_factory, give_access
+):
+    """With the grant, someone Domo judged the owner should agree to first (``owner_first``)
+    waits for the owner's yes, who reads who asks, whom and with what role. The link is then the
+    adult's."""
+    await give_access("household.invite", person=adult_chat.person)
     reply = await adult_chat.say_with_tool(
         "household_invite", {"display_name": "Sam", "role": "adult", "owner_first": True}
     )
@@ -360,10 +392,13 @@ async def test_an_adult_invites_by_the_owner_s_right_and_someone_else_after_the_
     assert f'hx-post="/invitations/{sam.id}/link"' in (await adult_chat.get("/chat")).text
 
 
-async def test_a_self_approved_invitation_shows_its_link_at_once_as_before(
-    owner_chat, adult_chat, grant, session_factory
+async def test_an_invitation_that_goes_at_once_shows_its_link_at_once(
+    owner_chat, adult_chat, session_factory, give_access
 ):
-    card = await owner_chat.confirm_last(
+    # Review-3 X11: nobody says yes to their own invitation any more (W2: an adult's own yes no
+    # longer answers for the house, and the owner's typed invitation goes at once): what is left
+    # of "as before" is that the one who invites sees the link at once, on the card of the act.
+    card = done_card(
         await owner_chat.say_with_tool(
             "household_invite", {"display_name": "Dana", "role": "adult"}
         )
@@ -371,9 +406,11 @@ async def test_a_self_approved_invitation_shows_its_link_at_once_as_before(
     assert card.invitation_token and "/invitations/" not in card.html
     assert (await only_invitation(session_factory)).token_hash == hash_token(card.invitation_token)
 
-    # Whoever asks and says yes themselves is shown the link at once, owner or not.
-    await grant("household.invite", person=adult_chat.person, access="allow")
-    card = await adult_chat.confirm_last(
+    # Whoever invites is shown the link at once, owner or not. Inviting is the house's: an adult
+    # answers for it only with a key the owner gave (review W2: their own yes no longer does), and
+    # with it the invitation goes at once.
+    await give_access("household.invite", person=adult_chat.person)
+    card = done_card(
         await adult_chat.say_with_tool("household_invite", {"display_name": "Eli", "role": "child"})
     )
     assert card.invitation_token and "/invitations/" not in card.html
@@ -638,9 +675,9 @@ async def test_the_link_route_answers_404_for_what_is_not_the_persons_invitation
 
 
 async def test_a_cancelled_invitation_answers_410_to_the_one_who_made_it(
-    owner_chat, adult_chat, grant, session_factory
+    owner_chat, adult_chat, lock_access, session_factory
 ):
-    await grant("household.invite", person=adult_chat.person, access="allow", approver="owner")
+    await asks_the_owner_first(lock_access, adult_chat.person)
     reply = await adult_chat.say_with_tool(
         "household_invite", {"display_name": "Dana", "role": "adult"}
     )

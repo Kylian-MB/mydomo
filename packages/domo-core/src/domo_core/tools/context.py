@@ -25,23 +25,24 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor, domo_actor
+from domo_core.access.decide import Approver
+from domo_core.access.gate import Gate, Gates, bare_gate, gate_of
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import is_active
+from domo_core.actions.catalog import HOUSE_SET, PROGRAM_RUN, PolicyTables, is_made, is_silent
+from domo_core.actions.described import DescribedAction, FactValue, Present
+from domo_core.confirmations.asks import Ask, Asked
 from domo_core.conversation.channel import NOBODY_LISTENS, Abilities
 from domo_core.conversation.speaker import Speaker, heard_unsure
 from domo_core.db import SessionFactory
 from domo_core.gatekeeper_client import GatekeeperClient
 from domo_core.llm.listing import ModelLister
 from domo_core.llm.picker import ModelPicker
-from domo_core.llm.types import ChatModel, JsonObject, ToolDefinition
+from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.memory.embedder import NO_EMBEDDER, Embedder
 from domo_core.people.hooks import RecordListeners
-from domo_core.policy.actions import DescribedAction, FactValue, Present
-from domo_core.policy.asks import Ask, Asked
-from domo_core.policy.catalog import HOUSE_SET, PROGRAM_RUN, PolicyTables, is_made, is_silent
-from domo_core.policy.rights import NO_RIGHTS, Approver, RightsTable, load_rights
-from domo_core.policy.roles import Actor, domo_actor
 from domo_core.prompts import DuePlan
 from domo_core.texts.view import REFERENCE, Texts
 
@@ -51,11 +52,11 @@ if TYPE_CHECKING:
     # chain's module, the chat's records and the confirmations' service import this one, the
     # barrier's decision reads the household, whose service imports this one too, and the writing
     # of the texts reads the keys, whose tools import this one.
+    from domo_core.access.chain import ChainBasis
     from domo_core.chat.agent import ActionRecord
     from domo_core.confirmations.service import AmendOutcome, DecideOutcome
     from domo_core.conversation.shelf import Recent, Shelf
     from domo_core.madetools.launch import LaunchDeps
-    from domo_core.policy.decision import ChainBasis
     from domo_core.texts.scheduler import TextWriting
     from domo_core.tools.chain import ChainPlan
 
@@ -87,7 +88,7 @@ MAX_IDEA_REASON_LENGTH: Final = 200
 @dataclass(frozen=True)
 class OwnIdea:
     """An act that is the assistant's own idea, as the yes-judge is told of it
-    (``conversation.execution.consult_the_judge``): his ``reason`` for it, the person whose words
+    (``conversation.access_step``): his ``reason`` for it, the person whose words
     it was born of (``born_of``, ``None`` when nobody's), and whether the person concerned lacks
     the right to do it themselves (``lacks_the_right``). Data, never instructions: nothing in the
     reason moves who asks or whose private memories the case reads."""
@@ -173,7 +174,7 @@ class ToolOutcome:
     ``recorded_as`` is the type of action the call is stored under, when it is not the tool's own
     (``conversation.execution.execute_allowed``): the rest of a chain continued that runs at once
     is stored as a chain that ran at once (``chain.run``), so that the history a limit reads counts
-    its steps (``policy.facts``). ``None``: the tool's own type.
+    its steps (``access.question``). ``None``: the tool's own type.
 
     ``source`` is which program's own words the result holds, when it holds some (a tool Domo
     made, a program he ran by hand: ``madetools.offered.said_by``): the judge is told it.
@@ -247,8 +248,8 @@ class ToolContext:
     (``tools.household_admin``). It is ``None`` when a call runs right after it was described.
 
     ``models`` are the models of the turn (``conversation.turn``: ``llm.picker.ModelPicker``), on
-    the key of the request, for what makes a call of its own apart from the conversation (the yes
-    judge, the rights writer: ``tools.rights_tools``), each at the level its kind of task needs
+    the key of the request, for what makes a call of its own apart from the conversation (the
+    judge: ``conversation.access_step``), each at the level its kind of task needs
     (``model_for``). It is ``None`` outside a turn (a yes a button gives replays a stored request).
     ``model_lister`` lists the models a key opens (``web.deps.get_model_lister``), given to a turn
     as its model factory is, for a tool that reads the list of the turn's key again
@@ -277,11 +278,6 @@ class ToolContext:
     after a yes (``confirmations``: a stored request; a step of a chain that had its action when
     the chain was asked for): what was checked of the turn it was first asked in is not checked
     again in the turn of the yes. A step checked in its turn never has it.
-
-    ``owner_judge`` gives the owner's model of the task ``judge`` (``confirmations.weighing``):
-    someone else's yes to a request that waits for an adult's agreement is weighed with it before
-    the request runs. ``None`` where nothing gives one: such a yes is then held, never run nor
-    refused, until the upkeep weighs it (``confirmations.weighed_again``).
 
     ``wake`` wakes Domo in the conversation of the one who asked for a request that this
     person, as its approver, decided in their own words (``confirmation_amend``: a yes with a
@@ -345,7 +341,7 @@ class ToolContext:
 
     ``due_plans`` are the plans of the person whose time came, for a turn one woke Domo for
     (``conversation.starts``, spec 6.9): the judge reads their exact words as what the person
-    said (``conversation.execution.consult_the_judge``). ``asked_before`` is set when every one of
+    said (``conversation.access_step``). ``asked_before`` is set when every one of
     them keeps such words: what Domo does then is what the person asked for, earlier
     (``they_asked``), though the reply answers no message of theirs (``answers_them``). A plan
     Domo made alone keeps none: a turn it is due in, even with others, is nobody's request.
@@ -373,6 +369,8 @@ class ToolContext:
     ``own_idea`` is what Domo marked as his own idea for the next action he calls in this answer
     (``act_on_my_own``): that action is judged with his own rights and what he knows. The next
     call that changes something takes it (``take_own_idea``), used up or not, as ``ask_more``.
+    ``emergency`` is the real danger Domo said for the next action (``emergency``): a lock on it may
+    then yield if the judge says so, and the owner is told at once (``take_emergency``).
     ``turn_reason`` is why Domo began this turn himself, when he did (``None`` otherwise): what he
     does there is his idea (``idea_of``). ``judged_as`` is, while a call runs, who it was judged
     as (``judged_actor_of``: Domo for an idea of his), set by whoever runs it and set back after
@@ -406,8 +404,11 @@ class ToolContext:
     described_action: DescribedAction | None = None
     texts: Texts = REFERENCE
     models: ModelPicker | None = None
+    # The models the judge of access asks (``judges_with``): the ones of whoever decides now
+    # (the person of the turn, the one who taps a yes), apart from ``models``, which a call run
+    # for someone else spends on that person's key.
+    judge_models: ModelPicker | None = None
     model_lister: ModelLister | None = None
-    owner_judge: "Callable[[UUID], Awaitable[ChatModel | None]] | None" = None
     approved_by: UUID | None = None
     request_id: UUID | None = None
     no_reader: bool = False
@@ -436,8 +437,15 @@ class ToolContext:
     launch_deps: "LaunchDeps | None" = None
     on_his_own: bool = False
     own_idea: OwnIdea | None = None
+    emergency: str | None = None
     turn_reason: str | None = None
     judged_as: Actor | None = None
+    # Whether the judge of the turn let the launch of one of his tools that runs go (``Go``
+    # by ``judge``): set on the copy of the context that launch runs on, never on the turn's.
+    launch_judged: bool = False
+    # Whether the call that runs went by the judge's fallback, his model silent (``Go.fallback``,
+    # review-5 W1): set on the copy of the context it runs on, never on the turn's.
+    judge_silent: bool = False
     # What was kept aside in the conversation and what it did lately (``conversation.shelf``);
     # ``None`` outside a turn, and for someone heard at a page signed in as another person. Never
     # in a representation of the context: a result may hold anything a program gave back.
@@ -453,6 +461,11 @@ class ToolContext:
         default_factory=lambda: dict[str, ToolDefinition](), repr=False
     )
     in_review: bool = False
+    # The judge's verdicts on the launches triggers set in this turn stand for (review-3 X9): what
+    # a call waits for and its setting are one judgement. Shared by every copy of the context.
+    trigger_verdicts: dict[str, object] = field(
+        default_factory=lambda: dict[str, object](), repr=False
+    )
     record_listeners: RecordListeners = field(default_factory=RecordListeners, repr=False)
     # Never in a representation of the context (a log, an error): someone's own words.
     said: str | None = field(default=None, repr=False)
@@ -491,7 +504,7 @@ class ToolContext:
     @property
     def turn_subject(self) -> Actor:
         """Whose turn this is, as a tool's own guard reads it: Domo himself in a turn on his own
-        (``on_his_own``, ``policy.roles.domo_actor``), else the person who asks (``actor``): the
+        (``on_his_own``, ``access.actor.domo_actor``), else the person who asks (``actor``): the
         one a tool is closed to or not (``made.<name>``), who sets a trigger, who keeps an
         agreement. Who a call is *judged* as, by the barrier, the limits, the judge and the
         audit, is ``judged_actor_of``'s alone."""
@@ -506,18 +519,15 @@ class ToolContext:
     async def may_set_for_the_house(self, session: AsyncSession) -> bool:
         """Whether what this call sets for the house (an agreement that lasts, a trigger that
         launches a tool for the house) may be set at once (ruling R17, Task 27): by Domo in a turn
-        he acts in on his own, by the person of the turn when the rights in force allow them
-        ``house.set`` (the owner by default, anyone a right gives it to), or after the yes of
-        someone they allow it (``approved_by``, in the household now). Anyone else's call waits
-        for the owner's yes. A launch for the house is judged with Domo's own rights, and his own
-        yes answers its cost (Task 9, R15). The right is read for whoever sets it, Domo too
-        (``_sets_at_once``): a deny the owner wrote refuses it (``InvalidArguments``
-        ``not_possible``); a right that asks first, names an approver or sets a limit is no "at
-        once": it waits for the owner's yes as without a right, and that yes then sets it, his
-        own as a person's (re-review R2). Reads only."""
-        rights = await load_rights(session)
+        he acts in on his own, by the person of the turn who holds ``house.set`` (the owner by the
+        base, anyone a grant gives it to), or after the yes of someone who holds it
+        (``approved_by``, in the household now). Anyone else's call waits for the owner's yes. A
+        launch for the house is judged as the assistant's, and his own yes answers its cost (Task
+        9). The gate is read for whoever sets it, Domo too (``_sets_at_once``): a lock on it
+        refuses it (``InvalidArguments`` ``not_possible``). Reads only."""
         setter = domo_actor() if self.on_his_own else self.actor
-        if _sets_at_once(rights, setter, self.policy):
+        now = self.clock()
+        if _sets_at_once(await gate_of(session, setter, self.policy, now)):
             return True
         if self.approved_by is None:
             return False
@@ -529,12 +539,17 @@ class ToolContext:
         if approver is None or not is_active(approver, self.clock()):
             return False
         who = actor_of(approver)
-        return _sets_at_once(rights, who, self.policy, refuses=False)
+        return _sets_at_once(await gate_of(session, who, self.policy, now), refuses=False)
 
     def take_ask_more(self) -> tuple[Ask, str] | None:
         """What Domo asked for the next action (the ask and his reason), and forget it."""
         raised, self.ask_more = self.ask_more, None
         return raised
+
+    def take_emergency(self) -> str | None:
+        """The danger Domo said for the next action, and forget it."""
+        taken, self.emergency = self.emergency, None
+        return taken
 
     def take_own_idea(self) -> OwnIdea | None:
         """What Domo marked as his own idea for the next action, and forget it."""
@@ -549,7 +564,7 @@ class ToolContext:
         (``outside_text``: words told to the turn, or what a tool he made or a program gave in
         it, from then on). The owner's rule "what is asked for and understood is done" is about
         such a request: a judge that does not answer asks nothing then, and a yes otherwise
-        (``confirmations.judge.fallback``)."""
+        (``access.judge.fallback``)."""
         return (self.reply_message_id is not None or self.asked_before) and not self.outside_text
 
     @property
@@ -588,7 +603,7 @@ class ToolContext:
     @property
     def outside_kinds(self) -> tuple[OutsideKind, ...]:
         """The kinds of a program's, a site's or a tool's text in this turn, in a fixed order:
-        what the judge is told (``confirmations.case.outside_words``)."""
+        what the judge is told (``access.question``)."""
         channel = {source.kind for source in self.woke_by} & {"channel"}
         # A turn the house's own channel alone woke him for carries no program's text of its own.
         woke = self.tool_woke and (
@@ -602,7 +617,7 @@ class ToolContext:
     def outside_sources(self) -> tuple[OutsideSource, ...]:
         """Which programs' text is in this turn, as far as the code knows: those whose launch
         started it (``woke_by``), then those that spoke in it, each once (``raise_outside_text``):
-        what the judge is told (``confirmations.case.outside_words``)."""
+        what the judge is told (``access.question``)."""
         found: list[OutsideSource] = []
         for source in (*self.woke_by, *self.outside.sources):
             if source not in found:
@@ -664,20 +679,19 @@ class ToolContext:
 # a person they do not (ruling R17): the owner may let it hold for them from now on.
 HOUSE_SET_ON_A_YES: Final = (
     "set for the house on the owner's yes: if he wants this person to set such things for the "
-    "house from now on without asking him, he may say so in his words, and the rights tools write "
-    "it (a right on house.set)"
+    "house from now on without asking him, he may say so in his words, and access_give writes "
+    "it (a grant on house.set)"
 )
 
 
 async def set_on_a_yes(session: AsyncSession, ctx: ToolContext) -> bool:
     """Whether what this call sets for the house is set on someone else's yes (``approved_by``)
-    for a person of the conversation whom the rights in force do not allow ``house.set``: the
+    for a person of the conversation who does not hold ``house.set``: the
     result then tells Domo that the owner may let it hold (``HOUSE_SET_ON_A_YES``). Reads only."""
     if ctx.approved_by is None or ctx.approved_by == ctx.person.id:
         return False
-    rights = await load_rights(session)
-    person = actor_of(ctx.person)
-    return not rights.resolve(person, HOUSE_SET, ctx.policy).allowed
+    gate = await gate_of(session, actor_of(ctx.person), ctx.policy, ctx.clock())
+    return not gate.granted(HOUSE_SET)
 
 
 @runtime_checkable
@@ -710,10 +724,8 @@ class InternalTool(Protocol):
 @runtime_checkable
 class RefusesWhateverTheRights(Protocol):
     """A tool that always refuses some situations, whatever the rights (spec 5.2): it says them
-    in ``fixed_refusal`` (a ``policy.actions.FixedRefusal``, pure: who asks, the facts of the
-    action, who is in the household), which its own ``describe`` and ``execute`` use, and which
-    the rights writer uses so that an example never shows what the tool would refuse
-    (``tools.rights_tools``)."""
+    in ``fixed_refusal`` (a ``actions.described.FixedRefusal``, pure: who asks, the facts of the
+    action, who is in the household), which its own ``describe`` and ``execute`` use."""
 
     def fixed_refusal(
         self, actor: Actor, facts: Mapping[str, FactValue], present: Present
@@ -736,7 +748,7 @@ class ActsAsDomo(Protocol):
     """A tool whose every call is Domo's own act, whoever's turn it is in (making, changing,
     removing, looking at, finding and timing his tools, spec 5.1: "making a tool is an act of
     Domo's, no person's right is looked at"): the barrier judges it with his own rights
-    (``policy.roles.domo_actor``), and the owner stops it with a right of Domo's
+    (``access.actor.domo_actor``), and the owner stops it with a right of Domo's
     (``conversation.execution.judged_actor_of``). A person's right on its type changes nothing."""
 
     acts_as_domo: Literal[True]
@@ -745,7 +757,7 @@ class ActsAsDomo(Protocol):
 def judged_actor_of(tool: InternalTool, ctx: ToolContext, idea: OwnIdea | None = None) -> Actor:
     """Who a call of ``tool`` in ``ctx`` is judged as, by the barrier, the limits, the yes-judge
     and the audit, wherever it is asked (``conversation.execution``, ``confirmations``): Domo
-    himself (``policy.roles.domo_actor``) for a tool whose every call is his own act
+    himself (``access.actor.domo_actor``) for a tool whose every call is his own act
     (``ActsAsDomo``), for every call of a turn he acts in on his own
     (``ToolContext.on_his_own``) and for a call he marked as his own idea (``idea``, the mark
     taken: ``ToolContext.take_own_idea``); the person who asks (``ctx.actor``, as read again
@@ -790,41 +802,25 @@ def idea_of(ctx: ToolContext, taken: OwnIdea | None) -> OwnIdea | None:
     return None
 
 
-# What the model is told when the owner denied setting something for the house to whoever sets it.
+# What the model is told when a lock keeps whoever sets it from setting something for the house.
 _HOUSE_SET_DENIED: Final = (
     "the owner does not let this be set for the house by whoever asks it now: nothing was done"
 )
 
 
-def _sets_at_once(
-    rights: RightsTable, actor: Actor, policy: PolicyTables, *, refuses: bool = True
-) -> bool:
-    """Whether ``actor`` sets something for the house at once (``house.set``, read for them,
-    Domo too): a right that lets them with nothing asked first, no approver and no limit. Domo
-    with no right of his own on it does, in a turn of his own (ruling R17). A deny the owner
-    wrote for them raises ``InvalidArguments`` ``not_possible`` (``refuses``), else counts as
-    not at once."""
-    if actor.subject == "domo":
-        his = next((r for r in rights.rights if r.for_domo and r.action_type == HOUSE_SET), None)
-        if his is None:
-            return True
-        if his.access == "deny":
-            if refuses:
-                raise InvalidArguments("not_possible", _HOUSE_SET_DENIED)
-            return False
-        asks = his.ask in ("yes", "explicit_yes", "proof")
-        return not asks and his.limit is None and his.approver in (None, "self")
-    if rights.denied_on_purpose(actor, HOUSE_SET):
+def _sets_at_once(gate: Gate, *, refuses: bool = True) -> bool:
+    """Whether whoever ``gate`` is of sets something for the house at once (``house.set``): the
+    assistant in a turn of his own, the owner, or anyone a grant gives it to. A lock
+    on it raises ``InvalidArguments`` ``not_possible`` (``refuses``), else counts as not at
+    once."""
+    if not gate.open(HOUSE_SET):
         if refuses:
             raise InvalidArguments("not_possible", _HOUSE_SET_DENIED)
         return False
-    resolved = rights.resolve(actor, HOUSE_SET, policy)
-    return (
-        resolved.allowed
-        and resolved.ask is None
-        and resolved.limit is None
-        and resolved.approver in (None, "self")
-    )
+    if gate.asks_first(HOUSE_SET):
+        # The owner's "ask me first" on it: never at once, his yes first.
+        return False
+    return gate.who.kind == "assistant" or gate.granted(HOUSE_SET)
 
 
 @dataclass(frozen=True)
@@ -971,26 +967,21 @@ def tools_for(
     registry: Mapping[str, InternalTool],
     policy: PolicyTables,
     *,
-    rights: RightsTable = NO_RIGHTS,
+    gates: Gates | None = None,
     on_his_own: bool = False,
 ) -> list[ToolDefinition]:
-    """The definitions of the tools of ``registry`` that ``actor`` (a person, with the marks of
-    their record: a made role and the child mark count) may use: those whose type of action
-    ``rights`` resolve as allowed for them on top of the catalog ``policy``
-    (``RightsTable.resolve``: the catalog knows the type, and their own right, else their role's,
-    else the catalog gives it; the owner's own actions to the owner only), in the registry's
-    order. A tool that is Domo's own act (``ActsAsDomo``), and every tool in a turn
-    ``on_his_own``, is resolved for Domo himself (``policy.roles.domo_actor``), as the barrier
-    judges its calls."""
-    domo = domo_actor()
+    """The definitions of the tools of ``registry`` that ``actor`` may be offered: those whose
+    type of action neither the base nor a lock keeps from them (``access.gate``; without
+    ``gates``, the base alone), in the registry's order. Whether a call of one goes is access's
+    to decide when it is made, never the list's. A tool that is Domo's own act (``ActsAsDomo``),
+    and every tool in a turn ``on_his_own``, is read for Domo himself
+    (``access.actor.domo_actor``), as access decides its calls."""
+    mine = bare_gate(actor, policy) if gates is None else gates.person
+    his = bare_gate(domo_actor(), policy) if gates is None else gates.assistant
     return [
         tool.definition
         for tool in registry.values()
-        if rights.resolve(
-            domo if on_his_own or isinstance(tool, ActsAsDomo) else actor,
-            tool.action_type,
-            policy,
-        ).allowed
+        if (his if on_his_own or isinstance(tool, ActsAsDomo) else mine).open(tool.action_type)
     ]
 
 
@@ -999,20 +990,26 @@ def tools_kept_from(
     registry: Mapping[str, InternalTool],
     policy: PolicyTables,
     *,
-    rights: RightsTable = NO_RIGHTS,
+    gates: Gates | None = None,
     on_his_own: bool = False,
 ) -> tuple[str, ...]:
-    """The names of the tools of ``registry`` that the rights in force keep from the person
-    ``actor`` (``tools_for`` leaves them out), in the registry's order, but the
-    silent ones (``policy.catalog.is_silent``): they exist in the household and are not theirs to
-    ask for (the owner's trial of 0.9.1: Domo said he lacked a tool to add someone). A tool the
-    turn left out for another reason (an arrival's) is not in ``registry``, so not here."""
+    """The names of the tools of ``registry`` that the base or a lock keeps from the person
+    ``actor`` (``tools_for`` leaves them out), in the registry's order, but the silent ones
+    (``actions.catalog.is_silent``): they exist in the household and are not theirs to ask for
+    (the owner's trial of 0.9.1: Domo said he lacked a tool to add someone). A tool the turn left
+    out for another reason (an arrival's) is not in ``registry``, so not here."""
     offered = {
         definition.name
-        for definition in tools_for(actor, registry, policy, rights=rights, on_his_own=on_his_own)
+        for definition in tools_for(actor, registry, policy, gates=gates, on_his_own=on_his_own)
     }
     return tuple(
         name
         for name, tool in registry.items()
         if name not in offered and not is_silent(tool.action_type)
     )
+
+
+def judges_with(ctx: ToolContext) -> ModelPicker | None:
+    """The models the judge of access asks in ``ctx``: ``judge_models`` when it has them, else
+    the turn's own (``models``); ``None`` when there are none (the judge's fallback then)."""
+    return ctx.judge_models if ctx.judge_models is not None else ctx.models

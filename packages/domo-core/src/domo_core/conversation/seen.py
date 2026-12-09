@@ -43,8 +43,7 @@ from urllib.parse import urlsplit
 
 from pydantic import JsonValue
 
-from domo_core.memory.service import refuses_secret_shapes
-from domo_core.policy.catalog import (
+from domo_core.actions.catalog import (
     CHANGES_NOTHING,
     DELIVERY_ACTIONS,
     LEARNING_ACTIONS,
@@ -55,6 +54,7 @@ from domo_core.policy.catalog import (
     TRUST_ACTIONS,
     is_made,
 )
+from domo_core.memory.service import refuses_secret_shapes
 
 type JsonObject = dict[str, JsonValue]
 
@@ -278,7 +278,7 @@ _CUT: Final = "…"
 
 def acts_on_the_world(action_type: str) -> bool:
     """Whether an action of this type acts on anything: everything outside what changes nothing
-    (``policy.catalog.CHANGES_NOTHING``: the reads, his memory, his plans, the names). Nothing is
+    (``actions.catalog.CHANGES_NOTHING``: the reads, his memory, his plans, the names). Nothing is
     subtracted for what is silent on the page: a program run by hand, a change or a removal of a
     tool, a gesture on people, a launch of his own tool are acts (ruling B4)."""
     return action_type not in CHANGES_NOTHING

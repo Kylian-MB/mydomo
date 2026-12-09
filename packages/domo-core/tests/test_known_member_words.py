@@ -27,11 +27,12 @@ import test_plan_tools as pt
 import test_trust_tools as tt
 from chat_support import ChatPilot, ChatServer
 from domo_core import prompts as prompts_module
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.channels.turns import app_turn_deps
 from domo_core.chat.agent import ActionRecord
 from domo_core.confirmations.chain import just_decided
-from domo_core.confirmations.judge import judge_prompt
 from domo_core.confirmations.store import confirmations_by_id
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.conversation.prepare import (
@@ -59,8 +60,6 @@ from domo_core.memory.service import (
 from domo_core.memory.service import keep as keep_memory
 from domo_core.memory.told import told as told_them
 from domo_core.notes.models import Note
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.roles import Actor
 from domo_core.prompts import (
     WORLD_FILLED_NAMING,
     JustDecided,
@@ -78,12 +77,10 @@ from domo_core.trust import service as trust
 from domo_core.trust.shown import trust_shown
 from fakes import FakeChatModel
 from sqlalchemy import select, update
+from support_batch2 import AGREE, NO_NEED, agreeing, facts, told_of, warned
 from test_concerned_person import _people, _turn
-from test_confirmation_tools import AGREE, NO_NEED, agreeing, told_of, warned
-from test_judge_case import case_of
 from test_madetools_handover import tool_calls
 from test_madetools_in_turn import add_tool
-from test_undone import facts
 
 NOW = datetime(2030, 1, 7, 9, 0, tzinfo=UTC)
 
@@ -201,14 +198,20 @@ async def test_a_note_of_his_own_in_their_turn_lets_a_nickname_be_kept(
 async def test_a_childs_request_that_waits_lets_the_adult_keep_a_nickname(
     adult_chat: ChatPilot,
     child_chat: ChatPilot,
-    an_adult_agrees_to_a_childs_rename,
+    lock_access,
     add_member,
     session_factory,
 ):
     dana = await add_member("Dana Moreau", "adult")
-    # The child's request waits for an adult: its words reach the adult's turn, as data.
+    # The adult's "ask me first" on the child's renames: the child's request waits for her yes,
+    # and its words reach her turn, as data.
+    await lock_access(
+        "profile.rename", person=child_chat.person, by=adult_chat.person, ask_me_first=True
+    )
     waiting = await child_chat.say_with_tool("profile_rename", {"name": "Sam B"})
-    assert waiting.pending_confirmation_id is not None
+    # It waits for her (the card is hers, not the child's).
+    assert waiting.model_results[0]["status"] == "waiting_for_confirmation"
+    assert waiting.model_results[0]["who"] == adult_chat.person.display_name
     reply = await adult_chat.say_with_tool(
         "nickname_keep",
         {"nickname": "Dany", "person": "Dana Moreau"},
@@ -408,7 +411,7 @@ async def _went_wrong_for(session_factory, person: Person) -> WentWrong:
 
 
 async def test_a_complaint_is_noted_with_a_members_words_in_the_turn(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     said = "You told Dana about my surprise! Why would you do that?"
     turn, reply_id, _ = await _turn(session_factory, alex, said=said, **MEMBERS)
     record = await handle_tool_call(_complaint(), ctx=turn, reply_id=reply_id)
@@ -420,7 +423,7 @@ async def test_a_complaint_is_noted_with_a_members_words_in_the_turn(session_fac
 
 
 async def test_a_complaint_is_noted_after_a_programs_text_when_they_wrote(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     said = "That was wrong!"
     # Words told to the turn they wrote in, then what a tool he made gave in it.
     told, reply_id, _ = await _turn(session_factory, alex, said=said, told_outside=True)
@@ -443,7 +446,7 @@ async def test_a_complaint_is_noted_after_a_programs_text_when_they_wrote(sessio
 
 
 async def test_a_complaint_is_refused_when_nobody_wrote(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     for label, changes in NOBODY_WROTE.items():
         turn, reply_id, _ = await _turn(session_factory, alex, **changes)
         record = await handle_tool_call(_complaint(), ctx=turn, reply_id=reply_id)
@@ -460,7 +463,7 @@ def test_went_wrong_note_says_a_complaint_is_theirs():
 
 
 async def test_asking_why_is_marked_with_a_members_words_in_their_turn(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     fact = await _went_wrong_for(session_factory, alex)
     turn, reply_id, _ = await _turn(session_factory, alex, said="That was wrong!", **MEMBERS)
     record = await handle_tool_call(_asked_why(fact), ctx=turn, reply_id=reply_id)
@@ -468,7 +471,7 @@ async def test_asking_why_is_marked_with_a_members_words_in_their_turn(session_f
 
 
 async def test_asking_why_is_marked_whatever_the_turn(session_factory):
-    alex = (await _people(session_factory, ("Alex", "owner"), grants=False))["Alex"]
+    alex = (await _people(session_factory, ("Alex", "owner")))["Alex"]
     for label, changes in {**NOBODY_WROTE, "after a tool he made returned": None}.items():
         fact = await _went_wrong_for(session_factory, alex)
         turn, reply_id, _ = await _turn(session_factory, alex, **(changes or {}))
@@ -480,7 +483,7 @@ async def test_asking_why_is_marked_whatever_the_turn(session_factory):
 
 
 async def test_asking_why_is_still_only_about_what_is_theirs_then(session_factory):
-    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), grants=False)
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     of_dana = await _went_wrong_for(session_factory, people["Dana"])
     for label, changes in NOBODY_WROTE.items():
         turn, reply_id, _ = await _turn(session_factory, people["Alex"], **changes)
@@ -1168,11 +1171,7 @@ async def test_a_programs_text_kept_when_nobody_wrote_is_told_as_no_persons_word
         shown = await trust_shown(
             session, [memory], speaker=sam.id, with_speaker=False, start=None, now=NOW
         )
-        # The judge files it with others' words, named as what it is, never by a person's name.
-        case = await case_of(session, sam.id, sam.id)
     assert shown.of_memories == {}
-    assert [(line.by, line.who) for line in case.others_said] == [("other", "a program or a tool")]
-    assert case.remembered == () and case.owner_said == ()
     for person in (alex, sam):
         found = await mt.run_as(
             "memory_search", {"words": "TV"}, mt.context(person, session_factory)
@@ -1447,8 +1446,10 @@ def test_what_a_wake_says_cannot_imitate_the_codes_label():
 
 
 async def test_a_request_someone_else_decided_is_told_with_their_name(
-    adult_chat: ChatPilot, owner_chat: ChatPilot, session_factory
+    adult_chat: ChatPilot, owner_chat: ChatPilot, session_factory, lock_access
 ):
+    # The owner's "ask me first" on her renames: her request waits for his yes.
+    await lock_access("profile.rename", person=adult_chat.person, ask_me_first=True)
     reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"})
     assert reply.pending_confirmation_id is not None
     async with session_factory() as session:
@@ -1574,27 +1575,3 @@ def test_the_plans_of_a_turn_say_asked_only_when_it_is_so():
     first, second = json.loads(listed.removeprefix("Your plans for them: "))
     assert first["asked"] is True
     assert "asked" not in second
-
-
-# --- the judge reads how a fact of trust was established ------------------------------------------
-
-
-async def test_the_judges_case_says_how_each_fact_of_trust_was_established(session_factory):
-    alex, sam, _ = await tt.household(session_factory)
-    await _trust_fact(session_factory, sam, "held")
-    await _trust_fact(session_factory, sam, "lied", established="reported", reported_by_id=alex.id)
-    async with session_factory() as session:
-        case = await case_of(session, sam.id, sam.id)
-    assert case.trust is not None
-    assert sorted(fact["how"] for fact in case.trust["lately"]) == ["reported", "seen"]
-    assert all(set(fact) == {"outcome", "how", "about", "when"} for fact in case.trust["lately"])
-
-
-def test_the_judge_is_told_of_how_and_its_prompt_keeps_its_size():
-    prompt = judge_prompt()
-    assert '"lately" ones ("outcome", "how", "about", "when")' in prompt
-    assert '"of_domo" (the assistant\'s)' in prompt
-    # A trade of seven characters for seven: the file is as long as it was (the voice's speaker
-    # section included, and the later words after refusals paid for by two shorter key lists),
-    # then the lessons left out of the case were named (113 characters).
-    assert len(prompt) == 8111

@@ -19,10 +19,10 @@ chain paused until someone's arrival, whom it waits for (``waiting_names_of``, s
 came of it (with, on the card of the one who asked only, the button that shows the link or opens the
 form that someone else's yes left for them; for a chain, one button per step done that left one,
 numbered, read from its rows, whatever the state of the request); what it would do, in a plain
-sentence (``describe_for_people``), and for a change of rights the rights and the examples of its
-draft (``draft_lines_of``), for a change of the list of successors that waits the list now and as
-it would be (``successor_lines_of``), for a chain of actions each of its steps, in order, with what
-came of it (``step_lines_of``); what it was before, when someone asked for a change, and who
+sentence (``describe_for_people``), and for a change of the list of successors that waits the
+list now and as it would be (``successor_lines_of``), for a chain of actions each of its steps,
+in order, with what came of it (``step_lines_of``); what it was before, when someone asked for
+a change, and who
 (``confirmation.changed``: "as you asked" to whoever changed it; to anyone else, by the one who
 asked, an adult or the owner, ``changers_of``); while it waits, who asks what
 (``confirmation.asked.*``: Domo, with his reason, a rule of the owner, what the owner decided by
@@ -81,19 +81,19 @@ from domo_core.accounts.passkey_routes import get_passkey_options_throttle
 from domo_core.accounts.passkeys import PasskeyRejected, PasskeySite, passkey_availability_of
 from domo_core.accounts.passwords import Argon2Busy, busy_headers
 from domo_core.accounts.throttle import LoginThrottle
+from domo_core.actions.catalog import PolicyTables
 from domo_core.channels.page.abilities import PAGE
 from domo_core.channels.page.cards import ActionCard, CardButton, action_card, card_buttons
 from domo_core.channels.page.proof import ProofOffer, page_place, proof_offer, proof_offers_of
 from domo_core.channels.page.speaker import page_speaker
 from domo_core.chat.agent import ActionRecord
 from domo_core.config import CoreSettings
+from domo_core.confirmations.asks import Ask
 from domo_core.confirmations.describe import (
-    DraftLines,
     StepLine,
     SuccessorLines,
     description_before_the_change,
     domo_question_of,
-    draft_lines_of,
     note_words_of,
     request_description,
     step_lines_of,
@@ -126,18 +126,14 @@ from domo_core.confirmations.store import (
     effective_arguments,
     requester_of,
 )
-from domo_core.confirmations.weighing import is_held, lost, owner_judge
 from domo_core.conversation.cards import card_sentence
 from domo_core.conversation.service import Conversation
 from domo_core.gatekeeper_client import GatekeeperClient
+from domo_core.household.settings import PolicySettings, load_policy_settings
 from domo_core.llm.factory import ModelFactory
 from domo_core.llm.listing import ModelLister
-from domo_core.naming import name_shown
-from domo_core.policy.asks import Ask
-from domo_core.policy.catalog import PolicyTables
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.rights import RightsTable, load_rights
-from domo_core.policy.settings import PolicySettings, load_policy_settings
+from domo_core.llm.person_picker import person_picker
+from domo_core.llm.picker import ModelPicker
 from domo_core.proofs.kinds import PROOF_KINDS
 from domo_core.proofs.service import ProofHeldBack, prove
 from domo_core.texts import cards
@@ -157,7 +153,6 @@ from domo_core.web.deps import (
     get_settings,
     get_streaming_replies,
     get_tool_registry,
-    model_factory_of,
     policy_now,
 )
 from domo_core.web.language import request_texts
@@ -189,9 +184,9 @@ class ConfirmationCard:
     the sentence that says who asks it, while it waits. ``hint`` says how to answer;
     ``can_decide`` shows the buttons. ``question``
     says what Domo could not tell, when a limit sent the request to the owner. ``note`` is a
-    sentence about the outcome. ``draft`` is, for a change of rights, the rights and the examples
-    of its draft, and ``successors`` is, for a change of the list of successors that waits, the
-    list now and as it would be. ``steps`` are, for a chain of actions, its steps, in order.
+    sentence about the outcome. ``successors`` is, for a change of the list of successors that
+    waits, the list now and as it would be. ``steps`` are, for a chain of actions, its steps, in
+    order.
     A chain paused until someone's arrival (``waiting_arrival``) says whom it waits for, in
     ``action``; one that waits for a yes again once they joined says who joined, in ``note``.
     ``proof`` is the proof the card offers, for a request that asks one, to the person who may
@@ -218,15 +213,11 @@ class ConfirmationCard:
     hint: str | None = None
     question: str | None = None
     note: str | None = None
-    draft: DraftLines | None = None
     successors: SuccessorLines | None = None
     steps: tuple[StepLine, ...] = ()
     proof: ProofOffer | None = None
     head: str | None = None
     source: HeadSource | None = None
-    # How often the card asks for itself again while someone's yes is held: only for a viewer
-    # who has nothing to answer on it (a form being filled in is never taken away).
-    poll_seconds: int | None = None
 
     @property
     def head_parts(self) -> tuple[str | None, ...]:
@@ -308,9 +299,6 @@ def _state_of(
                 else c.approver_kind
             )
             return ActionCard("waiting", c.tool_name, texts(f"action.card.waiting.{waits_for}"))
-        case "weighing":
-            # Someone else's yes is held while the assistant weighs it (``confirmations.weighing``).
-            return ActionCard("waiting", c.tool_name, texts("action.card.weighing"))
         case "executing":
             # A yes runs it, or ran it and what came of it could not be recorded.
             return ActionCard("running", c.tool_name, texts("action.card.running"))
@@ -357,8 +345,7 @@ def _changer_id(c: Confirmation, replaced: Confirmation | None) -> uuid.UUID | N
     ``replaced`` otherwise is the one who asked's: a chain they took up again
     (``tools.chain.ChainContinue``), whose ``decided_by`` is whoever said yes to it before."""
     if c.amended_arguments is not None:
-        # A change held while someone's yes to it is weighed is theirs (``weighing_by``).
-        return c.decided_by or c.weighing_by
+        return c.decided_by
     if replaced is None:
         return None
     return replaced.decided_by if replaced.decided_via == "change" else c.requester_id
@@ -442,8 +429,6 @@ def _asked(
     viewer: Person,
     texts: Texts,
     *,
-    rights: RightsTable,
-    policy: PolicyTables,
     holed: bool = False,
 ) -> str | None:
     """Who asks what of the request ``c``, in one sentence for ``viewer``: Domo (or his judge),
@@ -499,8 +484,6 @@ def _asked(
             "adult",
             viewer,
             requester_of(c),
-            rights=rights,
-            policy=policy,
             for_the_house=about_the_house(c),
         )
     )
@@ -516,13 +499,10 @@ def confirmation_card(
     settings: PolicySettings,
     texts: Texts,
     now: datetime,
-    rights: RightsTable,
-    policy: PolicyTables,
     outcome: DecideOutcome | None = None,
     record: ActionRecord | None = None,
     note: str | None = None,
     replaced: Confirmation | None = None,
-    draft: DraftLines | None = None,
     successors: SuccessorLines | None = None,
     steps: tuple[StepLine, ...] = (),
     waiting_for: tuple[str, bool] | None = None,
@@ -534,16 +514,15 @@ def confirmation_card(
     """The card of ``c`` as ``viewer`` sees it now. ``outcome`` (and the ``record`` of the call
     that ran, whose ``card_once`` is shown this once) when it answers a decision; ``note`` says
     something more about it. ``replaced`` is the request ``c`` replaced, if a change made it a
-    new one (``predecessors_of``): the card says what it was. ``draft`` is the draft of a change
-    of rights (``draft_lines_of``), ``successors`` the lists of a change of the successors
-    (``successor_lines_of``), ``steps`` the steps of a chain (``step_lines_of``) and
+    new one (``predecessors_of``): the card says what it was. ``successors`` are the lists of a
+    change of the successors (``successor_lines_of``), ``steps`` the steps of a chain
+    (``step_lines_of``) and
     ``waiting_for`` the name of the invitation a chain paused until someone's arrival waits for,
     and whether it was accepted (``waiting_names_of``): a chain that waits for a yes again once
     that person joined says so to whoever may give it, in its note (spec 4.3b). ``changed_by`` is
     who changed it, if someone did (``changers_of``): the card tells whoever else reads it by whom
     (an approver's change, spec 5.1). ``proof`` is the proof it offers ``viewer``
-    (``channels.page.proof.proof_offers_of``), shown only while they may answer it. ``rights``
-    and ``policy`` are those in force: who may answer it reads them (``may_decide``).
+    (``channels.page.proof.proof_offers_of``), shown only while they may answer it.
 
     ``head`` is the head kept for ``viewer`` (``texts.cards.head_of``), shown while the request
     waits, and only while it still says what this card says to them in their language (its
@@ -551,33 +530,19 @@ def confirmation_card(
     ``holed``, the card is the one a head is written from (``texts.card_heads``): in
     ``texts`` (the reference texts), someone else's words left as holes (``{reason}``,
     ``{question}``, ``{words}``, ``{words_before}``), with its ``source``."""
-    status = (
-        "expired"
-        if c.status == "pending" and is_past_lifetime(c, settings, now)
-        else "weighing"
-        if is_held(c)
-        else c.status
-    )
-    # While a yes is held, the owner may always answer (his answer ends the weighing), and the
-    # others who may once its weighing was lost (``confirmations.weighing``).
-    open_to_answer = status == "pending" or (
-        status == "weighing" and (viewer.role == "owner" or lost(c, now))
-    )
-    can_decide = open_to_answer and may_decide(c, viewer, now, rights=rights, policy=policy)
+    status = "expired" if c.status == "pending" and is_past_lifetime(c, settings, now) else c.status
+    can_decide = status == "pending" and may_decide(c, viewer, now)
     awaited, arrived = (None, False) if waiting_for is None else waiting_for
     ask = ask_of(c)
     if note is None and outcome in _OUTCOME_NOTES:
         note = texts(f"confirmation.outcome.{outcome}")
     elif note is None and outcome == "approver_changed" and _weighed(record):
-        # The assistant weighed the yes and asks the owner, or another adult, instead.
+        # The assistant weighed the yes and asks the owner instead.
         assert record is not None
         note = card_sentence(record.card, texts)
     elif note is None and outcome == "approver_changed":
         # Whose yes it waits for now (Ruling R27).
         note = texts(f"confirmation.outcome.approver_changed.{c.approver_kind}")
-    elif note is None and outcome == "weighing":
-        # Someone's yes is being weighed: nothing is done yet.
-        note = texts("confirmation.outcome.weighing")
     elif note is None and outcome == "paused":
         # It waits for someone's arrival now (spec 4.3b).
         name = _UNKNOWN_NAME if awaited is None else awaited
@@ -603,8 +568,6 @@ def confirmation_card(
             settings=settings,
             texts=REFERENCE,
             now=now,
-            rights=rights,
-            policy=policy,
             replaced=replaced,
             waiting_for=waiting_for,
             changed_by=changed_by,
@@ -636,9 +599,7 @@ def confirmation_card(
         ),
         ask=ask,
         asked=(
-            _asked(c, viewer, texts, rights=rights, policy=policy, holed=holed)
-            if status == "pending" or can_decide
-            else None
+            _asked(c, viewer, texts, holed=holed) if status == "pending" or can_decide else None
         ),
         can_decide=can_decide,
         hint=_hint(c, viewer, ask, texts) if can_decide else None,
@@ -650,7 +611,6 @@ def confirmation_card(
             else None
         ),
         note=note,
-        draft=draft,
         # The list is the owner's to know: whoever else reads this card (the owner of before, now
         # an adult) is told what the request does, not what the list holds.
         successors=successors if viewer.role == "owner" else None,
@@ -661,30 +621,12 @@ def confirmation_card(
         proof=proof if can_decide else None,
         head=shown_head,
         source=_head_source(c, words=words, words_before=words_before) if holed else None,
-        poll_seconds=_poll_seconds(c, status, can_decide, now),
     )
 
 
 def _weighed(record: ActionRecord | None) -> bool:
-    """Whether ``record`` is that of a yes the assistant weighed (``confirmations.weighing``)."""
+    """Whether ``record`` is that of a yes the assistant weighed (``service._weighed_now``)."""
     return record is not None and record.card.get("reason") == "weighed"
-
-
-# How often a card whose yes is held asks for itself again, for a viewer who has nothing to answer
-# on it: often while it is being weighed, now and then once that weighing was lost (the upkeep
-# weighs it again: the one who waits sees what came of it without reloading).
-_WHILE_WEIGHED_SECONDS: Final = 3
-_ONCE_LOST_SECONDS: Final = 30
-
-
-def _poll_seconds(c: Confirmation, status: str, can_decide: bool, now: datetime) -> int | None:
-    """How often the card of ``c`` asks for itself again (``None``: never): only while a yes is
-    held on it, and only for a viewer who cannot answer it then (``can_decide``: their buttons, a
-    password being typed or a passkey's prompt are never reloaded away; their own answer ends
-    the weighing)."""
-    if status != "weighing" or can_decide:
-        return None
-    return _ONCE_LOST_SECONDS if lost(c, now) else _WHILE_WEIGHED_SECONDS
 
 
 def _head_source(c: Confirmation, *, words: str | None, words_before: str | None) -> HeadSource:
@@ -753,17 +695,10 @@ async def card_now(
         found = await confirmations_by_id(session, [confirmation_id])
         if confirmation_id not in found:
             return None
-        rights, policy = await load_rights(session), await load_policy(session)
-        if not may_see(found[confirmation_id], viewer, now, rights=rights, policy=policy):
+        if not may_see(found[confirmation_id], viewer, now):
             return not_yours_card(confirmation_id, texts)
         settings = await load_policy_settings(session)
         replaced = await predecessors_of(session, [confirmation_id])
-        drafts = await draft_lines_of(
-            session,
-            [found[confirmation_id]],
-            texts,
-            name_shown(viewer.calls_domo, settings.house_domo_name),
-        )
         successors = await successor_lines_of(session, [found[confirmation_id]], texts, now)
         steps = await step_lines_of(session, [found[confirmation_id]], texts, now)
         waiting = await waiting_names_of(session, [found[confirmation_id]])
@@ -778,11 +713,8 @@ async def card_now(
         settings=settings,
         texts=texts,
         now=now,
-        rights=rights,
-        policy=policy,
         record=record,
         replaced=replaced.get(confirmation_id),
-        draft=drafts.get(confirmation_id),
         successors=successors.get(confirmation_id),
         steps=steps.get(confirmation_id, ()),
         waiting_for=waiting.get(confirmation_id),
@@ -822,11 +754,7 @@ async def card_after_decision(
     async with session_factory() as session:
         c = (await confirmations_by_id(session, [confirmation_id]))[confirmation_id]
         settings = await load_policy_settings(session)
-        rights, policy = await load_rights(session), await load_policy(session)
         replaced = await predecessors_of(session, [confirmation_id])
-        drafts = await draft_lines_of(
-            session, [c], texts, name_shown(viewer.calls_domo, settings.house_domo_name)
-        )
         successors = await successor_lines_of(session, [c], texts, now)
         steps = await step_lines_of(session, [c], texts, now)
         waiting = await waiting_names_of(session, [c])
@@ -850,13 +778,10 @@ async def card_after_decision(
         settings=settings,
         texts=texts,
         now=now,
-        rights=rights,
-        policy=policy,
         outcome=outcome,
         record=record,
         note=note,
         replaced=replaced.get(confirmation_id),
-        draft=drafts.get(confirmation_id),
         successors=successors.get(confirmation_id),
         steps=steps.get(confirmation_id, ()),
         waiting_for=waiting.get(confirmation_id),
@@ -916,6 +841,7 @@ async def _decide(
             registry=registry,
             policy=policy,
             notify=core.notify,
+            models=await _models_of(session_factory, model_factory, clock, person),
         ),
         registry=registry,
         policy=policy,
@@ -955,11 +881,14 @@ def _deciders_context(
     registry: Mapping[str, InternalTool],
     policy: PolicyTables,
     notify: Notify,
+    models: ModelPicker | None,
 ) -> Callable[[Person, uuid.UUID], ToolContext]:
     """The ``ctx_factory`` of a decision made on this page (a button, a proof): the moment of the
     decision, made the requester's (``requester_context``), on a page (``PAGE``: a vault form it
     opens is shown in the answer); what the request does that is news for someone is told to the
-    core (``notify``); a stored call of one of Domo's tools is found as a turn finds it."""
+    core (``notify``); a stored call of one of Domo's tools is found as a turn finds it; the
+    judge weighs a yes for someone else with the models of the one who decides (``models``, as
+    ``judge_models``: the stored call never runs on them, ``ToolContext.models`` stays unset)."""
     # Here: the channels' turns import this module's neighbours.
     from domo_core.channels.turns import app_made_tool_finder, app_turn_deps
     from domo_core.conversation.prepare import made_tool_deps
@@ -985,10 +914,28 @@ def _deciders_context(
             # A stored program run by hand runs as a turn runs it (``tools.program_run``).
             launch_deps=made_tool_deps(deps),
             record_listeners=deps.record_listeners,
-            # Someone else's yes is weighed on the owner's model (``confirmations.weighing``).
-            owner_judge=owner_judge(session_factory, lambda: model_factory_of(request.app), clock),
+            judge_models=models,
         )
     )
+
+
+async def _models_of(
+    session_factory: SessionFactory,
+    model_factory: ModelFactory,
+    clock: Callable[[], datetime],
+    person: Person,
+) -> ModelPicker | None:
+    """The models the judge may use for a decision of ``person`` on this page (to weigh their yes
+    for someone else): ``person_picker``'s, ``None`` without a key they may use."""
+    async with session_factory() as session:
+        return await person_picker(
+            session,
+            person,
+            session_factory=session_factory,
+            model_factory=model_factory,
+            clock=clock,
+            now=clock(),
+        )
 
 
 def _core(
@@ -1039,8 +986,7 @@ async def confirmation_card_again(
     settings: Annotated[CoreSettings, Depends(get_settings)],
 ) -> Response:
     """The card of the request as the person sees it now (``card_now``: nothing of it for someone
-    who may not see it): what a card whose yes is being weighed asks for again until it is done,
-    waits for someone else or is declined (``confirmations.weighing``). A request that does not
+    who may not see it). A request that does not
     exist gets the same card as one the person may not see: nobody learns which ids exist."""
     cid = _request_id(confirmation_id)
     card = await card_now(
@@ -1257,6 +1203,7 @@ async def prove_confirmation(
                 registry=registry,
                 policy=policy,
                 notify=core.notify,
+                models=await _models_of(session_factory, model_factory, clock, person),
             ),
             registry=registry,
             policy=policy,
@@ -1314,15 +1261,8 @@ async def approvals(
     texts = request_texts(request)
     now = clock()
     settings = await load_policy_settings(session)
-    rights, policy = await load_rights(session), await load_policy(session)
     waiting, total = await awaiting_approval(
         session, person, settings, now, limit=MAX_APPROVALS_SHOWN
-    )
-    drafts = await draft_lines_of(
-        session,
-        (c for c, _ in waiting),
-        texts,
-        name_shown(person.calls_domo, settings.house_domo_name),
     )
     successors = await successor_lines_of(session, (c for c, _ in waiting), texts, now)
     steps = await step_lines_of(session, (c for c, _ in waiting), texts, now)
@@ -1343,9 +1283,6 @@ async def approvals(
                 settings=settings,
                 texts=texts,
                 now=now,
-                rights=rights,
-                policy=policy,
-                draft=drafts.get(c.id),
                 successors=successors.get(c.id),
                 steps=steps.get(c.id, ()),
                 waiting_for=names.get(c.id),

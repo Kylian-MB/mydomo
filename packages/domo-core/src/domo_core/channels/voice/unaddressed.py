@@ -32,20 +32,21 @@ from typing import Final
 
 from sqlalchemy import select
 
+from domo_core.access.actor import Actor, as_role
+from domo_core.access.gate import gates_of
+from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.described import DescribedAction
 from domo_core.channels.voice.attention import heard_route
 from domo_core.channels.voice.deps import VoiceDeps
 from domo_core.chat.store import ConversationStore
 from domo_core.conversation.prepare import memory_shown
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.choices import load_choices
 from domo_core.llm.picker import ModelPicker
 from domo_core.llm.types import JsonObject
 from domo_core.memory.models import Memory
 from domo_core.memory.review import memory_tools_of, memory_turn
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Actor, as_role
-from domo_core.policy.settings import load_policy_settings
 from domo_core.prompts import build_heard_sorting_prompt, today_of
 from domo_core.tools.context import InternalTool, InvalidArguments, ToolContext, ToolOutcome
 
@@ -185,14 +186,14 @@ async def _sort(
     turn = deps.turn
     now = turn.clock()
     async with turn.session_factory() as session:
-        rights = await load_rights(session)
-        tools, registry = memory_tools_of(turn, person, rights, SORTING_TOOLS)
+        gates = await gates_of(session, actor_of(person), turn.policy, now)
+        tools, registry = memory_tools_of(turn, person, gates, SORTING_TOOLS)
         if not tools:
             return False
         if any(line.sure for line in lines):
             # The page person surely heard saying something: one of their own memories may be
-            # corrected from it, if their rights leave them the tool.
-            more, theirs = memory_tools_of(turn, person, rights, frozenset({OWN_CHANGE}))
+            # corrected from it, if neither the base nor a lock keeps the tool from them.
+            more, theirs = memory_tools_of(turn, person, gates, frozenset({OWN_CHANGE}))
             for definition in more:
                 tools.append(definition)
                 registry[definition.name] = _TheirOwnChange(theirs[definition.name])

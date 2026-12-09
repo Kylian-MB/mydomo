@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 from alembic import command
+from domo_core.access.models import AccessGrant
 from domo_core.migrate import alembic_config
 from domo_core.people.models import (
     ChannelRef,
@@ -12,9 +13,8 @@ from domo_core.people.models import (
     OwnerDirective,
     PersonAct,
     PersonLink,
-    RoleAccess,
 )
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 from test_migrations import schema_of
@@ -263,12 +263,24 @@ async def test_a_channel_reference_belongs_to_one_person_and_one_channel(session
         await session.flush()
 
 
-async def test_a_role_goes_with_its_accesses(session):
+async def test_a_role_goes_with_its_grants(session):
+    """A role is a bundle of grants and locks (design of step 3, part 3.5): its grants are on it,
+    and they go when it goes."""
     role = MadeRole(name="Cook", name_key="cook", base="guest", created_by="domo", reason="test")
     session.add(role)
     await session.flush()
-    session.add(RoleAccess(role_id=role.id, action_type="devices.use", access="allow"))
+    grant = AccessGrant(
+        subject_kind="role",
+        role_id=role.id,
+        scope_kind="type",
+        scope="devices.use",
+        reason="a cook uses the devices",
+        set_by="domo",
+    )
+    session.add(grant)
     await session.flush()
-    session.add(RoleAccess(role_id=role.id, action_type="devices.use", access="deny"))
-    with pytest.raises(IntegrityError):
-        await session.flush()
+    await session.delete(role)
+    await session.flush()
+    assert (
+        await session.scalars(select(AccessGrant).where(AccessGrant.id == grant.id))
+    ).all() == []

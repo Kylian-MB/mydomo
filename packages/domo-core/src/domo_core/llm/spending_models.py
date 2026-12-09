@@ -36,7 +36,7 @@ class ModelCall(Base):
     __tablename__ = "model_calls"
     __table_args__ = (
         CheckConstraint(
-            "task IN ('conversation', 'judge', 'intent', 'rights_writer', 'key_check', 'upkeep', "
+            "task IN ('conversation', 'judge', 'key_check', 'upkeep', "
             "'writing', 'checking', 'arrival', 'memory', 'toolmaking', 'tool_review', "
             "'hear', 'say', 'voice_print', 'attention', 'heard_sorting', 'done_check')",
             name="task_values",

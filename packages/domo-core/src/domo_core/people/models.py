@@ -18,7 +18,7 @@ a column of that row lives here, and every column naming a person points at ``pe
   of.
 
 An author (``created_by``, ``by``, ``asked_by``, ``dropped_by``) is the text ``domo`` or
-``person:<uuid>``, as ``policy.roles.actor_label`` writes it.
+``person:<uuid>``, as ``access.actor.actor_label`` writes it.
 """
 
 import uuid
@@ -61,6 +61,7 @@ Act = Literal[
     "joining_stopped",
     "invitation_cancelled",
     "owner_rule_removed",
+    "lock_yielded",
 ]
 
 _UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -79,7 +80,9 @@ class MadeRole(Base):
     __table_args__ = (
         CheckConstraint("char_length(name) BETWEEN 1 AND 40", name="name_length"),
         CheckConstraint("base IN ('adult', 'child', 'guest')", name="base_values"),
-        CheckConstraint("name_key NOT IN ('owner', 'adult', 'child', 'guest')", name="name_free"),
+        CheckConstraint(
+            "starting OR name_key NOT IN ('owner', 'adult', 'child', 'guest')", name="name_free"
+        ),
         CheckConstraint(author_rule("created_by"), name="created_by_format"),
         CheckConstraint("char_length(reason) BETWEEN 1 AND 300", name="reason_length"),
         Index(
@@ -96,50 +99,10 @@ class MadeRole(Base):
     base: Mapped[BaseRole]
     created_by: Mapped[str]
     reason: Mapped[str]
+    # One of the three starting roles (``access.models.STARTING_ROLES``): never removed.
+    starting: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
     deleted_at: Mapped[datetime | None]
-
-
-class RoleAccess(Base):
-    """What a made role gives (``allow``) or denies on purpose (``deny``) for an action type. A
-    line the owner said for the role (``by_owner``, by ``set_by``) is his rule: only his own request
-    changes it (a former owner's, the assistant may lift by his judgement: ``people.owners_rules``),
-    and it may carry a limit (``limit_expression``, with ``judge_question``), an approver, what to
-    ask before (``ask``) and its words (``summary``), for whoever has the role, now and later."""
-
-    __tablename__ = "role_accesses"
-    __table_args__ = (
-        CheckConstraint("char_length(action_type) BETWEEN 1 AND 100", name="action_type_length"),
-        CheckConstraint("access IN ('allow', 'deny')", name="access_values"),
-        CheckConstraint("approver IN ('self', 'adult', 'owner')", name="approver_values"),
-        CheckConstraint("ask IN ('yes', 'explicit_yes', 'proof')", name="ask_values"),
-        CheckConstraint("char_length(limit_expression) <= 2000", name="limit_expression_length"),
-        CheckConstraint("char_length(judge_question) <= 300", name="judge_question_length"),
-        CheckConstraint(
-            "judge_question IS NULL OR limit_expression IS NOT NULL", name="judge_needs_a_limit"
-        ),
-        CheckConstraint("char_length(summary) <= 300", name="summary_length"),
-        CheckConstraint(
-            "by_owner OR (limit_expression IS NULL AND approver IS NULL AND ask IS NULL)",
-            name="more_is_the_owner_s",
-        ),
-        CheckConstraint("set_by IS NULL OR by_owner", name="set_by_the_owner_s"),
-    )
-
-    role_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True
-    )
-    action_type: Mapped[str] = mapped_column(primary_key=True)
-    access: Mapped[Access]
-    by_owner: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
-    # The owner who said the line (``by_owner``), the owner of then: once the house changed hands,
-    # a line of a former owner's (``people.owners_rules``). Empty for a line not his.
-    set_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("persons.id"))
-    limit_expression: Mapped[str | None]
-    judge_question: Mapped[str | None]
-    approver: Mapped[str | None]
-    ask: Mapped[str | None]
-    summary: Mapped[str | None]
 
 
 class PersonLink(Base):

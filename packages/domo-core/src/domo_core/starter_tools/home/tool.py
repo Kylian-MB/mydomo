@@ -56,6 +56,12 @@ _OWN_NAME = "<its name in the household's language>"
 FIRST_NAMES = [
     {"place_name": "<a place above>", "names": [_OWN_NAME]},
     {"kind": "<a kind above>", "kind_names": [_OWN_NAME]},
+    # What can harm that the house gives as a plain switch: no kind says it (review W7).
+    {
+        "thing": "<one that can harm, world_look: an oven, a heater on a switch>",
+        "danger": "harms",
+        "why": "<a few words>",
+    },
 ]
 # How the place Domo judges meant is written in a call the result offers him.
 MEANT = "<the place it means, above>"
@@ -87,6 +93,8 @@ FAILED = "the house failed while answering: it may or may not have done it"
 # Up to this many ids are read one by one; more are read from the whole listing.
 ONE_BY_ONE = 5
 SERVICES = {"on": "turn_on", "off": "turn_off"}
+# The keys of a service's data Home Assistant reads as the things it acts on.
+TARGET_KEYS = ("entity_id", "device_id", "area_id", "floor_id", "label_id")
 # What can be done to a thing, by its domain; any other domain has nothing to do to it.
 CAN = {
     "light": ["turn_on", "turn_off", "toggle"],
@@ -124,12 +132,14 @@ KEEP_HEAR = (
 )
 KEPT_HEAR = "SELECT value FROM home_base WHERE name = 'hear'"
 # What a listen to Home Assistant plays when it opens: its own websocket dance, the token where
-# the mark stands (put in by the gatekeeper, never seen here), then every change of state.
+# the mark stands (put in by the gatekeeper, never seen here), then every change of state. It is
+# open once Home Assistant says it listens: a subscription it refuses closes the listen.
 OPENING = [
     {"expect": {"type": "auth_required"}},
     {"send": {"type": "auth", "access_token": "$secret"}},
     {"expect": {"type": "auth_ok"}},
     {"send": {"id": 1, "type": "subscribe_events", "event_type": "state_changed"}},
+    {"expect": {"id": 1, "type": "result", "success": True}},
 ]
 HEARD_KEEP = {
     "id": "event.data.entity_id",
@@ -424,16 +434,35 @@ def _in_place(given, service):
     return None, {"things": [], "error": "nothing there can take this gesture", "here": here}
 
 
+def _held_taking(service):
+    """The ids of the things the world holds of this tool that can take ``service``: an act on
+    the whole house is on those alone, the ones its launch was decided on; one the house added
+    since the last sync waits for the next."""
+    answer = _world({"do": "look", "can": service, "most": CHUNK})
+    if not isinstance(answer, dict) or answer.get("widened"):
+        return set()
+    return {
+        str(one["id"])
+        for one in answer.get("things") or []
+        if isinstance(one, dict) and "id" in one
+    }
+
+
 def _in_the_house(given, base, service, state):
-    """« Éteins tout »: the ids of every thing of the house that can take ``service`` (of the
-    kind given, when one is), not already in ``state``, read from the house at once,
-    ``ACT_MOST`` at most; and what to tell besides (how many were already so, how many more)."""
+    """« Éteins tout »: the ids of every thing of the house the world holds that can take
+    ``service`` (of the kind given, when one is), not already in ``state``, read from the house
+    at once, ``ACT_MOST`` at most; and what to tell besides (how many were already so, how many
+    more, how many the world does not hold yet)."""
+    held = _held_taking(service)
     listed = _get(base, "/api/states")
     kind = given.get("kind")
-    ids, already = [], 0
+    ids, already, not_held = [], 0, 0
     for one in listed if isinstance(listed, list) else []:
         thing = _thing(one)
         if service not in CAN.get(thing["kind"], []):
+            continue
+        if thing["id"] not in held:
+            not_held += 1
             continue
         if kind and kind not in (thing["kind"], thing["device_class"]):
             continue
@@ -442,6 +471,9 @@ def _in_the_house(given, base, service, state):
             continue
         ids.append(thing["id"])
     told = {"already": already} if already or not ids else {}
+    if not_held:
+        # Never left out without a word: a sync puts them in the world.
+        told["not_synced"] = not_held
     if len(ids) > ACT_MOST:
         told["more"] = len(ids) - ACT_MOST
     return ids[:ACT_MOST], told
@@ -471,7 +503,11 @@ def act(given, base):
             "things": [],
             "error": "say which things (ids) and a state (on or off) or a service",
         }
-    data = given.get("data") or {}
+    # What Home Assistant reads as more targets is never taken from data: the things an act is
+    # on are those it names, the ones its launch was decided on (review N5).
+    data = {
+        key: value for key, value in (given.get("data") or {}).items() if key not in TARGET_KEYS
+    }
     by_domain = {}
     for name in ids:
         # An id without a domain is no thing of Home Assistant's: nothing is sent for it.
@@ -565,6 +601,10 @@ def _places_of(house):
     return places
 
 
+# The classes of a cover that open the house.
+OPENINGS = ("garage", "gate", "door")
+
+
 def _things_of(house):
     """Every thing the house lists, named or not: its kind (its device class when it has one, a
     door or a window, else its domain, a light or a switch), its room when it has one, its state
@@ -578,11 +618,15 @@ def _things_of(house):
         domain = entity.partition(".")[0]
         label = str(one.get("name") or "") or None
         room = AREA + str(one["area"]) if one.get("area") else None
+        kind = str(one.get("class") or "") or domain
+        if domain == "cover" and kind in OPENINGS:
+            # What opens the house is told apart from a shutter: the garage, a gate, a door.
+            kind = "garage_door"
         things.append(
             {
                 "id": entity,
                 "name": label,
-                "kind": str(one.get("class") or "") or domain,
+                "kind": kind,
                 "place": room if room in rooms else None,
                 "state": {"state": str(one.get("state") or "")},
                 "can": CAN.get(domain, []),

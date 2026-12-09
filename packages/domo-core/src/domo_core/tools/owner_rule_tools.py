@@ -1,9 +1,9 @@
 """The rules an owner wrote that a former owner's hand-over left in force: ``owner_rules_look``,
 ``owner_rule_keep`` and ``owner_rule_remove``.
-
-When the house changes hands, what the former owner wrote on purpose stays in force, marked as his
-(``people.owners_rules``): his rights, his directives on people, his lines on the roles made for the
-household and on the keys, his settings. The assistant is told of them, and judges each: go over it
+ When the house changes hands, what the former owner wrote on purpose stays in force, marked as his
+(``people.owners_rules``): his grants and locks (on people, roles or the house), his directives on
+people, his lines on the keys, his settings. The assistant is told of them, and judges each: go over
+it
 with the new owner, keep it, or remove it himself. Until he has, a rule applies as it did.
 
 Looking changes nothing. The assistant keeping one is a mark that he judged it should stay as it
@@ -29,14 +29,14 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
+from domo_core.actions.described import DescribedAction, cut_to_a_fact
 from domo_core.audit.log import append_audit
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.people import owners_rules, whose
 from domo_core.people.acts import note_act, tell_owner_of
 from domo_core.people.forget import kept_after_forgetting
 from domo_core.people.owners_rules import Rule
-from domo_core.policy.actions import DescribedAction, cut_to_a_fact
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome
 
 # What a call leaves under the reply.
@@ -123,7 +123,7 @@ class OwnerRulesLook:
         name="owner_rules_look",
         description=(
             "Look at the rules an earlier owner of the house wrote that are still in force "
-            "(rights, directives on people, lines on roles or keys, settings, spending limits): "
+            "(grants and locks, directives on people, lines on keys, settings, spending limits): "
             "each with its "
             "reference, what it says, who wrote it, whether you kept it and whether you may "
             "remove it yourself. They apply as written "
@@ -302,7 +302,6 @@ class OwnerRuleRemove:
                 reason=whose.reason_of(arguments),
                 turn_of=whose.turn_of(arguments, ctx),
                 directive_id=UUID(rest) if kind == "directive" else None,
-                role_id=UUID(rest.partition(":")[0]) if kind == "role_line" else None,
                 rule=ref,
                 rule_kind=rule.kind,
                 now=now,

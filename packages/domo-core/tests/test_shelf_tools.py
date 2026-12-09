@@ -10,10 +10,10 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from domo_core.access.actor import Actor, as_role
+from domo_core.actions.described import DescribedAction
 from domo_core.conversation.shelf import Shelf, Shelves
 from domo_core.madetools.offered import READ_AS
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.roles import Actor, as_role
 from domo_core.tools.context import InvalidArguments, OutsideSource, ToolContext, ToolOutcome
 from domo_core.tools.registry import TOOLS
 from domo_core.tools.shelf_tools import DEFAULT_LIMIT, PIECE_CHARS
@@ -388,14 +388,14 @@ async def test_another_person_s_result_is_gone(ctx: ToolContext, add_member):
 
 
 async def test_a_result_whose_right_was_withdrawn_is_gone(
-    ctx: ToolContext, add_member, grant, session_factory
+    ctx: ToolContext, add_member, lock_access, session_factory
 ):
     dana = await add_member("Dana", "adult")
     hers = replace(ctx, person=dana, actor=Actor(dana.id, as_role(dana.role)))
     id = keep(hers, launched(a_house()))
     assert (await look(hers, id=id, limit=1)).status == "done"
 
-    await grant("made.house", person=dana, access="deny")
+    await lock_access("made.house", person=dana)
 
     outcome = await look(hers, id=id, limit=1)
     assert (outcome.status, outcome.model_result) == ("failed", GONE)
@@ -404,15 +404,15 @@ async def test_a_result_whose_right_was_withdrawn_is_gone(
     assert (await look(hers, id=orphan)).model_result == GONE
 
 
-async def test_a_program_run_by_hand_is_his_own_act(ctx: ToolContext, add_member, grant):
-    """What a program he ran by hand gave is kept under his own act: a person's right on the
-    type changes nothing, and his own right withdrawn makes it gone."""
+async def test_a_program_run_by_hand_is_his_own_act(ctx: ToolContext, add_member, lock_access):
+    """What a program he ran by hand gave is kept under his own act: a lock on him makes it
+    gone."""
     paul = await add_member("Paul", "child")
     his = replace(ctx, person=paul, actor=Actor(paul.id, as_role(paul.role)))
     id = keep(his, launched(a_house()), tool="program_run", action_type="program.run")
     assert (await look(his, id=id, limit=1)).status == "done"
 
-    await grant("program.run", for_domo=True, access="deny")
+    await lock_access("program.run", subject="assistant")
 
     assert (await look(his, id=id, limit=1)).model_result == GONE
 

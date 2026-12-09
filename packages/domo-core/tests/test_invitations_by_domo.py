@@ -18,6 +18,8 @@ import pytest
 from alembic import command
 from domo_common.i18n import t
 from domo_common.meanings import group_of, written_groups
+from domo_core.access.decide import Verdict
+from domo_core.access.models import AccessGrant
 from domo_core.accounts.models import Account, Person
 from domo_core.audit.models import AuditEntry
 from domo_core.channels.api import render as api_render
@@ -36,6 +38,7 @@ from domo_core.household.service import (
     create_invitation,
     reveal_link,
 )
+from domo_core.household.settings import INVITEE_GENERAL_KEY, update_policy_setting
 from domo_core.llm.catalog import shipped_catalog
 from domo_core.llm.models import ProviderUser
 from domo_core.llm.newcomers import newcomers_told, untold_newcomers
@@ -47,17 +50,14 @@ from domo_core.people import directives, merge
 from domo_core.people.acts import owed_rows
 from domo_core.people.forget import forget
 from domo_core.people.models import PersonAct, PersonLink
-from domo_core.policy.models import PolicyRight
-from domo_core.policy.settings import INVITEE_GENERAL_KEY, update_policy_setting
 from domo_core.texts.view import REFERENCE, CatalogTexts, RecueilTexts
 from domo_core.web.deps import get_clock
 from domo_core.web.templating import create_templates, render_fragment
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
+from support_batch1 import add_call, add_key
 from test_concerned_person import DOUBT, _judge, _people, _requests, _turn, _yes
-from test_newcomers import add_call
 from test_own_idea import LIVE, mark
-from test_spending import add_key
 
 REASON = "Sam says his friend Tom comes tonight"
 PASSPHRASE = "a-long-passphrase"
@@ -158,9 +158,14 @@ async def test_an_invitation_born_of_a_guest_s_words_has_the_assistant_as_invite
     assert stored.by_domo and stored.idea_reason == REASON
 
 
-async def test_the_guest_can_neither_cancel_it_nor_give_it_again(session_factory, monkeypatch):
+async def test_the_guest_cancels_nor_gives_it_again_when_the_judge_says_no(
+    session_factory, monkeypatch
+):
     people = await _guest_invites_tom(session_factory, monkeypatch)
     before = await _invitation(session_factory)
+    # Nothing in the code gives a guest someone else's invitation: the judge reads his asking,
+    # and here says no.
+    _judge(monkeypatch, Verdict("do_not", reason="it is not his invitation"))
     ctx, reply_id, _ = await _turn(session_factory, people["Sam"])
     for tool in ("household_cancel_invitation", "invitation_link_again", "invitation_link_show"):
         record = await handle_tool_call(_call(tool, display_name="Tom"), ctx=ctx, reply_id=reply_id)
@@ -181,25 +186,24 @@ async def test_who_holds_the_cancel_right_changes_his_invitation_and_he_judges(
     session_factory, monkeypatch
 ):
     """The owner's answer of 2026-11-27 ("Oui, Domo juge"): an invitation the assistant made is
-    changed by whoever holds the right, Dana here, whom Alex opened inviting and cancelling to;
-    the judge is shown that it is the assistant's (``given_by_domo``)."""
+    changed by whoever holds the grant, Dana here, whom Alex gave inviting and cancelling."""
     people = await _people(
         session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "guest"), inviters=("Dana",)
     )
     dana = people["Dana"]
     async with session_factory() as writer:
         writer.add(
-            PolicyRight(
+            AccessGrant(
+                subject_kind="person",
                 person_id=dana.id,
-                action_type="household.cancel_invitation",
-                access="allow",
-                summary="Dana may cancel an invitation.",
-                owner_words="she may cancel",
-                created_by=people["Alex"].id,
+                scope_kind="type",
+                scope="household.cancel_invitation",
+                reason="Dana may cancel an invitation.",
+                set_by=f"person:{people['Alex'].id}",
             )
         )
         await writer.commit()
-    judged = _judge(monkeypatch)
+    _judge(monkeypatch)
     sams, sams_reply, _ = await _turn(session_factory, people["Sam"])
     await handle_tool_call(mark(REASON), ctx=sams, reply_id=sams_reply)
     made = await handle_tool_call(invite_tom(reason=REASON), ctx=sams, reply_id=sams_reply)
@@ -209,7 +213,6 @@ async def test_who_holds_the_cancel_right_changes_his_invitation_and_he_judges(
     for tool in ("invitation_link_again", "household_cancel_invitation"):
         record = await handle_tool_call(_call(tool, display_name="Tom"), ctx=ctx, reply_id=reply_id)
         assert record.status == "done", (tool, record.model_result)
-        assert judged.cases[-1].action["facts"]["given_by_domo"] is True
     after = await _invitation(session_factory)
     assert after.cancelled_at is not None and after.token_hash != before.token_hash
 
@@ -222,13 +225,13 @@ async def test_an_invitation_someone_made_stays_theirs_to_change(session_factory
     )
     async with session_factory() as writer:
         writer.add(
-            PolicyRight(
+            AccessGrant(
+                subject_kind="person",
                 person_id=people["Sam"].id,
-                action_type="household.cancel_invitation",
-                access="allow",
-                summary="Sam may cancel an invitation.",
-                owner_words="he may cancel",
-                created_by=people["Alex"].id,
+                scope_kind="type",
+                scope="household.cancel_invitation",
+                reason="Sam may cancel an invitation.",
+                set_by=f"person:{people['Alex'].id}",
             )
         )
         await writer.commit()
@@ -366,7 +369,8 @@ async def test_the_same_holds_when_the_request_waited_for_the_owner_s_yes(
     record = await handle_tool_call(invite_tom(reason=REASON), ctx=ctx, reply_id=reply_id)
     assert record.status == "waiting", record.model_result
     [request] = await _requests(session_factory)
-    assert request.by_domo and request.concerned_id == alex.id
+    # His idea about the house, doubted: the owner's yes, which only he gives.
+    assert (request.by_domo, request.approver_kind, request.concerned_id) == (True, "owner", None)
     _judge(monkeypatch)
     await _yes(ctx, request, alex)
     invitation = await _invitation(session_factory)
@@ -388,13 +392,13 @@ async def test_someone_who_invites_by_their_own_request_stays_the_inviter(
     # Cancelling is a gesture of its own, which the owner opens to her too.
     async with session_factory() as writer:
         writer.add(
-            PolicyRight(
+            AccessGrant(
+                subject_kind="person",
                 person_id=dana.id,
-                action_type="household.cancel_invitation",
-                access="allow",
-                summary="Dana may cancel an invitation.",
-                owner_words="she may cancel",
-                created_by=people["Alex"].id,
+                scope_kind="type",
+                scope="household.cancel_invitation",
+                reason="Dana may cancel an invitation.",
+                set_by=f"person:{people['Alex'].id}",
             )
         )
         await writer.commit()
@@ -1271,13 +1275,12 @@ async def test_a_bring_back_of_his_own_idea_is_told_to_the_owner(session_factory
     people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Sam", "adult"))
     async with session_factory() as writer:
         writer.add(
-            PolicyRight(
-                for_domo=True,
-                action_type="household.bring_back",
-                access="allow",
-                summary="The assistant may.",
-                owner_words="you may",
-                created_by=people["Alex"].id,
+            AccessGrant(
+                subject_kind="assistant",
+                scope_kind="type",
+                scope="household.bring_back",
+                reason="The assistant may.",
+                set_by=f"person:{people['Alex'].id}",
             )
         )
         sam = await writer.get(Person, people["Sam"].id)
@@ -1355,21 +1358,22 @@ async def test_the_owner_s_exception_lets_his_judged_invitation_through(
 async def test_his_own_invitation_waits_for_the_owner_when_her_right_has_his_limit(
     session_factory, monkeypatch
 ):
-    """Alex wrote "Dana may invite guests; anyone else, judge it". Dana: "it would be good if Tom
-    had an adult access". The assistant invites Tom as an adult on his own idea, judged: Dana's
-    right does not plainly cover it, so the link waits for Alex, never shown to Dana."""
+    """Alex gave Dana inviting with a condition in words: "guests; anyone else, judge it". Dana:
+    "it would be good if Tom had an adult access". The assistant invites Tom as an adult on his
+    own idea, judged: Dana's grant does not plainly cover it, so the link waits for Alex, never
+    shown to Dana."""
     people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     async with session_factory() as writer:
         writer.add(
-            PolicyRight(
+            AccessGrant(
+                subject_kind="person",
                 person_id=people["Dana"].id,
-                action_type="household.invite",
-                access="allow",
-                limit_expression='action.facts.role == "guest" ? "allow" : "judge"',
-                judge_question="Is this someone the household would want?",
-                summary="Dana may invite guests; anyone else is judged.",
-                owner_words="guests; anyone else, judge it",
-                created_by=people["Alex"].id,
+                scope_kind="type",
+                scope="household.invite",
+                # A condition in words: only the judge reads it, never plainly hers.
+                words="guests; anyone else, judge it",
+                reason="Dana may invite guests; anyone else is judged.",
+                set_by=f"person:{people['Alex'].id}",
             )
         )
         await writer.commit()
@@ -1493,8 +1497,8 @@ async def _opens(session_factory: Any, token: str) -> bool:
 @pytest.mark.parametrize("who", ["owner", "his_exception"])
 async def test_a_link_given_again_after_no_new_people_opens(session_factory, monkeypatch, who):
     """Dana invited Tom before Alex said "nobody new"; the waiting link stays stopped. Alex gives
-    it again himself, or the assistant does on the owner's exception: that link opens (final
-    re-review R1)."""
+    it again himself, or the assistant does on the owner's exception (its link then waits for
+    Alex): that link opens (final re-review R1)."""
     people = await _people(
         session_factory, ("Alex", "owner"), ("Dana", "adult"), inviters=("Dana",)
     )
@@ -1532,31 +1536,34 @@ async def test_a_link_given_again_after_no_new_people_opens(session_factory, mon
             reply_id=reply_id,
         )
     assert again.status == "done", again.model_result
+    if who != "owner":
+        # Dana herself may not give it under "nobody new" (only the assistant names the
+        # exception): the new link waits for Alex, who has it shown.
+        assert again.model_result["link"] == "waits_for_the_owner"
+        ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
+        again = await handle_tool_call(
+            _call("invitation_link_show", display_name="Tom"), ctx=ctx, reply_id=reply_id
+        )
     assert await _opens(session_factory, _token_of(again))
     del made
 
 
-@pytest.mark.parametrize(("days", "role", "to_dana"), [(2, "guest", True), (5, "guest", False)])
-async def test_his_invitation_inside_the_owner_s_limit_on_her_right_goes_to_her(
-    session_factory, monkeypatch, days, role, to_dana
-):
-    """Alex wrote "Dana may invite guests, three days at most". The assistant invites Tom for
-    two days from Dana's wish: inside the limit, the link goes to Dana; for five days, it waits
-    for Alex (ruling 21)."""
+@pytest.mark.parametrize("words", [None, "guests, three days at most"], ids=["plain", "in_words"])
+async def test_his_invitation_on_her_plain_grant_goes_to_her(session_factory, monkeypatch, words):
+    """Alex gave Dana inviting. The assistant invites Tom for two days from Dana's wish: her
+    grant covers it plainly, so the link goes to Dana (ruling 21); a grant with a condition in
+    words ("guests, three days at most") is only the judge's to read: the link waits for Alex."""
     people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     async with session_factory() as writer:
         writer.add(
-            PolicyRight(
+            AccessGrant(
+                subject_kind="person",
                 person_id=people["Dana"].id,
-                action_type="household.invite",
-                access="allow",
-                limit_expression=(
-                    'action.facts.role == "guest" && action.facts.days != null '
-                    '&& action.facts.days <= 3 ? "allow" : "refuse"'
-                ),
-                summary="Dana may invite guests, three days at most.",
-                owner_words="guests, three days at most",
-                created_by=people["Alex"].id,
+                scope_kind="type",
+                scope="household.invite",
+                words=words,
+                reason="Dana may invite.",
+                set_by=f"person:{people['Alex'].id}",
             )
         )
         await writer.commit()
@@ -1564,15 +1571,15 @@ async def test_his_invitation_inside_the_owner_s_limit_on_her_right_goes_to_her(
     ctx, reply_id, _ = await _turn(session_factory, people["Dana"])
     await handle_tool_call(mark(REASON), ctx=ctx, reply_id=reply_id)
     made = await handle_tool_call(
-        _call("household_invite", display_name="Tom", role=role, guest_days=days, reason=REASON),
+        _call("household_invite", display_name="Tom", role="guest", guest_days=2, reason=REASON),
         ctx=ctx,
         reply_id=reply_id,
     )
-    if not to_dana:
-        # The person's side of his idea reads her limit too: outside it, nothing is made.
-        assert made.status != "done" or made.model_result.get("link") == "waits_for_the_owner"
-        return
     assert made.status == "done", made.model_result
+    if words is not None:
+        assert made.model_result["link"] == "waits_for_the_owner"
+        assert (await _invitation(session_factory)).link_for_id == people["Alex"].id
+        return
     assert made.card_once is not None
     assert (await _invitation(session_factory)).link_for_id == people["Dana"].id
 
@@ -1701,13 +1708,12 @@ async def test_a_bring_back_at_once_of_his_own_idea_is_told_to_the_owner(
     people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"))
     async with session_factory() as writer:
         writer.add(
-            PolicyRight(
-                for_domo=True,
-                action_type="household.bring_back",
-                access="allow",
-                summary="The assistant may.",
-                owner_words="you may",
-                created_by=people["Alex"].id,
+            AccessGrant(
+                subject_kind="assistant",
+                scope_kind="type",
+                scope="household.bring_back",
+                reason="The assistant may.",
+                set_by=f"person:{people['Alex'].id}",
             )
         )
         writer.add(

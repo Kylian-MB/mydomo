@@ -22,7 +22,9 @@ import pytest
 from chat_support import ChatPilot, ChatServer, ToolCallingModel
 from conversation_support import Collecting, request_of, said
 from domo_common.sandbox_api import RunRequest, RunResult
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.audit.models import AuditEntry
 from domo_core.channels.page import routes as page_routes
 from domo_core.channels.turns import app_turn_deps
@@ -58,18 +60,13 @@ from domo_core.madetools.offered import READ_AS, offers
 from domo_core.madetools.schema import schema_problem
 from domo_core.madetools.service import fingerprint, ready_tools
 from domo_core.madetools.settings import SETTINGS, set_for_tool, set_house
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.facts import decision_facts
-from domo_core.policy.roles import Actor, domo_actor
 from domo_core.sandbox_client import NO_SANDBOX
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS
 from fakes import FakeAsk, FakeChatModel, FakeSandbox, is_judge_call
 from sqlalchemy import select, update
+from support_batch2 import closed_to_roles, due_in, make_plan, plan_calls, run_plans
 from test_madetools_yes import deciders, policy_of
-from test_plan_turns import due_in, make_plan, plan_calls
-from test_plan_turns import run_the_pass as run_plans
 
 SPLIT_PARAMETERS: dict[str, Any] = {
     "type": "object",
@@ -108,8 +105,9 @@ async def add_tool(
     last_launched_at: datetime | None = None,
     opened_by: Person | None = None,
 ) -> uuid.UUID:
-    """A ready tool ``name``, its version and its kind, open to ``roles`` (by default every role,
-    as a build opens it); committed. ``opened_by`` opened the build that made it."""
+    """A ready tool ``name``, its version and its kind, closed by a lock to every starting role
+    not in ``roles`` (by default none: open to all, as a build leaves it); committed.
+    ``opened_by`` opened the build that made it."""
     async with session_factory() as writer:
         tool = MadeTool(
             name=name,
@@ -129,10 +127,10 @@ async def add_tool(
         writer.add(
             ActionKind(
                 action_type=f"made.{name}",
-                default_roles=list(roles),
                 description=f"Launch {name}.",
             )
         )
+        writer.add_all(closed_to_roles(f"made.{name}", roles))
         if opened_by is not None:
             writer.add(
                 ToolBuild(
@@ -188,15 +186,18 @@ async def offered_in_a_turn(chat: ChatPilot) -> tuple[set[str], str]:
 # --- in a turn -----------------------------------------------------------------------------------
 
 
-async def test_a_tool_is_offered_to_whom_its_kind_is_open(
+async def test_a_tool_is_offered_to_whom_no_lock_closes_it(
     owner_chat: ChatPilot,
     adult_chat: ChatPilot,
     child_chat: ChatPilot,
     guest_chat: ChatPilot,
     session_factory,
+    lock_access,
 ):
-    await add_tool(session_factory, "tally", roles=("owner", "adult", "child"))
+    await add_tool(session_factory, "tally")
     await add_tool(session_factory, "welcome")
+    # The owner's lock on the guests: a tool it closes is not offered to them.
+    await lock_access("made.tally", role="guest")
     for chat in (owner_chat, adult_chat, child_chat):
         offered, _ = await offered_in_a_turn(chat)
         assert {"t_tally", "t_welcome"} <= offered, chat.person.role
@@ -220,7 +221,7 @@ async def test_a_call_is_run_in_the_sandbox_and_shown_nowhere(
     assert not [event for event in reply.events if event.event == "action"]
     assert reply.cards_html == ""
     assert 'data-tool="t_split"' not in (await adult_chat.get("/chat")).text
-    # never judged by the yes-judge,
+    # never judged by the judge of access,
     assert not [call for call in chat_server.calls if is_judge_call(call.system)]
     # Silent on the page, and since piece B told to him again in the history of the next turns:
     # the line of the act, with what it was on and what the tool gave, labelled as its data.
@@ -240,47 +241,23 @@ async def test_a_call_is_run_in_the_sandbox_and_shown_nowhere(
     assert str(adult_chat.person.id) not in json.dumps(run.entry)
     # A turn waited for it: it went before the others.
     assert chat_server.sandbox.waited == [True]
-    # The audit keeps the launch and the barrier's decision, never the arguments or the output.
+    # The audit keeps the launch, never the arguments or the output.
     (launched,) = await audit_of(session_factory, LAUNCHED)
     assert launched.actor == f"person:{adult_chat.person.id}"
     assert set(launched.details) == {"tool", "cause", "seconds", "status", "requests", "reads"}
     assert (launched.details["requests"], launched.details["reads"]) == (0, 0)
     assert (launched.details["tool"], launched.details["cause"]) == ("split", "turn")
     assert launched.details["status"] == "done"
-    audited = json.dumps(
-        [entry.details for entry in await audit_of(session_factory, LAUNCHED, "policy.decision")]
-    )
+    audited = json.dumps([entry.details for entry in await audit_of(session_factory, LAUNCHED)])
     for words in ("harbour", "42.5", EACH):
         assert words not in audited
 
 
-async def test_the_judge_is_told_which_tool_gave_the_text_in_the_turn(
-    adult_chat: ChatPilot, chat_server: ChatServer, session_factory
-):
-    # Alex has a tool of his split a bill, then says "stop listening": the judge weighs whose wish
-    # it is, told which tool's text is in the turn and what it is built to reach (none here).
-    chat_server.sandbox = FakeSandbox(answers(done(EACH)))
-    await add_tool(session_factory, "split")
-    model = adult_chat.use_model(
-        FakeChatModel(
-            tool_script=[
-                ToolCall("c1", "t_split", json.dumps(LUNCH)),
-                ToolCall("c2", "voice_stop_listening", "{}"),
-                "Done.",
-            ]
-        )
-    )
-    await adult_chat.say("split the lunch, then stop listening")
-    [judged, *_] = model.judge_calls()
-    case = json.dumps([str(message) for message in judged.messages])
-    assert "split" in case and "built to reach no address" in case
-
-
-async def test_a_right_that_denies_the_tool_refuses_it_and_runs_nothing(
-    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, grant
+async def test_a_lock_on_the_tool_refuses_it_and_runs_nothing(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, lock_access
 ):
     await add_tool(session_factory, "split")
-    await grant("made.split", person=adult_chat.person, access="deny")
+    await lock_access("made.split", person=adult_chat.person)
     offered, _ = await offered_in_a_turn(adult_chat)
     assert "t_split" not in offered
     reply = await adult_chat.say_with_tool("t_split", LUNCH)
@@ -289,21 +266,21 @@ async def test_a_right_that_denies_the_tool_refuses_it_and_runs_nothing(
     assert chat_server.sandbox.runs == []
 
 
-async def test_an_owners_always_ask_on_the_tool_makes_its_call_wait_for_the_yes(
-    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, grant
+async def test_an_owners_ask_me_first_on_the_tool_makes_its_call_wait_for_the_yes(
+    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, lock_access
 ):
-    # Final review I2, spec 5.8: the owner's rule asks before the tool, as for any request.
+    # Final review I2, spec 5.8: the owner's "ask me first" asks before the tool, as for any
+    # request: the owner's yes.
     await add_tool(session_factory, "split")
-    await grant("made.split", person=adult_chat.person, ask="explicit_yes")
+    await lock_access("made.split", person=adult_chat.person, ask_me_first=True)
     reply = await adult_chat.say_with_tool("t_split", LUNCH)
     assert reply.actions == [{"tool": "t_split", "status": "waiting"}]
     [result] = reply.model_results
     assert (result["status"], result["by"], result["asked_by"]) == (
         "waiting_for_confirmation",
-        "you",
+        "the owner",
         "rule",
     )
-    assert reply.pending_confirmation_id is not None
     assert chat_server.sandbox.runs == []
 
 
@@ -537,8 +514,9 @@ class MakesATool(FakeChatModel):
 async def test_a_tool_made_after_the_turn_read_its_catalog_is_refused_when_called(
     adult_chat: ChatPilot, chat_server: ChatServer, session_factory
 ):
-    """Its kind ``made.split`` is not in the catalog the turn read: the barrier refuses it,
-    nothing runs (the next turn reads it, and offers the tool)."""
+    """Its kind ``made.split`` is not in the catalog the turn read: access cannot read it, so
+    nothing runs and the model is told to try again (the next turn reads it, and offers the
+    tool)."""
 
     async def make() -> None:
         await add_tool(session_factory, "split")
@@ -546,7 +524,8 @@ async def test_a_tool_made_after_the_turn_read_its_catalog_is_refused_when_calle
     model = MakesATool(make, tool_script=[ToolCall("c1", "t_split", json.dumps(LUNCH)), "ok"])
     adult_chat.use_model(model)
     reply = await adult_chat.say("split the lunch")
-    assert reply.actions == [{"tool": "t_split", "status": "refused", "reason": "not_allowed"}]
+    assert reply.actions == [{"tool": "t_split", "status": "failed"}]
+    assert reply.model_results[0]["reason"] == "not_read"
     assert chat_server.sandbox.runs == []
     offered, _ = await offered_in_a_turn(adult_chat)
     assert "t_split" in offered
@@ -631,22 +610,18 @@ async def test_a_tool_runs_for_whoever_it_is_launched_for(session_factory, live_
         )
         assert launched.status == "done"
     assert [run.entry["for"] for run in sandbox.runs] == ["Alex", "Sam"]
-    # A turn judged each call already: the launch does not judge it again.
-    assert await audit_of(session_factory, "policy.decision") == []
 
 
-async def test_a_right_that_denies_the_tool_refuses_a_launch_outside_a_turn(
-    session_factory, live_clock, alex, grant
+async def test_a_lock_on_the_tool_refuses_a_launch_outside_a_turn(
+    session_factory, live_clock, alex, lock_access
 ):
     sandbox = FakeSandbox()
     tool_id = await add_tool(session_factory, "tally")
-    await grant("made.tally", person=alex, access="deny")
+    await lock_access("made.tally", person=alex)
     deps = launch_deps(session_factory, live_clock, sandbox)
     refused = await launch(deps, tool_id, arguments=LUNCH, for_whom=ForWhom(alex), cause="tool")
     assert refused == Launched("refused", {"reason": "not_allowed"})
     assert sandbox.runs == []
-    (decision,) = await audit_of(session_factory, "policy.decision")
-    assert decision.details["decision"] == "refuse"
     assert await audit_of(session_factory, LAUNCHED) == []
 
 
@@ -884,10 +859,14 @@ async def test_every_ready_tool_is_offered_to_everyone_a_guest_too(
 
 
 async def test_the_owner_closes_a_tool_to_someone(
-    adult_chat: ChatPilot, child_chat: ChatPilot, chat_server: ChatServer, session_factory, grant
+    adult_chat: ChatPilot,
+    child_chat: ChatPilot,
+    chat_server: ChatServer,
+    session_factory,
+    lock_access,
 ):
     await add_tool(session_factory, "split", opened_by=adult_chat.person)
-    await grant("made.split", person=child_chat.person, access="deny")
+    await lock_access("made.split", person=child_chat.person)
     chat_server.sandbox = FakeSandbox(answers(done(EACH)))
     reply = await child_chat.say_with_tool("t_split", LUNCH)
     assert reply.actions == [{"tool": "t_split", "status": "refused", "reason": "not_allowed"}]
@@ -928,9 +907,7 @@ async def test_the_entry_holds_arguments_now_and_for_only(session_factory, live_
     assert for_alex == for_the_house == Launched("done", 1)
     assert [set(run.entry) for run in sandbox.runs] == [{"arguments", "now", "for"}] * 2
     assert [run.entry["for"] for run in sandbox.runs] == ["Alex", None]
-    # For the house, Domo's own rights were judged: the audit says it was his.
-    decisions = await audit_of(session_factory, "policy.decision")
-    assert [entry.actor for entry in decisions] == [f"person:{alex.id}", "domo"]
+    # For the house, it was the assistant's own: the audit says it was his.
     assert [entry.actor for entry in await audit_of(session_factory, LAUNCHED)] == [
         f"person:{alex.id}",
         "domo",
@@ -979,12 +956,17 @@ BUILD: dict[str, Any] = {
 }
 
 
-async def decisions_on(session_factory, action_type: str) -> list[AuditEntry]:
-    return [
-        entry
-        for entry in await audit_of(session_factory, "policy.decision")
-        if entry.details["action_type"] == action_type
-    ]
+async def decisions_on(session_factory, action_type: str) -> list[MessageAction]:
+    """What came of each call of ``action_type`` made in a turn (its row: ``status``, and
+    ``by_domo`` when it was decided as the assistant's own act), oldest first. A launch outside a
+    turn leaves none (the journal keeps it: ``LAUNCHED``)."""
+    async with session_factory() as reader:
+        found = await reader.scalars(
+            select(MessageAction)
+            .where(MessageAction.action_type == action_type)
+            .order_by(MessageAction.created_at)
+        )
+        return list(found.all())
 
 
 async def builds(session_factory) -> list[ToolBuild]:
@@ -992,28 +974,40 @@ async def builds(session_factory) -> list[ToolBuild]:
         return list((await reader.scalars(select(ToolBuild))).all())
 
 
-async def test_the_owner_stops_domo_making_tools(adult_chat: ChatPilot, session_factory, grant):
-    # Making a tool is Domo's own act: the owner stops it with a right of Domo's.
-    await grant("tool.build", for_domo=True, access="deny")
+async def test_the_owner_stops_domo_making_tools(
+    adult_chat: ChatPilot, session_factory, lock_access
+):
+    # Making a tool is Domo's own act: the owner stops it with a lock on the assistant.
+    await lock_access("tool.build", subject="assistant")
     reply = await adult_chat.say_with_tool("tool_build", BUILD)
     assert reply.actions == [{"tool": "tool_build", "status": "refused", "reason": "not_allowed"}]
     assert await builds(session_factory) == []
     [decided] = await decisions_on(session_factory, "tool.build")
-    assert (decided.actor, decided.details["decision"]) == ("domo", "refuse")
+    assert (decided.by_domo, decided.status) == (True, "refused")
 
 
-async def test_dana_denied_tool_build_still_gets_one_built(
-    adult_chat: ChatPilot, session_factory, grant
+async def test_a_lock_on_dana_holds_back_the_build_domo_makes_in_her_turn(
+    adult_chat: ChatPilot, session_factory, lock_access
 ):
-    # A person's right on making a tool changes nothing: it is Domo's act, not theirs.
-    await grant("tool.build", person=adult_chat.person, access="deny")
+    # Making a tool is Domo's act, but what he does in a person's turn is first held back by
+    # what holds them back (ledger R27): a lock on Dana refuses it, with no judge.
+    await lock_access("tool.build", person=adult_chat.person)
+    reply = await adult_chat.say_with_tool("tool_build", BUILD)
+    assert reply.actions == [{"tool": "tool_build", "status": "refused", "reason": "not_allowed"}]
+    assert await builds(session_factory) == []
+    # Refused under her, before it was ever his.
+    [decided] = await decisions_on(session_factory, "tool.build")
+    assert (decided.by_domo, decided.status) == (False, "refused")
+
+
+async def test_domo_builds_a_tool_in_dana_s_turn_on_her_key(adult_chat: ChatPilot, session_factory):
     reply = await adult_chat.say_with_tool("tool_build", BUILD)
     assert reply.actions == [{"tool": "tool_build", "status": "done"}]
     [build] = await builds(session_factory)
     # The cost of the build follows the key of the turn that opened it, as before.
     assert build.opened_by == adult_chat.person.id
     [decided] = await decisions_on(session_factory, "tool.build")
-    assert (decided.actor, decided.details["decision"]) == ("domo", "allow")
+    assert (decided.by_domo, decided.status) == (True, "done")
 
 
 def wakes_once(then: Any = None) -> Any:
@@ -1040,30 +1034,26 @@ async def woken_for_the_house(chat_server: ChatServer, tool_id: uuid.UUID) -> No
 
 
 async def test_a_woken_house_turn_acts_with_domo_rights(
-    chat_server: ChatServer, owner_chat: ChatPilot, session_factory, grant, revoke_right
+    chat_server: ChatServer, owner_chat: ChatPilot, session_factory, lock_access, end_access
 ):
     # Fix round 1 (R17): an act Domo has by default in a house turn, the owner's too: reading
-    # who is in the household. The owner's right of Domo's refuses it; without it, it passes.
+    # who is in the household. The owner's lock on the assistant refuses it; lifted, it passes.
     tool_id = await add_tool(session_factory, "split")
     chat_server.sandbox = FakeSandbox(program=wakes_once())
-    denied = await grant("household.list", for_domo=True, access="deny")
+    denied = await lock_access("household.list", subject="assistant")
     look = ToolCall("h1", "household_list", "{}")
     owner_chat.use_model(FakeChatModel(tool_script=[look, "Done."], judge="do"))
     await woken_for_the_house(chat_server, tool_id)
-    # Refused although the owner may: nobody asked, so it is judged with Domo's own rights.
+    # Refused although the owner may: nobody asked, so it is decided as Domo's own act.
     [decided] = await decisions_on(session_factory, "household.list")
-    assert (decided.actor, decided.details["decision"], decided.details["reason"]) == (
-        "domo",
-        "refuse",
-        "not_allowed",
-    )
-    # Without the owner's right, Domo does it on his own.
-    await revoke_right(denied)
+    assert (decided.by_domo, decided.status) == (True, "refused")
+    # Without the owner's lock, Domo does it on his own.
+    await end_access(denied)
     chat_server.sandbox = FakeSandbox(program=wakes_once())
     owner_chat.use_model(FakeChatModel(tool_script=[look, "Done."], judge="do"))
     await woken_for_the_house(chat_server, tool_id)
     _, allowed = await decisions_on(session_factory, "household.list")
-    assert (allowed.actor, allowed.details["decision"]) == ("domo", "allow")
+    assert (allowed.by_domo, allowed.status) == (True, "done")
     # The owner, in a turn of theirs, may.
     reply = await owner_chat.say_with_tool("household_list", {})
     assert reply.actions == [{"tool": "household_list", "status": "done"}]
@@ -1078,7 +1068,8 @@ async def test_a_launch_in_a_woken_house_turn_is_for_the_house(
     tool_id = await add_tool(session_factory, "split")
     chat_server.sandbox = FakeSandbox(program=wakes_once(then=EACH))
     call = ToolCall("s1", "t_split", json.dumps(LUNCH))
-    owner_chat.use_model(FakeChatModel(tool_script=[call, "Split."]))
+    # His own idea on the house has no rule: the judge lets it through.
+    owner_chat.use_model(FakeChatModel(tool_script=[call, "Split."], judge="do"))
     await woken_for_the_house(chat_server, tool_id)
     trigger, in_the_turn = chat_server.sandbox.runs
     # Launched in the owner's conversation, but by Domo on his own: for the house, no name.
@@ -1086,12 +1077,9 @@ async def test_a_launch_in_a_woken_house_turn_is_for_the_house(
     assert in_the_turn.entry["for"] is None
     launched = await audit_of(session_factory, LAUNCHED)
     assert [entry.actor for entry in launched] == ["domo", "domo"]
-    # Judged once each: the trigger's launch by itself, the turn's call by the turn.
+    # The turn's call is decided as his own act (the trigger's launch is outside any turn).
     decided = await decisions_on(session_factory, "made.split")
-    assert [(entry.actor, entry.details["decision"]) for entry in decided] == [
-        ("domo", "allow"),
-        ("domo", "allow"),
-    ]
+    assert [(entry.by_domo, entry.status) for entry in decided] == [(True, "done")]
 
 
 # --- fix round 1: a request Domo makes on his own is his (R16, R17) -----------------------------
@@ -1144,12 +1132,12 @@ async def test_a_launch_waiting_in_a_house_turn_runs_for_the_house_on_the_owners
     owner_chat: ChatPilot,
     adult_chat: ChatPilot,
     session_factory,
-    grant,
+    lock_access,
     tool_context: ToolContext,
 ):
     await add_tool(session_factory, "split")
     # The owner wants to be asked before Domo splits anything on his own.
-    await grant("made.split", for_domo=True, approver="owner")
+    await lock_access("made.split", subject="assistant", ask_me_first=True)
     [asked] = await house_turn_asks(chat_server, owner_chat, session_factory, 1)
     # Domo's request: the owner answers it, nobody else, and Domo never.
     assert (asked.by_domo, asked.approver_kind) == (True, "owner")
@@ -1159,84 +1147,12 @@ async def test_a_launch_waiting_in_a_house_turn_runs_for_the_house_on_the_owners
     assert await decided_by(
         chat_server, session_factory, tool_context, asked, owner_chat.person
     ) == ("executed")
-    # Run as his, for the house: no name, and every decision on it is his.
+    # Run as his, for the house: no name, and the call that waited is his.
     assert [run.entry["for"] for run in chat_server.sandbox.runs] == [None, None]
     decided = await decisions_on(session_factory, "made.split")
-    assert {entry.actor for entry in decided} == {"domo"}
+    assert {entry.by_domo for entry in decided} == {True}
     launched = await audit_of(session_factory, LAUNCHED)
     assert [entry.actor for entry in launched] == ["domo", "domo"]
-    # Counted once, in the house's history, never in the owner's.
-    async with session_factory() as reader:
-        action = DescribedAction("core", "made.split", None, "self_profile", "household")
-        now = chat_server.clock()
-        his = await decision_facts(reader, domo_actor(), action, now, None)
-        owner = Actor(owner_chat.person.id, "owner")
-        theirs = await decision_facts(reader, owner, action, now, None)
-    assert his["history"] == {"day": 1, "week": 1, "month": 1}
-    assert theirs["history"] == {"day": 0, "week": 0, "month": 0}
-
-
-async def test_a_house_request_for_an_adult_is_answered_by_an_adult_or_the_owner(
-    chat_server: ChatServer,
-    owner_chat: ChatPilot,
-    adult_chat: ChatPilot,
-    session_factory,
-    grant,
-    tool_context: ToolContext,
-):
-    await add_tool(session_factory, "split")
-    await grant("made.split", for_domo=True, approver="adult")
-    first, second = await house_turn_asks(chat_server, owner_chat, session_factory, 2)
-    assert (first.approver_kind, second.approver_kind) == ("adult", "adult")
-    # Another adult answers one, the owner the other: each runs for the house.
-    assert await decided_by(
-        chat_server, session_factory, tool_context, first, adult_chat.person
-    ) == ("executed")
-    assert await decided_by(
-        chat_server, session_factory, tool_context, second, owner_chat.person
-    ) == ("executed")
-    assert [run.entry["for"] for run in chat_server.sandbox.runs] == [None, None, None]
-
-
-async def test_a_house_request_whose_weighing_was_lost_runs_its_tool_from_the_upkeep(
-    chat_server: ChatServer,
-    owner_chat: ChatPilot,
-    adult_chat: ChatPilot,
-    session_factory,
-    grant,
-    tool_context: ToolContext,
-):
-    """Dana's yes to the house's request for one of Domo's tools is held: the owner's model said
-    nothing. The upkeep weighs it again, finds the tool as a tap does, and runs it."""
-    from dataclasses import replace
-
-    from domo_core.confirmations.weighed_again import weighed_again_pass
-    from domo_core.confirmations.weighing import WEIGHING_HELD
-    from domo_core.web.app import arrival_deps
-
-    async def silent(owner_id: uuid.UUID) -> None:
-        return None
-
-    await add_tool(session_factory, "split")
-    await grant("made.split", for_domo=True, approver="adult")
-    [asked] = await house_turn_asks(chat_server, owner_chat, session_factory, 1)
-    runs = len(chat_server.sandbox.runs)
-    held = await decided_by(
-        chat_server,
-        session_factory,
-        replace(tool_context, owner_judge=silent),
-        asked,
-        adult_chat.person,
-    )
-    assert held == "weighing"
-    assert len(chat_server.sandbox.runs) == runs
-    chat_server.clock.advance(WEIGHING_HELD + timedelta(seconds=1))
-    app = chat_server.app
-    await weighed_again_pass(arrival_deps(app), app.state.wakes)(chat_server.clock())
-    await chat_server.wait_for_wakes()
-    [after] = await requests_made(session_factory)
-    assert after.status == "executed"
-    assert len(chat_server.sandbox.runs) == runs + 1
 
 
 async def test_a_tool_opened_on_his_own_names_nobody(
@@ -1259,8 +1175,8 @@ class SeveralCalls(ToolCallingModel):
     """The model of a turn whose first answer makes every one of ``calls`` at once; every later
     one answers "ok" (the other calls as ``ToolCallingModel`` answers them)."""
 
-    def __init__(self, *calls: ToolCall) -> None:
-        super().__init__(calls[0])
+    def __init__(self, *calls: ToolCall, judge: str = "yes") -> None:
+        super().__init__(calls[0], judge=judge)
         self._all = calls
         self._answered = False
 
@@ -1321,9 +1237,9 @@ async def test_two_launches_of_one_answer_are_each_judged_as_their_own_actor_and
     ran: list[tuple[str, ToolContext, Actor | None, Actor | None]] = []
     real = execution.execute_allowed
 
-    async def noted(tool, tool_name, action_type, arguments, ctx):
+    async def noted(tool, tool_name, action_type, arguments, ctx, **given):
         before = ctx.judged_as
-        record = await real(tool, tool_name, action_type, arguments, ctx)
+        record = await real(tool, tool_name, action_type, arguments, ctx, **given)
         ran.append((tool_name, ctx, before, ctx.judged_as))
         return record
 
@@ -1377,7 +1293,12 @@ async def test_under_an_unsure_voice_launches_stay_in_order(
     await add_tool(session_factory, "split")
     await add_tool(session_factory, "tally")
     adult_chat.use_model(
-        SeveralCalls(ToolCall("c1", "t_split", bill("one")), ToolCall("c2", "t_tally", bill("two")))
+        SeveralCalls(
+            ToolCall("c1", "t_split", bill("one")),
+            ToolCall("c2", "t_tally", bill("two")),
+            # The code is not sure of who speaks: the judge reads each call, and lets it go.
+            judge="do",
+        )
     )
     reply = await adult_chat.say("split both")
 
@@ -1434,43 +1355,6 @@ async def test_launches_side_by_side_run_together_and_a_tool_of_the_code_between
     assert [r.get("result") for r in reply.model_results[:2]] == ["one", "two"]
     assert reply.actions[-1] == {"tool": "household_list", "status": "done"}
     assert sorted(action["tool"] for action in reply.actions[:2]) == ["t_split", "t_tally"]
-
-
-async def test_launches_under_the_owners_limit_by_count_are_counted_one_by_one(
-    adult_chat: ChatPilot, chat_server: ChatServer, session_factory, grant
-):
-    """A limit by count the owner wrote on one of his tools reads the launches already recorded:
-    launches of that tool never run together, so each is counted before the next is decided
-    (two a day, three in one answer: done, done, refused). A tool with no limit beside it still
-    runs together."""
-    seen = RunsSeen()
-    chat_server.sandbox = FakeSandbox(program=seen)
-    await add_tool(session_factory, "split")
-    await add_tool(session_factory, "tally")
-    await grant(
-        "made.split",
-        person=adult_chat.person,
-        limit='history.day < 2 ? "allow" : "refuse"',
-        summary="Two uses a day.",
-    )
-    adult_chat.use_model(
-        SeveralCalls(*(ToolCall(f"c{n}", "t_split", bill(f"n{n}")) for n in range(3)))
-    )
-    reply = await adult_chat.say("split three")
-
-    assert [r["status"] for r in reply.model_results] == ["done", "done", "refused"]
-    assert reply.model_results[2]["reason"] == "limit"
-    assert [action["status"] for action in reply.actions] == ["done", "done", "refused"]
-    assert seen.most == 1
-
-    together = RunsSeen(wait_for=2)
-    chat_server.sandbox = FakeSandbox(program=together)
-    adult_chat.use_model(
-        SeveralCalls(ToolCall("d1", "t_tally", bill("one")), ToolCall("d2", "t_tally", bill("two")))
-    )
-    free = await adult_chat.say("tally both")
-    assert [r["status"] for r in free.model_results] == ["done", "done"]
-    assert together.most == 2
 
 
 async def test_launches_that_end_under_a_stop_are_still_the_turns_actions(

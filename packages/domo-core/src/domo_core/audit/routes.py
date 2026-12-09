@@ -39,8 +39,8 @@ from starlette.responses import Response
 from domo_core.accounts.models import Person
 from domo_core.audit.log import details_as_text, readable_ts, verify_audit_chain
 from domo_core.audit.models import AuditEntry
+from domo_core.household.settings import load_policy_settings
 from domo_core.naming import DEFAULT_NAME, name_shown
-from domo_core.policy.settings import load_policy_settings
 from domo_core.texts.formatting import babel_locale
 from domo_core.texts.view import Texts
 from domo_core.web.deps import get_session, require_owner
@@ -87,16 +87,15 @@ LINE_FACTS: Final[Mapping[str, Mapping[str, tuple[str, FactKind]]]] = {
     "spending.real_read": {"count": ("days", "count")},
     "spending.limit_set": {"amount": ("amount", "amount")},
     "models.level_set": {"model": ("model", "text")},
-    "policy.decision": {"decision": ("decision", "barrier")},
+    # A decision of the code (B9): go, ask or stop, never the call's arguments.
+    "access.decision": {"decision": ("decision", "barrier")},
     "judge.verdict": {"decision": ("verdict", "verdict")},
     "confirmation.decided": {"decision": ("outcome", "outcome")},
     "chain.continued": {"count": ("steps", "count")},
     "chain.paused": {"step": ("step", "count")},
-    "chain.arrived": {"step": ("step", "count")},
     "chain.resumed": {"name": ("arrived", "person")},
     "chain.stopped": {"step": ("step", "count")},
     "rights.paused": {"name": ("person_id", "person"), "count": ("count", "count")},
-    "rights.writer_timeout": {"count": ("seconds", "count")},
     "household.invited": {"name": ("name", "text")},
     "household.invitation_cancelled": {"name": ("name", "text")},
     "household.link_given_again": {"name": ("name", "text")},
@@ -149,6 +148,7 @@ LINE_FACTS: Final[Mapping[str, Mapping[str, tuple[str, FactKind]]]] = {
     "trust.corrected": {"name": ("about", "person")},
     # Which microphone, and for how long: never a word of the voice.
     "voice.stranger_paused": {"name": ("microphone", "text"), "count": ("minutes", "count")},
+    "voice.stranger_gesture": {"name": ("microphone", "text")},
 }
 
 # A kind of line said otherwise when one of its details is a text: that detail, and the line said

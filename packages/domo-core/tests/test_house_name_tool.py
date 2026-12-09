@@ -11,18 +11,18 @@ from datetime import UTC, datetime
 
 import pytest
 from chat_support import an_actor
+from domo_core.access.actor import ROLES, Actor
 from domo_core.accounts.models import Person
-from domo_core.audit.models import AuditEntry
-from domo_core.household.service import create_invitation
-from domo_core.policy.catalog import (
+from domo_core.actions.catalog import (
     DEFAULT_POLICY,
     KNOWN_ACTIONS,
     PolicyTables,
     is_silent,
     needs_the_judge,
 )
-from domo_core.policy.roles import ROLES, Actor
-from domo_core.policy.settings import (
+from domo_core.audit.models import AuditEntry
+from domo_core.household.service import create_invitation
+from domo_core.household.settings import (
     HOUSE_DOMO_NAME,
     HOUSE_DOMO_NAME_BEFORE,
     load_policy_settings,

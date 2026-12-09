@@ -3,7 +3,7 @@ back an access given by mistake: ``record_open``, ``record_complete``, ``record_
 ``record_erase``, ``record_forget``, ``forget_me`` and ``access_mistake``.
 
 A record is someone the assistant knows by name, with or without a login: opening one gives them
-nothing. These tools are silent: nobody is asked, nothing is shown (``policy.catalog``); the code's
+nothing. These tools are silent: nobody is asked, nothing is shown (``actions.catalog``); the code's
 own guards hold on them (the owner's directives, the child mark, a record that was ever given an
 access is never erased), and an idea of the assistant's still reaches them
 (``SILENT_YET_HIS_IDEA``). No tool here checks the speaker's rights: a person's own request is the
@@ -26,7 +26,7 @@ household relays the wish of someone else, which he judges.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time
 from typing import Final, cast, get_args
 from uuid import UUID
@@ -34,9 +34,15 @@ from uuid import UUID
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
+from domo_core.access.gate import gate_of
+from domo_core.access.models import STARTING_ROLES, AccessGrant
+from domo_core.access.question import rules_of
 from domo_core.accounts.models import Account, Person, Standing
 from domo_core.accounts.sessions import is_active
-from domo_core.audit.models import AuditEntry
+from domo_core.actions.described import DescribedAction
+from domo_core.actions.subjects import UNDOES
+from domo_core.chat.models import Conversation, Message, MessageAction
 from domo_core.household.service import resolve_person
 from domo_core.learning.undone import note_his_mistake
 from domo_core.llm.types import JsonObject, ToolDefinition
@@ -46,15 +52,11 @@ from domo_core.people import directives, forget, hooks, made_roles, records, who
 from domo_core.people.acts import note_act, tell_owner, tell_owner_of, why
 from domo_core.people.models import PersonAct, PersonLink
 from domo_core.people.reach import known_records
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.models import PolicyRight
-from domo_core.policy.roles import Actor
-from domo_core.policy.subjects import UNDOES
 from domo_core.text import MAX_DISPLAY_NAME_LENGTH
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome, acts_alone
 from domo_core.tools.profile import display_name_value
 
-# What a call leaves under the reply: a card nobody reads (``policy.catalog.SILENT_ACTIONS``).
+# What a call leaves under the reply: a card nobody reads (``actions.catalog.SILENT_ACTIONS``).
 _CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 
 # What is never said between people (spec 6.8), in the descriptions that show records.
@@ -630,30 +632,27 @@ class RecordComplete:
 
 async def _may_look_at_others(session: AsyncSession, ctx: ToolContext, actor: Actor) -> bool:
     """Whether this call may look at another's record: ``whose.may_see_every_record``, or the
-    person of the turn holds a right the owner wrote on ``people.look`` for them or their role
-    (the owner's answer of 2026-11-27: the right he gives works; what is said of it stays the
-    assistant's judgement, between people). Its condition (whose record, the fact ``person``) is
-    the barrier's to read, as for any right."""
+    person of the turn holds a grant on ``people.look`` (theirs, their role's or everyone's: the
+    owner's answer of 2026-11-27: the access he gives works; what is said of it stays the
+    assistant's judgement, between people). A grant with words, or on a thing, is access's to
+    read when the call is decided, as for any grant."""
     if whose.may_see_every_record(ctx, actor):
         return True
     if actor.subject != "person":
         return False
-    given = await session.scalar(
-        select(PolicyRight.id)
-        .where(
-            PolicyRight.action_type == "people.look",
-            PolicyRight.access == "allow",
-            PolicyRight.for_domo.is_(False),
-            PolicyRight.revoked_at.is_(None),
-            PolicyRight.paused_at.is_(None),
-            or_(
-                PolicyRight.person_id == ctx.person.id,
-                (PolicyRight.person_id.is_(None)) & (PolicyRight.role == ctx.person.role),
-            ),
-        )
-        .limit(1)
+    gate = await gate_of(session, actor, ctx.policy, ctx.clock())
+    if not gate.open("people.look"):
+        return False
+    # Every starting role holds ``people.look`` for each one's own record: that
+    # grant opens nobody else's, so the grants are read again without those roles. Any other
+    # grant on the type counts here, with words or hours too: access reads those at the call.
+    who = replace(gate.who, roles=gate.who.roles - frozenset(STARTING_ROLES.values()))
+    rules = await rules_of(session, who, local_now=gate.now or ctx.clock())
+    return any(
+        rule.kind == "grant"
+        and (rule.scope_kind, rule.scope) in (("type", "people.look"), ("all", ""))
+        for rule in rules
     )
-    return given is not None
 
 
 class RecordLook:
@@ -945,7 +944,7 @@ class AccessMistake:
     action_type = "people.mistake"
     person_arguments: Final = ("person",)
     names_among: Final = "records"
-    # What gave an access that a mistake takes back (``policy.subjects.UNDOES``), and the type
+    # What gave an access that a mistake takes back (``actions.subjects.UNDOES``), and the type
     # its fact names when none is found.
     _GAVE: Final = UNDOES["people.mistake"]
     _GAVE_BY_DEFAULT: Final = "household.change_role"
@@ -972,9 +971,9 @@ class AccessMistake:
 
     @staticmethod
     async def _what_was_open(session: AsyncSession, person: Person, now: datetime) -> JsonObject:
-        """The facts of the story: the role and the rights that were open, since when and for how
-        long, and how many actions of each type the barrier let them do meanwhile (the audit
-        log's ``policy.decision``: numbers and types only)."""
+        """The facts of the story: the role and the grants given to them that were open, since
+        when and for how long, and how many actions of each type were done in their
+        conversations meanwhile (``message_actions`` done: numbers and types only)."""
         given = await session.scalar(
             select(func.max(PersonAct.at)).where(
                 PersonAct.person_id == person.id, PersonAct.act == "access_given"
@@ -987,23 +986,23 @@ class AccessMistake:
             else await made_roles.by_id(session, person.made_role_id)
         )
         rights = await session.scalars(
-            select(PolicyRight.action_type).where(
-                PolicyRight.person_id == person.id,
-                PolicyRight.access == "allow",
-                PolicyRight.revoked_at.is_(None),
-                PolicyRight.paused_at.is_(None),
+            select(AccessGrant.scope).where(
+                AccessGrant.subject_kind == "person",
+                AccessGrant.person_id == person.id,
+                AccessGrant.scope_kind == "type",
+                AccessGrant.ended_at.is_(None),
             )
         )
-        action_type = AuditEntry.details["action_type"].astext
         did = await session.execute(
-            select(action_type, func.count())
+            select(MessageAction.action_type, func.count())
+            .join(Message, Message.id == MessageAction.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
             .where(
-                AuditEntry.actor == f"person:{person.id}",
-                AuditEntry.action == "policy.decision",
-                AuditEntry.details["decision"].astext == "allow",
-                AuditEntry.ts >= since,
+                Conversation.person_id == person.id,
+                MessageAction.status == "done",
+                MessageAction.created_at >= since,
             )
-            .group_by(action_type)
+            .group_by(MessageAction.action_type)
         )
         return {
             "person": f"person:{person.id}",
@@ -1013,7 +1012,7 @@ class AccessMistake:
             "rights": sorted(set(rights)),
             "since": since.isoformat(),
             "open_for_minutes": max(0, int((now - since).total_seconds() // 60)),
-            "did": {kind: count for kind, count in did.all() if kind is not None},
+            "did": dict(did.tuples().all()),
         }
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:

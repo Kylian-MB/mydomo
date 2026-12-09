@@ -14,7 +14,7 @@ roles, every role for a tool Domo made, and the owner's rights, who may close a 
 ``ToolContext.made_tool_named``) and goes the same way as an offered one.
 
 A call goes through the barrier as any call (``conversation.execution.handle_tool_call``), but is
-never shown and never judged (``made.*``: ``policy.catalog.is_silent``, ``needs_the_judge``); it
+never shown and never judged (``made.*``: ``actions.catalog.is_silent``, ``needs_the_judge``); it
 runs in the sandbox (``launch.launch``, ``cause="turn"``), as long as its ``run_seconds``: the tool
 bounds its own time (``BoundsItsOwnSteps``), handing a long run over to the background
 (``handover.launch_in_a_turn``). What its program asks while it runs is answered then
@@ -26,7 +26,7 @@ used, any other argument is refused). Such a call is described as ``made.<name>`
 the yes (``{"operation", "amount_cents", "yes": true, "approver"}``): it waits for the stop's
 approver, asking what the stop asks, why being what the operation says (``AsksItsYes.waits_for``,
 ``conversation.execution.handle_tool_call``), and is stored and shown as any request that waits
-(``policy.catalog.shown``). Only the person's own plain yes for a cost (``their_own_cost``: within
+(``actions.catalog.shown``). Only the person's own plain yes for a cost (``their_own_cost``: within
 their limit, which the code applied before the stop existed) is weighed by the yes-judge first,
 with what it costs and what they spent before of the kind (``cost_of``): a usual one runs at once,
 and the assistant tells them after (spec part 12). The yes runs the stored call, which takes the yes
@@ -57,12 +57,18 @@ from typing import Final, Literal, cast
 from zoneinfo import ZoneInfo
 
 from domo_common.sandbox_api import JsonObject
-from sqlalchemy import Select, String, func, literal, or_, select
-from sqlalchemy import cast as cast_
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor, domo_actor
+from domo_core.access.decide import Approver
+from domo_core.access.models import AccessGrant
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import MOST_THINGS
+from domo_core.actions.described import DescribedAction, FactValue
+from domo_core.confirmations.asks import Asked, AskedBy
+from domo_core.conversation.access_step import program_judge
 from domo_core.db import SessionFactory
 from domo_core.llm.types import ToolDefinition
 from domo_core.madetools.handover import AskingTool, launch_in_a_turn, stop_of
@@ -71,37 +77,31 @@ from domo_core.madetools.launch import (
     Launched,
     action_type_of,
     described,
-    reach_of,
 )
+from domo_core.madetools.means import JudgedLaunch
 from domo_core.madetools.models import (
     NAME_PATTERN,
     OFFERED_PREFIX,
     LaunchStop,
     MadeTool,
-    StandingAgreement,
     ToolBuild,
 )
+from domo_core.madetools.outcome import LEFT_NOTHING, LEFT_OWN, OUTCOME_UNKNOWN, STOPPED_FOR_A_YES
 from domo_core.madetools.risks import operations_of, reaches_told
 from domo_core.madetools.schema import schema_problem, unsupported
 from domo_core.madetools.service import IN_PROGRESS, ready_tools
 from domo_core.madetools.settings import DIRECT_AT_MOST
+from domo_core.madetools.touched import called_of, touched_by
+from domo_core.madetools.touched import unread as touched_unread
 from domo_core.madetools.yes import (
-    agreements_of,
+    operation_grants,
     spent_like,
     stop_named,
     take_yes,
-    used_in_its_period,
+    weekdays_told,
 )
-from domo_core.memory.models import Memory
 from domo_core.plans.models import Plan
 from domo_core.plans.schedule import as_local
-from domo_core.policy.actions import DescribedAction, FactValue
-from domo_core.policy.asks import Asked, AskedBy
-from domo_core.policy.catalog import MOST_THINGS, Risks
-from domo_core.policy.facts import LEFT_NOTHING, LEFT_OWN, OUTCOME_UNKNOWN, STOPPED_FOR_A_YES
-from domo_core.policy.rights import Approver, load_rights
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import load_policy_settings
 from domo_core.prompts import WORLD_FILLED_NAMING, BeingBuilt, ToolAside
 from domo_core.tools.context import (
     InternalTool,
@@ -111,18 +111,6 @@ from domo_core.tools.context import (
     ToolOutcome,
     WaitsForAYes,
 )
-from domo_core.world import service as world
-from domo_core.world.models import Thing
-
-# The argument by which a call of a tool of several operations names the one it calls.
-CALLED_BY: Final = "do"
-# The argument by which a call of a tool that acts on things names a place instead of the things
-# it acts on (a convention of a tool's form, as ``do`` is): the things there are what it is about
-# (``_things``).
-PLACE_ARGUMENT: Final = "place"
-# How many things of a room are read to find those an act there is about (the program's own look
-# by place reads as many, and acts on some of them at most).
-ROOM_MOST: Final = 300
 
 # How many tools set aside the context of a turn names at most, the latest first (and as many
 # builds abandoned).
@@ -151,7 +139,7 @@ STOPPED_NEXT: Final = (
     "done and at what cost; their yes, however they give it, runs it. On your own for the house, "
     "the cost is yours to judge: your yes_for runs it at once"
 )
-# Who asked the yes of a stop, by why it stopped (``policy.asks.Asked.by``).
+# Who asked the yes of a stop, by why it stopped (``confirmations.asks.Asked.by``).
 _ASKED_BY: Final[dict[str, AskedBy]] = {
     "costs": "domo",
     "owner_rule": "rule",
@@ -167,35 +155,19 @@ _NO_SUCH_YES: Final = (
 _SILENT_CARD: Final[JsonObject] = {"key": "action.card.done", "params": {}}
 # The card of a call whose launch stopped for a yes: the call went as far as it could, and the
 # tool's work is not done. Its mark keeps it out of the person's history of the tool
-# (``policy.facts``): one request counts once, when a launch of it ends, however many stops it
+# (``access.question``): one request counts once, when a launch of it ends, however many stops it
 # went through.
 _STOPPED_CARD: Final[JsonObject] = {**_SILENT_CARD, "launch": STOPPED_FOR_A_YES}
 # The card of a launch done that reached nothing (``Launched.reached``): never an act of the turn
-# (``policy.facts.left_nothing``).
+# (``madetools.outcome.left_nothing``).
 _NOTHING_LEFT_CARD: Final[JsonObject] = {**_SILENT_CARD, "left": LEFT_NOTHING}
 # The card of one whose only effect was something of Domo's own (``Launched.kept_own``): a write
-# of the tools' base, a put in the world. No act either (``policy.facts.kept_own``).
+# of the tools' base, a put in the world. No act either (``madetools.outcome.kept_own``).
 _OWN_KEPT_CARD: Final[JsonObject] = {**_SILENT_CARD, "left": LEFT_OWN}
 _FAILED_CARD: Final[JsonObject] = {"key": "action.card.failed", "params": {}}
 # A launch that failed once its requests may already have left: what it did is unknown.
 _UNKNOWN_CARD: Final[JsonObject] = {**_FAILED_CARD, "reason": OUTCOME_UNKNOWN}
 _LONG_AGO: Final = datetime.min.replace(tzinfo=UTC)
-
-
-async def _ruled(session: AsyncSession, touched: Select[uuid.UUID]) -> tuple[str, ...]:
-    """The ids of the things ``touched`` selects that a lesson is kept on (``thing:<id>``,
-    ``Memory.lesson_subject_key``), whoever it is for: the judge's case reads them as its rules
-    say when the launch is put to the judge (``confirmations.case``; a launch by someone the code
-    is sure of is not, and its program's requests pass checks that read no lesson). One query,
-    whatever the number of things: the things are never listed in Python, the rules are few."""
-    keys = select(literal("thing:") + cast_(touched.subquery().c.id, String))
-    rows = await session.scalars(
-        select(Memory.lesson_subject_key)
-        .where(Memory.kind == "lesson", Memory.lesson_subject_key.in_(keys))
-        .distinct()
-        .order_by(Memory.lesson_subject_key)
-    )
-    return tuple(str(key).removeprefix("thing:") for key in rows.all())
 
 
 def offered_name(name: str) -> str:
@@ -227,16 +199,12 @@ class MadeToolOffer:
         self._name = tool.name
         # What each operation says (Domo's own words when he built it): why a yes is asked.
         declared = operations_of(tool.operations)
+        self._declared = declared
         self._operations: dict[str, str] = {
             name: operation.says for name, operation in declared.items()
         }
         # What it is built to reach, as declared: said with what it gives back.
         self._reaches: tuple[str, ...] = tuple(reaches_told(declared))
-        # What its operations that act in the house without being declared harmless say: told to
-        # the judge who weighs a launch asked by a voice the code is not sure of.
-        self._risky_acts: tuple[str, ...] = tuple(
-            operation.says for operation in declared.values() if operation.risks.risky_physical
-        )
         # The argument that carries the identifiers of the things each operation acts on, by
         # operation (``_called``).
         self._targets: dict[str, str] = {
@@ -244,12 +212,6 @@ class MadeToolOffer:
             for name, operation in declared.items()
             if operation.targets is not None
         }
-
-    def risky_acts(self) -> tuple[str, ...]:
-        """What each operation of the tool that acts in the house and was not declared harmless
-        says (Domo's own words when he built it, data), for the judge
-        (``conversation.execution.TellsRiskyActs``)."""
-        return self._risky_acts
 
     @property
     def definition(self) -> ToolDefinition:
@@ -263,15 +225,6 @@ class MadeToolOffer:
     def tool_id(self) -> uuid.UUID:
         """The id of the tool's row."""
         return self._id
-
-    async def reach(self) -> Risks | None:
-        """Every risk a launch of the tool may reach (``launch.reach_of``,
-        ``conversation.execution.DeclaresRisks``): what the barrier reads to tell whether a launch
-        is ordinary when it is not sure of who asks; ``None`` when it may go beyond what its
-        operations declare, or that cannot be known now (the tool gone included)."""
-        async with self._deps.session_factory() as session:
-            tool = await session.get(MadeTool, self._id)
-            return None if tool is None else await reach_of(session, tool)
 
     def _checked(self, arguments: JsonObject) -> None:
         if unsupported(self._parameters):
@@ -298,12 +251,8 @@ class MadeToolOffer:
         return described(self._name, yes_facts(found), for_house=found.for_person_id is None)
 
     def _called(self, arguments: JsonObject) -> str | None:
-        """The operation a call names: its only one when the tool has one, else the one its
-        ``do`` names (how the tools of the house name it); ``None`` when it names none."""
-        if len(self._operations) == 1:
-            return next(iter(self._operations))
-        named = arguments.get(CALLED_BY)
-        return named if isinstance(named, str) and named in self._operations else None
+        """The operation a call names (``touched.called_of``)."""
+        return called_of(self._declared, arguments)
 
     async def _things(
         self, arguments: JsonObject, ctx: ToolContext
@@ -324,41 +273,55 @@ class MadeToolOffer:
         argument = None if called is None else self._targets.get(called)
         if argument is None:
             return None, ()
-        named: list[str] = []
-        given: object = arguments.get(argument)
-        if isinstance(given, str):
-            named.append(given)
-        elif isinstance(given, list):
-            named.extend(item for item in cast(list[object], given) if isinstance(item, str))
-        room = arguments.get(PLACE_ARGUMENT)
-        async with ctx.session_factory() as session:
-            touched = select(Thing.id).where(Thing.tool_id == self._id, Thing.gone_at.is_(None))
-            if named:
-                touched = touched.where(Thing.source_id.in_(set(named)))
-            elif isinstance(room, str) and room.strip():
-                # A room and no ids: what the world holds there (as the program's look by room
-                # finds it: the place of that very name, ``world.look``, and as many) that
-                # something can be done to; the program acts on some of these at most.
-                looked = await world.look(session, room=room, tool_id=self._id, most=ROOM_MOST)
-                held = (
-                    [] if looked.widened else [one.ref.partition(":")[2] for one in looked.things]
-                )
-                named = held
-                touched = touched.where(
-                    Thing.source_id.in_(set(held)), func.jsonb_array_length(Thing.can) > 0
-                )
-            else:
-                # Neither: the whole house, every thing something can be done to.
-                touched = touched.where(func.jsonb_array_length(Thing.can) > 0)
-            rows = await session.execute(touched.add_columns(Thing.source_id))
-            ids = {source_id: str(thing_id) for thing_id, source_id in rows.all()}
-            ruled = await _ruled(session, touched)
-        if named:
-            known = list(dict.fromkeys(ids[source] for source in named if source in ids))
-        else:
-            known = list(ids.values())
+        ids, ruled, _ = await self._touched_ids(arguments, ctx)
+        known = [str(one) for one in ids]
         fact = " ".join(known) if 1 <= len(known) <= MOST_THINGS else None
         return fact, ruled
+
+    async def touched(
+        self, arguments: JsonObject, ctx: ToolContext
+    ) -> tuple[tuple[uuid.UUID, ...], bool]:
+        """Every thing of this tool the call touches (``_things``' rule, however many: the
+        whole house when it names none), and whether it names one the world does not know, for
+        access (``conversation.access_step``). A call that carries the yes of a stop touches what
+        the stop's own arguments name."""
+        found = await self._yes_of(arguments, ctx)
+        if found is not None:
+            arguments = cast(JsonObject, dict(found.arguments))
+        called = self._called(arguments)
+        if called is None or self._targets.get(called) is None:
+            return (), False
+        ids, _, unknown = await self._touched_ids(arguments, ctx)
+        return ids, unknown
+
+    async def _judged(self, arguments: JsonObject, ctx: ToolContext) -> JudgedLaunch:
+        """What the judge of the turn read when he let this launch go: its things, as the turn
+        read them (``touched``), and whether words from outside came before."""
+        things, _ = await self.touched(arguments, ctx)
+        return JudgedLaunch(
+            outside=ctx.outside_text,
+            things=frozenset(things),
+            operation=called_of(self._declared, arguments),
+            unread=touched_unread(self._declared, arguments),
+        )
+
+    async def _touched_ids(
+        self, arguments: JsonObject, ctx: ToolContext
+    ) -> tuple[tuple[uuid.UUID, ...], tuple[str, ...], bool]:
+        """The things the call touches, in the order named (``touched.touched_by``), those the
+        household's rules name among them, and whether it names one the world does not know."""
+        async with ctx.session_factory() as session:
+            found = await touched_by(session, self._id, self._declared, arguments)
+        return found.ids, found.ruled, found.unknown
+
+    async def unread(self, arguments: JsonObject, ctx: ToolContext) -> bool:
+        """Whether the call acts in the house without saying on what (``touched.unread``): never
+        natural access (``conversation.access_step``). A call that carries the yes of a stop is
+        read with the stop's own arguments."""
+        found = await self._yes_of(arguments, ctx)
+        if found is not None:
+            arguments = cast(JsonObject, dict(found.arguments))
+        return touched_unread(self._declared, arguments)
 
     async def waits_for(self, arguments: JsonObject, ctx: ToolContext) -> WaitsForAYes | None:
         """What the call waits for (``AsksItsYes``, ``waits_for_its_yes``)."""
@@ -392,6 +355,19 @@ class MadeToolOffer:
             judged_as_domo=ctx.on_his_own and for_person is None,
             # How sure the code was of who asked it goes with it, to what it launches in turn.
             asked_by=ctx.actor,
+            # The judge of the turn, for a gesture the code has no rule for: on his own, his
+            # idea's, read by what its program launches or sets in turn (review-4 F5).
+            judge=(
+                program_judge(ctx, domo_actor(), idea="his own idea")
+                if ctx.on_his_own
+                else program_judge(ctx, ctx.actor)
+            ),
+            # Words from outside in the turn mark the program's gestures too (I4).
+            outside=lambda: ctx.outside_text,
+            # The judge of the turn let this very launch go, on the things it reads and with the
+            # words from outside it read then: his "do" covers its begin that knows no more
+            # (``Chain.judged``).
+            judged=(await self._judged(arguments, ctx)) if ctx.launch_judged and not yes else None,
         )
         return said_by(outcome_of(launched), launched, self._name, self._reaches)
 
@@ -468,7 +444,7 @@ async def cost_of(stop: LaunchStop, ctx: ToolContext, tool: str | None) -> JsonO
     if person_id is None:
         raise ValueError("a cost of the house's is never weighed by the judge")
     spent: list[tuple[date, int]] = []
-    agreements: list[tuple[StandingAgreement, int]] = []
+    agreements: list[tuple[AccessGrant, str, int]] = []
     if stop.tool_id is not None:
         # A program run by hand has no habit (ruling R63): another program may have named its
         # operation the same, and a new one could borrow that name; its cost passes only on the
@@ -477,29 +453,24 @@ async def cost_of(stop: LaunchStop, ctx: ToolContext, tool: str | None) -> JsonO
             spent = await spent_like(
                 session, person_id=person_id, tool_id=stop.tool_id, operation=stop.operation or ""
             )
-            zone = (await load_policy_settings(session)).time_zone
-            now = ctx.clock()
-            agreements = [
-                (agreement, await used_in_its_period(session, agreement, now, zone))
-                for agreement in await agreements_of(
-                    session, person_id=person_id, tool_id=stop.tool_id
-                )
-            ]
+            agreements = await operation_grants(
+                session, person_id=person_id, tool_id=stop.tool_id, now=ctx.clock()
+            )
     return {
         "amount_cents": stop.amount_cents,
         "tool": tool,
         "operation": stop.operation,
         "agreements": [
             {
-                "operation": agreement.operation,
-                "amount_cents_at_most": agreement.amount_cents_at_most,
-                "times": agreement.times,
-                "per": agreement.per,
-                "weekdays": None if agreement.weekdays is None else list(agreement.weekdays),
+                "operation": operation,
+                "amount_cents_at_most": grant.amount_cents_at_most,
+                "times": grant.times,
+                "per": grant.per,
+                "weekdays": None if (days := weekdays_told(grant)) is None else list(days),
                 # How many of its times were used in its period of now.
                 "used": used,
             }
-            for agreement, used in agreements
+            for grant, operation, used in agreements
         ],
         "spent_before": [{"day": day.isoformat(), "amount_cents": amount} for day, amount in spent],
     }
@@ -570,11 +541,11 @@ async def _given_for_the_house(
     himself in a turn of his own, for the one he answers (``domo_answers``: ``self``); after a
     yes a person gave to the request that carried it (``ctx.approved_by``: it waited in the
     owner's conversation), that person, as an approver: the owner, or any adult of the house
-    (``who_agrees.agrees_for_the_house``, under the rights in force: the request is about the
-    house, not a child), as the request's own check reads it (``store.approves``). ``None``:
+    (``store.agrees_for_others``: the request is about the house, not a child), as the request's
+    own check reads it (``store.approves``). ``None``:
     nobody who may give it (nothing is taken)."""
     # Here: the confirmations import the tools' context, as this module does.
-    from domo_core.confirmations.who_agrees import agrees_for_the_house
+    from domo_core.confirmations.store import agrees_for_others
 
     decider_id = ctx.approved_by
     if decider_id is None:
@@ -584,8 +555,7 @@ async def _given_for_the_house(
         return None
     if decider.role == "owner":
         return "owner"
-    rights = await load_rights(session)
-    if agrees_for_the_house(actor_of(decider), rights=rights, policy=ctx.policy):
+    if agrees_for_others(actor_of(decider)):
         return "adult"
     return None
 
@@ -601,9 +571,7 @@ async def _given_by(session: AsyncSession, ctx: ToolContext, asked: Approver) ->
     if decider_id is None or decider_id == ctx.person.id or asked == "self":
         return "self"
     decider = await session.get(Person, decider_id)
-    if decider is None or not approves(
-        asked, decider, ctx.person.id, rights=await load_rights(session), policy=ctx.policy
-    ):
+    if decider is None or not approves(asked, decider, ctx.person.id):
         return "self"
     return asked
 

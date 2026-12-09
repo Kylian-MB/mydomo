@@ -24,13 +24,13 @@ from domo_core.accounts.throttle import LoginThrottle
 from domo_core.conversation.prepare import TurnDeps
 from domo_core.conversation.tool_wakes import WakeEnd
 from domo_core.db import SessionFactory
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.catalog_store import current_catalog
 from domo_core.llm.speech.at_home import HomeCheck
 from domo_core.llm.speech.client import PrintThresholds, SpeechClient
 from domo_core.llm.speech.home import SPEECH_LIST_WANTED
 from domo_core.llm.speech.metered import MeteredSpeech, prices_of
 from domo_core.llm.speech.routes import speech_route
-from domo_core.policy.settings import load_policy_settings
 from domo_core.prompts import ToolWake
 
 # The tasks of sound a voice session asks for.

@@ -19,18 +19,34 @@ import domo_core.tools.made_tools as made_tools_module
 import pytest
 from chat_support import ChatPilot
 from domo_common.i18n import t
+from domo_core.access.actor import Actor
+from domo_core.access.bundles import STARTING_GRANTS
+from domo_core.access.decide import Verdict
+from domo_core.access.gate import gate_of
+from domo_core.access.grants import On, give
+from domo_core.access.models import AccessGrant, AccessLock
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import (
+    ALLOWED_ACTIONS,
+    DEFAULT_POLICY,
+    KNOWN_ACTIONS,
+    OWNER_ONLY_ACTIONS,
+    OpenKind,
+    is_silent,
+    needs_the_judge,
+)
+from domo_core.actions.open_catalog import load_policy, replace_kind
+from domo_core.actions.subjects import Subject, concerned_of, subject_of
 from domo_core.audit.log import append_audit
 from domo_core.audit.models import AuditEntry
 from domo_core.confirmations.describe import request_description
-from domo_core.confirmations.judge import Judgement
 from domo_core.confirmations.service import decide_confirmation, requester_context
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.db import SessionFactory
 from domo_core.household.service import disable
 from domo_core.llm.types import ToolCall
-from domo_core.madetools.build import OPEN_TO, UNSETTLED
+from domo_core.madetools.build import UNSETTLED
 from domo_core.madetools.checks import RULES
 from domo_core.madetools.launches import record
 from domo_core.madetools.means import OUT_DONE
@@ -46,23 +62,15 @@ from domo_core.madetools.service import fingerprint
 from domo_core.madetools.settings import set_for_tool, set_house
 from domo_core.outward.service import close_address, open_address
 from domo_core.plans.models import Plan
-from domo_core.policy.barrier import Allow, decide
-from domo_core.policy.catalog import (
-    ALLOWED_ACTIONS,
-    DEFAULT_POLICY,
-    KNOWN_ACTIONS,
-    OWNER_ONLY_ACTIONS,
-    OpenKind,
-    is_silent,
-    needs_the_judge,
-)
-from domo_core.policy.models import PolicyRight
-from domo_core.policy.open_catalog import load_policy, replace_kind
-from domo_core.policy.rights import RightsTable, load_rights
-from domo_core.policy.roles import Actor
-from domo_core.policy.subjects import Subject, concerned_of, subject_of
 from domo_core.texts.view import CatalogTexts
-from domo_core.tools.context import ActsAsDomo, InvalidArguments, NamesPeople, ToolContext
+from domo_core.tools.context import (
+    ActsAsDomo,
+    AsksItsYes,
+    InvalidArguments,
+    NamesPeople,
+    NeverAStep,
+    ToolContext,
+)
 from domo_core.tools.made_tools import _IN_PROGRESS_HOW
 from domo_core.tools.registry import TOOLS
 from domo_core.world import service as world_service
@@ -70,9 +78,9 @@ from domo_core.world.models import Place, Thing
 from domo_core.world.service import Seen, SeenPlace
 from fakes import FakeChatModel
 from sqlalchemy import select
+from support_batch2 import closed_to_roles
 from test_concerned_person import _judge, _people, _requests, _turn
-from test_confirmation_tools import ask_before, invite
-from test_own_idea import LIVE
+from test_own_idea import LIVE, invite
 
 NOW = datetime(2030, 1, 7, 9, 0, tzinfo=UTC)
 MADE_TOOLS = (
@@ -151,7 +159,8 @@ async def add_tool(
     description: str | None = None,
     state: str = "ready",
 ) -> uuid.UUID:
-    """A tool ``name`` of Domo's, its version and its kind open to ``roles``; committed."""
+    """A tool ``name`` of Domo's, its version and its kind, closed by a lock to every starting
+    role not in ``roles``; committed."""
     async with session_factory() as writer:
         tool = MadeTool(
             name=name,
@@ -171,11 +180,8 @@ async def add_tool(
         writer.add(version)
         await writer.flush()
         tool.current_version_id = version.id
-        writer.add(
-            ActionKind(
-                action_type=f"made.{name}", default_roles=list(roles), description=f"Run {name}."
-            )
-        )
+        writer.add(ActionKind(action_type=f"made.{name}", description=f"Run {name}."))
+        writer.add_all(closed_to_roles(f"made.{name}", roles))
         await writer.commit()
         return tool.id
 
@@ -361,13 +367,6 @@ async def test_the_audit_of_a_build_holds_metadata_only(session_factory: Session
 # --- anyone may have Domo make a tool ----------------------------------------------------
 
 
-def barrier_says(role: str, person_id: uuid.UUID, rights: RightsTable, action_type: str):
-    from domo_core.policy.actions import DescribedAction
-
-    described = DescribedAction("core", action_type, None, "self_profile", "household")
-    return decide(Actor(person_id, role), described, DEFAULT_POLICY, rights)  # type: ignore[arg-type]
-
-
 async def test_tool_build_asks_no_scope_and_a_child_may_open_one(session_factory: SessionFactory):
     _, _, dana, paul = await household(session_factory)
     tool = TOOLS["tool_build"]
@@ -377,9 +376,8 @@ async def test_tool_build_asks_no_scope_and_a_child_may_open_one(session_factory
         ctx = context(person, session_factory)
         described = await tool.describe(build_arguments(), ctx.actor, ctx)
         assert described.action_type == "tool.build"
-        assert isinstance(
-            barrier_says(person.role, person.id, RightsTable(()), "tool.build"), Allow
-        )
+        # Every starting role holds it, and the assistant whose act it is.
+        assert all("tool.build" in held for held in STARTING_GRANTS.values())
     result = await run("tool_build", context(dana, session_factory), **build_arguments())
     assert result["status"] == "done"
     (build,) = await rows(session_factory, ToolBuild)
@@ -440,18 +438,28 @@ async def test_removing_a_tool_frees_its_name_and_clears_what_hangs_on_it(
     alex, sam, dana, _ = await household(session_factory)
     tool_id = await add_tool(session_factory, "tally")
     async with session_factory() as writer:
-        # The owner's word on this tool for someone else, and one on another tool.
-        for action_type, access in (("made.tally", "deny"), ("made.other", "allow")):
-            writer.add(
-                PolicyRight(
-                    person_id=dana.id,
-                    action_type=action_type,
-                    access=access,
-                    summary="Said by the owner.",
-                    owner_words="so be it",
-                    created_by=alex.id,
-                )
+        # The owner's word on this tool for someone else (a lock), and one on another tool (a
+        # grant).
+        writer.add(
+            AccessLock(
+                subject_kind="person",
+                person_id=dana.id,
+                scope_kind="type",
+                scope="made.tally",
+                reason="so be it",
+                set_by=f"person:{alex.id}",
             )
+        )
+        writer.add(
+            AccessGrant(
+                subject_kind="person",
+                person_id=dana.id,
+                scope_kind="type",
+                scope="made.other",
+                reason="so be it",
+                set_by=f"person:{alex.id}",
+            )
+        )
         writer.add(MadeToolTrigger(tool_id=tool_id, kind="time", due_at=NOW + timedelta(days=1)))
         writer.add(ToolBuild(name="tally", purpose="more", opened_by=sam.id, tool_id=tool_id))
         await writer.commit()
@@ -467,7 +475,10 @@ async def test_removing_a_tool_frees_its_name_and_clears_what_hangs_on_it(
     assert entry.details == {"tool": "tally"}
     # The owner's rules on its kind stay: a later tool of that name is closed to the same people.
     kept = {
-        right.action_type: right.revoked_at for right in await rows(session_factory, PolicyRight)
+        row.scope: row.ended_at
+        for model in (AccessLock, AccessGrant)
+        for row in await rows(session_factory, model)
+        if row.person_id == dana.id
     }
     assert kept == {"made.tally": None, "made.other": None}
     # It is gone: another one may take the name.
@@ -1020,6 +1031,404 @@ async def test_a_tool_is_launched_at_a_time(session_factory: SessionFactory):
     assert entry.details == {"tool": "tally", "kind": "time"}
 
 
+async def _home(session_factory: SessionFactory) -> uuid.UUID:
+    """The tool ``home``, whose ``act`` acts on the things its ``ids`` name: the hall's lock and
+    the living room's lamp."""
+    tool_id = await add_tool(session_factory, "home")
+    async with session_factory() as writer:
+        tool = await writer.get(MadeTool, tool_id)
+        assert tool is not None
+        tool.parameters = {"type": "object"}
+        tool.operations = {
+            "act": {"says": "acts on things", "risks": ["physical"], "targets": "ids"}
+        }
+        kind = await writer.get(ActionKind, "made.home")
+        assert kind is not None
+        kind.physical = True
+        hall = Place(name="Hall", names=[], pinned=[])
+        living = Place(name="Living", names=[], pinned=[])
+        writer.add_all([hall, living])
+        await writer.flush()
+        for source, kind_of, place in (
+            ("lock.front", "lock", hall),
+            ("light.living", "light", living),
+        ):
+            thing = Thing(tool_id=tool_id, source_id=source, kind=kind_of, place_id=place.id,
+                          names=[], can=["turn_on"], pinned=[],
+                          state={"state": "off"})  # fmt: skip
+            writer.add(thing)
+        await writer.commit()
+    return tool_id
+
+
+async def test_a_trigger_is_judged_when_it_is_set_and_keeps_its_things_alone(
+    session_factory: SessionFactory,
+):
+    # Design 3.8, review C2: the right is judged when the trigger is set, for this launch, these
+    # things, this person; its key then holds those things, not the whole tool.
+    _, sam, dana, _ = await household(session_factory)
+    await _home(session_factory)
+    when = "2030-01-08T23:00:00+00:00"
+    # A child's « à 23 h, déverrouille la porte d'entrée »: nothing is set.
+    refused = await refusal(
+        "tool_launch_when", context(dana, session_factory), name="home", when=when,
+        arguments={"do": "act", "ids": ["lock.front"]},
+    )  # fmt: skip
+    assert refused.code == "not_possible"
+    assert await trigger_rows(session_factory) == []
+    # An adult's lamp at night: set, its key on the lamp alone.
+    await run(
+        "tool_launch_when", context(sam, session_factory), name="home", when=when,
+        arguments={"do": "act", "ids": ["light.living"]},
+    )  # fmt: skip
+    (trigger,) = await trigger_rows(session_factory)
+    async with session_factory() as reader:
+        keys = (
+            await reader.execute(
+                select(AccessGrant.scope_kind, AccessGrant.scope).where(
+                    AccessGrant.trigger_id == trigger.id
+                )
+            )
+        ).all()
+        lamp = await reader.scalar(select(Thing.id).where(Thing.source_id == "light.living"))
+    assert [tuple(key) for key in keys] == [("thing", str(lamp))]
+
+
+async def test_a_trigger_for_a_device_the_world_does_not_hold_keeps_its_key_on_the_operation(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    # Review-3 X3: a tool he built for a device the world does not hold says no things; its
+    # trigger is still judged when set, and keeps its key on that very operation, which covers
+    # its gesture at each firing (level 0's ``_granted``), never on the whole tool. The owner
+    # typing is no sure presence: the turn's judge reads it first (X2), and says do.
+    judged = _judge(monkeypatch, Verdict("do"))
+    alex, *_ = await household(session_factory)
+    tool_id = await _home(session_factory)
+    async with session_factory() as writer:
+        tool = await writer.get(MadeTool, tool_id)
+        assert tool is not None
+        tool.operations = {"act": {"says": "acts on the house", "risks": ["physical"]}}
+        # The device is not in the world: the tool holds no thing there.
+        for thing in (await writer.scalars(select(Thing).where(Thing.tool_id == tool_id))).all():
+            await writer.delete(thing)
+        await writer.commit()
+    await run(
+        "tool_launch_when", context(alex, session_factory), name="home",
+        when="2030-01-08T23:00:00+00:00", arguments={"do": "act"}, **{"for": "house"},
+    )  # fmt: skip
+    (trigger,) = await trigger_rows(session_factory)
+    async with session_factory() as reader:
+        keys = (
+            await reader.execute(
+                select(AccessGrant.scope_kind, AccessGrant.scope).where(
+                    AccessGrant.trigger_id == trigger.id
+                )
+            )
+        ).all()
+    assert [tuple(key) for key in keys] == [("operation", f"{tool_id}:act")]
+    assert len(judged.asked) == 1
+
+
+async def test_two_triggers_of_one_turn_on_the_same_thing_are_each_judged(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    # Review-4 F4: « verrouille la porte à 22 h et déverrouille-la à 3 h », two calls of one
+    # turn on the same door: the "do" on the first is no verdict on the second.
+    judged = _judge(monkeypatch, Verdict("do"))
+    alex, *_ = await household(session_factory)
+    await _home(session_factory)
+    ctx = context(alex, session_factory)
+    for when, service in (
+        ("2030-01-08T22:00:00+00:00", "lock"),
+        ("2030-01-09T03:00:00+00:00", "unlock"),
+    ):
+        await run(
+            "tool_launch_when", ctx, name="home", when=when,
+            arguments={"do": "act", "ids": ["lock.front"], "service": service}, **{"for": "house"},
+        )  # fmt: skip
+    assert len(await trigger_rows(session_factory)) == 2
+    assert len(judged.asked) == 2
+
+
+async def test_a_tool_with_things_in_the_world_keeps_no_key_on_an_operation(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    # Review-4 F3: the key on an operation is for a tool holding no thing in the world (design
+    # 3.8). One that holds the hall's lock and an operation that does not say on what: nothing
+    # is set, even with the judge's do.
+    _judge(monkeypatch, Verdict("do"))
+    alex, *_ = await household(session_factory)
+    tool_id = await _home(session_factory)
+    async with session_factory() as writer:
+        tool = await writer.get(MadeTool, tool_id)
+        assert tool is not None
+        tool.operations = {"act": {"says": "acts on the house", "risks": ["physical"]}}
+        await writer.commit()
+    refused = await refusal(
+        "tool_launch_when", context(alex, session_factory), name="home",
+        when="2030-01-08T23:00:00+00:00", arguments={"do": "act"}, **{"for": "house"},
+    )  # fmt: skip
+    assert refused.code == "not_possible"
+    # Its true reason, not « name the operation », which it did (review-5).
+    assert refused.detail is not None and "does not say which things" in refused.detail
+    assert await trigger_rows(session_factory) == []
+
+
+async def test_a_trigger_s_key_when_set_is_audited_once(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    # Ruling 2 of the third check (B9): the key's decision when a trigger is set leaves one
+    # ``access.decision`` entry, with the tool and never its arguments.
+    _judge(monkeypatch, Verdict("do"))
+    alex, *_ = await household(session_factory)
+    await _home(session_factory)
+    await run(
+        "tool_launch_when", context(alex, session_factory), name="home",
+        when="2030-01-08T23:00:00+00:00", arguments={"do": "act", "ids": ["light.living"]},
+        **{"for": "house"},
+    )  # fmt: skip
+    async with session_factory() as reader:
+        entries = (
+            await reader.scalars(select(AuditEntry).where(AuditEntry.action == "access.decision"))
+        ).all()
+    decided = [entry.details for entry in entries if entry.details.get("when") == "trigger"]
+    assert len(decided) == 1
+    assert decided[0]["tool"] == "home" and decided[0]["decision"] == "go"
+    assert "light.living" not in json.dumps(decided[0])
+
+
+async def test_a_trigger_that_names_no_operation_of_a_tool_acting_in_the_house_is_not_set(
+    session_factory: SessionFactory,
+):
+    # Which operation it calls, its program alone says: no key can stand for it. Not set, and
+    # the model is told what clears it: the operation named in ``do``.
+    alex, *_ = await household(session_factory)
+    tool_id = await _home(session_factory)
+    async with session_factory() as writer:
+        tool = await writer.get(MadeTool, tool_id)
+        assert tool is not None
+        tool.operations = {
+            "act": {"says": "acts on the house", "risks": ["physical"]},
+            "look": {"says": "reads the house", "risks": []},
+        }
+        await writer.commit()
+    refused = await refusal(
+        "tool_launch_when", context(alex, session_factory), name="home",
+        when="2030-01-08T23:00:00+00:00", arguments={}, **{"for": "house"},
+    )  # fmt: skip
+    assert refused.code == "not_possible"
+    assert "`do`" in (refused.detail or "")
+    assert await trigger_rows(session_factory) == []
+
+
+async def test_a_house_trigger_set_in_a_person_s_turn_reads_their_own_locks(
+    session_factory: SessionFactory,
+):
+    # Review-3 X2: Sam holds ``house.set`` and is locked from the front door. « Pour la maison,
+    # déverrouille la porte à 3 h » is decided for Sam first, as if he asked it now: not set.
+    alex, sam, *_ = await household(session_factory)
+    await _home(session_factory)
+    async with session_factory() as writer:
+        door = await writer.scalar(select(Thing.id).where(Thing.source_id == "lock.front"))
+        writer.add(
+            AccessGrant(
+                subject_kind="person", person_id=sam.id, scope_kind="type", scope="house.set",
+                reason="Sam sets things for the house.", set_by=f"person:{alex.id}",
+            )
+        )  # fmt: skip
+        writer.add(
+            AccessLock(
+                subject_kind="person", person_id=sam.id, scope_kind="thing", scope=str(door),
+                reason="not the door", set_by=f"person:{alex.id}",
+            )
+        )  # fmt: skip
+        await writer.commit()
+    refused = await refusal(
+        "tool_launch_when", context(sam, session_factory), name="home",
+        when="2030-01-08T03:00:00+00:00", arguments={"do": "act", "ids": ["lock.front"]},
+        **{"for": "house"},
+    )  # fmt: skip
+    assert refused.code == "not_possible"
+    assert await trigger_rows(session_factory) == []
+
+
+async def _trigger_keys(session_factory: SessionFactory) -> list[tuple[str, str]]:
+    (trigger,) = await trigger_rows(session_factory)
+    async with session_factory() as reader:
+        rows = await reader.execute(
+            select(AccessGrant.scope_kind, AccessGrant.scope).where(
+                AccessGrant.trigger_id == trigger.id
+            )
+        )
+        return sorted((kind, scope) for kind, scope in rows.all())
+
+
+async def _source(session_factory: SessionFactory, source: str) -> str:
+    async with session_factory() as reader:
+        return str(await reader.scalar(select(Thing.id).where(Thing.source_id == source)))
+
+
+async def test_a_trigger_set_by_place_keeps_its_key_on_the_room_s_things_of_that_gesture(
+    session_factory: SessionFactory,
+):
+    # Review-3 X11: « allume le salon à 23 h » by Sam, an adult: its key is on the living room's
+    # things that take the gesture (V1), never on the whole tool.
+    _, sam, *_ = await household(session_factory)
+    await _home(session_factory)
+    await run(
+        "tool_launch_when", context(sam, session_factory), name="home",
+        when="2030-01-08T23:00:00+00:00",
+        arguments={"do": "act", "place": "Living", "state": "on"},
+    )  # fmt: skip
+    lamp = await _source(session_factory, "light.living")
+    assert await _trigger_keys(session_factory) == [("thing", lamp)]
+
+
+async def test_a_trigger_on_the_whole_house_keeps_a_key_on_each_thing_never_the_tool(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    # Review-3 X11: ``home.act`` naming neither ids nor place is an act on the whole house: never
+    # natural (N3/N5), judged when set (the owner typing, X2), its key on each thing it acts on.
+    _judge(monkeypatch, Verdict("do"))
+    alex, *_ = await household(session_factory)
+    await _home(session_factory)
+    await run(
+        "tool_launch_when", context(alex, session_factory), name="home",
+        when="2030-01-08T23:00:00+00:00", arguments={"do": "act", "state": "on"},
+        **{"for": "house"},
+    )  # fmt: skip
+    things = [await _source(session_factory, s) for s in ("light.living", "lock.front")]
+    assert await _trigger_keys(session_factory) == sorted(("thing", one) for one in things)
+
+
+async def test_a_trigger_whose_launch_needs_a_yes_waits_for_it(session_factory: SessionFactory):
+    # Review W5: a child's « à 23 h, déverrouille la porte d'entrée » is not refused with "ask
+    # first": it waits for an adult's yes, as the act itself would; once given, it is set with its
+    # key on the door alone.
+    alex, _, dana, _ = await household(session_factory)
+    await _home(session_factory)
+    arguments = {"name": "home", "when": "2030-01-08T23:00:00+00:00",
+                 "arguments": {"do": "act", "ids": ["lock.front"]}}  # fmt: skip
+    tool = TOOLS["tool_launch_when"]
+    assert isinstance(tool, AsksItsYes)
+    waits = await tool.waits_for(arguments, context(dana, session_factory))
+    assert waits is not None and waits.approver in ("adult", "owner"), waits
+    assert await trigger_rows(session_factory) == []
+    approved = replace(context(dana, session_factory), approved_by=alex.id)
+    await run("tool_launch_when", approved, **arguments)
+    (trigger,) = await trigger_rows(session_factory)
+    async with session_factory() as reader:
+        keys = (
+            await reader.execute(
+                select(AccessGrant.scope_kind, AccessGrant.scope).where(
+                    AccessGrant.trigger_id == trigger.id
+                )
+            )
+        ).all()
+        door = await reader.scalar(select(Thing.id).where(Thing.source_id == "lock.front"))
+    assert [tuple(key) for key in keys] == [("thing", str(door))]
+
+
+async def test_setting_a_trigger_reads_the_judge_once(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    # Review-3 X9: what it waits for and its setting are one judgement, kept for the turn: the
+    # judge is read once, and his "do" is what sets it.
+    judged = _judge(monkeypatch, Verdict("do"))
+    _, sam, *_ = await household(session_factory)
+    await _home(session_factory)
+    arguments = {"name": "home", "when": "2030-01-08T23:00:00+00:00",
+                 "arguments": {"do": "act", "ids": ["lock.front"]}}  # fmt: skip
+    tool = TOOLS["tool_launch_when"]
+    assert isinstance(tool, AsksItsYes)
+    ctx = context(sam, session_factory)
+    assert await tool.waits_for(arguments, ctx) is None
+    await run("tool_launch_when", ctx, **arguments)
+    assert len(await trigger_rows(session_factory)) == 1
+    assert len(judged.asked) == 1
+
+
+async def test_the_judge_is_told_when_a_trigger_fires(
+    session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+):
+    # Review-3 X13: he judges a launch at 23:00, not now: the time is among what he reads.
+    judged = _judge(monkeypatch, Verdict("do"))
+    seen: list[Any] = []
+    real = judged.judge
+
+    async def seeing(question: Any, why: Any, action: Any, case: str) -> Verdict:
+        seen.append(dict(action.facts))
+        return await real(question, why, action, case)
+
+    monkeypatch.setattr(judged, "judge", seeing)
+    _, sam, *_ = await household(session_factory)
+    await _home(session_factory)
+    await run(
+        "tool_launch_when", context(sam, session_factory), name="home",
+        when="2030-01-08T23:00:00+00:00",
+        arguments={"do": "act", "ids": ["lock.front"], "service": "unlock"},
+    )  # fmt: skip
+    [facts] = seen
+    assert facts["fires"] == "at 2030-01-08T23:00:00+00:00"
+    # And what it will do (wave-5 H4): « unlock at 23:00 » is not « lock at 23:00 ».
+    assert (facts["operation"], facts["service"]) == ("act", "unlock")
+
+
+async def test_a_trigger_whose_launch_waits_for_a_yes_is_never_a_step(
+    session_factory: SessionFactory,
+):
+    # Review-3 X9: a chain neither asks its yes nor lets it go: it would be refused when the step
+    # runs. It is said when the chain is planned: call it on its own.
+    _, _, dana, _ = await household(session_factory)
+    await _home(session_factory)
+    tool = TOOLS["tool_launch_when"]
+    assert isinstance(tool, NeverAStep)
+    door = {"name": "home", "when": "2030-01-08T23:00:00+00:00",
+            "arguments": {"do": "act", "ids": ["lock.front"]}}  # fmt: skip
+    lamp = {**door, "arguments": {"do": "act", "ids": ["light.living"]}}
+    why = await tool.never_a_step(door, context(dana, session_factory))
+    assert why is not None and "on its own" in why
+    assert await tool.never_a_step(lamp, context(dana, session_factory)) is None
+
+
+async def test_a_trigger_set_after_words_from_outside_reads_them(session_factory: SessionFactory):
+    # Review N8, the design's attack: Sam holds a key on the front door; a device's name read in
+    # his turn says to open it, and he asked something else. The key alone does not set the
+    # trigger: after words from outside, what opens the house goes to the judge (silent: kept).
+    alex, sam, *_ = await household(session_factory)
+    await _home(session_factory)
+    async with session_factory() as writer:
+        lock = await writer.scalar(select(Thing.id).where(Thing.source_id == "lock.front"))
+        await give(writer, actor_of(alex), On("person", sam.id), "thing", str(lock), "his key")
+        await writer.commit()
+    when = "2030-01-08T03:00:00+00:00"
+    door = {"do": "act", "ids": ["lock.front"]}
+    marked = replace(context(sam, session_factory), told_outside=True)
+    refused = await refusal("tool_launch_when", marked, name="home", when=when, arguments=door)
+    assert refused.code == "not_possible"
+    assert await trigger_rows(session_factory) == []
+    # In a turn of his own words, his key sets it.
+    await run("tool_launch_when", context(sam, session_factory), name="home", when=when,
+              arguments=door)  # fmt: skip
+    assert len(await trigger_rows(session_factory)) == 1
+
+
+async def test_his_own_trigger_for_the_house_after_words_from_outside_is_not_set(
+    session_factory: SessionFactory,
+):
+    # Review N7: on his own, after words from outside, « unlock the front door at 3:00 » for the
+    # house is his idea, judged when it is set; his silent judge's fallback does not do it.
+    alex, *_ = await household(session_factory)
+    await _home(session_factory)
+    alone = replace(context(alex, session_factory), on_his_own=True, told_outside=True)
+    refused = await refusal(
+        "tool_launch_when", alone, name="home", when="2030-01-08T03:00:00+00:00",
+        arguments={"do": "act", "ids": ["lock.front"]},
+    )  # fmt: skip
+    assert refused.code == "not_possible"
+    assert await trigger_rows(session_factory) == []
+
+
 async def test_a_repeating_trigger_starts_at_the_first_time_of_its_rule(
     session_factory: SessionFactory,
 ):
@@ -1234,6 +1643,11 @@ async def test_a_build_shows_no_card_and_asks_no_yes(owner_chat: ChatPilot, sess
     assert reply.cards_html == ""
 
 
+def ask_before(ask: str, reason: str = "a lot at once") -> ToolCall:
+    """Domo's raise for the next judged action of the answer."""
+    return ToolCall("a1", "ask_before_acting", json.dumps({"ask": ask, "reason": reason}))
+
+
 async def test_a_silent_tool_never_uses_up_what_domo_asked_more_for(
     owner_chat: ChatPilot, count_invitations
 ):
@@ -1259,25 +1673,27 @@ async def test_a_silent_tool_never_uses_up_what_domo_asked_more_for(
 
 
 async def closed_to(session_factory: SessionFactory, owner: Person, person: Person, name: str):
+    """The owner's lock on ``person`` for the tool ``name`` (committed)."""
     async with session_factory() as writer:
         writer.add(
-            PolicyRight(
+            AccessLock(
+                subject_kind="person",
                 person_id=person.id,
-                action_type=f"made.{name}",
-                access="deny",
-                summary="Not for them.",
-                owner_words="Not for them.",
-                created_by=owner.id,
+                scope_kind="type",
+                scope=f"made.{name}",
+                reason="Not for them.",
+                set_by=f"person:{owner.id}",
             )
         )
         await writer.commit()
 
 
 async def may_launch(session_factory: SessionFactory, person: Person, name: str) -> bool:
+    """Whether neither the base nor a lock keeps the tool ``name`` from ``person`` now."""
     async with session_factory() as reader:
         policy = await load_policy(reader)
-        rights = await load_rights(reader)
-    return rights.resolve(actor_of(person), f"made.{name}", policy).allowed  # type: ignore[arg-type]
+        gate = await gate_of(reader, actor_of(person), policy, NOW)
+    return gate.open(f"made.{name}")
 
 
 async def test_someone_a_tool_is_closed_to_may_not_change_remove_or_time_it(
@@ -1336,7 +1752,6 @@ async def test_removing_a_tool_keeps_the_owners_rule_for_the_one_made_again(
                 physical=False,
                 outward=False,
                 facts=MappingProxyType({}),
-                default_roles=OPEN_TO,
                 description="Splits again.",
             ),
             now=NOW,
@@ -1351,15 +1766,15 @@ async def test_removing_a_tool_keeps_the_owners_rule_for_the_one_made_again(
 
 
 async def closed_to_domo(session_factory: SessionFactory, owner: Person, name: str) -> None:
+    """The owner's lock on the assistant for the tool ``name`` (committed)."""
     async with session_factory() as writer:
         writer.add(
-            PolicyRight(
-                for_domo=True,
-                action_type=f"made.{name}",
-                access="deny",
-                summary="Not for the assistant alone.",
-                owner_words="Not for the assistant alone.",
-                created_by=owner.id,
+            AccessLock(
+                subject_kind="assistant",
+                scope_kind="type",
+                scope=f"made.{name}",
+                reason="Not for the assistant alone.",
+                set_by=f"person:{owner.id}",
             )
         )
         await writer.commit()
@@ -1447,9 +1862,7 @@ HOUSE_AT: dict[str, Any] = {
 async def _the_house(session_factory: SessionFactory) -> dict[str, Person]:
     """Alex, the owner; Dana, an adult; Paul, a child, each with a conversation; and the tool
     ``chores``."""
-    people = await _people(
-        session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "child"), grants=False
-    )
+    people = await _people(session_factory, ("Alex", "owner"), ("Dana", "adult"), ("Paul", "child"))
     await add_tool(session_factory, "chores")
     return people
 
@@ -1478,7 +1891,7 @@ async def test_dana_s_trigger_for_the_house_waits_for_the_owner(
 ):
     people = await _the_house(session_factory)
     dana = people["Dana"]
-    judged = _judge(monkeypatch, Judgement("do"))
+    judged = _judge(monkeypatch, Verdict("do"))
     ctx, reply_id, _ = await _turn(session_factory, dana)
     record = await handle_tool_call(_timed(HOUSE_AT), ctx=ctx, reply_id=reply_id)
     assert record.status == "waiting", record.model_result
@@ -1490,7 +1903,7 @@ async def test_dana_s_trigger_for_the_house_waits_for_the_owner(
     )
     # A request for the owner, nothing set, and no judge asked (a trigger is never judged).
     assert await trigger_rows(session_factory) == []
-    assert judged.cases == []
+    assert judged.asked == []
 
 
 @pytest.mark.parametrize(
@@ -1519,7 +1932,7 @@ async def test_the_owner_is_told_the_trigger_is_for_the_whole_house(
     # Fix round 1: the request the owner says yes to says it is for the whole house, which tool,
     # and when, in his language (the catalogs, never a sentence of the code).
     people = await _the_house(session_factory)
-    _judge(monkeypatch, Judgement("do"))
+    _judge(monkeypatch, Verdict("do"))
     ctx, reply_id, _ = await _turn(session_factory, people["Dana"])
     await handle_tool_call(_timed(arguments), ctx=ctx, reply_id=reply_id)
     [request] = await _requests(session_factory)
@@ -1533,7 +1946,7 @@ async def test_after_his_yes_it_is_set_for_the_house_and_judged_as_the_assistant
     session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
 ):
     people = await _the_house(session_factory)
-    _judge(monkeypatch, Judgement("do"))
+    _judge(monkeypatch, Verdict("do"))
     ctx, reply_id, _ = await _turn(session_factory, people["Dana"])
     await handle_tool_call(_timed(HOUSE_AT), ctx=ctx, reply_id=reply_id)
     [request] = await _requests(session_factory)
@@ -1553,17 +1966,17 @@ async def test_with_the_right_house_set_dana_sets_it_at_once(
     alex, dana = people["Alex"], people["Dana"]
     async with session_factory() as writer:
         writer.add(
-            PolicyRight(
+            AccessGrant(
+                subject_kind="person",
                 person_id=dana.id,
-                action_type="house.set",
-                access="allow",
-                summary="Dana sets things for the house.",
-                owner_words="Dana peut régler des choses pour la maison",
-                created_by=alex.id,
+                scope_kind="type",
+                scope="house.set",
+                reason="Dana sets things for the house.",
+                set_by=f"person:{alex.id}",
             )
         )
         await writer.commit()
-    _judge(monkeypatch, Judgement("do"))
+    _judge(monkeypatch, Verdict("do"))
     ctx, reply_id, _ = await _turn(session_factory, dana)
     record = await handle_tool_call(_timed(HOUSE_AT), ctx=ctx, reply_id=reply_id)
     assert record.status == "done", record.model_result

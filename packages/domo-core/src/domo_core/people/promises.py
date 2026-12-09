@@ -25,13 +25,13 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import DOMO_LABEL
 from domo_core.accounts.models import Account, Person, Standing
 from domo_core.household.service import GUEST_DAYS_DEFAULT, MemberRole
 from domo_core.llm.types import JsonObject
 from domo_core.people import made_roles, records
 from domo_core.people.acts import note_act
 from domo_core.people.models import AccessPromise, MadeRole, PersonAct
-from domo_core.policy.roles import DOMO_LABEL
 
 __all__ = [
     "MAX_DESCRIPTION_LENGTH",

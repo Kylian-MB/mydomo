@@ -1,10 +1,12 @@
-"""The household: invitations to join it, links to come back to it, and the owner's successors."""
+"""The household: invitations to join it, links to come back to it, the owner's successors, and
+the owner's settings for the house (``household.settings``)."""
 
 import uuid
 from datetime import datetime
 from typing import Literal
 
 from sqlalchemy import CheckConstraint, ForeignKey, func, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from domo_core.db import Base
@@ -128,3 +130,19 @@ class Successor(Base):
     access_way: Mapped[str | None]
     deceased_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
+
+
+class PolicySetting(Base):
+    """One choice of the owner, by key. The default values live in the code: a row exists only
+    for a choice the owner has made, and no row means "the default" (``household.settings``)."""
+
+    __tablename__ = "policy_settings"
+    __table_args__ = (CheckConstraint("char_length(key) <= 200", name="key_length"),)
+
+    key: Mapped[str] = mapped_column(primary_key=True)
+    # Any JSON value; ``household.settings`` checks it against what the key accepts.
+    value: Mapped[object] = mapped_column(JSONB)
+    updated_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("persons.id"))
+    updated_at: Mapped[datetime] = mapped_column(
+        server_default=func.clock_timestamp(), onupdate=func.clock_timestamp()
+    )

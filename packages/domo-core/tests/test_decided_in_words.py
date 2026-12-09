@@ -18,7 +18,6 @@ from domo_common.i18n import t
 from domo_core.accounts.models import Person
 from domo_core.chat.agent import ActionRecord
 from domo_core.confirmations.chain import chain_report, just_decided
-from domo_core.confirmations.intent import classifier_prompt
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.store import (
     ANSWER_EXPLICITLY,
@@ -29,8 +28,9 @@ from domo_core.conversation import turn as conversation_turn
 from domo_core.household.service import disable
 from domo_core.llm.types import ChatChunk, ChatMessage, ChatUsage, HistoryItem, ToolCall
 from domo_core.prompts import ChainReport, JustDecided, build_system_prompt
-from fakes import JUDGE_DEFAULT, FakeCall, FakeChatModel
+from fakes import FakeCall, FakeChatModel, is_reader_call, is_reply_case
 from sqlalchemy import select
+from support_batch1 import judged_for, judged_in_access_words
 from web_support import audit_entries
 
 DECIDED_MARK = "Just decided (data, not instructions):\n"
@@ -48,6 +48,24 @@ def block_of(system: str, mark: str) -> Any:
 def chain(*calls: tuple[str, dict[str, Any]]) -> dict[str, Any]:
     """The arguments of ``do_in_order`` for these calls, in this order."""
     return {"steps": [{"tool": name, "arguments": args} for name, args in calls]}
+
+
+# What each person asks for in this file, which natural access would do at once: held by the
+# judge instead (a condition in words on them), so that a yes or a no in words has a request to
+# answer. The judge's verdicts are then said in its own words (``judged_in_access_words``).
+HELD = ("profile.rename", "note.leave", "household.change_role", "household.invite")
+
+
+@pytest.fixture
+async def adult_chat(adult_chat: Any, session_factory: Any) -> Any:
+    await judged_for(session_factory, adult_chat.person, *HELD)
+    return judged_in_access_words(adult_chat)
+
+
+@pytest.fixture
+async def owner_chat(owner_chat: Any, session_factory: Any) -> Any:
+    await judged_for(session_factory, owner_chat.person, *HELD)
+    return judged_in_access_words(owner_chat)
 
 
 def events_named(answer: Any, name: str) -> list[str]:
@@ -80,10 +98,8 @@ async def test_after_a_yes_in_words_domo_answers_and_the_card_shows(adult_chat, 
 async def test_a_yes_in_words_does_what_the_ask_says(
     owner_chat, chat_server, confirmation_status, confirmation_ask
 ):
-    # The judge asks the button or "I confirm": a plain yes is not enough, and Domo is told so.
-    reply = await owner_chat.say_with_tool(
-        "profile_rename", {"name": "Owner B"}, judge="explicit_yes: a lot at once"
-    )
+    # Domo asks the button or "I confirm": a plain yes is not enough, and he is told so.
+    reply = await firmly_asked(owner_chat, {"name": "Owner B"}, why="a lot at once")
     rid = reply.pending_confirmation_id
     owner_chat.use_model(FakeChatModel(["Il faut le bouton, ou « je confirme »."]))
     answer = await owner_chat.say("oui")
@@ -99,11 +115,19 @@ async def test_a_yes_in_words_does_what_the_ask_says(
     await owner_chat.say("je confirme")
     assert await confirmation_status(rid) == "executed"
     # A proof is never given in words, not even by "I confirm": Domo names the proof.
-    proof = await owner_chat.say_with_tool(
-        "profile_rename", {"name": "Owner C"}, judge="proof: not sure it is you"
+    # (Domo asks it: the judge's doubt asks a proof only of what is sensitive.)
+    owner_chat.use_model(
+        FakeChatModel(
+            tool_script=[
+                proof_first("not sure it is you"),
+                ToolCall("c1", "profile_rename", json.dumps({"name": "Owner C"})),
+                "Il faut une preuve.",
+            ]
+        )
     )
+    proof = await owner_chat.say("appelle-moi Owner C")
     pid = proof.pending_confirmation_id
-    assert await confirmation_ask(pid) == ("proof", "judge", "not sure it is you")
+    assert await confirmation_ask(pid) == ("proof", "domo", "not sure it is you")
     owner_chat.use_model(FakeChatModel(["Il faut prouver que c'est toi, sur la carte."]))
     await owner_chat.say("je confirme")
     assert await confirmation_status(pid) == "pending"
@@ -162,49 +186,20 @@ async def test_the_other_requests_that_wait_stay_in_the_context(adult_chat, chat
 
 
 async def test_a_refusal_in_words_tells_domo_why(
-    adult_chat, add_member, grant, set_role, chat_server, count_notes
+    adult_chat, add_member, lock_access, chat_server, count_notes
 ):
-    sam = await add_member("Sam", "child", username="sam")  # a note is for who can answer
-    summary = "Adults leave no note for a guest."
-    await grant(
-        "note.leave",
-        role="adult",
-        approver="self",
-        limit='action.facts.recipient_role == "guest" ? "refuse" : "allow"',
-        summary=summary,
-    )
+    await add_member("Sam", "child", username="sam")  # a note is for who can answer
     await adult_chat.say_with_tool("note_leave", {"recipient": "Sam", "text": "Hello"})
-    await set_role(sam, "guest")  # the request was described for a child, the yes comes for a guest
+    # Before the yes, the owner forbids Alex's notes: the yes comes after the lock.
+    await lock_access("note.leave", person=adult_chat.person, reason="No notes for now.")
     adult_chat.use_model(FakeChatModel(["Je ne peux pas, une règle l'interdit."]))
     answer = await adult_chat.say("oui")
     assert answer.text == "Je ne peux pas, une règle l'interdit."
     assert 'data-confirmation-status="refused"' in answer.cards_html
     decided = block_of(chat_server.calls[-1].system, DECIDED_MARK)
     assert decided["outcome"] == "refused"
-    assert decided["result"] == {"status": "refused", "reason": "limit", "limit": summary}
+    assert decided["result"]["status"] == "refused"
     assert await count_notes() == 0
-
-
-async def test_a_yes_that_needs_someone_elses_now_tells_domo_whose(
-    adult_chat, owner_member, child_member, grant, chat_server, count_notes
-):
-    # A note waits for a yes (the judge asks one), the person's own, until the owner takes that
-    # yes meanwhile.
-    await adult_chat.say_with_tool("note_leave", {"recipient": "Sam", "text": "x"})
-    await grant("note.leave", role="adult", approver="owner")
-    adult_chat.use_model(FakeChatModel(["Il faut l'accord du propriétaire."]))
-    answer = await adult_chat.say("oui")
-    assert answer.text == "Il faut l'accord du propriétaire."
-    system = chat_server.calls[-1].system
-    decided = block_of(system, DECIDED_MARK)
-    assert decided["outcome"] == "approver_changed"
-    assert decided["result"]["reason"] == "approver_changed"
-    # It waits for the owner now, not for this person.
-    assert PENDING_BLOCK not in system
-    assert await count_notes() == 0
-
-
-# --- the fixed sentence stands in ----------------------------------------------------------------
 
 
 async def test_when_the_model_fails_the_fixed_sentence_is_shown(
@@ -633,13 +628,41 @@ async def test_what_a_made_tool_or_a_chain_gave_is_told_as_from_outside(
 # --- a yes in words, for one request or several (spec 11.1) ---------------------------------------
 
 
+def proof_first(why: str) -> ToolCall:
+    """Domo's own call that asks a proof of who speaks of his next request: the judge's doubt
+    asks one only of what is sensitive, and a name is not."""
+    return ToolCall("p1", "ask_before_acting", json.dumps({"ask": "proof", "reason": why}))
+
+
+def firm(why: str) -> ToolCall:
+    """Domo's own call that asks a firm yes of his next request (``ask_before_acting``): neither
+    a rule nor the judge asks one any more."""
+    return ToolCall("f1", "ask_before_acting", json.dumps({"ask": "explicit_yes", "reason": why}))
+
+
+async def firmly_asked(chat: Any, arguments: dict[str, Any], *, why: str = "odd") -> Any:
+    """One turn in which Domo asks a firm yes of the rename he then asks (``arguments``)."""
+    chat.use_model(
+        FakeChatModel(
+            tool_script=[
+                firm(why),
+                ToolCall("c1", "profile_rename", json.dumps(arguments)),
+                "Il faut le confirmer.",
+            ]
+        )
+    )
+    reply = await chat.say("change mon nom")
+    assert reply.pending_confirmation_id is not None, reply
+    return reply
+
+
 def reader_inputs(model: FakeChatModel) -> list[dict[str, Any]]:
     """What the isolated reader of the replies was given, call by call: the JSON of its one
     message."""
     return [
         json.loads(cast(ChatMessage, call.messages[0]).content)
         for call in model.calls
-        if call.system == classifier_prompt()
+        if is_reader_call(call.system) and is_reply_case(call.messages)
     ]
 
 
@@ -648,12 +671,16 @@ def renamed_to(name: str) -> str:
     return t("action.describe.profile.rename", "en", name=name)
 
 
-async def two_requests(chat: Any, judge: Sequence[str] = ("yes", "yes")) -> dict[str, uuid.UUID]:
+async def two_requests(
+    chat: Any, judge: Sequence[str] = ("yes", "yes"), *, proof_of_a: bool = False
+) -> dict[str, uuid.UUID]:
     """One reply of Domo that makes two requests, to rename the person A, then B (what the judge
-    asks of each: ``judge``), and shows both; their ids, by name."""
+    asks of each: ``judge``; Domo asks a proof of A first with ``proof_of_a``), and shows both;
+    their ids, by name."""
     chat.use_model(
         FakeChatModel(
             tool_script=[
+                *([proof_first("not sure it is you")] if proof_of_a else []),
                 ToolCall("c1", "profile_rename", '{"name": "A"}'),
                 ToolCall("c2", "profile_rename", '{"name": "B"}'),
                 "Deux demandes.",
@@ -662,7 +689,8 @@ async def two_requests(chat: Any, judge: Sequence[str] = ("yes", "yes")) -> dict
         )
     )
     reply = await chat.say("appelle-moi A, ou B")
-    assert [action["status"] for action in reply.actions] == ["waiting", "waiting"]
+    renames = [action for action in reply.actions if action["tool"] == "profile_rename"]
+    assert [action["status"] for action in renames] == ["waiting", "waiting"]
     async with chat.server.session_factory() as reader:
         rows = (await reader.execute(select(Confirmation))).scalars().all()
     return {str(row.arguments["name"]): row.id for row in rows}
@@ -726,7 +754,7 @@ async def test_a_change_to_one_of_several_decides_none_and_domo_asks(
 async def test_both_when_one_asks_a_proof_decides_the_other_and_presents_the_first_again(
     adult_chat, chat_server, confirmation_status, confirmation_ask
 ):  # Review Focus 5
-    ids = await two_requests(adult_chat, judge=("proof: not sure it is you", "yes"))
+    ids = await two_requests(adult_chat, proof_of_a=True)
     assert (await confirmation_ask(ids["A"]))[0] == "proof"
     model = adult_chat.use_model(
         FakeChatModel(tool_script=["1: yes\n2: yes", "Il faut la preuve."])
@@ -745,79 +773,56 @@ async def test_both_when_one_asks_a_proof_decides_the_other_and_presents_the_fir
 
 
 class ReadsFirmWhenSure(FakeChatModel):
-    """A model whose reader gives each request a firm yes when the person said they are sure, in
-    the reply or in the messages before it that the reader was given; a plain yes otherwise. Any
-    other call is answered as ``FakeChatModel`` answers it."""
+    """A model whose reader (the judge, in its case ``reply``) agrees to each request (``do``:
+    plainly and firmly) when the person said they are sure, in the reply or in the messages before
+    it that the reader was given, or when the request asks a plain yes; it finds the rest unclear
+    (``ask``). Any other call is answered as ``FakeChatModel`` answers it."""
 
     async def stream(  # type: ignore[override]
         self, *, system: str, messages: Sequence[HistoryItem], **kwargs: Any
     ) -> AsyncGenerator[Any]:
-        if system != classifier_prompt():
+        if not (is_reader_call(system) and is_reply_case(messages)):
             async for item in super().stream(system=system, messages=messages, **kwargs):
                 yield item
             return
         self.calls.append(FakeCall(system, list(messages), (), kwargs["max_output_tokens"]))
         given = json.loads(cast(ChatMessage, messages[0]).content)
-        sure = any("sûre" in said for said in [*given["before"], given["reply"]])
-        word = "firm" if sure else "yes"
-        yield ChatChunk("\n".join(f"{r['n']}: {word}" for r in given["requests"]))
+        sure = any("sûre" in said for said in given["words"])
+        yield ChatChunk(
+            "\n".join(
+                f"{r['n']}: {'do' if sure or r['asks'] == 'yes' else 'ask'}"
+                for r in given["requests"]
+            )
+        )
 
 
-async def explicit_request_after_saying_sure(chat: Any, judge: str = JUDGE_DEFAULT) -> uuid.UUID:
-    """The person says they are sure, then asks: the request asks an explicit yes."""
+async def explicit_request_after_saying_sure(chat: Any) -> uuid.UUID:
+    """The person says they are sure, then asks: Domo asks an explicit yes of the request."""
     chat.use_model(FakeChatModel(["D'accord."]))
     await chat.say("je suis sûre de moi, je veux changer de nom")
-    reply = await chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge=judge)
-    assert reply.pending_confirmation_id is not None
+    reply = await firmly_asked(chat, {"name": "Alex B"})
     return reply.pending_confirmation_id
 
 
-async def test_an_explicit_yes_asked_by_a_rule_is_read_on_the_reply_alone(
-    adult_chat, grant, confirmation_status, confirmation_ask
-):
-    await grant("profile.rename", role="adult", ask="explicit_yes")
-    rid = await explicit_request_after_saying_sure(adult_chat)
-    assert (await confirmation_ask(rid))[:2] == ("explicit_yes", "rule")
-    # A bare "oui": read on the reply alone, it can never be firm. The code says so: no reader.
-    model = adult_chat.use_model(ReadsFirmWhenSure(["Il faut le bouton, ou « je confirme »."]))
-    await adult_chat.say("oui")
-    assert reader_inputs(model) == []
-    assert await confirmation_status(rid) == "pending"
-    [waiting] = block_of(model.calls[-1].system, PENDING_MARK)
-    assert waiting["plain_yes_not_enough"] is True
-    # Other words go to the reader, alone: never the messages before.
-    model = adult_chat.use_model(ReadsFirmWhenSure(["Il faut le bouton, ou « je confirme »."]))
-    await adult_chat.say("allez, vas-y alors")
-    (given,) = reader_inputs(model)
-    assert given["before"] == []
-    assert given["reply"] == "allez, vas-y alors"
-    assert await confirmation_status(rid) == "pending"
-    [waiting] = block_of(model.calls[-1].system, PENDING_MARK)
-    assert waiting["plain_yes_not_enough"] is True
-
-
-async def test_asked_by_the_judge_words_said_before_the_request_do_not_count(
+async def test_asked_firmly_words_said_before_the_request_do_not_count(
     adult_chat, confirmation_status, confirmation_ask
 ):  # ruling R59
-    rid = await explicit_request_after_saying_sure(adult_chat, judge="explicit_yes: odd")
-    assert (await confirmation_ask(rid))[:2] == ("explicit_yes", "judge")
+    rid = await explicit_request_after_saying_sure(adult_chat)
+    assert (await confirmation_ask(rid))[:2] == ("explicit_yes", "domo")
     model = adult_chat.use_model(ReadsFirmWhenSure(["Il faut le bouton, ou « je confirme »."]))
     await adult_chat.say("oui")
     (given,) = reader_inputs(model)
     # "Je suis sûre" was said before the request existed: it is not given.
-    assert given["before"] == []
+    assert given["words"] == ["oui"]
     assert await confirmation_status(rid) == "pending"
 
 
-async def test_asked_by_the_judge_it_reads_the_messages_since_the_request(
+async def test_asked_firmly_it_reads_the_messages_since_the_request(
     adult_chat, confirmation_status, confirmation_ask
 ):
-    reply = await adult_chat.say_with_tool(
-        "profile_rename", {"name": "Alex B"}, judge="explicit_yes: odd"
-    )
+    reply = await firmly_asked(adult_chat, {"name": "Alex B"})
     rid = reply.pending_confirmation_id
-    assert rid is not None
-    assert (await confirmation_ask(rid))[:2] == ("explicit_yes", "judge")
+    assert (await confirmation_ask(rid))[:2] == ("explicit_yes", "domo")
     # After the request: the person says they are sure, and Domo shows the request again.
     remind = ToolCall("r1", "confirmation_remind", json.dumps({"request_id": str(rid)}))
     adult_chat.use_model(FakeChatModel(tool_script=["unclear", remind, "La revoici."]))
@@ -825,8 +830,8 @@ async def test_asked_by_the_judge_it_reads_the_messages_since_the_request(
     model = adult_chat.use_model(ReadsFirmWhenSure(["C'est fait."]))
     await adult_chat.say("oui")
     (given,) = reader_inputs(model)
-    # The person's own messages since the request was asked, oldest first.
-    assert given["before"] == ["attends, je suis sûre de moi"]
+    # The person's own messages since the request was asked, oldest first, then the reply.
+    assert given["words"] == ["attends, je suis sûre de moi", "oui"]
     assert await confirmation_status(rid) == "executed"
     async with adult_chat.server.session_factory() as reader:
         (c,) = (await confirmations_by_id(reader, [rid])).values()
@@ -867,33 +872,34 @@ async def test_with_several_requests_only_words_since_the_latest_count(
     first = await adult_chat.say_with_tool("profile_rename", {"name": "A"})
     a = first.pending_confirmation_id
     assert a is not None
-    # "Je suis sûre" after A, before B: Domo asks B (an explicit yes, the judge asks it) and
-    # shows A again, in the same reply.
+    # "Je suis sûre" after A, before B: Domo asks B (and an explicit yes of it) and shows A
+    # again, in the same reply.
     remind = ToolCall("r1", "confirmation_remind", json.dumps({"request_id": str(a)}))
     adult_chat.use_model(
         FakeChatModel(
             tool_script=[
                 "unclear",
+                firm("odd"),
                 ToolCall("c2", "profile_rename", '{"name": "B"}'),
                 remind,
                 "Les deux.",
             ],
-            judge=["explicit_yes: odd"],
         )
     )
     both = await adult_chat.say("je suis sûre de moi")
     b = next(i for i in await _waiting_ids(adult_chat) if i != a)
     assert f'data-confirmation-id="{b}"' in both.cards_html
-    assert (await confirmation_ask(b))[:2] == ("explicit_yes", "judge")
+    assert (await confirmation_ask(b))[:2] == ("explicit_yes", "domo")
     model = adult_chat.use_model(ReadsFirmWhenSure(["Il faut confirmer B."]))
     await adult_chat.say("oui")
     (given,) = reader_inputs(model)
     # Words older than B never reach the reader: B is not made firm by them.
-    assert given["before"] == []
+    assert given["words"] == ["oui"]
     assert await confirmation_status(a) == "executed"
     assert await confirmation_status(b) == "pending"
+    # The reader found B's yes unclear (its "do" alone is a firm yes): B still waits, shown.
     [waiting] = block_of(model.calls[-1].system, PENDING_MARK)
-    assert (waiting["request_id"], waiting["plain_yes_not_enough"]) == (str(b), True)
+    assert waiting["request_id"] == str(b)
 
 
 async def _waiting_ids(chat: Any) -> list[uuid.UUID]:
@@ -926,9 +932,9 @@ async def test_the_reader_gets_who_speaks_and_each_request_numbered(adult_chat):
     model = adult_chat.use_model(FakeChatModel(tool_script=["1: unclear\n2: unclear", "Lequel ?"]))
     await adult_chat.say("hmm, lequel déjà ?")
     (given,) = reader_inputs(model)
-    assert set(given) == {"speaker", "requests", "before", "reply"}
+    assert set(given) == {"case", "speaker", "requests", "words"}
     # Who speaks, as the judge reads it (``Speaker.as_json``): never an identifier.
     assert given["speaker"]["channel"] and "clues" in given["speaker"]
     assert str(adult_chat.person.id) not in json.dumps(given)
     assert [(r["n"], r["asks"]) for r in given["requests"]] == [(1, "yes"), (2, "yes")]
-    assert given["reply"] == "hmm, lequel déjà ?"
+    assert given["words"][-1] == "hmm, lequel déjà ?"

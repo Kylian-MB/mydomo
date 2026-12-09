@@ -12,6 +12,7 @@ import uuid
 from datetime import UTC
 from typing import Any
 
+import pytest
 from chat_support import ChatPilot, ChatServer
 from domo_core.accounts.actors import actor_of
 from domo_core.audit.models import AuditEntry
@@ -23,7 +24,7 @@ from domo_core.outward.service import open_for
 from domo_core.tools.context import ToolContext
 from fakes import FakeChatModel, is_judge_call
 from sqlalchemy import func, select
-from test_his_own_requests import his_turn
+from support_batch2 import his_turn
 from test_madetools_in_turn import decisions_on
 
 ON_HOST = {"host": "host.docker.internal", "port": 8123, "tool": "lights", "on_host": True}
@@ -48,14 +49,15 @@ def shows_confirm(html: str, confirmation_id: uuid.UUID) -> bool:
 
 
 async def waits_for_the_owner(owner_chat: ChatPilot, arguments: dict[str, Any]) -> uuid.UUID:
-    """The owner asks for ``arguments`` and the judge asks him first (R23): his own request waits
-    for his yes, and its card has the button that confirms it."""
-    reply = await owner_chat.say_with_tool("address_open", arguments, judge="yes")
+    """The owner asks for ``arguments`` and the judge asks first (R23): an opening is the
+    assistant's own act, so it is his request that waits for the owner's yes, and its card has the
+    button that confirms it."""
+    reply = await owner_chat.say_with_tool("address_open", arguments, judge="ask")
     assert [a["status"] for a in reply.actions] == ["waiting"], reply.actions
     waiting = reply.pending_confirmation_id
     assert waiting is not None and shows_confirm(reply.cards_html, waiting)
     stored = await confirmation(owner_chat, waiting)
-    assert (stored.by_domo, stored.approver_kind) == (False, "self")
+    assert (stored.by_domo, stored.approver_kind) == (True, "owner")
     return waiting
 
 
@@ -198,21 +200,33 @@ async def test_in_an_adult_s_turn_what_the_owner_closed_is_reopened_on_domo_s_ju
     reply = await adult_chat.say_with_tool("address_open", ADDRESS, judge="do")
     assert [a["status"] for a in reply.actions] == ["done"], reply.actions
     assert await live(adult_chat) == ["192.168.1.20:8123"]
+    # Judged: nothing in code opens or keeps closed what the owner closed.
+    (judged,) = [c for c in adult_chat.server.calls[first:] if is_judge_call(c.system)]
+    case = json.loads(judged.messages[0].content)  # type: ignore[union-attr]
+    assert case["action"]["type"] == "net.open"
+    last = (await opened_lines(adult_chat))[-1]
+    assert (last["under"], last["reopened"]) == ("person_asked", True)
+    assert last["turn_of"] == f"person:{adult_chat.person.id}"
+
+
+async def test_the_judge_of_a_reopening_is_told_the_owner_closed_it_and_when(
+    owner_chat: ChatPilot, adult_chat: ChatPilot
+):
+    await closes_as_the_owner(owner_chat)
+    first = len(adult_chat.server.calls)
+    await adult_chat.say_with_tool("address_open", ADDRESS, judge="do")
     (judged,) = [c for c in adult_chat.server.calls[first:] if is_judge_call(c.system)]
     case = json.loads(judged.messages[0].content)  # type: ignore[union-attr]
     facts = case["action"]["facts"]
     assert facts["closed_by_owner"] is True
     assert facts["closed_on"] == adult_chat.clock().astimezone(UTC).date().isoformat()
-    last = (await opened_lines(adult_chat))[-1]
-    assert (last["under"], last["reopened"]) == ("person_asked", True)
-    assert last["turn_of"] == f"person:{adult_chat.person.id}"
 
 
 async def test_in_an_adult_s_turn_a_reopening_the_judge_doubts_waits_for_the_owner(
     owner_chat: ChatPilot, adult_chat: ChatPilot
 ):
     await closes_as_the_owner(owner_chat)
-    reply = await adult_chat.say_with_tool("address_open", ADDRESS, judge="yes")
+    reply = await adult_chat.say_with_tool("address_open", ADDRESS, judge="ask")
     assert [a["status"] for a in reply.actions] == ["waiting"], reply.actions
     waiting = reply.pending_confirmation_id
     assert waiting is not None
@@ -227,24 +241,11 @@ async def test_in_an_adult_s_turn_a_reopening_the_judge_doubts_waits_for_the_own
 
 
 async def test_a_rule_of_the_owner_makes_his_closing_absolute(
-    owner_chat: ChatPilot, adult_chat: ChatPilot
+    owner_chat: ChatPilot, adult_chat: ChatPilot, lock_access: Any
 ):
-    # R24: a deny of the owner's on Domo's opening holds before any judgement, in every turn.
-    from domo_core.policy.models import PolicyRight
-
+    # R24: a lock of the owner's on Domo's opening holds before any judgement, in every turn.
     await closes_as_the_owner(owner_chat)
-    async with owner_chat.server.session_factory() as writer:
-        writer.add(
-            PolicyRight(
-                for_domo=True,
-                action_type="net.open",
-                access="deny",
-                summary="The assistant opens no address.",
-                owner_words="n'ouvre plus aucune adresse",
-                created_by=owner_chat.person.id,
-            )
-        )
-        await writer.commit()
+    await lock_access("net.open", subject="assistant")
     for pilot in (adult_chat, owner_chat):
         reply = await pilot.say_with_tool("address_open", ADDRESS, judge="do")
         assert [a["status"] for a in reply.actions] == ["refused"], reply.actions
@@ -324,26 +325,26 @@ async def test_the_owner_s_words_open_a_host_port_he_closed(owner_chat: ChatPilo
     )
 
 
-async def test_with_the_right_a_host_port_the_owner_closed_is_domo_s_judgement(
-    owner_chat: ChatPilot, adult_chat: ChatPilot, grant: Any
+async def test_with_the_grant_a_host_port_the_owner_closed_needs_no_yes_of_his(
+    owner_chat: ChatPilot, adult_chat: ChatPilot, give_access: Any
 ):
-    await grant("net.open_host", for_domo=True, access="allow")
+    # With the owner's grant on the ports of his machine, the right's case (B) is gone: the
+    # reopening is no longer held for his yes. (Whether the judge still weighs his closing then:
+    # ledger B16, a grant opens it at level 0.)
+    await give_access("net.open_host", subject="assistant")
     await closes_the_host_port_as_the_owner(owner_chat)
-    first = len(adult_chat.server.calls)
     reply = await adult_chat.say_with_tool("address_open", ON_HOST, judge="do")
     assert [a["status"] for a in reply.actions] == ["done"], reply.actions
+    assert reply.pending_confirmation_id is None
     assert await live(adult_chat) == ["host.docker.internal:8123"]
-    (judged,) = [c for c in adult_chat.server.calls[first:] if is_judge_call(c.system)]
-    case = json.loads(judged.messages[0].content)  # type: ignore[union-attr]
-    assert case["action"]["facts"]["closed_by_owner"] is True
     last = (await opened_lines(adult_chat))[-1]
     assert (last["under"], last["on_host"], last["reopened"]) == ("person_asked", True, True)
 
 
 async def test_a_rule_of_the_owner_to_ask_him_first_holds_against_the_judge_s_do(
-    owner_chat: ChatPilot, adult_chat: ChatPilot, grant: Any
+    owner_chat: ChatPilot, adult_chat: ChatPilot, lock_access: Any
 ):
-    await grant("net.open", for_domo=True, ask="yes")
+    await lock_access("net.open", subject="assistant", ask_me_first=True)
     for pilot in (owner_chat, adult_chat):
         reply = await pilot.say_with_tool("address_open", ADDRESS, judge="do")
         assert [a["status"] for a in reply.actions] == ["waiting"], reply.actions
@@ -351,13 +352,13 @@ async def test_a_rule_of_the_owner_to_ask_him_first_holds_against_the_judge_s_do
 
 
 async def test_a_deny_of_the_owner_refuses_an_opening_on_his_own(
-    chat_server: ChatServer, owner_chat: ChatPilot, session_factory: Any, grant: Any
+    chat_server: ChatServer, owner_chat: ChatPilot, session_factory: Any, lock_access: Any
 ):
-    await grant("net.open", for_domo=True, access="deny")
+    await lock_access("net.open", subject="assistant")
     await his_turn(chat_server, owner_chat, session_factory, address_call(ADDRESS))
     assert await live(owner_chat) == []
     [decided] = await decisions_on(session_factory, "net.open")
-    assert (decided.actor, decided.details["decision"]) == ("domo", "refuse")
+    assert (decided.status, decided.by_domo) == ("refused", True)
 
 
 async def test_the_judge_of_an_opening_reads_what_the_owner_said(owner_chat: ChatPilot):
@@ -411,8 +412,7 @@ async def test_an_opening_that_takes_the_owner_s_yes_runs_only_on_his_real_yes(
     # his own, or as a step of a chain, nothing opens; his yes on that very request does.
     from dataclasses import replace
 
-    import pytest
-    from domo_core.policy.catalog import DEFAULT_POLICY
+    from domo_core.actions.catalog import DEFAULT_POLICY
     from domo_core.tools.context import InvalidArguments
     from domo_core.tools.registry import TOOLS
     from sqlalchemy import update

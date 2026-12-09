@@ -35,6 +35,7 @@ from urllib.parse import unquote
 
 import httpx
 import uvicorn
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import SESSION_COOKIE
 from domo_core.audit.models import AuditEntry
@@ -53,7 +54,6 @@ from domo_core.llm.types import (
     ToolDefinition,
     ToolResult,
 )
-from domo_core.policy.roles import Actor
 from fakes import (
     JUDGE_DEFAULT,
     FakeCall,
@@ -692,8 +692,13 @@ class Card:
 # the world (step 2: ``world_look`` and ``world_set``, about 1 650 characters, their schemas kept
 # bare: the code checks lengths). Raised by 500 for the library (step 2: ``library_look``, 455
 # characters, the one way to a tool's sheet; its words could not lose that many and still say
-# when to call a tool directly and when to write one program).
-CORE_WEIGHT_BUDGET = 43_500
+# when to call a tool directly and when to write one program). Raised by 300 for the emergency
+# (step 3: ``emergency``, 243 characters: a lock yields only when he says a danger, and in a danger
+# no family is opened first). Raised by 300 again at the end of step 3: the emergency tool weighs
+# 354 characters whole, not the 243 of its words, and the family list names access and locks.
+# Raised by 300 for the list of what can harm (the owner, 2026-12-08): world_set's danger gives
+# the test question and takes a whole kind, with a few words of why (166 characters over).
+CORE_WEIGHT_BUDGET = 44_400
 
 
 def dump(item: HistoryItem) -> dict[str, Any]:
@@ -882,7 +887,7 @@ def an_actor(role: str, person_id: uuid.UUID | None = None) -> Actor:
 def turn_tools(role: str) -> dict[str, Any]:
     """What a turn of someone of ``role`` tells ``build_system_prompt`` of the tools, under the
     default rights: those offered (``offered``) and those the rights keep from them (``kept``)."""
-    from domo_core.policy.catalog import DEFAULT_POLICY
+    from domo_core.actions.catalog import DEFAULT_POLICY
     from domo_core.tools.context import tools_for, tools_kept_from
     from domo_core.tools.registry import TOOLS
 

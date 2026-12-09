@@ -12,8 +12,17 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 import pytest
+from domo_core.access.actor import ROLES
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import (
+    ACTION_FACTS,
+    DEFAULT_POLICY,
+    GIVES_ACCESS,
+    KNOWN_ACTIONS,
+    MAKES_SOMEONE_NEW,
+)
+from domo_core.actions.described import EMPTY_FACTS, DescribedAction
 from domo_core.audit.log import FORBIDDEN_DETAIL_KEYS
 from domo_core.devices.service import begin_pairing, finish_pairing
 from domo_core.household.models import Invitation
@@ -22,15 +31,6 @@ from domo_core.household.succession import SuccessorEntry, note_death, replace_s
 from domo_core.notes.models import Note
 from domo_core.outward.models import ServiceAccount, account_ref
 from domo_core.people.models import AccessPromise
-from domo_core.policy.actions import EMPTY_FACTS, DescribedAction
-from domo_core.policy.catalog import (
-    ACTION_FACTS,
-    DEFAULT_POLICY,
-    GIVES_ACCESS,
-    KNOWN_ACTIONS,
-    MAKES_SOMEONE_NEW,
-)
-from domo_core.policy.roles import ROLES
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS
 from sqlalchemy import update
@@ -575,12 +575,12 @@ async def _described(tool: str, arguments: dict[str, Any], who: Person, scene: S
 _CALLS: dict[str, Any] = {
     "household.invite": (
         "household_invite",
-        {"display_name": "Léa", "role": "guest"},
+        {"display_name": "Paul", "role": "guest"},
         lambda s: {
             "role": "guest",
             "days": GUEST_DAYS_DEFAULT,
             "no_end": False,
-            "display_name": "Léa",
+            "display_name": "Paul",
             "owner_first": False,
             "exception_of": None,
             "serves_the_speaker": False,
@@ -1014,9 +1014,9 @@ async def test_a_guest_stays_the_days_the_call_says_or_the_default(scene):
 
 async def test_a_name_in_a_call_is_the_invited_name_without_the_spaces_around_it(scene):
     action = await _described(
-        "household_invite", {"display_name": "  Mia  ", "role": "child"}, scene.owner, scene
+        "household_invite", {"display_name": "  Dana  ", "role": "child"}, scene.owner, scene
     )
-    assert action.facts["display_name"] == "Mia"
+    assert action.facts["display_name"] == "Dana"
 
 
 async def test_a_note_is_described_by_its_length_never_its_text(scene):

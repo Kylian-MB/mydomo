@@ -210,7 +210,7 @@ class ConversationStore:
         """Record an action of the reply ``message_id``. ``summary`` is its card: what the page
         shows, never a secret, a token or a link. ``by_domo``: it was judged as Domo's own
         act (``MessageAction.by_domo``). ``subject_key``: what it is about
-        (``policy.subjects``); ``idea_reason``: why, when it was his own idea."""
+        (``actions.subjects``); ``idea_reason``: why, when it was his own idea."""
         action = MessageAction(
             message_id=message_id,
             tool_name=tool_name,

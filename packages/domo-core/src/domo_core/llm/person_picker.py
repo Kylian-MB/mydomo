@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.accounts.models import Person
 from domo_core.db import SessionFactory
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.catalog_store import current_catalog
 from domo_core.llm.factory import ModelFactory
 from domo_core.llm.models import Provider
@@ -17,7 +18,6 @@ from domo_core.llm.picker import ModelPicker
 from domo_core.llm.router import Route, choose_key, text_keys
 from domo_core.llm.spending import at_limit
 from domo_core.llm.tasks import TaskKind
-from domo_core.policy.settings import load_policy_settings
 
 
 async def person_picker(

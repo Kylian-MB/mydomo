@@ -34,7 +34,6 @@ from domo_core.madetools.models import (
     MadeToolLaunch,
     MadeToolTrigger,
     MadeToolVersion,
-    StandingAgreement,
     ToolBuild,
 )
 from domo_core.madetools.service import fingerprint, open_build
@@ -51,6 +50,7 @@ from test_madetools_build import EXAMPLES as SUM_EXAMPLES
 from test_madetools_build import Maker, give_up, opened, run_the_pass, submit, use
 from test_madetools_build import sandbox as sandbox  # noqa: F401 (a fixture of the builds)
 from test_madetools_handover import BEGIN, OPERATIONS, by_program, deps_of, name_of
+from test_madetools_yes import agreements_by_operation, an_agreement
 
 PARAMETERS: dict[str, Any] = {"type": "object", "properties": {"n": {"type": "integer"}}}
 # What a program says when it fails: the program's words, for Domo alone.
@@ -114,7 +114,6 @@ async def tool_with_versions(
         writer.add(
             ActionKind(
                 action_type=f"made.{name}",
-                default_roles=["owner", "adult", "child"],
                 description=f"Launch {name}.",
             )
         )
@@ -190,17 +189,7 @@ async def test_going_back_across_a_change_of_risks_takes_back_what_was_agreed(
     tool, _ = await tool_with_versions(session_factory, "pizza", before, now)
     async with session_factory() as writer:
         for operation in ("order", "follow"):
-            writer.add(
-                StandingAgreement(
-                    tool_id=tool.id,
-                    operation=operation,
-                    for_person_id=alex.id,
-                    amount_cents_at_most=4000,
-                    times=1,
-                    per="week",
-                    given_by=alex.id,
-                )
-            )
+            writer.add(an_agreement(tool.id, alex.id, operation=operation))
             writer.add(
                 LaunchStop(
                     tool_id=tool.id,
@@ -224,10 +213,6 @@ async def test_going_back_across_a_change_of_risks_takes_back_what_was_agreed(
     assert told["withdrawn"] == {"operations": ["order"], "agreements": 1, "stops": 1}
     assert "tell whom it concerns" in told["tell"]
     async with session_factory() as reader:
-        agreements = {
-            a.operation: a.withdrawn_at
-            for a in (await reader.scalars(select(StandingAgreement))).all()
-        }
         stops = [s.operation for s in (await reader.scalars(select(LaunchStop))).all()]
         kind = await reader.get(ActionKind, "made.pizza")
         withdrawn = (
@@ -235,6 +220,7 @@ async def test_going_back_across_a_change_of_risks_takes_back_what_was_agreed(
                 select(AuditEntry).where(AuditEntry.action == "madetool.yes_withdrawn")
             )
         ).all()
+    agreements = await agreements_by_operation(session_factory)
     assert agreements["follow"] is None and agreements["order"] is not None
     assert stops == ["follow"]
     # Its kind takes the risks of the version in force.

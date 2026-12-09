@@ -436,6 +436,11 @@ def test_told_where_the_device_is_domo_opens_it_asks_a_token_and_lists_it_by_han
 # --- 2. his own tool, for the owner and for the house ---------------------------------------------
 
 
+# The owner's launch of the lamp: typed, he is no sure presence and the tool does not say what
+# it touches, so the judge reads it (review N6); the fake judge lets it through.
+LAMP_ON = judged("do", tool_message(f"t_{SET}", {"thing": "lamp", "state": "on"}))
+
+
 def test_domo_builds_his_tool_and_it_serves_the_owner_and_the_house_without_a_turn(
     household: Household,
 ):
@@ -456,18 +461,20 @@ def test_domo_builds_his_tool_and_it_serves_the_owner_and_the_house_without_a_tu
     # For the owner, in his turn.
     on = send_and_wait(
         owner,
-        "Switch the lamp on.\n" + tool_message(f"t_{SET}", {"thing": "lamp", "state": "on"}),
+        "Switch the lamp on.\n" + LAMP_ON,
     )
     expect(reply_text(on)).to_have_text(made({"thing": "lamp", "state": "on"}), timeout=T)
 
-    # Timed for the house: it runs by itself, with no turn, on the house account.
+    # Timed for the house: it runs by itself, with no turn, on the house account. The owner
+    # typing is no sure presence and the tool does not say what it touches: the judge reads it
+    # when it is set (review-3 X2), and its key is kept on its operation (X3).
     timed = {
         "name": SET,
         "when": in_a_while(),
         "for": "house",
         "arguments": {"thing": "lamp", "state": "off"},
     }
-    set_at = send_and_wait(owner, tool_message("tool_launch_when", timed))
+    set_at = send_and_wait(owner, judged("do", tool_message("tool_launch_when", timed)))
     expect(reply_text(set_at)).to_have_text(TOOL_RESULT_PREFIX + "done", timeout=T)
     assert wait_for_launches(stack, SET, 2) == [
         "turn person true done",
@@ -634,7 +641,7 @@ def test_the_address_the_owner_closed_stays_closed_until_reopening_is_judged_and
 
     # The next launch is refused at its request: a failure of the launch, and one is not enough
     # to set the tool aside (its failures_in_a_row is 3).
-    refused = send_and_wait(owner, tool_message(f"t_{SET}", {"thing": "lamp", "state": "on"}))
+    refused = send_and_wait(owner, LAMP_ON)
     expect(reply_text(refused)).to_have_text(
         re.compile("^" + re.escape(f"{TOOL_RESULT_PREFIX}failed{MADE_RESULT_SEPARATOR}") + ".*"),
         timeout=T,
@@ -649,7 +656,7 @@ def test_the_address_the_owner_closed_stays_closed_until_reopening_is_judged_and
     assert live_addresses(stack, SET, DEVICE) == "0"
 
     # He does not say yes: the next launch is refused the same way.
-    still = send_and_wait(owner, tool_message(f"t_{SET}", {"thing": "lamp", "state": "on"}))
+    still = send_and_wait(owner, LAMP_ON)
     expect(reply_text(still)).to_contain_text("closed_address", timeout=T)
     assert database_text(stack, tool) == "ready 2"
     owner_id = person_id(stack, OWNER)
@@ -665,7 +672,7 @@ def test_the_address_the_owner_closed_stays_closed_until_reopening_is_judged_and
     opened(owner, "Open the device again for that tool, it's fine now.", {**DEVICE, "tool": SET})
     assert live_addresses(stack, SET, DEVICE) == "1"
     assert openings(stack, DEVICE)[-1] == "owner_asked true"
-    again = send_and_wait(owner, tool_message(f"t_{SET}", {"thing": "lamp", "state": "on"}))
+    again = send_and_wait(owner, LAMP_ON)
     expect(reply_text(again)).to_have_text(made({"thing": "lamp", "state": "on"}), timeout=T)
     assert outs_of(stack, SET)[-1] == f"{owner_id} POST 200"
     assert database_text(stack, tool) == "ready 0"

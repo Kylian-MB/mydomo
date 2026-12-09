@@ -75,6 +75,7 @@ from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
 from domo_core.accounts.passwords import Argon2Busy, busy_headers
 from domo_core.accounts.throttle import LoginThrottle
+from domo_core.actions.open_catalog import load_policy
 from domo_core.channels.api import API_PATH
 from domo_core.channels.api.auth import (
     API,
@@ -100,7 +101,6 @@ from domo_core.channels.sse import ClientGone, EventChannel, RelaySink, SSERespo
 from domo_core.channels.turns import get_turn_deps, person_is_there
 from domo_core.confirmations.routes import card_after_decision
 from domo_core.confirmations.service import requester_context
-from domo_core.confirmations.weighing import owner_judge
 from domo_core.conversation.channel import ListenerGone
 from domo_core.conversation.events import Ended, Event, Withdrawn
 from domo_core.conversation.listeners import Listeners
@@ -121,9 +121,9 @@ from domo_core.conversation.speaker import Speaker
 from domo_core.conversation.visits import touch_visit
 from domo_core.devices.models import Device
 from domo_core.devices.service import device_of, finish_pairing
+from domo_core.household.settings import load_policy_settings
+from domo_core.llm.person_picker import person_picker
 from domo_core.naming import name_shown
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.settings import load_policy_settings
 from domo_core.proofs.service import ProofHeldBack, prove
 from domo_core.texts.view import Texts, person_texts
 from domo_core.tools.context import ToolContext
@@ -348,6 +348,15 @@ async def prove_confirmation(
     # (``web.deps.policy_now``): a request of one of his tools is judged as it was asked.
     async with deps.session_factory() as session:
         policy = await load_policy(session, deps.policy)
+        # The judge weighs a yes for someone else with the models of the one who decides.
+        models = await person_picker(
+            session,
+            person,
+            session_factory=deps.session_factory,
+            model_factory=deps.model_factory,
+            clock=deps.clock,
+            now=deps.clock(),
+        )
     # The moment of the decision, made the requester's (``requester_context``), as on the page.
     moment = ToolContext(
         session_factory=deps.session_factory,
@@ -369,8 +378,7 @@ async def prove_confirmation(
         made_tool_named=made_tool_finder(deps),
         launch_deps=made_tool_deps(deps),
         record_listeners=deps.record_listeners,
-        # Someone else's yes is weighed on the owner's model (``confirmations.weighing``).
-        owner_judge=owner_judge(deps.session_factory, lambda: deps.model_factory, deps.clock),
+        judge_models=models,
     )
     try:
         outcome, record = await prove(

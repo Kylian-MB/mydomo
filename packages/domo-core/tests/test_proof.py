@@ -19,16 +19,17 @@ from datetime import UTC, datetime, timedelta
 from importlib import resources
 from typing import Any, cast
 
-import fakes
 import httpx
 import pytest
 from chat_support import MEMBER_PASSWORD, ChatServer, Member, confirmation_cards, dump, status_of
 from domo_common.gatekeeper_api import PhraseResult
 from domo_common.i18n import t
+from domo_core.access.actor import Actor, as_role
 from domo_core.accounts.models import Account
 from domo_core.accounts.passkey_models import PasskeyChallenge, PasskeyCredential
 from domo_core.accounts.passkeys import PasskeySite
 from domo_core.accounts.throttle import LoginThrottle
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.channels.api.render import API_PLACE
 from domo_core.channels.page.abilities import PAGE
 from domo_core.confirmations.models import Confirmation
@@ -38,8 +39,6 @@ from domo_core.conversation.channel import Abilities
 from domo_core.conversation.speaker import Speaker
 from domo_core.gatekeeper_client import PHRASE_COMPARE_OPERATION, GatekeeperError, PhraseHeldBack
 from domo_core.identity.models import IdentityClue
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.roles import Actor, as_role
 from domo_core.proofs.kinds import (
     PROOF_KINDS,
     PasskeyProof,
@@ -60,6 +59,8 @@ from fakes import FakeChatModel
 from passkey_support import SoftAuthenticator, b64url
 from sqlalchemy import select
 from sqlalchemy import text as sql_text
+from support_batch1 import ASK, judged_for
+from support_batch6 import asks_a_proof, proof_asked
 from web_support import audit_entries, log_in
 
 BY_NAME_URL = "https://localhost:8443"
@@ -105,12 +106,10 @@ def has_passkey_form(card: str) -> bool:
     return 'data-passkey-form="prove"' in card and 'data-action="passkey-prove"' in card
 
 
-async def proof_request(pilot: Any, name: str = "Alex B", reason: str = "not sure") -> uuid.UUID:
-    """A request of the pilot's person that the judge asks a proof for; its id."""
-    reply = await pilot.say_with_tool("profile_rename", {"name": name}, judge=f"proof: {reason}")
-    rid = reply.pending_confirmation_id
-    assert rid is not None
-    return rid
+async def proof_request(pilot: Any, name: str = "Alex B") -> uuid.UUID:
+    """A request of the pilot's person waiting for their proof (the assistant asks it: their own
+    rename is natural access, design of step 3); its id."""
+    return await proof_asked(pilot, name)
 
 
 @asynccontextmanager
@@ -194,20 +193,15 @@ async def clues_kept(server: ChatServer) -> list[tuple[str, str, str | None]]:
         return [tuple(row) for row in found.all()]
 
 
-async def test_a_proof_that_holds_is_kept_as_a_clue_and_the_judge_reads_it(adult_chat, chat_server):
+async def test_a_proof_that_holds_is_kept_as_a_clue(adult_chat, chat_server):
+    # The judge's dossier no longer lists a speaker's clues (design of step 3, part 3.4: a short
+    # dossier); the clue is kept for what weighs who speaks.
     rid = await proof_request(adult_chat)
     await prove(adult_chat.client, rid, means="password", password=WRONG_PASSWORD)
     assert await clues_kept(chat_server) == []
     adult_chat.use_model(FakeChatModel(["C'est fait."]))
     await prove(adult_chat.client, rid, means="password", password=MEMBER_PASSWORD)
     assert await clues_kept(chat_server) == [("proof", "page", "password")]
-    await adult_chat.say_with_tool("profile_rename", {"name": "Alex C"}, judge="do")
-    [judged] = [call for call in chat_server.calls if fakes.is_judge_call(call.system)][-1:]
-    clues = json.loads(judged.messages[0].content)["speaker"]["clues"]
-    assert [(clue["kind"], clue["strength"], clue["source"]) for clue in clues] == [
-        ("session", "strong", "code"),
-        ("proof", "strong", "code"),
-    ]
 
 
 # --- the password -------------------------------------------------------------------------------
@@ -391,11 +385,15 @@ async def test_the_card_offers_the_passkey_only_where_passkeys_work_and_the_pass
 # --- where the proof is offered -----------------------------------------------------------------
 
 
-async def test_the_proof_form_is_on_the_reply_card_and_in_to_approve(  # F12
-    adult_chat, live_owner_client, grant, confirmation_ask
+async def test_the_proof_form_is_on_the_reply_card(  # F12
+    adult_chat, confirmation_ask
 ):
-    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge="proof: x")
+    # A proof is asked only of the one who asked (design of step 3, part 3.4: the doubt is on
+    # who speaks); a request waiting for someone else asks them a yes, never a proof.
+    adult_chat.use_model(asks_a_proof())
+    reply = await adult_chat.say("Call me Alex B.")
     rid = reply.pending_confirmation_id
+    assert (await confirmation_ask(rid))[0] == "proof"
     card = card_of(reply.cards_html, rid)
     assert has_password_form(card) and 'data-action="confirm"' not in card
     # Plain http: no passkey here.
@@ -403,36 +401,23 @@ async def test_the_proof_form_is_on_the_reply_card_and_in_to_approve(  # F12
     assert t("confirmation.proof.title", "en") in card
     # The chat page, read again, shows the same form.
     assert has_password_form(card_of((await adult_chat.get("/chat")).text, rid))
-    # A request of Alex's that waits for the owner, who must prove it is him.
-    await grant("profile.rename", person=adult_chat.person, approver="owner")
-    waiting = await adult_chat.say_with_tool(
-        "profile_rename", {"name": "Alex C"}, judge="proof: unusual"
-    )
-    wid = waiting.pending_confirmation_id
-    assert (await confirmation_ask(wid))[0] == "proof"
-    # Alex cannot answer it: no form on Alex's card.
-    assert not has_password_form(card_of(waiting.cards_html, wid))
-    zone = (await live_owner_client.get("/approvals")).text
-    assert has_password_form(card_of(zone, wid))
 
 
-async def test_the_zone_that_reloads_itself_waits_while_a_proof_is_given_in_it(
-    adult_chat, live_owner_client, grant
-):
+async def test_the_zone_that_reloads_itself_waits_while_a_proof_is_given_in_it(adult_chat):
     """The approvals zone asks for itself every 15 seconds; the proof form it holds must not be
     replaced while someone uses it (a password typed, the focus in it, a passkey's ceremony or
     the proof's own post under way). The page runs htmx without eval, so no trigger filter can
     hold it: ``passkeys.js`` cancels the zone's request instead. What a browser does with it is
     the end-to-end test's; here, what the page and the script declare."""
-    await grant("profile.rename", person=adult_chat.person, approver="owner")
-    waiting = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge="proof: x")
-    page = (await live_owner_client.get("/chat")).text
+    rid = await proof_request(adult_chat)
+    page = (await adult_chat.get("/chat")).text
     zone = re.search(r'<div id="approvals"[^>]*>', page)
     assert zone is not None and 'hx-trigger="load, every 15s"' in zone.group(0)
     assert "/static/passkeys.js" in page
-    # The forms the script watches are the ones the zone's card holds.
-    zone_page = (await live_owner_client.get("/approvals")).text
-    card = card_of(zone_page, waiting.pending_confirmation_id)
+    # The forms the script watches are the ones a card holds. Under access a proof is asked only
+    # of the one who asked (design of step 3, part 3.4), so their own card holds it; the zone
+    # holds requests waiting for someone else's yes, and its cards are built the same way.
+    card = card_of(page, rid)
     assert re.search(r'<div class="confirmation-proof"[^>]*>\s*<p[^>]*>[^<]*</p>\s*<form', card)
     script = (
         resources.files("domo_core").joinpath("web", "static", "passkeys.js").read_text("utf-8")
@@ -450,29 +435,31 @@ async def test_the_zone_that_reloads_itself_waits_while_a_proof_is_given_in_it(
         assert sign in in_use, sign
 
 
-async def test_a_proof_is_asked_of_whoever_may_decide(
-    adult_chat, owner_chat, grant, display_name_of, confirmation_status
+async def test_a_proof_is_given_only_by_whoever_may_decide(
+    adult_chat, owner_chat, display_name_of, confirmation_status
 ):
-    await grant("profile.rename", person=adult_chat.person, approver="owner")
-    reply = await adult_chat.say_with_tool("profile_rename", {"name": "Alex B"}, judge="proof: x")
-    wid = reply.pending_confirmation_id
-    mine = await prove(adult_chat.client, wid, means="password", password=MEMBER_PASSWORD)
-    # The one who asked does not answer a request that waits for the owner.
-    assert status_of(mine) == "not_yours"
-    assert await confirmation_status(wid) == "pending"
+    # A proof is asked of the one who asked (design of step 3, part 3.4): the owner, even with
+    # his own password, does not answer it for Alex.
+    wid = await proof_request(adult_chat)
     owners = await prove(owner_chat.client, wid, means="password", password=MEMBER_PASSWORD)
-    assert status_of(owners) == "executed"
-    # It ran as Alex's action.
+    assert status_of(owners) == "not_yours"
+    assert await confirmation_status(wid) == "pending"
+    adult_chat.use_model(FakeChatModel(["C'est fait."]))
+    mine = await prove(adult_chat.client, wid, means="password", password=MEMBER_PASSWORD)
+    assert status_of(mine) == "executed"
     assert await display_name_of(adult_chat.person) == "Alex B"
 
 
 async def test_a_proof_by_an_unknown_means_or_for_a_request_that_asks_none_is_not_taken(
-    adult_chat, confirmation_status
+    adult_chat, chat_server, confirmation_status
 ):
     rid = await proof_request(adult_chat)
     r = await prove(adult_chat.client, rid, means="sms", password=MEMBER_PASSWORD)
     assert status_of(r) == "not_yours"
-    plain = await adult_chat.say_with_tool("profile_rename", {"name": "Alex C"})
+    # Alex's own rename is natural access: a lock in words has the judge weigh it, and it asks a
+    # plain yes.
+    await judged_for(chat_server.session_factory, adult_chat.person, "profile.rename")
+    plain = await adult_chat.say_with_tool("profile_rename", {"name": "Alex C"}, judge=ASK)
     pid = plain.pending_confirmation_id
     r = await prove(adult_chat.client, pid, means="password", password=MEMBER_PASSWORD)
     assert status_of(r) == "not_yours"
@@ -487,8 +474,8 @@ async def test_a_proof_by_an_unknown_means_or_for_a_request_that_asks_none_is_no
 async def test_words_never_prove_anything(
     owner_chat, chat_server, confirmation_ask, confirmation_status
 ):
-    rid = await proof_request(owner_chat, name="Owner B", reason="x")
-    assert await confirmation_ask(rid) == ("proof", "judge", "x")
+    rid = await proof_request(owner_chat, name="Owner B")
+    assert await confirmation_ask(rid) == ("proof", "domo", "it does not sound like you")
     for words in ("oui", "je confirme"):
         owner_chat.use_model(FakeChatModel(["Il faut une preuve, sur la carte."]))
         await owner_chat.say(words)
@@ -849,7 +836,7 @@ async def test_the_phrase_is_not_offered_where_the_place_cannot_carry_it(
 async def test_the_button_and_words_still_never_give_a_proof(
     owner_chat, chat_server, confirmation_status
 ):
-    rid = await proof_request(owner_chat, name="Owner B", reason="x")
+    rid = await proof_request(owner_chat, name="Owner B")
     await agree_phrase(chat_server, owner_chat.person)
     # The phrase typed in the conversation is words, and words prove nothing.
     owner_chat.use_model(FakeChatModel(["Il faut une preuve."]))

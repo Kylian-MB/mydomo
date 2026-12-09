@@ -17,7 +17,10 @@ from typing import Any
 import pytest
 from chat_support import ChatPilot, ChatServer, Member
 from domo_common.sandbox_api import RunRequest, RunResult, ScanFinding
+from domo_core.access.models import AccessLock
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import OpenKind
+from domo_core.actions.open_catalog import KindRefused, replace_kind
 from domo_core.audit.models import AuditEntry
 from domo_core.channels.turns import app_turn_deps
 from domo_core.conversation.prepare import made_tool_deps
@@ -61,7 +64,6 @@ from domo_core.madetools.models import (
     MadeTool,
     MadeToolTrigger,
     MadeToolVersion,
-    StandingAgreement,
     ToolBuild,
 )
 from domo_core.madetools.offered import set_aside_for
@@ -72,16 +74,12 @@ from domo_core.madetools.upkeep import toolmaking_pass
 from domo_core.madetools.yes import digest_of
 from domo_core.outward.models import OpenAddress
 from domo_core.outward.service import close_address, open_address
-from domo_core.policy.catalog import OpenKind
-from domo_core.policy.models import PolicyRight
-from domo_core.policy.open_catalog import KindRefused, load_policy, replace_kind
-from domo_core.policy.rights import load_rights
-from domo_core.policy.roles import Actor
 from domo_core.prompts import ToolAside, build_system_prompt
 from domo_core.toolsdb.spaces import space_for
 from domo_core.toolsdb.store import BaseRows, ToolsBase
 from fakes import FakeAsk, FakeCall, FakeChatModel, FakeRefused, FakeSandbox
 from sqlalchemy import select, update
+from test_madetools_yes import agreements_by_operation, an_agreement
 
 PARAMETERS: dict[str, Any] = {
     "type": "object",
@@ -286,7 +284,6 @@ async def add_ready_tool(server: ChatServer, *, name: str = "add", code: str = C
         writer.add(
             ActionKind(
                 action_type=f"made.{name}",
-                default_roles=["owner", "adult", "child"],
                 description="Adds.",
             )
         )
@@ -324,9 +321,9 @@ async def test_a_first_submission_that_passes_makes_the_tool_its_kind_and_a_read
     assert tool.current_version_id == version.id
     assert version.fingerprint == fingerprint(CODE)
     assert version.checks["passed"] is True
-    # Its kind: Domo's, open to every role, guests too (the owner may close it), no risk.
+    # Its kind: Domo's, no risk (who may launch it is access's: the owner may close it).
     kind = await kind_of(chat_server, "add")
-    assert kind is not None and kind.default_roles == ["owner", "adult", "child", "guest"]
+    assert kind is not None
     assert not (kind.costs or kind.irreversible or kind.physical or kind.outward)
     # One call of the model that writes, with the two tools, and one of the reviewer.
     [making] = maker.making
@@ -696,7 +693,7 @@ async def test_a_name_a_removed_tool_freed_is_built_again_with_a_new_kind(
     made = [tool for tool in await tools(chat_server) if tool.state == "ready"]
     assert [tool.name for tool in made] == ["add"]
     kind = await kind_of(chat_server, "add")
-    assert kind is not None and kind.default_roles == ["owner", "adult", "child", "guest"]
+    assert kind is not None
 
 
 async def test_the_kind_of_a_tool_in_use_is_never_replaced(chat_server: ChatServer, alex: Person):
@@ -708,8 +705,7 @@ async def test_the_kind_of_a_tool_in_use_is_never_replaced(chat_server: ChatServ
         physical=False,
         outward=False,
         facts={},
-        default_roles=frozenset({"adult"}),
-        description="Adds.",
+        description="Adds again.",
     )
     async with chat_server.session_factory() as session:
         with pytest.raises(KindRefused, match="in use"):
@@ -720,7 +716,7 @@ async def test_the_kind_of_a_tool_in_use_is_never_replaced(chat_server: ChatServ
         await replace_kind(session, kind, now=chat_server.clock())
         await session.commit()
     replaced = await kind_of(chat_server, "add")
-    assert replaced is not None and replaced.default_roles == ["adult"]
+    assert replaced is not None and replaced.description == "Adds again."
 
 
 # --- a new version -------------------------------------------------------------------------------
@@ -772,7 +768,7 @@ async def test_a_change_makes_a_new_version_and_keeps_the_tool_and_its_kind(
     assert current is not None and current.code == new_code
     assert states == ["ready", "ready", "refused"]
     kind = await kind_of(chat_server, "add")
-    assert kind is not None and kind.default_roles == ["owner", "adult", "child"]
+    assert kind is not None
     [built] = await audit_of(chat_server, BUILT)
     assert built.details == {
         "tool": "add",
@@ -802,7 +798,7 @@ async def test_a_build_whose_opener_left_goes_on_paid_by_the_owner(
     [tool] = await tools(chat_server)
     assert tool.state == "ready"
     kind = await kind_of(chat_server, "add")
-    assert kind is not None and kind.default_roles == ["owner", "adult", "child", "guest"]
+    assert kind is not None
     # The dry run ran for nobody named: the one who opened it is gone.
     assert sandbox.runs[0].entry["for"] is None
 
@@ -1135,7 +1131,6 @@ async def test_operations_are_kept_and_the_kinds_risks_are_their_union(
     kind = await kind_of(chat_server, "add")
     assert kind is not None
     assert (kind.costs, kind.irreversible, kind.physical, kind.outward) == (True, True, False, True)
-    assert kind.default_roles == ["owner", "adult", "child", "guest"]
 
 
 async def test_a_submission_without_operations_is_refused(
@@ -1297,17 +1292,7 @@ async def test_a_build_that_withdraws_and_lacks_addresses_keeps_the_withdrawal_w
         await writer.execute(
             update(MadeTool).where(MadeTool.id == tool.id).values(operations=before)
         )
-        writer.add(
-            StandingAgreement(
-                tool_id=tool.id,
-                operation="add",
-                for_person_id=alex.id,
-                amount_cents_at_most=4000,
-                times=1,
-                per="week",
-                given_by=alex.id,
-            )
-        )
+        writer.add(an_agreement(tool.id, alex.id, operation="add"))
         owner = (await writer.scalars(select(Person).where(Person.role == "owner"))).first()
         assert owner is not None
         # One of them the owner closed, for another tool: closed for this one too (ruling R20).
@@ -1543,9 +1528,6 @@ async def test_a_dry_runs_actions_do_nothing(
         tool = await session.get(MadeTool, other.id)
         assert tool is not None and tool.launches_today == 0
     assert await audit_of(chat_server, LAUNCHED, "madetool.tool_refused") == []
-    decided = await audit_of(chat_server, "policy.decision")
-    ours = [e for e in decided if str(e.details["action_type"]).startswith(("program.", "made."))]
-    assert ours == []
 
 
 ORDERING = """import domo
@@ -1559,7 +1541,7 @@ def run(entry):
 
 
 async def test_a_tool_that_orders_writes_and_wakes_is_built_and_its_first_launch_stops_for_the_cost(
-    chat_server: ChatServer, base: ToolsBase, alex: Person, add_member: Any
+    chat_server: ChatServer, base: ToolsBase, alex: Person, add_member: Any, give_access: Any
 ):
     dana = await add_member("Dana", "adult")
 
@@ -1588,6 +1570,8 @@ async def test_a_tool_that_orders_writes_and_wakes_is_built_and_its_first_launch
     [tool] = await tools(chat_server)
     assert tool.state == "ready"
     assert await notes_left(chat_server, base) == []
+    # A launch nobody asked of a tool that costs needs a grant (ledger R35): the owner's.
+    await give_access("made.add", person=dana)
     # Its first real launch, for Dana, stops at the cost: nothing written, a stop kept.
     deps = made_tool_deps(app_turn_deps(chat_server.app))
     came = await launch(
@@ -1602,22 +1586,11 @@ async def test_a_tool_that_orders_writes_and_wakes_is_built_and_its_first_launch
     assert await notes_left(chat_server, base) == []
 
 
-async def test_the_kinds_risks_follow_a_rebuild_while_an_owners_deny_stays(
-    chat_server: ChatServer, sandbox: FakeSandbox, alex: Person, owner_member: Member
+async def test_the_kinds_risks_follow_a_rebuild_while_an_owners_lock_stays(
+    chat_server: ChatServer, sandbox: FakeSandbox, alex: Person, owner_member: Member, lock_access
 ):
     tool = await add_ready_tool(chat_server, name="add")
-    async with chat_server.session_factory() as writer:
-        writer.add(
-            PolicyRight(
-                person_id=alex.id,
-                action_type="made.add",
-                access="deny",
-                summary="Not for them.",
-                owner_words="Not for them.",
-                created_by=owner_member.person.id,
-            )
-        )
-        await writer.commit()
+    lock = await lock_access("made.add", person=alex, by=owner_member.person)
     use(chat_server, Maker(submit(CODE + "# orders\n", operations=ORDER_OPERATIONS)))
     await opened(chat_server, alex, tool_id=tool.id)
     await run_the_pass(chat_server)
@@ -1626,8 +1599,7 @@ async def test_the_kinds_risks_follow_a_rebuild_while_an_owners_deny_stays(
     kind = await kind_of(chat_server, "add")
     assert kind is not None
     assert (kind.costs, kind.irreversible, kind.physical, kind.outward) == (True, True, False, True)
-    # The kind's roles are kept, and the owner's deny still holds.
-    assert kind.default_roles == ["owner", "adult", "child"]
+    # The owner's lock still holds.
     # The audit says what the kind's risks were and are (fix round 1, M-3).
     [built] = await audit_of(chat_server, BUILT)
     assert built.details["risks_before"] == NO_RISKS
@@ -1638,9 +1610,8 @@ async def test_the_kinds_risks_follow_a_rebuild_while_an_owners_deny_stays(
         "outward": True,
     }
     async with chat_server.session_factory() as reader:
-        policy = await load_policy(reader)
-        rights = await load_rights(reader)
-    assert not rights.resolve(Actor(alex.id, "adult"), "made.add", policy).allowed
+        kept = await reader.get(AccessLock, lock.id)
+    assert kept is not None and kept.ended_at is None
     # Fewer risks in a later version: the kind follows again.
     use(chat_server, Maker(submit(CODE + "# adds again\n")))
     await opened(chat_server, alex, tool_id=tool.id)
@@ -1825,17 +1796,7 @@ async def test_a_rebuild_that_changes_an_operation_takes_back_its_yeses(
             update(MadeTool).where(MadeTool.id == tool.id).values(operations=before)
         )
         for operation in ("order", "follow", "cancel"):
-            writer.add(
-                StandingAgreement(
-                    tool_id=tool.id,
-                    operation=operation,
-                    for_person_id=alex.id,
-                    amount_cents_at_most=4000,
-                    times=1,
-                    per="week",
-                    given_by=alex.id,
-                )
-            )
+            writer.add(an_agreement(tool.id, alex.id, operation=operation))
         for operation in ("order", "follow"):
             writer.add(
                 LaunchStop(
@@ -1858,13 +1819,10 @@ async def test_a_rebuild_that_changes_an_operation_takes_back_its_yeses(
     build = await build_of(chat_server, build_id)
     assert build.state == "ready"
     async with chat_server.session_factory() as reader:
-        agreements = {
-            a.operation: a.withdrawn_at
-            for a in (await reader.scalars(select(StandingAgreement))).all()
-        }
         stops = {
             s.operation: s.yes_used_at for s in (await reader.scalars(select(LaunchStop))).all()
         }
+    agreements = await agreements_by_operation(chat_server.session_factory)
     assert agreements["follow"] is None and stops == {"follow": None}
     assert agreements["order"] is not None and agreements["cancel"] is not None
     [entry] = await audit_of(chat_server, YES_WITHDRAWN)
@@ -1929,23 +1887,12 @@ async def test_what_a_build_writes_in_its_tool_s_settings_is_audited_as_figures(
     assert (current["max_seconds"], current["launches_per_day"]) == (120, 50)
 
 
-async def test_an_owner_s_deny_of_tool_set_holds_through_a_build(
-    chat_server: ChatServer, sandbox: FakeSandbox, alex: Person, owner_member: Member
+async def test_an_owner_s_lock_on_tool_set_holds_through_a_build(
+    chat_server: ChatServer, sandbox: FakeSandbox, alex: Person, owner_member: Member, lock_access
 ):
-    # Final review I1, ruling R31: a build writes its tool's own settings only if Domo's right
-    # on tool.set allows it.
-    async with chat_server.session_factory() as writer:
-        writer.add(
-            PolicyRight(
-                action_type="tool.set",
-                access="deny",
-                summary="Not for the assistant.",
-                owner_words="Not for the assistant.",
-                created_by=owner_member.person.id,
-                for_domo=True,
-            )
-        )
-        await writer.commit()
+    # Final review I1, ruling R31: a build writes its tool's own settings only if access lets
+    # the assistant set a tool (``tool.set``): the owner's lock on him holds it back.
+    await lock_access("tool.set", subject="assistant", by=owner_member.person)
     # A new tool: built, its settings untouched, nothing audited, and the build says why.
     use(chat_server, Maker(submit(max_seconds=120, launches_per_day=50)))
     first = await opened(chat_server, alex)

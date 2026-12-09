@@ -96,6 +96,7 @@ import asyncpg
 import httpx
 import pytest
 import respx
+from access_support import FakeJudge, judge_with
 from chat_support import (
     GUEST_STAY,
     WAIT_SECONDS,
@@ -107,12 +108,17 @@ from chat_support import (
     live_server,
 )
 from domo_common.meanings import all_keys, group_of, meaning, meaning_hash, written_groups
+from domo_core.access import grants as access_grants
+from domo_core.access.bundles import STARTING_GRANTS
+from domo_core.access.grants import NO_BOUNDS, Bounds, On, ScopeKind
+from domo_core.access.models import STARTING_ROLES, AccessGrant, AccessLock
 from domo_core.accounts import passwords
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Account, Person
 from domo_core.accounts.passkey_routes import new_passkey_options_throttle
 from domo_core.accounts.passwords import hash_password
 from domo_core.accounts.throttle import LoginThrottle
+from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.audit.models import AuditEntry
 from domo_core.chat.models import Conversation, Message
 from domo_core.config import CoreSettings
@@ -123,6 +129,11 @@ from domo_core.db import create_engine, make_session_factory
 from domo_core.gatekeeper_client import GatekeeperClient, new_http_client
 from domo_core.household.models import Invitation
 from domo_core.household.service import Joining, accept_invitation, create_invitation
+from domo_core.household.settings import (
+    PolicySettings,
+    load_policy_settings,
+    update_policy_setting,
+)
 from domo_core.llm.adapters import anthropic as anthropic_adapter
 from domo_core.llm.adapters import google as google_adapter
 from domo_core.llm.adapters import openai_compat as openai_adapter
@@ -130,13 +141,6 @@ from domo_core.llm.provider_kinds import ProviderKind
 from domo_core.llm.types import ChatModel
 from domo_core.migrate import upgrade_to_head
 from domo_core.notes.models import Note
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.models import PolicyRight
-from domo_core.policy.settings import (
-    PolicySettings,
-    load_policy_settings,
-    update_policy_setting,
-)
 from domo_core.proofs.service import agree
 from domo_core.setup_flow.code import rotate_setup_code
 from domo_core.setup_flow.middleware import mark_setup_done
@@ -154,7 +158,7 @@ from domo_core.web.deps import (
     get_model_lister,
     get_sandbox,
 )
-from fakes import FakeChatModel, FakeModelFactory, FakeModelLister, fake_factory
+from fakes import FakeModelFactory, FakeModelLister, fake_factory
 from fastapi import FastAPI
 from gatekeeper_support import GatekeeperMock
 from llm_support import CORE_TOKEN, GATEKEEPER_URL, Httpx2Wire, HttpxWire, Wire
@@ -216,9 +220,8 @@ STALL_SECONDS = 120.0
 # the judge's case and the records of an action (``conversation.execution``), a chain's checks
 # and records of its steps (``confirmations.chain``), the request for the rest of a chain that
 # ran at once (``tools.chain``), what came of a request (``confirmations.service``), the end of a
-# turn (``conversation.turn``), taking back a wake's reply (``conversation.starts``), the steps
-# of the rights writer (``tools.rights_tools``), what a model call cost (``llm.metered``), and
-# the time of an element of the case for the judge (``confirmations.case``).
+# turn (``conversation.turn``), taking back a wake's reply (``conversation.starts``) and what a
+# model call cost (``llm.metered``).
 STALL_BOUNDS: tuple[tuple[str, str], ...] = (
     ("domo_core.conversation.execution", "_CHECK_SECONDS"),
     ("domo_core.conversation.execution", "_REMEMBERED_SECONDS"),
@@ -229,9 +232,7 @@ STALL_BOUNDS: tuple[tuple[str, str], ...] = (
     ("domo_core.confirmations.service", "_SETTLE_SECONDS"),
     ("domo_core.conversation.turn", "_SETTLE_SECONDS"),
     ("domo_core.conversation.starts", "_TAKE_BACK_SECONDS"),
-    ("domo_core.tools.rights_tools", "_STEP_SECONDS"),
     ("domo_core.llm.metered", "_SETTLE_SECONDS"),
-    ("domo_core.confirmations.case", "CASE_SECONDS"),
 )
 
 
@@ -296,6 +297,22 @@ async def _reset_database(database_url: str) -> None:
             "setup_code_hash = NULL, code_created_at = NULL, "
             "owner_created_at = NULL, model_configured_at = NULL"
         )
+        # The three starting roles the migration writes (``access.models.STARTING_ROLES``).
+        for kind, role_id in STARTING_ROLES.items():
+            await connection.execute(
+                "INSERT INTO roles (id, name, name_key, base, created_by, reason, starting) "
+                "VALUES ($1, $2::text, $2::text, $2::text, 'domo', 'a starting role', true)",
+                role_id,
+                kind,
+            )
+        # The starting bundles migration 0088 writes (``access.bundles.STARTING_GRANTS``).
+        for holder, types in STARTING_GRANTS.items():
+            subject = "assistant" if holder == "assistant" else "role"
+            await connection.executemany(
+                "INSERT INTO access_grants (subject_kind, role_id, scope_kind, scope, reason, "
+                "set_by) VALUES ($1, $2, 'type', $3, 'a starting grant', 'domo')",
+                [(subject, STARTING_ROLES.get(holder), kind) for kind in types],
+            )
     finally:
         await connection.close()
 
@@ -1281,13 +1298,6 @@ def _confirmation_id(confirmation_id: uuid.UUID | str | None) -> uuid.UUID:
 
 
 @pytest.fixture
-async def an_adult_agrees_to_a_childs_rename(grant: Callable[..., Awaitable[PolicyRight]]) -> None:
-    """A right of the owner: a child's rename waits for an adult's yes (a rename is not one of the
-    actions an adult agrees to for a child by default, ``ADULT_AGREES_FOR_A_CHILD``)."""
-    await grant("profile.rename", role="child", approver="adult")
-
-
-@pytest.fixture
 def confirmation_ask(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> Callable[[uuid.UUID | str | None], Awaitable[tuple[str | None, str | None, str | None]]]:
@@ -1419,79 +1429,139 @@ def set_role(
     return _set_role
 
 
-# --- the owner's rights ------------------------------------------------------------------------
+# --- access: grants, locks and the judge of a test ------------------------------------------------
+
+
+def _access_subject(
+    person: Person | uuid.UUID | None, role: str | uuid.UUID | None, subject: str | None
+) -> On:
+    """Whom a grant or a lock of a test is on: ``person`` (a record or its id), ``role`` (a
+    starting role's name or a role's id), or ``subject`` ("everyone", "someone", "assistant")."""
+    if person is not None:
+        return On("person", person_id=person.id if isinstance(person, Person) else person)
+    if role is not None:
+        return On("role", role_id=STARTING_ROLES[role] if isinstance(role, str) else role)
+    if subject == "someone":
+        return On("someone")
+    if subject == "assistant":
+        return On("assistant")
+    return On("everyone")
+
+
+async def _access_writer(session: AsyncSession, by: Person | None) -> Person:
+    """Who writes a rule of a test: ``by``, else the owner, else the first person."""
+    if by is not None:
+        return by
+    found = await session.scalars(
+        select(Person).order_by((Person.role != "owner"), Person.created_at).limit(1)
+    )
+    return found.one()
 
 
 @pytest.fixture
-def grant(
-    session_factory: async_sessionmaker[AsyncSession], clock: FakeClock
-) -> Callable[..., Awaitable[PolicyRight]]:
-    """``await grant(action_type, *, person=None, role=None, access=None, approver=None, limit=None,
-    judge_question=None, ask=None, ask_when=None, summary="test right", for_domo=False)``: a right
-    of the owner, written straight into ``policy_rights`` and committed (by the owner, or else the
-    first person of the household). Its subject is ``person`` (a ``Person`` or an id) or ``role``,
-    or Domo (``for_domo``), or none for a rule for everyone (which only says ``ask``); ``limit``
-    is its CEL expression; ``ask`` what to ask before the action (or "judge", with the owner's
-    conditions in ``ask_when``, or "never")."""
+def give_access(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> Callable[..., Awaitable[AccessGrant]]:
+    """``await give_access(scope, *, person=None, role=None, subject=None, scope_kind="type",
+    by=None, reason="a grant of the test", bounds=NO_BOUNDS)``: a grant given through
+    ``access.grants.give`` (who may give it is its code's: ``NotAllowed`` otherwise) and
+    committed. Its subject is ``person`` (a record or an id), ``role`` (a starting role's name, or
+    a role's id) or ``subject`` ("assistant"; everyone when none); ``by`` gives it (the owner, or
+    the first person, when none)."""
 
-    async def _grant(
-        action_type: str,
+    async def _give(
+        scope: str,
         *,
         person: Person | uuid.UUID | None = None,
-        role: str | None = None,
-        access: str | None = None,
-        approver: str | None = None,
-        limit: str | None = None,
-        judge_question: str | None = None,
-        ask: str | None = None,
-        ask_when: str | None = None,
-        summary: str = "test right",
-        for_domo: bool = False,
-    ) -> PolicyRight:
+        role: str | uuid.UUID | None = None,
+        subject: str | None = None,
+        scope_kind: ScopeKind = "type",
+        by: Person | None = None,
+        reason: str = "a grant of the test",
+        bounds: Bounds = NO_BOUNDS,
+    ) -> AccessGrant:
         async with session_factory() as writer:
-            by = (
-                await writer.execute(
-                    select(Person.id).order_by((Person.role != "owner"), Person.created_at).limit(1)
-                )
-            ).scalar_one()
-            right = PolicyRight(
-                person_id=person.id if isinstance(person, Person) else person,
-                role=role,
-                action_type=action_type,
-                access=access,
-                approver=approver,
-                limit_expression=limit,
-                judge_question=judge_question,
-                ask=ask,
-                ask_when=ask_when,
-                summary=summary,
-                for_domo=for_domo,
-                owner_words="",
-                created_by=by,
-                created_at=clock(),
-            )
-            writer.add(right)
+            giver = await _access_writer(writer, by)
+            row = await access_grants.give(
+                writer, actor_of(giver), _access_subject(person, role, subject), scope_kind,
+                "" if scope_kind == "all" else scope, reason, bounds,
+            )  # fmt: skip
             await writer.commit()
-            return right
+            return row
 
-    return _grant
+    return _give
 
 
 @pytest.fixture
-def revoke_right(
-    session_factory: async_sessionmaker[AsyncSession], clock: FakeClock
-) -> Callable[[PolicyRight], Awaitable[None]]:
-    """``await revoke_right(right)``: the owner takes the right away (``revoked_at`` is now),
-    committed."""
+def lock_access(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> Callable[..., Awaitable[AccessLock]]:
+    """``await lock_access(scope, *, person=None, role=None, subject=None, scope_kind="type",
+    by=None, reason="a lock of the test", bounds=NO_BOUNDS, ask_me_first=False)``: a lock set
+    through ``access.grants.set_lock`` and committed; ``ask_me_first``: "ask me first", the yes of
+    ``by`` opens it. The subject and the setter read as ``give_access``'s ("someone" too)."""
 
-    async def _revoke_right(right: PolicyRight) -> None:
+    async def _lock(
+        scope: str,
+        *,
+        person: Person | uuid.UUID | None = None,
+        role: str | uuid.UUID | None = None,
+        subject: str | None = None,
+        scope_kind: ScopeKind = "type",
+        by: Person | None = None,
+        reason: str = "a lock of the test",
+        bounds: Bounds = NO_BOUNDS,
+        ask_me_first: bool = False,
+    ) -> AccessLock:
         async with session_factory() as writer:
-            await writer.execute(
-                update(PolicyRight).where(PolicyRight.id == right.id).values(revoked_at=clock())
-            )
+            setter = await _access_writer(writer, by)
+            row = await access_grants.set_lock(
+                writer, actor_of(setter), _access_subject(person, role, subject), scope_kind,
+                "" if scope_kind == "all" else scope, reason, bounds, ask_me_first=ask_me_first,
+            )  # fmt: skip
+            await writer.commit()
+            return row
+
+    return _lock
+
+
+@pytest.fixture
+def end_access(
+    session_factory: async_sessionmaker[AsyncSession], clock: FakeClock
+) -> Callable[..., Awaitable[None]]:
+    """``await end_access(row, *, by=None)``: a grant withdrawn or a lock lifted through
+    ``access.grants.end`` (by the owner, or the first person, when ``by`` is none), at the test's
+    clock, committed."""
+
+    async def _end(row: AccessGrant | AccessLock, *, by: Person | None = None) -> None:
+        async with session_factory() as writer:
+            ender = await _access_writer(writer, by)
+            kept = await writer.get(type(row), row.id)
+            assert kept is not None, "no such grant or lock"
+            await access_grants.end(writer, actor_of(ender), kept, clock())
             await writer.commit()
 
-    return _revoke_right
+    return _end
+
+
+@pytest.fixture
+async def a_childs_rename_asks_the_adult_first(
+    child_chat: ChatPilot,
+    adult_chat: ChatPilot,
+    lock_access: Callable[..., Awaitable[AccessLock]],
+) -> AccessLock:
+    """The adult's "ask me first" on the child's renaming: the child's rename waits for that
+    adult's yes (what an owner's rule asking an adult's yes for a child's rename was)."""
+    return await lock_access(
+        "profile.rename", person=child_chat.person, by=adult_chat.person, ask_me_first=True
+    )
+
+
+@pytest.fixture
+def judged(monkeypatch: pytest.MonkeyPatch) -> FakeJudge:
+    """The judge of the test (``access_support.FakeJudge``) in place of the judge of access: it
+    answers ``do`` until told otherwise (``judged.answers(...)``) and keeps what it was asked."""
+    return judge_with(monkeypatch)
 
 
 # --- the household (task 9) ----------------------------------------------------------------------
@@ -1625,8 +1695,8 @@ def tool_context(
     """A ``ToolContext`` of the owner on the pilots' server (its database, its test clock, its
     gatekeeper client, the registry and the catalog of the tools), to call a tool by hand
     (``describe``, ``execute``, ``acts_on``, ``will_touch``...). The owner exists once the fixture
-    is requested. Someone else's yes decided with it is weighed by a judge that lets it run
-    (``lets_it_run``: ``confirmations.weighing``)."""
+    is requested. It has no models: a judge's call made with it is decided by the judge's
+    fallback."""
     person = owner_member.person
     return ToolContext(
         session_factory=chat_server.session_factory,
@@ -1639,14 +1709,7 @@ def tool_context(
         registry=TOOLS,
         policy=DEFAULT_POLICY,
         reply_message_id=None,
-        owner_judge=lets_it_run,
     )
-
-
-async def lets_it_run(owner_id: uuid.UUID) -> FakeChatModel:
-    """The owner's model of the task ``judge`` for a test that decides by hand: its weighing of
-    someone else's yes lets it run (``fakes.WEIGHING_DEFAULT``)."""
-    return FakeChatModel()
 
 
 @pytest.fixture

@@ -11,8 +11,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from chat_support import ChatServer
+from domo_core.access.actor import Actor
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY
+from domo_core.actions.described import DescribedAction
 from domo_core.llm import picker as picker_module
 from domo_core.llm.lessons import (
     ALL_REASONS,
@@ -31,13 +34,12 @@ from domo_core.llm.models import (
 )
 from domo_core.llm.picker import MAX_RETRIES_UP, MAX_STEP_UPS, MAX_THINK_UPS, ModelPicker
 from domo_core.llm.types import Thinking, ToolCall
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.catalog import DEFAULT_POLICY
-from domo_core.policy.roles import Actor
 from domo_core.tools.context import ToolContext
 from domo_core.tools.registry import TOOLS, InvalidArguments
 from fakes import FakeChatModel, fake_factory, is_judge_call
 from sqlalchemy import delete, select, update
+from support_batch1 import judged_for
+from support_batch5 import models_called, record_the_models_called
 
 PILOT_MODELS = ("example-haiku-1", "example-sonnet-1", "example-opus-1")
 CONTEXT_MARK = "\n\nContext\n"
@@ -105,19 +107,27 @@ async def set_household_choices_again(session_factory, choices: dict) -> None:
         await writer.commit()
 
 
+@pytest.fixture(autouse=True)
+def _models_called(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each call a model answers is written down with its model (``support_batch5``)."""
+    record_the_models_called(monkeypatch)
+
+
 def models_asked(server: ChatServer, since: int = 0) -> list[str]:
-    """The models the application asked its factory for, from the ``since``-th."""
-    return [model for _, model in server.requested[since:]]
+    """The models that answered the application's calls, from the ``since``-th call (access asks
+    its factory for the judge's model before it knows whether the judge is asked: what was asked
+    of the factory is not what answered)."""
+    return [model for model, _ in models_called(server)[since:]]
+
+
+def calls_so_far(server: ChatServer) -> int:
+    """How many calls the models answered so far."""
+    return len(models_called(server))
 
 
 def judge_models(server: ChatServer) -> list[str]:
-    """The model of each call of the yes-judge: every model the application asks for is
-    called once, in the same order."""
-    return [
-        model
-        for (_, model), call in zip(server.requested, server.calls, strict=True)
-        if is_judge_call(call.system)
-    ]
+    """The model of each call of the judge."""
+    return [model for model, system in models_called(server) if is_judge_call(system)]
 
 
 def step_up(number: int, why: str = "a hard question") -> ToolCall:
@@ -306,7 +316,7 @@ async def test_no_more_than_two_step_ups(owner_chat, guest_chat, session_factory
         session_factory, {"tasks": {"conversation": {"level": "strong"}}}
     )
     guest_chat.use_model(FakeChatModel(tool_script=[step_up(4), "Done."]))
-    first = len(server.requested)
+    first = calls_so_far(server)
     reply = await guest_chat.say("hard")
     assert reply.actions == [{"tool": "models_step_up", "status": "failed"}]
     assert reply.model_results[0]["reason"] == "at_the_top"
@@ -363,7 +373,7 @@ async def test_a_step_starts_from_the_model_actually_taken(
         )
         await writer.commit()
     owner_chat.use_model(FakeChatModel(tool_script=[step_up(2), "ok"]))
-    first = len(server.requested)
+    first = calls_so_far(server)
     reply = await owner_chat.say("another hard one")
     assert reply.actions == [{"tool": "models_step_up", "status": "failed"}]
     assert reply.model_results[0]["reason"] == "at_the_top"
@@ -398,7 +408,7 @@ async def test_an_invalid_tool_call_is_retried_one_level_up(owner_chat, session_
     bad = [ToolCall(f"b{n}", "household_list", "[1]") for n in range(MAX_RETRIES_UP + 1)]
     owner_chat.use_model(FakeChatModel(tool_script=[*bad, "Done."]))
     await set_household_choices(session_factory, {"tasks": {"conversation": {"level": "small"}}})
-    first = len(server.requested)
+    first = calls_so_far(server)
     await owner_chat.say("again")
     assert models_asked(server, first) == [
         "example-haiku-1",
@@ -437,9 +447,7 @@ async def test_domo_records_a_failure_he_judges(owner_chat, session_factory, aud
     ]
 
     # No call of that kind was made in this request: there is nothing to learn about.
-    reply = await owner_chat.say_with_tool(
-        "models_choose", {**arguments, "failed_task": "rights_writer"}
-    )
+    reply = await owner_chat.say_with_tool("models_choose", {**arguments, "failed_task": "upkeep"})
     assert reply.actions == [{"tool": "models_choose", "status": "invalid", "reason": "not_found"}]
     # The two go together.
     reply = await owner_chat.say_with_tool(
@@ -493,6 +501,8 @@ async def test_a_failure_domo_notes_has_a_reason_from_the_list(owner_chat, sessi
 
 
 async def test_an_unreadable_verdict_is_a_lesson_about_the_judge(owner_chat, session_factory):
+    # The owner's lock in words sends his renaming to the judge (it goes at once otherwise).
+    await judged_for(session_factory, owner_chat.person, "profile.rename")
     reply = await owner_chat.say_with_tool(
         "profile_rename", {"name": "Boss"}, judge="I would rather not say"
     )
@@ -743,6 +753,8 @@ async def test_learning_never_lets_a_model_judge(owner_chat, session_factory):
             )
         await writer.commit()
 
+    # The owner's lock in words sends his renaming to the judge (it goes at once otherwise).
+    await judged_for(session_factory, owner_chat.person, "profile.rename")
     await owner_chat.say_with_tool("profile_rename", {"name": "Boss"}, judge="do")
 
     assert judge_models(server) == ["example-sonnet-1"]
@@ -773,7 +785,9 @@ async def test_only_the_owner_sets_a_level(
         "level": "medium",
     }
 
-    # The owner's word on a level counts for the judge: the cheapest of medium now judges.
+    # The owner's word on a level counts for the judge: the cheapest of medium now judges (the
+    # owner's lock in words sends his renaming to the judge; it goes at once otherwise).
+    await judged_for(session_factory, owner_chat.person, "profile.rename")
     await owner_chat.say_with_tool("profile_rename", {"name": "Boss"}, judge="do")
     assert judge_models(server)[-1] == "example-haiku-1"
 

@@ -68,10 +68,10 @@ async def test_a_call_of_a_tool_in_a_turn_tells_the_times_of_its_steps(
         reply = await adult_chat.say_with_tool("t_split", LUNCH)
     assert reply.actions == [{"tool": "t_split", "status": "done"}]
     lines = timed(caplog)
-    # The barrier's side of the call, under the reply's id.
+    # Access's side of the call, under the reply's id: no yes-judge, no weighing any more.
     [(reply_id, steps)] = lines["call"]
     assert reply_id != "-"
-    assert steps == ["person", "names", "decided", "yes", "weighed", "ran", "recorded", "total"]
+    assert steps == ["person", "names", "described", "decided", "ran", "recorded", "total"]
     # The launch, under the tool's id: judged and counted, run in the sandbox, kept.
     [(launch_id, steps)] = lines["launch"]
     assert launch_id == str(tool_id)

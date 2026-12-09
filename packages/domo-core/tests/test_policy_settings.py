@@ -1,7 +1,7 @@
 """The owner's policy settings: the defaults that live in the code, what the owner chose
 (``policy_settings`` rows), and the rules that read them (plan decision D8): how long a request may
-wait, the rights writer's time, and the household's time zone, which has no default (spec 5.5).
-How an action is confirmed is no setting: the yes-judge decides it (``test_judge_decides.py``)."""
+wait and the household's time zone, which has no default (spec 5.5). How an action is confirmed
+is no setting: the judge decides it."""
 
 import asyncio
 from datetime import UTC, datetime, timedelta
@@ -10,8 +10,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
-from domo_core.policy.models import PolicySetting
-from domo_core.policy.settings import (
+from domo_core.household.models import PolicySetting
+from domo_core.household.settings import (
     HEAR_OUTSIDE_KEY,
     HOUSE_LANGUAGE,
     INVITEE_DEFAULT_KEY,
@@ -21,7 +21,6 @@ from domo_core.policy.settings import (
     SETTING_DEFAULTS,
     TOOLS_BASE_KEY,
     UPKEEP_KEY,
-    WRITER_SECONDS_KEY,
     InvalidSetting,
     PolicySettings,
     load_policy_settings,
@@ -47,8 +46,8 @@ async def stored(session) -> dict[str, object]:
 # --- the defaults --------------------------------------------------------------------------
 
 
-def test_the_settings_are_the_lifetime_the_writer_time_and_the_zone():
-    assert SETTING_DEFAULTS == {"confirmation_max_lifetime_hours": 168, "rights_writer.seconds": 60}
+def test_the_settings_are_the_lifetime_and_the_zone():
+    assert SETTING_DEFAULTS == {"confirmation_max_lifetime_hours": 168}
     # The styles of before are no settings: Domo judges the yes.
     for key in (
         "confirmation_style.confirm",
@@ -61,12 +60,10 @@ def test_the_settings_are_the_lifetime_the_writer_time_and_the_zone():
                 validate_setting(key, value)
     assert [row["key"] for row in PolicySettings({}).rows()] == [
         "confirmation_max_lifetime_hours",
-        "rights_writer.seconds",
     ]
     with_zone = PolicySettings({"household.time_zone": "Europe/Paris"})
     assert [row["key"] for row in with_zone.rows()] == [
         "confirmation_max_lifetime_hours",
-        "rights_writer.seconds",
         "household.time_zone",
     ]
 
@@ -79,7 +76,6 @@ def test_the_defaults_cannot_be_changed_by_accident():
 async def test_settings_start_from_the_code_defaults(session):
     s = await load_policy_settings(session)
     assert s.max_lifetime == timedelta(hours=168)
-    assert s.writer_seconds == 60
     assert s.time_zone is None
 
 
@@ -206,7 +202,6 @@ async def test_a_row_the_rules_do_not_accept_is_ignored(session, owner):
     s = await load_policy_settings(session)
     assert s.owner_values == {}
     assert s.max_lifetime == timedelta(hours=168)
-    assert s.writer_seconds == 60
 
 
 async def test_a_json_null_row_counts_as_no_choice(session, owner):
@@ -226,22 +221,20 @@ async def test_a_json_null_row_counts_as_no_choice(session, owner):
 
 
 def test_a_value_the_rules_do_not_accept_falls_back_to_the_default():
-    s = PolicySettings({"confirmation_max_lifetime_hours": True, "rights_writer.seconds": "90"})
+    s = PolicySettings({"confirmation_max_lifetime_hours": True})
     assert s.max_lifetime == timedelta(hours=168)
-    assert s.writer_seconds == 60
 
 
 def test_rows_list_every_setting_with_where_its_value_comes_from():
     s = PolicySettings({"confirmation_max_lifetime_hours": 24})
     assert s.rows() == [
         {"key": "confirmation_max_lifetime_hours", "value": 24, "source": "owner"},
-        {"key": "rights_writer.seconds", "value": 60, "source": "default"},
     ]
 
 
 def test_rows_say_the_time_zone_once_the_owner_set_it():
     s = PolicySettings({"household.time_zone": "Europe/Paris"})
-    assert s.rows()[2:] == [
+    assert s.rows()[1:] == [
         {"key": "household.time_zone", "value": "Europe/Paris", "source": "owner"},
     ]
     assert s.time_zone == ZoneInfo("Europe/Paris")
@@ -266,26 +259,6 @@ async def test_the_owner_sets_and_clears_the_time_zone(session, owner):
         )
 
 
-def test_the_writer_time_takes_30_to_240_seconds():
-    key = WRITER_SECONDS_KEY
-    assert key == "rights_writer.seconds"
-    for seconds in (30, 60, 240):
-        validate_setting(key, seconds)
-    # Out of the range, not a whole number, and a JSON true (an int to Python) are all refused.
-    for refused in (29, 241, 0, -60, 60.5, True, False, "60", ["60"]):
-        with pytest.raises(InvalidSetting):
-            validate_setting(key, refused)
-    # Back to the default.
-    validate_setting(key, None)
-    assert PolicySettings({}).writer_seconds == 60
-    assert PolicySettings({key: 120}).writer_seconds == 120
-    # A value the rules do not accept is no choice: the default applies.
-    assert PolicySettings({key: 5}).writer_seconds == 60
-    assert PolicySettings({key: "90"}).writer_seconds == 60
-    assert {"key": key, "value": 60, "source": "default"} in PolicySettings({}).rows()
-    assert {"key": key, "value": 120, "source": "owner"} in PolicySettings({key: 120}).rows()
-
-
 def test_the_tools_database_holds_a_gigabyte_unless_the_owner_says_otherwise():
     key = TOOLS_BASE_KEY
     assert key == "tools.base_mb"
@@ -302,25 +275,6 @@ def test_the_tools_database_holds_a_gigabyte_unless_the_owner_says_otherwise():
     # Shown once it was set, never before.
     assert key not in {row["key"] for row in PolicySettings({}).rows()}
     assert {"key": key, "value": 2048, "source": "owner"} in PolicySettings({key: 2048}).rows()
-
-
-async def test_the_owner_sets_and_clears_the_writer_time(session, owner):
-    assert (await load_policy_settings(session)).writer_seconds == 60
-    old, new = await update_policy_setting(
-        session, key=WRITER_SECONDS_KEY, value=90, by=owner.id, now=NOW
-    )
-    assert (old, new) == (None, 90)
-    assert (await load_policy_settings(session)).writer_seconds == 90
-    with pytest.raises(InvalidSetting):
-        await update_policy_setting(
-            session, key=WRITER_SECONDS_KEY, value=241, by=owner.id, now=LATER
-        )
-    assert (await load_policy_settings(session)).writer_seconds == 90
-    old, new = await update_policy_setting(
-        session, key=WRITER_SECONDS_KEY, value=None, by=owner.id, now=LATER
-    )
-    assert (old, new) == (90, None)
-    assert (await load_policy_settings(session)).writer_seconds == 60
 
 
 def test_the_rules_of_the_keys_have_their_defaults():
@@ -349,7 +303,7 @@ def test_the_rules_of_the_keys_have_their_defaults():
     odd = PolicySettings({INVITEE_DEFAULT_KEY: "anyone", UPKEEP_KEY: 0})
     assert (odd.invitee_default, odd.upkeep_on_general) == (None, True)
     # They are said with the settings once chosen.
-    assert said.rows()[2:] == [
+    assert said.rows()[1:] == [
         {"key": INVITEE_DEFAULT_KEY, "value": "own", "source": "owner"},
         {"key": UPKEEP_KEY, "value": False, "source": "owner"},
     ]
@@ -365,7 +319,6 @@ async def test_the_rules_of_the_keys_are_stored_and_read_back(session, owner):
 def test_rows_without_any_choice_are_the_defaults():
     assert PolicySettings({}).rows() == [
         {"key": "confirmation_max_lifetime_hours", "value": 168, "source": "default"},
-        {"key": "rights_writer.seconds", "value": 60, "source": "default"},
     ]
 
 
@@ -418,9 +371,6 @@ def test_invalid_settings_are_rejected(key, value):
         ("confirmation_max_lifetime_hours", 1),
         ("confirmation_max_lifetime_hours", 168),
         ("confirmation_max_lifetime_hours", 720),
-        ("rights_writer.seconds", 30),
-        ("rights_writer.seconds", 60),
-        ("rights_writer.seconds", 240),
         ("household.time_zone", "Europe/Paris"),
         ("household.time_zone", "America/New_York"),
         ("household.time_zone", "UTC"),

@@ -4,19 +4,18 @@ can answer (access now and an account) is asked, written to or kept a plan for."
 from datetime import timedelta
 
 import pytest
+from domo_core.access.actor import Actor
 from domo_core.accounts.models import Account, Person
 from domo_core.accounts.sessions import active_at, is_active
-from domo_core.confirmations.case import _who_may_agree
+from domo_core.actions.described import DescribedAction
+from domo_core.confirmations.asks import Asked
 from domo_core.confirmations.store import awaiting_approval, create_confirmation
 from domo_core.household.service import Removed, active_persons, disable, former_persons
+from domo_core.household.settings import load_policy_settings
 from domo_core.household.succession import entries_from
 from domo_core.learning.models import WentWrong
 from domo_core.memory.review import review
 from domo_core.people.reach import answerers, can_answer, has_account, known_records
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.asks import Asked
-from domo_core.policy.roles import Actor
-from domo_core.policy.settings import load_policy_settings
 from domo_core.proofs.service import means_of
 from domo_core.tools.context import InvalidArguments
 from domo_core.tools.notes import NoteLeave
@@ -60,12 +59,10 @@ async def test_an_adult_without_an_account_never_approves_for_a_child(
 
     # The only other adult has no account: nobody is eligible and nothing is shown to them.
     assert await awaiting_approval(session, dana, settings, later, limit=20) == ([], 0)
-    assert await _who_may_agree(session, [dana.id], paul.id, later) == frozenset()
 
     await add_account(dana, "dana")
     listed, total = await awaiting_approval(session, dana, settings, later, limit=20)
     assert total == 1 and len(listed) == 1
-    assert await _who_may_agree(session, [dana.id], paul.id, later) == {dana.id}
 
 
 async def test_a_note_for_someone_who_cannot_answer_is_not_possible(session_factory):
@@ -193,7 +190,7 @@ async def test_requests_refused_when_someone_is_removed_each_leave_a_fact(
 async def test_someone_who_cannot_answer_is_never_the_person_concerned(
     session, add_person, add_account, clock
 ):
-    from domo_core.policy.subjects import Subject, concerned_of
+    from domo_core.actions.subjects import Subject, concerned_of
 
     alex = await add_person("Alex", "owner")
     dana = await add_person("Dana", "adult")

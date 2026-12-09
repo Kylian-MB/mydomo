@@ -58,11 +58,11 @@ from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import active_at, is_active
 from domo_core.conversation.prepare import TurnDeps, made_tool_deps
 from domo_core.household.models import Invitation
+from domo_core.household.settings import load_policy_settings
 from domo_core.madetools.handover import AskingTool, wake_for
 from domo_core.madetools.launch import HOUSE, SANDBOX_DOWN, ForWhom, LaunchDeps, Launched, launch
 from domo_core.madetools.models import MadeTool, MadeToolTrigger, TriggerKind
 from domo_core.plans.service import after_firing
-from domo_core.policy.settings import load_policy_settings
 from domo_core.upkeep import UpkeepPass
 
 logger = logging.getLogger(__name__)
@@ -161,8 +161,14 @@ async def fire(deps: LaunchDeps, firings: Sequence[Firing]) -> None:
             for_whom = HOUSE if person is None else ForWhom(person)
             # Its program's requests are answered while it runs; the wakes they ask are given
             # once it ends.
+            # Level 0 alone, with the grant the trigger kept when it was set.
             launched = await launch(
-                deps, firing.tool_id, arguments=firing.arguments, for_whom=for_whom, cause="trigger"
+                deps,
+                firing.tool_id,
+                arguments=firing.arguments,
+                for_whom=for_whom,
+                cause="trigger",
+                trigger_id=firing.trigger_id,
             )
             if _sandbox_down(launched):
                 await _missed(deps, firing, asking)

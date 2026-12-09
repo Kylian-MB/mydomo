@@ -42,6 +42,7 @@ from contextlib import aclosing, suppress
 from typing import Final, Protocol
 from uuid import UUID
 
+from domo_core.actions.catalog import shown
 from domo_core.channels.voice import protocol
 from domo_core.channels.voice.sentences import Fence, SentenceCutter, speakable
 from domo_core.conversation.cards import card_sentence as plain_card_sentence
@@ -58,7 +59,6 @@ from domo_core.conversation.events import (
 )
 from domo_core.llm.speech.client import SpeechError
 from domo_core.llm.types import JsonObject
-from domo_core.policy.catalog import shown
 from domo_core.texts.view import Texts
 
 logger = logging.getLogger(__name__)

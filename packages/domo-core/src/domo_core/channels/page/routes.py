@@ -61,11 +61,14 @@ from starlette.responses import HTMLResponse, Response
 
 from domo_core.accounts.models import Person
 from domo_core.accounts.passkeys import passkey_availability_of
+from domo_core.actions.catalog import PolicyTables
 from domo_core.channels.page.abilities import PAGE
+from domo_core.channels.page.key_forms import may_add_a_key, may_add_a_new_key
 from domo_core.channels.page.render import PageListener, cards_of
 from domo_core.channels.page.speaker import PAGE_CHANNEL, page_speaker, signed_in_at_of
 from domo_core.channels.sse import RelaySink, SSEResponse
 from domo_core.channels.turns import get_conversation, get_turn_deps, person_is_there
+from domo_core.channels.voice.microphone import give_microphone
 from domo_core.chat.models import Message
 from domo_core.chat.store import ConversationStore
 from domo_core.config import CoreSettings
@@ -78,12 +81,10 @@ from domo_core.conversation.service import (
 )
 from domo_core.conversation.visits import touch_visit
 from domo_core.gatekeeper_client import GatekeeperClient
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.key_flow import KEY_NEW_PATH
 from domo_core.llm.router import text_keys
 from domo_core.naming import name_shown
-from domo_core.policy.catalog import PolicyTables
-from domo_core.policy.key_forms import may_add_a_key, may_add_a_new_key
-from domo_core.policy.settings import load_policy_settings
 from domo_core.texts.card_heads import ask_missing_heads
 from domo_core.web.deps import (
     SessionFactory,
@@ -230,6 +231,9 @@ async def chat_page(
         key_new_url=key_new_url,
     )
     _seen(request, person, now, came_back=True)
+    # The browser's microphone secret, for the voice socket (``channels.voice.microphone``).
+    async with session_factory() as given_in:
+        await give_microphone(request, page, given_in)
     return page
 
 

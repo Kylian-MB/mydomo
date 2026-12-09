@@ -27,6 +27,12 @@ from domo_common.i18n import t
 from domo_common.meanings import SIGN, default_text, group_of, meaning
 from domo_core.accounts.models import Person
 from domo_core.audit.models import AuditEntry
+from domo_core.household.settings import (
+    HOUSE_LANGUAGE,
+    TIME_ZONE_KEY,
+    load_policy_settings,
+    update_policy_setting,
+)
 from domo_core.llm.models import ProviderUser
 from domo_core.llm.types import (
     ChatChunk,
@@ -37,12 +43,6 @@ from domo_core.llm.types import (
     ToolCall,
     ToolChoice,
     ToolDefinition,
-)
-from domo_core.policy.settings import (
-    HOUSE_LANGUAGE,
-    TIME_ZONE_KEY,
-    load_policy_settings,
-    update_policy_setting,
 )
 from domo_core.texts import scheduler
 from domo_core.texts.models import WrittenText

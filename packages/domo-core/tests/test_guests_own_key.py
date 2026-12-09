@@ -11,6 +11,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from domo_core.access.models import AccessGrant
 from domo_core.accounts.models import Person
 from domo_core.conversation.execution import handle_tool_call
 from domo_core.household.service import (
@@ -20,14 +21,7 @@ from domo_core.household.service import (
     create_return_invitation,
     disable,
 )
-from domo_core.llm.models import ProviderUser
-from domo_core.llm.router import usable_keys
-from domo_core.llm.spending import LimitReached
-from domo_core.llm.spending_models import ModelCall
-from domo_core.llm.types import ToolCall
-from domo_core.people.models import PersonAct
-from domo_core.policy.models import PolicyRight
-from domo_core.policy.settings import (
+from domo_core.household.settings import (
     GUESTS_OWN_KEY,
     KEYS_SETTINGS,
     InvalidSetting,
@@ -35,7 +29,14 @@ from domo_core.policy.settings import (
     update_policy_setting,
     validate_setting,
 )
+from domo_core.llm.models import ProviderUser
+from domo_core.llm.router import usable_keys
+from domo_core.llm.spending import LimitReached
+from domo_core.llm.spending_models import ModelCall
+from domo_core.llm.types import ToolCall
+from domo_core.people.models import PersonAct
 from sqlalchemy import select
+from support_batch1 import add_key, add_limit, add_spent, try_reserve
 from test_concerned_person import _judge, _people, _turn
 from test_invitations_by_domo import (
     PASSPHRASE,
@@ -47,7 +48,6 @@ from test_invitations_by_domo import (
     _token_of,
 )
 from test_own_idea import LIVE, mark
-from test_spending import add_key, add_limit, add_spent, try_reserve
 
 REASON = "Sam would like to talk to the assistant during his stay"
 
@@ -228,22 +228,20 @@ async def test_only_the_owner_sets_it(session_factory, monkeypatch):
     ctx, reply_id, _ = await _turn(session_factory, people["Alex"])
     await handle_tool_call(mark("guests should bring their keys"), ctx=ctx, reply_id=reply_id)
     his = await handle_tool_call(setting, ctx=ctx, reply_id=reply_id)
-    # Closed to him: his own rights refuse it, whatever the owner's turn.
+    # Closed to him: the base refuses it, whatever the owner's turn.
     assert (his.status, his.model_result["reason"]) == ("refused", "not_allowed")
-    assert his.model_result["whose_rights"] == "yours"
-    # Nor through the rules of the keys, which the owner may give.
     # Nor through the rules of the keys, which the owner may give: keys_house writes only
     # KEYS_SETTINGS, and takes no argument for this one, even from a delegate.
     assert GUESTS_OWN_KEY not in KEYS_SETTINGS
     async with session_factory() as writer:
         writer.add(
-            PolicyRight(
+            AccessGrant(
+                subject_kind="person",
                 person_id=people["Dana"].id,
-                action_type="keys.house",
-                access="allow",
-                summary="Dana may set the rules of the keys.",
-                owner_words="she may",
-                created_by=people["Alex"].id,
+                scope_kind="type",
+                scope="keys.house",
+                reason="Dana may set the rules of the keys.",
+                set_by=f"person:{people['Alex'].id}",
             )
         )
         await writer.commit()
@@ -291,7 +289,7 @@ async def test_the_rule_holds_at_each_turn_whenever_it_was_set(session_factory, 
     people = await _guest_invites_tom(session_factory, monkeypatch)
     alex = people["Alex"]
     general = await add_key(session_factory, alex.id, general=True)
-    dana = (await _people(session_factory, ("Dana", "adult"), grants=False))["Dana"]
+    dana = (await _people(session_factory, ("Dana", "adult")))["Dana"]
     tom = await _join(
         session_factory, await _token_for(session_factory, await _invitation(session_factory), alex)
     )

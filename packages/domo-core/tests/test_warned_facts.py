@@ -1,44 +1,33 @@
 """Warned facts and the verdict (final review of the judge-first branch): two verdict lines that
-differ are read as the more demanding (A4); a fact a judge must weigh first (the last key) asks a
-plain yes when the judge lets it go under the owner's "never ask me" with conditions (A6), and
-when a change of a request is met by a silent judge (B4)."""
+differ are read as the more careful (A4); a change of a request to the last key, met by a silent
+judge, is asked again (B4)."""
 
 from dataclasses import replace
 
 import pytest
-from domo_core.confirmations.judge import read_judgement
+from domo_core.access.judge import read_verdict
 from domo_core.confirmations.models import Confirmation
 from domo_core.confirmations.service import amend_confirmation
 from domo_core.llm.models import ProviderModel
 from sqlalchemy import delete
-from test_key_tools import all_keys, facts_judged
+from support_batch3 import all_keys
 from test_spending import add_key
 
 
 @pytest.mark.parametrize(
     ("answer", "verdict", "reason"),
     [
-        ("do: they asked\nwarn: it cannot be undone", "warn", "it cannot be undone"),
-        ("warn: it cannot be undone\ndo: they asked", "warn", "it cannot be undone"),
-        ("yes: are you sure?\ndo_not: not this", "do_not", "not this"),
+        ("do: they asked\nask: it cannot be undone", "ask", "it cannot be undone"),
+        ("ask: it cannot be undone\ndo: they asked", "ask", "it cannot be undone"),
+        ("ask: are you sure?\ndo_not: not this", "do_not", "not this"),
         ("do: they asked\ndo: really", "do", "they asked"),
     ],
 )
-def test_two_verdicts_that_differ_read_as_the_more_demanding(answer, verdict, reason):
-    judged = read_judgement(answer)
+def test_two_verdicts_that_differ_read_as_the_more_careful(answer, verdict, reason):
+    read = read_verdict(answer)
+    assert read is not None
+    judged, _ = read
     assert (judged.verdict, judged.reason) == (verdict, reason)
-
-
-async def test_a_do_under_a_conditional_never_ask_on_the_last_key_still_asks_a_yes(
-    owner_chat, grant, gk_mock, confirmation_ask
-):
-    await grant("key.remove", ask="judge", ask_when="when I am at home")
-    general = owner_chat.server.provider_id
-    reply = await owner_chat.say_with_tool("key_remove", {"key": general}, judge="do")
-    assert facts_judged(owner_chat)["last_key"] is True
-    assert reply.actions == [{"tool": "key_remove", "status": "waiting"}]
-    assert await confirmation_ask(reply.pending_confirmation_id) == ("yes", "judge", None)
-    assert [key.id for key in await all_keys(owner_chat)] == [general]
 
 
 async def test_a_change_to_the_general_key_on_a_silent_judge_is_asked_again(
@@ -47,7 +36,7 @@ async def test_a_change_to_the_general_key_on_a_silent_judge_is_asked_again(
     factory = owner_chat.server.session_factory
     general = owner_chat.server.provider_id
     other = await add_key(factory, owner_chat.person.id)
-    reply = await owner_chat.say_with_tool("key_remove", {"key": other.id}, judge="yes: sure?")
+    reply = await owner_chat.say_with_tool("key_remove", {"key": other.id}, judge="ask: sure?")
     rid = reply.pending_confirmation_id
     assert rid is not None
     async with factory() as writer:

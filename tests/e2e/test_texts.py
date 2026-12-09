@@ -18,9 +18,9 @@ instance:
 
 * scenario 1 (0.7.1): the installation, in a French browser, ends as soon as the key works: the
   chat opens at once, in French, and the writer was never called;
-* scenario 7: Alex, an adult, asks to invite Tom for 2 days, which the owner must say yes to:
-  each of them reads the head of the card written for them, checked, with Tom's name and the
-  stay;
+* scenario 7: Alex, an adult, asks to invite Tom for 2 days; what is the house's goes to the
+  judge, who asks, and it waits for the owner's yes: each of them reads the head of the card
+  written for them, checked, with Tom's name and the stay;
 * scenario 15: Dana leaves a note for Sam, whose page has no zone of notes; Sam opens his page,
   the note is in the context of the arrival turn, as data (Domo says who left it), and asked for
   its exact words, Domo shows on a card what was kept of it;
@@ -31,8 +31,8 @@ instance:
 * scenario 2 (0.7.1, was 26): every page after the installation (the chat of each person, the
   account, the household, the audit log, an invitation, the sign-in, a page not found) shows only
   default phrases of the two catalogues (their holes filled), texts the writer wrote, names, the
-  words people typed and what other parts of Domo write (his replies in the chat, the rights
-  writer's summary of a right): never the sign "…" in place of a text.
+  words people typed and what other parts of Domo write (his replies in the chat): never the sign
+  "…" in place of a text.
 
 A page hears from Domo by asking for what is new every 5 seconds, and the window "To approve"
 asks for itself every 15 seconds: what arrives that way (the reply of an arrival, a head written
@@ -70,7 +70,6 @@ from .support import (
     complete_owner_step,
     confirmation_card,
     database_text,
-    draft_in_words,
     enter_vault_key,
     filled,
     finish_the_first_launch,
@@ -78,7 +77,6 @@ from .support import (
     invitation_link,
     invite_and_join,
     judged,
-    person_id_of,
     reply_text,
     send_and_wait,
     submit_model_form,
@@ -102,8 +100,6 @@ DANA = Member("Dana", "adult", "dana", "dana-test-passphrase")
 TOM = "Tom"
 TOM_FOR_TWO_DAYS = {"display_name": TOM, "role": "guest", "guest_days": 2}
 TWO_DAYS = "2 days"
-# The right of scenario 7, as the owner says it and as the rights writer sums it up.
-RIGHTS_WORDS = "Alex may invite people, with my yes."
 # The words of Dana's note for Sam, and of the one she leaves him while his page is open.
 NOTE_FOR_SAM = "vide le lave-vaisselle"
 ANOTHER_NOTE_FOR_SAM = "sors les poubelles"
@@ -115,11 +111,6 @@ DANA_S_MESSAGE = f"{DANA_S_WORDS}, mais ne lui dis pas où je suis"
 # Nothing Domo wrote: no text kept, and no call of the writer or of its checker.
 TEXTS_WRITTEN = "SELECT count(*) FROM written_texts"
 WRITER_CALLS = "SELECT count(*) FROM model_calls WHERE task IN ('writing', 'checking')"
-# The draft of rights the rights writer wrote last, not applied yet (for Domo: the fake model
-# takes it from nowhere else).
-LATEST_DRAFT = (
-    "SELECT id FROM policy_rights_drafts WHERE applied_at IS NULL ORDER BY created_at DESC LIMIT 1"
-)
 # The names a page may show as they are: Domo's, and the display names and usernames of the
 # people of these scenarios and of those invited.
 NAMES = frozenset(
@@ -137,8 +128,7 @@ NAMES = frozenset(
 # What a page shows, as people take it in: each text of the page that is shown (those for screen
 # readers included), the texts of the attributes that are read (a placeholder, a label, a title)
 # and the title of its tab; each with where it is, and whether someone else than the writer wrote
-# it: in a bubble of the conversation, the words a person typed or Domo's reply, and in a right
-# of a card of rights, the rights writer's summary.
+# it: in a bubble of the conversation, the words a person typed or Domo's reply.
 SHOWN_TEXTS = """() => {
   const visible = (element) =>
     element.checkVisibility({visibilityProperty: true, checkVisibilityCSS: true});
@@ -150,7 +140,7 @@ SHOWN_TEXTS = """() => {
     return path.join(" > ");
   };
   const said = (element) =>
-    element.closest(".message .message-text, .confirmation-rights li") !== null;
+    element.closest(".message .message-text") !== null;
   // The tab's title is the page's title, then " - Domo" (base.html): its name.
   const title = document.title.trim().replace(/ - Domo$/, "");
   const shown = [{text: title, where: "title", said: false}];
@@ -242,10 +232,10 @@ def not_a_default_phrase(
 ) -> list[str]:
     """What ``page`` shows that is neither a default phrase of ``languages`` (``phrase_pattern``),
     nor a text the writer wrote (it starts with the mark), nor one of ``names``, nor what someone
-    else wrote (the words a person typed, Domo's replies, the rights writer's summaries), with
-    where it is; and every sign shown in place of a text, wherever it is. The page must show two
-    default phrases at least, a title and a heading say: a page read as showing nothing would pass
-    for one that shows nothing else."""
+    else wrote (the words a person typed, Domo's replies), with where it is; and every sign shown
+    in place of a text, wherever it is. The page must show two default phrases at least, a title
+    and a heading say: a page read as showing nothing would pass for one that shows nothing
+    else."""
     shown = shown_texts(page)
     pattern = phrase_pattern(languages)
     phrases = [item for item in shown if pattern.fullmatch(one_spaced(item["text"]))]
@@ -276,37 +266,6 @@ def nothing_was_written(stack: StackInfo) -> bool:
 def person_named(member: Member) -> str:
     """The query (a sub-query) of the id of ``member``."""
     return f"(SELECT id FROM persons WHERE display_name = '{member.display_name}')"
-
-
-def alex_may_invite_with_the_owners_yes(alex_id: str) -> dict[str, Any]:
-    """The draft the fake rights writer makes of ``RIGHTS_WORDS``: a right of Alex himself for
-    ``household.invite``, with the owner's yes on each invitation, and one example, which the code
-    checks: an invitation that asks the owner."""
-    return {
-        "changes": [
-            {
-                "person_id": alex_id,
-                "action_type": "household.invite",
-                "access": "allow",
-                "approver": "owner",
-                "summary": RIGHTS_WORDS,
-            }
-        ],
-        "examples": [
-            {
-                "person_id": alex_id,
-                "action_type": "household.invite",
-                "facts": {
-                    "role": "guest",
-                    "days": 2,
-                    "no_end": False,
-                    "display_name": "Jo",
-                    "owner_first": False,
-                },
-                "expected": "asks_the_owner",
-            }
-        ],
-    }
 
 
 def join_without_opening_the_chat(page: Page, link: str, member: Member, stack: StackInfo) -> None:
@@ -387,24 +346,10 @@ def test_each_reader_of_a_request_reads_a_head_written_for_them(people: Househol
     owner, stack = people.owner, people.stack
     alex = invite_and_join(people, ALEX)
 
-    # The owner lets Alex invite people, with his yes on each invitation: the rights writer writes
-    # the right of his words (the fake makes this draft of them), and applying it takes his yes.
-    alex_id = person_id_of(owner, stack, ALEX)
-    words = draft_in_words(RIGHTS_WORDS, alex_may_invite_with_the_owners_yes(alex_id))
-    proposed = send_and_wait(owner, tool_message("rights_propose", {"request": words}))
-    expect(reply_text(proposed)).to_have_text("Fake tool result: done")
-    draft_id = database_text(stack, LATEST_DRAFT)
-    applying = send_and_wait(owner, tool_message("rights_apply", {"draft": draft_id}))
-    expect(confirmation_card(applying)).to_have_attribute(
-        "data-confirmation-status", "pending", timeout=T
-    )
-    applied = send_and_wait(owner, "oui")
-    expect(confirmation_card(applied)).to_have_attribute(
-        "data-confirmation-status", "executed", timeout=T
-    )
-
-    # Alex asks to invite Tom for 2 days: it waits for the owner's yes. The head of his card was
-    # written for him in his turn, checked against the exact action: Tom and the stay are in it.
+    # Alex asks to invite Tom for 2 days: an invitation is the house's, in no bundle of an adult,
+    # so the judge reads it; he asks (the fake's default), and an adult's request for the house
+    # waits for the owner's yes. The head of his card was written for him in his turn, checked
+    # against the exact action: Tom and the stay are in it.
     asked = send_and_wait(alex, tool_message("household_invite", TOM_FOR_TWO_DAYS))
     expect(reply_text(asked)).to_have_text("Fake tool result: waiting_for_confirmation")
     card = confirmation_card(asked)

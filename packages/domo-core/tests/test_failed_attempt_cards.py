@@ -16,13 +16,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from api_support import ApiPilot
-from chat_support import ChatPilot
+from chat_support import ChatPilot, ChatServer
 from domo_core.chat.agent import ActionRecord, ActionTaken, TextDelta, run_turn
 from domo_core.conversation.cards import shown_actions
 from domo_core.conversation.events import Words
 from domo_core.conversation.turn import HeldBack
 from domo_core.llm.types import ChatMessage, ToolCall, ToolDefinition
 from fakes import FakeChatModel, FixedModels
+from support_batch1 import judged_for
 from test_agent_tools import RoundsModel
 
 _CARD = re.compile(r'<div class="action-card" data-action-status="([a-z]+)" data-tool="([a-z_]+)"')
@@ -169,7 +170,11 @@ def test_which_actions_of_an_answer_are_shown():
     assert shown_actions([memory, other]) == [other]
 
 
-async def test_a_retry_that_waits_for_a_yes_hides_the_failed_card_live(adult_chat: ChatPilot):
+async def test_a_retry_that_waits_for_a_yes_hides_the_failed_card_live(
+    adult_chat: ChatPilot, chat_server: ChatServer
+):
+    # Her own rename is natural access: a lock in words has the judge weigh it (step 3, 3.2).
+    await judged_for(chat_server.session_factory, adult_chat.person, "profile.rename")
     adult_chat.use_model(
         FakeChatModel(
             tool_script=[

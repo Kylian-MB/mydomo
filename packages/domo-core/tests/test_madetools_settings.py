@@ -12,13 +12,25 @@ import typing
 from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 import domo_core
 import pytest
 from domo_common.sandbox_api import ANSWER_CEILING_BYTES, Machine
+from domo_core.access.actor import domo_actor
+from domo_core.access.bundles import STARTING_GRANTS
+from domo_core.access.gate import gate_of
+from domo_core.access.models import AccessLock
+from domo_core.actions.catalog import (
+    DEFAULT_POLICY,
+    NOT_ON_HIS_OWN,
+    PROGRAM_ACTIONS,
+    is_silent,
+    needs_the_judge,
+    on_his_own_tables,
+)
+from domo_core.actions.open_catalog import load_policy
 from domo_core.db import SessionFactory
-from domo_core.madetools import asks, program_actions, settings
+from domo_core.madetools import access_of, asks, program_actions, settings
 from domo_core.madetools.launch import LaunchDeps
 from domo_core.madetools.models import MadeTool, ToolSetting
 from domo_core.madetools.places import places_pass
@@ -33,20 +45,6 @@ from domo_core.madetools.settings import (
     set_house,
     value,
 )
-from domo_core.policy import barrier, program
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.barrier import Allow, Refuse
-from domo_core.policy.catalog import (
-    DEFAULT_POLICY,
-    NOT_ON_HIS_OWN,
-    PROGRAM_ACTIONS,
-    is_silent,
-    needs_the_judge,
-    on_his_own_tables,
-)
-from domo_core.policy.facts import facts_of
-from domo_core.policy.rights import NO_RIGHTS, Right, RightsTable
-from domo_core.policy.roles import domo_actor
 from domo_core.tools.context import ActsAsDomo, InvalidArguments, ToolContext
 from domo_core.tools.registry import TOOLS
 from fakes import FakeSandbox
@@ -442,22 +440,6 @@ async def test_each_change_leaves_one_audit_line_of_keys_and_figures(
 # --- Domo's own acts ---------------------------------------------------------------------------
 
 
-def _right_for_domo(action_type: str) -> Right:
-    return Right(
-        uuid4(),
-        None,
-        None,
-        action_type,
-        "deny",
-        None,
-        None,
-        None,
-        None,
-        "Not for the assistant.",
-        for_domo=True,
-    )
-
-
 def test_the_two_calls_are_domo_s_own_silent_unjudged_and_his_on_his_own():
     alone = on_his_own_tables(DEFAULT_POLICY)
     for name in SETTING_CALLS:
@@ -470,25 +452,36 @@ def test_the_two_calls_are_domo_s_own_silent_unjudged_and_his_on_his_own():
         assert is_silent(action_type) and not needs_the_judge(action_type)
         for role in ("owner", "adult", "child", "guest"):
             assert action_type in DEFAULT_POLICY.allowed[role], (name, role)  # type: ignore[index]
-        assert NO_RIGHTS.resolve(domo_actor(), action_type, alone).allowed, name
+        # The assistant holds them from the start: they are his on his own, unjudged.
+        assert action_type in alone.domo and action_type in STARTING_GRANTS["assistant"], name
 
 
 @pytest.mark.parametrize("action_type", ["tools.settings", "tool.set"])
-def test_the_owner_stops_them_with_a_deny_of_domo_s_own(action_type: str):
-    action = DescribedAction("core", action_type, None, "self_profile", "household")
-    domo = domo_actor()
+async def test_the_owner_stops_them_with_a_lock_on_the_assistant(
+    session_factory: SessionFactory, action_type: str
+):
+    alex, *_ = await household(session_factory)
 
-    def decided(rights: RightsTable):
-        return barrier.decide(
-            domo,
-            action,
-            DEFAULT_POLICY,
-            rights,
-            facts_of(domo, action, name="Domo", local_now=None),
+    async def open_to_domo() -> bool:
+        async with session_factory() as reader:
+            policy = await load_policy(reader)
+            gate = await gate_of(reader, domo_actor(), policy, NOW)
+        return gate.open(action_type)
+
+    assert await open_to_domo()
+    # The owner's lock on the assistant for that act keeps it from him (his only stop).
+    async with session_factory() as writer:
+        writer.add(
+            AccessLock(
+                subject_kind="assistant",
+                scope_kind="type",
+                scope=action_type,
+                reason="Not for the assistant.",
+                set_by=f"person:{alex.id}",
+            )
         )
-
-    assert isinstance(decided(NO_RIGHTS), Allow)
-    assert decided(RightsTable((_right_for_domo(action_type),))) == Refuse("not_allowed")
+        await writer.commit()
+    assert not await open_to_domo()
 
 
 # --- nothing a program asks reaches them ---------------------------------------------------------
@@ -525,7 +518,7 @@ def test_nothing_a_program_asks_reaches_the_settings():
     for member in members:
         names = {field.name for field in fields(member)} | _names_in(inspect.getsource(member))
         assert not names & {*_SETTERS, "settings", "tools.settings", "tool.set"}, member
-    for module in (asks, program, program_actions):
+    for module in (asks, access_of, program_actions):
         names = _names_in(inspect.getsource(module))
         assert not names & {*_SETTERS, "tools.settings", "tool.set"}, module.__name__
     assert not {"tools.settings", "tool.set"} & PROGRAM_ACTIONS
@@ -547,7 +540,7 @@ def test_nothing_a_program_asks_reaches_the_settings():
         if "write_for_tool_from_build" in _names_in(path.read_text(encoding="utf-8"))
     }
     assert from_build == {"madetools/settings.py", "madetools/build_writes.py"}
-    for module in (asks, program, program_actions):
+    for module in (asks, access_of, program_actions):
         assert "write_for_tool_from_build" not in _names_in(inspect.getsource(module))
 
 

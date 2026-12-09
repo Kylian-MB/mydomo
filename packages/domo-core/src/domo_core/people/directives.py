@@ -1,7 +1,7 @@
 """The owner's directives on the people of the house, applied before any judgement.
 
 The owner has four: no new people, nobody kept, someone's access withdrawn, someone refused. The
-code applies them (``refusal_for``, called first by ``policy.decision.decide_now``): the assistant
+code applies them (``refusal_for``, called first by ``access.decide.decide_now``): the assistant
 does not weigh a directive, he is refused. Only the owner sets one and lifts one; a directive a
 former owner set (the house changed hands since) stays in force, and the assistant may lift it by
 his judgement, judged and shown (``people.owners_rules``, ``end_one``).
@@ -24,18 +24,18 @@ from uuid import UUID
 from sqlalchemy import ColumnElement, case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.actor import Actor
+from domo_core.access.grants import end_own_grants
 from domo_core.accounts.models import Person
 from domo_core.accounts.sessions import revoke_sessions_of
+from domo_core.actions.catalog import GIVES_ACCESS, MAKES_SOMEONE_NEW
+from domo_core.actions.described import DescribedAction
+from domo_core.confirmations.decisions import Refuse
 from domo_core.devices.service import forget_devices_of
 from domo_core.household.models import Invitation
 from domo_core.llm.types import JsonObject
 from domo_core.people.models import OwnerDirective
 from domo_core.people.owners_rules import owner_now
-from domo_core.policy.actions import DescribedAction
-from domo_core.policy.barrier import Refuse
-from domo_core.policy.catalog import GIVES_ACCESS, MAKES_SOMEONE_NEW
-from domo_core.policy.rights import pause_rights_and_audit
-from domo_core.policy.roles import Actor
 
 __all__ = [
     "GIVES_ACCESS",
@@ -254,7 +254,7 @@ async def _take_the_access_away(
         .execution_options(synchronize_session=False)
     )
     await refuse_requests_of(session, person.id, now, by=owner.id)
-    await pause_rights_and_audit(session, person.id, now, actor=by)
+    await end_own_grants(session, person.id, now, actor=by)
     await session.flush()
     await session.refresh(person)
 

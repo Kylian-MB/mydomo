@@ -104,6 +104,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import RedirectResponse, Response
 
+from domo_core.access.actor import DOMO_LABEL
 from domo_core.accounts.models import Account, Person
 from domo_core.accounts.passwords import (
     MIN_PASSWORD_LENGTH,
@@ -120,6 +121,8 @@ from domo_core.accounts.sessions import (
     set_session_cookie,
 )
 from domo_core.accounts.throttle import LoginThrottle
+from domo_core.actions.catalog import OpenKind
+from domo_core.actions.open_catalog import open_kinds
 from domo_core.audit.log import append_audit
 from domo_core.config import CoreSettings
 from domo_core.gatekeeper_client import GatekeeperError
@@ -147,13 +150,10 @@ from domo_core.household.service import (
     reveal_link,
     shown_to_the_owner,
 )
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.types import ChatModel
 from domo_core.people import directives, made_roles, promises
 from domo_core.people.models import Access, MadeRole
-from domo_core.policy.catalog import OpenKind
-from domo_core.policy.open_catalog import open_kinds
-from domo_core.policy.roles import DOMO_LABEL
-from domo_core.policy.settings import load_policy_settings
 from domo_core.proofs.kinds import phrase_ref
 from domo_core.texts.languages import (
     VISITOR_LANGUAGE_SECONDS,

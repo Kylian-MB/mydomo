@@ -24,12 +24,11 @@ from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     Index,
-    Integer,
     Text,
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from domo_core.db import Base
@@ -457,8 +456,8 @@ class MadeToolRun(Base):
 
 class ActionKind(Base):
     """A kind of action Domo opened for his tools (spec 5.6): the four risks the barrier reads
-    (``costs``, ``irreversible``, ``physical``, ``outward``), the ``facts`` it shows and who may
-    do it by default (``default_roles``)."""
+    (``costs``, ``irreversible``, ``physical``, ``outward``) and the ``facts`` it shows. Who may
+    do it is access's (``access.gate``)."""
 
     __tablename__ = "action_kinds"
     __table_args__ = (
@@ -472,7 +471,6 @@ class ActionKind(Base):
     physical: Mapped[bool] = mapped_column(server_default=text("false"))
     outward: Mapped[bool] = mapped_column(server_default=text("false"))
     facts: Mapped[dict[str, object]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
-    default_roles: Mapped[list[object]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     description: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
 
@@ -541,7 +539,6 @@ class ToolBuild(Base):
 StopWhy = Literal["costs", "owner_rule", "approval"]
 StopApprover = Literal["self", "adult", "owner"]
 StopAsk = Literal["yes", "explicit_yes", "proof"]
-AgreementPer = Literal["day", "week", "month"]
 
 
 class LaunchStop(Base):
@@ -613,60 +610,20 @@ class LaunchStop(Base):
     yes_used_at: Mapped[datetime | None]
 
 
-class StandingAgreement(Base):
-    """An agreement that lasts (spec 5.3: "order without asking me on Fridays, up to 40 euros"):
-    an operation of a tool done for someone (``for_person_id``; none, the house) passes without a
-    yes when it says it costs ``amount_cents_at_most`` at most, ``times`` times at most per
-    calendar ``per`` (day, ISO week or month, in the household's zone), on the ``weekdays`` it
-    names (ISO numbers, Monday 1 to Sunday 7; ``None``: any day). Who kept it (``given_by``: a
-    person; the owner for the house), and when it was withdrawn (``withdrawn_at``: it no longer
-    counts). The barrier's code reads it (``madetools.yes.agreement_covers``), never a model."""
-
-    __tablename__ = "standing_agreements"
-    __table_args__ = (
-        CheckConstraint("amount_cents_at_most > 0", name="amount_positive"),
-        CheckConstraint("times > 0", name="times_positive"),
-        CheckConstraint("per IN ('day', 'week', 'month')", name="per_values"),
-        CheckConstraint("operation ~ '^[a-z][a-z0-9_]{0,29}$'", name="operation_format"),
-        CheckConstraint(
-            "weekdays IS NULL OR (cardinality(weekdays) BETWEEN 1 AND 7 "
-            "AND weekdays <@ ARRAY[1, 2, 3, 4, 5, 6, 7])",
-            name="weekdays_values",
-        ),
-        Index("ix_standing_agreements_tool_id", "tool_id"),
-        Index("ix_standing_agreements_for_person_id", "for_person_id"),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=func.gen_random_uuid())
-    tool_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("made_tools.id", ondelete="CASCADE"))
-    operation: Mapped[str]
-    for_person_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("persons.id", ondelete="CASCADE")
-    )
-    amount_cents_at_most: Mapped[int]
-    times: Mapped[int]
-    per: Mapped[AgreementPer] = mapped_column(Text())
-    weekdays: Mapped[list[int] | None] = mapped_column(ARRAY(Integer()))
-    given_by: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("persons.id", ondelete="SET NULL")
-    )
-    created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
-    withdrawn_at: Mapped[datetime | None]
-
-
 class DeclaredSpending(Base):
     """What a program said an operation it began costs, let through (``madetools.yes.declare``):
     for whom (``for_person_id``; none, the house), the tool (none: a program run by hand, whose
     spending outlives it) and the operation, the amount in whole
-    cents of euros, and the standing agreement it passed under (``agreement_id``; none, a yes).
-    Kept apart from what models cost; the owner's limits read it (``policy.facts``: ``spent``), and
-    an agreement counts its times on it."""
+    cents of euros, and the grant on that operation it passed under (``grant_id``; none, a yes:
+    what was a standing agreement, ``access.models``). Kept apart from what models cost; the
+    owner's limits read it (``access.question``: ``spent``), and such a grant counts its times on it
+    (``access.question``)."""
 
     __tablename__ = "declared_spending"
     __table_args__ = (
         CheckConstraint("amount_cents > 0", name="amount_positive"),
         Index("ix_declared_spending_for_person_id_at", "for_person_id", "at"),
-        Index("ix_declared_spending_agreement_id", "agreement_id"),
+        Index("ix_declared_spending_grant_id", "grant_id"),
         Index("ix_declared_spending_tool_id", "tool_id"),
     )
 
@@ -679,8 +636,8 @@ class DeclaredSpending(Base):
     )
     operation: Mapped[str]
     amount_cents: Mapped[int]
-    agreement_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("standing_agreements.id", ondelete="SET NULL")
+    grant_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("access_grants.id", ondelete="SET NULL")
     )
     at: Mapped[datetime]
 

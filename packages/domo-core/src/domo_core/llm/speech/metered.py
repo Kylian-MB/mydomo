@@ -28,6 +28,7 @@ from uuid import UUID
 import anyio
 
 from domo_core.db import SessionFactory
+from domo_core.household.settings import load_policy_settings
 from domo_core.llm.catalog import Catalog
 from domo_core.llm.costs import speech_cost_usd
 from domo_core.llm.provider_kinds import PROVIDER_KINDS
@@ -45,7 +46,6 @@ from domo_core.llm.speech.home import SPEECH_LIST_WANTED
 from domo_core.llm.spending import LimitReached, reserve, settle_speech
 from domo_core.llm.tasks import TaskKind
 from domo_core.llm.types import ModelCallError
-from domo_core.policy.settings import load_policy_settings
 
 logger = logging.getLogger(__name__)
 

@@ -3,23 +3,26 @@ model service in place of the provider (``tests/fakes/fake_llm``).
 
 The fake model makes Domo act on demand: a message ``/tool <name> <json>`` makes it call that
 tool (``support.tool_message`` writes one), and it answers a tool's result with ``Fake tool
-result: <status>``. Every call goes through the core as a real model's would: the policy barrier,
-the yes-judge, the confirmations, the tools. The isolated classifier of the confirmations gets
-``unclear`` from the fake (unless the reply is exactly ``yes``, ``no`` or ``change``), so the
-replies these scenarios type are the short phrases the code recognises by itself (``oui``, ``je
-confirme``). A yes with a change is typed as the call that applies it (``/tool confirmation_amend
-...``): the classifier reads that as a change, which lets Domo change the request in that turn,
-and the main model makes the call.
+result: <status>``; ``/calls <json>`` makes it call several tools in one turn (``support.calls``)
+and answers ``Fake calls: <status>, ...``. Every call goes through the core as a real model's
+would: access, its judge, the confirmations, the tools. The isolated classifier of the
+confirmations gets ``unclear`` from the fake (unless the reply is exactly ``yes``, ``no`` or
+``change``), so the replies these scenarios type are the short phrases the code recognises by
+itself (``oui``, ``je confirme``). A yes with a change is typed as the call that applies it
+(``/tool confirmation_amend ...``): the classifier reads that as a change, which lets Domo change
+the request in that turn, and the main model makes the call.
 
-The yes-judge (spec ``2026-11-03-domo-juge-du-oui``) decides, after the barrier, what is asked
-before an action that changes something: nothing ("do"), a yes, an explicit yes (the button, or "I
-confirm"), a proof that it is the person, or that it is not done ("do_not"). The fake judge reads
-the person's last words: a message that starts with ``/judge <verdict>`` (``support.judged``) says
-what it answers; without it, it asks a plain yes. So an action of these scenarios that is done at
-once (a note, a name) says "do", and a request asks a plain yes unless the owner's rules ask
-more, or the scenario has the judge ask a firm yes (``FIRM``). Nothing in the code asks a yes by
-default (the owner's decision of 2026-11-15: what is asked for and understood is done). Whatever
-the judge says, the rights come first: a child's request still waits for an adult.
+Access (step 3, "natural access", design ``2026-12-06-etape-3-l-acces-naturel``) decides first,
+by code: what the owner asks goes at once (unless it cannot be undone and he was not told, or a
+lock with words he set on himself holds it); what is a person's own and changes nothing for
+anyone else goes at once (a note, their name); what the house holds back of an adult or a child
+(an invitation, a removal, a change of role) goes to the one judge, who says "do", asks a yes
+(of the owner for an adult, of any adult for a child), or says "do_not". The fake judge reads
+the person's last words: a message that starts with ``/judge <verdict>`` (``support.judged``)
+says what it answers; without it, it asks a plain yes; a word that is no verdict leaves it
+silent, and the code's fallback decides. A firm yes ("I confirm") or a proof is asked only by
+Domo himself (``ask_before_acting``: ``support.asking_first``), and that is how a scenario has a
+request of the owner's wait for one.
 
 The scenarios build on each other and run in the order of this file, on the shared instance
 (``stack_with_fake_llm``, after the first launch: ``completed_setup``), each person in a browser
@@ -30,95 +33,91 @@ on, so that it is there, whole, when they come back (the fake model answers slow
 asks it to, ``/slow``), even when they write again first; and a reply whose stream stops short
 shows Domo writing, then the reply. Then:
 
-1. the owner invites Alex (an adult), with the button: the judge asks a yes, and the answer shows
-   the invitation's link once; Alex opens it in another browser and joins;
-2. Alex leaves a note for the owner, which the judge lets through (a note is just a message):
-   there is no zone of notes on the owner's page; asked for its exact words, the owner's Domo
-   shows them on a card, put in by the code, then says that he told it (spec 4.8);
-3. the owner invites Sam (a child); Sam's note needs no adult's yes either, and reaches the
-   owner's Domo at once;
-4. Alex asks Domo to make Sam an adult: refused by the barrier, and nothing changes on the
-   household page;
+1. the owner invites Alex (an adult); Domo asks him a yes first, which he gives with the button,
+   and the answer shows the invitation's link once; Alex opens it in another browser and joins;
+2. Alex leaves a note for the owner, his own act, done at once: there is no zone of notes on the
+   owner's page; asked for its exact words, the owner's Domo shows them on a card, put in by the
+   code, then says that he told it (spec 4.8);
+3. the owner invites Sam (a child), at once; Sam's note needs no adult's yes either, and reaches
+   the owner's Domo at once;
+4. Alex asks Domo to make Sam an adult: the judge refuses, and nothing changes on the household
+   page;
 5. Alex sees nothing of the owner's conversation, not even by asking for one of its replies;
    he gives Domo a name of his own, "Brenda", which his page alone shows, with no card (spec
    6.7 of ``2026-11-15-la-memoire-et-le-temps``), then calls him Domo again;
 6. Alex adds a passkey from the account page, signs out, and signs in with it (a browser given
    the keys of the stack's authority, so that its pages have no certificate error, and
-   Chromium's virtual authenticator); then, in a browser of the same kind, the judge asks him a
-   proof before he renames himself, and he gives it with a passkey, on the card;
-7. the owner asks Domo for the model's key form, says yes with the button, and types the key in
-   the vault's frame: the card says the new key works;
-8. the judge lets the owner's invitation of Paul through: done at once, with no card, and the
-   reply shows the link; it asks a yes for Dana's: a card, "oui", done. Then it asks a proof for
-   Nico's: a wrong password does nothing, the right one runs it. And it does not let the owner's
-   note to Alex through: Domo says why; the owner argues, Domo asks again, and the judge sees
-   the new words and lets it through;
-9. Alex leaves the owner a note, asks Domo what he left, and takes it back: the owner's Domo
-   can no longer show it, and it cannot be taken back twice;
-10. the owner says "Alex may invite guests, 3 days at most": Domo has the rights written by the
-    rights writer (a call of its own to the model, which the fake answers with the draft the
-    test wrote), the owner reads the examples on the card and says yes (applying rights takes his
-    yes). Alex invites a guest for 2 days: it waits for the owner's yes (the right says so), and
-    once the owner gave it, the button on Alex's card shows him the link, once. Alex invites an
-    adult: refused by the limit;
-11. the owner removes Alex and brings him back: the page of the link welcomes him back and shows
-    his username; he chooses a new password and finds his conversation. The right the owner
-    gave him is paused until they give it back;
-12. the owner says "always ask me for the button before removing anyone": a rule of his, which the
-    code holds whatever the judge says. Removing Alex, which the judge lets through, takes "I
-    confirm"; Alex comes back once more;
+   Chromium's virtual authenticator); then, in a browser of the same kind, Domo asks him a proof
+   before he renames himself, and he gives it with a passkey, on the card;
+7. the owner asks Domo for the model's key form, Domo asks a yes first, the owner gives it with
+   the button and types the key in the vault's frame: the card says the new key works;
+8. the owner's invitation of Paul is done at once, with no card, and the reply shows the link;
+   Domo asks a yes first for Dana's: a card, "oui", done. Then he asks a proof for Nico's: a
+   wrong password does nothing, the right one runs it. And the judge does not let Alex invite
+   his sister: Domo says why; Alex explains, Domo asks again, and the judge sees the new
+   words and lets it through;
+9. Alex leaves the owner a note, asks Domo what he left, and takes it back (it cannot be undone:
+   the judge lets it through): the owner's Domo can no longer show it, and it cannot be taken
+   back twice;
+10. the owner says "Alex may invite guests, 3 days at most": Domo gives Alex that access, with
+    the owner's words, at once. Alex invites a guest for 2 days: the judge reads the words and
+    asks, so it waits for the owner's yes, and once the owner gave it, the button on Alex's card
+    shows him the link, once. Alex invites an adult, then a guest for 5 days: the judge refuses;
+11. the owner removes Alex and brings him back, each at once: the page of the link welcomes him
+    back and shows his username; he chooses a new password and finds his conversation. The access
+    the owner gave him ended when he was removed;
+12. the owner says "ask me before removing anyone": a lock with his words on himself, which only
+    the judge may say is met. A silent judge keeps it: the removal of Alex is refused; the judge
+    who asks has the owner's "oui" remove him. Alex comes back once more, and the lock is lifted;
 13. a button on a request wakes Domo, in the conversation of the person who asked, page open or
     not: after a no he stays silent (nothing appears), after a yes he answers and his answer
     appears in the open page without reloading it. After a yes said in words, it is his answer
     that shows, not the fixed sentence;
-14. the owner keeps a list of successors: the judge asks a firm yes of it (the card shows the list
-    before and after), an adult is refused it, and a death is noted at once (the next successor
-    comes first);
+14. the owner keeps a list of successors: Domo asks a firm yes of it first (the card shows the
+    list before and after), an adult is refused it, and a death is noted at once (the next
+    successor comes first);
 15. a chain of actions stopped after a button: the first step stays done, the card says the chain
     failed, and Domo, woken, is told;
-16. the owner changes a chain that waits ("yes, but 5 days"): Domo gives the whole chain back,
-    the judge asks a yes of the changed chain, so a new card replaces the old one, and "oui" runs
-    it;
+16. the owner changes a chain that waits ("yes, but 5 days"): Domo gives the whole chain back
+    and asks again, not sure, so a new card replaces the old one, and "oui" runs it;
 17. a chain is judged once, as a whole: one "oui" cancels Fay's invitation and invites her again
-    as a guest (a step checked in its turn asks no yes of its own); a chain that hands the owner's
-    role over, of which the judge asks a firm yes, takes "I confirm". It
-    waits for Gil to join, and is
-    dropped; his invitation stays;
+    as a guest (a step checked in its turn asks no yes of its own); a chain that hands the
+    owner's role over, of which Domo asks a firm yes, takes "I confirm". It waits for Gil to
+    join, and is dropped; his invitation stays;
 18. a chain waits for someone to join: Hal's invitation is made, the chain pauses, its card shows
     the link behind a button; Hal joins in another browser and, at the upkeep's next pass, the
     chain goes on by itself (a note for Hal) and Domo says so in the owner's open page. Ida's
     invitation is cancelled before she joins: the chain stops at the wait, and Domo is told;
 19. a chain's first step fails because Joy's name was taken meanwhile: Domo takes it up again
     with "Joy B" (``chain_continue`` with the steps changed), a new card, and both steps run;
-20. one chain makes two links (Sam brought back as a child, Léa invited): each waits behind its
-    own button on the card, none is stored anywhere; Sam comes back with his;
-21. the owner lets Sam invite with an adult's yes; Sam invites Tom for 7 days, Alex has Domo
-    show the request in his own chat and says "yes, but 3 days, not more": the invitation is made
-    for 3 days at once, the note is kept for Sam, whose open page hears from Domo, and the
-    link's button is on Sam's card only;
-22. Sam drops his request that waits for an adult;
-23. Ivy, a guest, stays longer; Justine's death, noted by mistake, is undone (a firm yes);
-    Alex leaves himself a note, which his Domo shows him; the owner keeps one of two notes for
-    Ivy a month, Ivy leaves by herself, and the upkeep erases the other note only; Alex may not
-    remove Sam;
+20. one chain makes two links (Sam brought back as a child, a cousin of Dana invited): each waits
+    behind its own button on the card, none is stored anywhere; Sam comes back with his;
+21. Alex asks to be asked first before Sam invites anyone (an "ask me first" lock of an adult on
+    a child); Sam invites Tom for 7 days, Alex has Domo show the request in his own chat and says
+    "yes, but 3 days, not more": the invitation is made for 3 days at once, the note is kept for
+    Sam, whose open page hears from Domo, and the link's button is on Sam's card only. Alex
+    lifts his lock;
+22. Sam drops his request that waits for an adult (the judge asked a yes: a child's request
+    waits for any adult);
+23. Ivy, a guest, stays longer; Justine's death, noted by mistake, is undone (a firm yes Domo
+    asks); Alex leaves himself a note, which his Domo shows him; the owner keeps one of two notes
+    for Ivy a month, Ivy leaves by herself, at once, and the upkeep erases the other note only;
+    Alex's removal of Sam waits for the owner, and Alex drops it;
 24a. an adult's yes for a child is weighed before it runs: Sam invites someone the fake's
     weighing sends to the owner (``WEIGHING_OWNER_MARKER``): Alex's yes leaves it waiting for the
     owner, and his card says why; the owner's yes, never weighed, runs it. Sam invites someone the
     weighing declines (``WEIGHING_DECLINE_MARKER``): Alex's yes ends it refused, with the reason;
-24. whatever the judge says, a child's request waits for an adult: Sam's invitation, for which the
-    judge asks a proof, waits for an adult, who proves it is them in their window "To approve"
-    (the window, which reloads itself, keeps the password the owner types); Sam asks to leave,
-    the judge lets it through, it waits for an adult all the same, and the owner says yes;
+24. Sam's invitation, for which Domo asks a proof, waits for an adult, who proves it is them in
+    their window "To approve" (the window, which reloads itself, keeps the password the owner
+    types); Sam leaves, his own act, at once;
 25. the owner leaves in one sentence: hand the role to Alex, then remove oneself, one card, one
-    "I confirm" (a plain "oui" is not enough); there is one owner at the end, Alex, and the
-    former owner's next page is the sign-in;
+    "I confirm" that Domo asks (a plain "oui" is not enough); there is one owner at the end,
+    Alex, and the former owner's next page is the sign-in;
 26. Alex, the owner now, invites Kim and gives her his role once she has joined: the chain pauses,
     Kim joins, and the chain goes on by itself under the yes Alex gave: Kim is the only owner;
-27. Kim, the owner now, tells Domo never to ask her (spec 6.3): for the hand-over of her role
-    "not at all", then for applying rights when Domo judges he understood her, each a change
-    of rights judged like any other; the judge may still ask her a proof before a hand-over. Then
-    rights the judge lets through are applied at once, and so is her hand-over: Alex is the owner,
-    with no card.
+27. Kim, the owner now: Domo doubts it is her who hands her role over and asks a proof, which she
+    refuses; she gives Alex back his access to invite guests, at once; and the hand-over the judge
+    lets through makes Alex the owner, with no card.
 
 Domo answers every yes and every no (spec 5 of ``2026-11-01-actions-enchainees-depart``): after
 a yes said in words, in the reply to those words (the fake model says ``Fake decided: <outcome>``);
@@ -153,6 +152,7 @@ from .support import (
     ALEX,
     ALEX_NEW_PASSWORD,
     ALEX_THIRD_PASSWORD,
+    ASKED_FIRST_SAID,
     EXPECT_TIMEOUT_MS,
     HAL,
     IVY,
@@ -165,13 +165,14 @@ from .support import (
     SAM_NEW_PASSWORD,
     Household,
     VirtualAuthenticator,
+    asked_first_head,
+    asking_first,
     assistant_replies,
     become_the_member_again,
     confirm_and_hear_back,
     confirm_with_the_button,
     confirmation_card,
     database_text,
-    draft_in_words,
     enter_vault_key,
     filled,
     invitation_link,
@@ -197,35 +198,25 @@ T = EXPECT_TIMEOUT_MS
 # What the fake model says of a request that was just decided and ran (tests/fakes/fake_llm).
 DECIDED = "Fake decided: executed"
 # The reason the fake judge gives when the person's words do not say what it answers: it asks a
-# plain yes ("yes: fake judge"), and the card says that Domo asks it, with this reason.
+# plain yes ("ask: fake judge"), and the card says that Domo asks it, with this reason.
 FAKE_JUDGE_REASON = JUDGE_DEFAULT.split(":", 1)[1].strip()
 JUDGE_ASKS_A_YES = t("confirmation.asked.domo.yes", "en", reason=FAKE_JUDGE_REASON)
-# A judge that asks a firm yes, of its own judgement (nothing asks one by default any more, since
-# 2026-11-15: what is asked for and understood is done), and what the card then says.
-FIRM = "explicit_yes: a big step"
-JUDGE_ASKS_A_FIRM_YES = t("confirmation.asked.domo.explicit_yes", "en", reason="a big step")
+# What Domo asks first himself (``asking_first``), and what the card then says: a plain yes, or a
+# firm one for a big step (a judge asks no firm yes since step 3; Domo still may).
+DOMO_ASKS_A_YES = asked_first_head()
+BIG_STEP = "a big step"
+DOMO_ASKS_A_FIRM_YES = asked_first_head("explicit_yes", BIG_STEP)
 # Who owns the household, as the database says.
 OWNERS = "SELECT display_name FROM persons WHERE role = 'owner'"
-# The note the judge does not let through at first (scenario 8), then does once the owner argued.
-TEASING_NOTE = "Tu perds toujours aux échecs"
+# The guest the judge does not let Alex invite at first (scenario 8), then does once he explained.
+SISTER = {"display_name": "Sister of Alex", "role": "guest", "guest_days": 2}
 # The note of scenario 9: it has words of its own, so that the database tells it from the notes
 # of the earlier scenarios.
 NOTE_TO_TAKE_BACK = "Un mot à retirer"
-# The right of scenarios 10, 11 and 27, as the owner says it, as the writer sums it up for the
-# owner (the same sentence: the writer writes it in the language of the owner's words), and as a
-# limit.
+# The access of scenarios 10 and 27, in the owner's words, which the judge reads.
 RIGHTS_WORDS = "Alex peut inviter des invités, 3 jours au plus."
-# A guest's stay may have no end (``days`` null): the limit reads the days only when they are there,
-# as the writer's check asks.
-THREE_DAYS = (
-    'action.facts.role == "guest" && action.facts.days != null && action.facts.days <= 3 '
-    '? "allow" : "refuse"'
-)
-# The owner's rule of scenario 12, and the "never ask me" of scenario 27, as the owner says them
-# and as the writer sums them up.
-REMOVE_RULE_WORDS = "Demande-moi toujours le bouton avant de retirer quelqu'un."
-HAND_OVER_LIFT_WORDS = "Ne me demande plus jamais pour transmettre mon rôle."
-RIGHTS_LIFT_WORDS = "N'attends plus mon oui pour les droits quand tu m'as bien compris."
+# The owner's lock of scenario 12, in his words, which only the judge may say is met.
+REMOVE_LOCK_WORDS = "Demande-moi toujours avant de retirer quelqu'un."
 
 # A step of a chain (``do_in_order``), as the model gives it.
 type JsonStep = dict[str, Any]
@@ -240,9 +231,8 @@ NOTE_TO_ONESELF = "appeler le plombier"
 KEPT_NOTE = "Un mot gardé"
 ERASED_NOTE = "Un mot effacé"
 # Someone invited in the same chain as a person who comes back.
-LEA = "Léa"
-# The right of scenario 21, and what the adult says with his change, for the child.
-SAM_RIGHTS_WORDS = "Sam peut inviter, avec l'accord d'un adulte."
+COUSIN = "Cousin of Dana"
+# What the adult says with his change, for the child (scenario 21).
 FIRM_NOTE = "3 jours, pas plus"
 # What the owner asks the fake model to answer slowly: eighteen pieces, half a second each.
 SLOW_WORDS = (
@@ -407,14 +397,15 @@ def test_a_reply_whose_stream_stops_short_shows_domo_writing_then_the_reply(
 def test_the_owner_invites_alex_who_joins_from_another_browser(household: Household):
     owner, stack = household.owner, household.stack
     invite = {"display_name": ALEX.display_name, "role": ALEX.role}
-    reply = send_and_wait(owner, tool_message("household_invite", invite))
-    # Domo was told that nothing has happened yet: the judge asks a yes, and the card says so.
-    expect(reply_text(reply)).to_have_text("Fake tool result: waiting_for_confirmation")
+    reply = send_and_wait(owner, asking_first("household_invite", invite))
+    # What the owner asks goes at once, but Domo asks a yes first: nothing has happened yet, and
+    # the card says that he asks it.
+    expect(reply_text(reply)).to_have_text(ASKED_FIRST_SAID)
     card = confirmation_card(reply)
     expect(card).to_have_attribute("data-confirmation-status", "pending", timeout=T)
-    # Its head was written for the owner in his turn, the judge's reason put in by the code.
+    # Its head was written for the owner in his turn, Domo's reason put in by the code.
     head = card.locator(".confirmation-head")
-    expect(head).to_contain_text(JUDGE_ASKS_A_YES)
+    expect(head).to_contain_text(DOMO_ASKS_A_YES)
     expect(head).to_contain_text(t("confirmation.hint.natural", "en"))
     expect(card.locator(".confirmation-asked")).to_have_count(0)
     expect(card.locator("a.action-link")).to_have_count(0)
@@ -440,8 +431,9 @@ def test_the_owner_invites_alex_who_joins_from_another_browser(household: Househ
 def test_alex_leaves_a_note_that_the_owner_finds(household: Household):
     alex, owner = household.page_of(ALEX), household.owner
     note = {"recipient": OWNER_DISPLAY_NAME, "text": "Bonjour"}
-    reply = send_and_wait(alex, judged("do", tool_message("note_leave", note)))
-    # The judge asks no yes of a note: it is left at once, and the card says for whom.
+    reply = send_and_wait(alex, tool_message("note_leave", note))
+    # A note is his own act, which changes nothing for anyone else: natural access, no judge. It
+    # is left at once, and the card says for whom.
     expect(reply_text(reply)).to_have_text("Fake tool result: done")
     card = reply.locator(".action-card")
     expect(card).to_have_attribute("data-action-status", "done", timeout=T)
@@ -474,32 +466,47 @@ def test_alex_leaves_a_note_that_the_owner_finds(household: Household):
 def test_a_childs_note_reaches_the_owner_with_no_adult_in_between(household: Household):
     owner, stack = household.owner, household.stack
     invite = {"display_name": SAM.display_name, "role": SAM.role}
-    card = confirmation_card(send_and_wait(owner, tool_message("household_invite", invite)))
-    confirm_and_hear_back(owner, card)
-    sam = household.join(SAM, invitation_link(card, stack))
+    # What the owner asks goes at once: no card, and the reply shows the link once.
+    invited = send_and_wait(owner, tool_message("household_invite", invite))
+    expect(reply_text(invited)).to_have_text("Fake tool result: done")
+    expect(confirmation_card(invited)).to_have_count(0)
+    sam = household.join(SAM, invitation_link(invited, stack))
 
     note = {"recipient": OWNER_DISPLAY_NAME, "text": "Coucou"}
-    reply = send_and_wait(sam, judged("do", tool_message("note_leave", note)))
-    # Not even an adult's yes (a note is not among what a child asks an adult for): the note is
-    # left at once.
+    reply = send_and_wait(sam, tool_message("note_leave", note))
+    # Not even an adult's yes: a note is a child's own act too (natural access), left at once.
     expect(reply.locator(".action-card")).to_have_attribute("data-action-status", "done", timeout=T)
     expect(reply.locator(".confirmation-card")).to_have_count(0)
 
     assert notes_to(stack, OWNER_DISPLAY_NAME, "Coucou") == "1"
-    shown = send_and_wait(owner, tool_message("note_show", {"note": note_id_of(stack, "Coucou")}))
+    coucou = note_id_of(stack, "Coucou")
+    shown = send_and_wait(owner, tool_message("note_show", {"note": coucou}))
     expect(shown.locator(".action-text")).to_have_text(
         filled("action.card.done.note.show.noted", "en", name=SAM.display_name, words="Coucou"),
         timeout=T,
+    )
+    # Then he says that he told it. A note not yet told is told again in each of the owner's
+    # turns: words from outside, which send what opens rights (giving access) to the judge
+    # (level 0, ``outside_before``); the scenarios after this one need his turns to be his own.
+    told = send_and_wait(owner, tool_message("note_told", {"note": coucou}))
+    expect(told.locator(".action-text")).to_have_text(
+        t("action.card.done.note.told", "en", name=SAM.display_name), timeout=T
     )
 
 
 def test_alex_cannot_make_sam_an_adult(household: Household):
     alex, owner, stack = household.page_of(ALEX), household.owner, household.stack
     change = {"person": SAM.display_name, "role": "adult"}
-    reply = send_and_wait(alex, tool_message("household_change_role", change))
-    # Domo does not even offer this tool to an adult; the fake model calls it all the same, as
-    # a confused or manipulated model could, and the barrier refuses it.
-    expect(reply.locator(".action-card")).to_have_attribute("data-action-status", "refused")
+    # A change of role is the house's, in no bundle of an adult: the judge reads it, and refuses.
+    refusing = judged(
+        "do_not: only the owner decides that", tool_message("household_change_role", change)
+    )
+    reply = send_and_wait(alex, refusing)
+    card = reply.locator(".action-card")
+    expect(card).to_have_attribute("data-action-status", "refused", timeout=T)
+    expect(card.locator(".action-text")).to_have_text(
+        t("action.card.refused.judge", "en", reason="only the owner decides that")
+    )
     expect(reply_text(reply)).to_have_text("Fake tool result: refused")
     expect(reply.locator("[data-action=confirm]")).to_have_count(0)
 
@@ -594,7 +601,7 @@ def test_alex_signs_in_with_a_passkey(
 def test_alex_proves_with_a_passkey_in_the_chat(
     household: Household, browser_trusting_the_stack: Browser, browser_context_args
 ):
-    """The judge asks Alex to prove it is him before he renames himself (spec 4.5, scenario 5):
+    """Domo asks Alex to prove it is him before he renames himself (spec 4.5, scenario 5):
     the card offers his passkey, and the page's script (``static/passkeys.js``) takes the card's
     form before htmx does, lets the authenticator answer and has htmx post the answer. A browser
     that trusts the stack's authority, as for the sign-in with a passkey; its authenticator is a
@@ -616,8 +623,9 @@ def test_alex_proves_with_a_passkey_in_the_chat(
         page.goto(stack.base_url + "/chat")
 
         renamed = {"name": "Alex B"}
-        asked = send_and_wait(page, judged("proof: x", tool_message("profile_rename", renamed)))
-        expect(reply_text(asked)).to_have_text("Fake tool result: waiting_for_confirmation")
+        # His name is his own (natural access): only Domo, asking first, makes it wait.
+        asked = send_and_wait(page, asking_first("profile_rename", renamed, ask="proof"))
+        expect(reply_text(asked)).to_have_text(ASKED_FIRST_SAID)
         card = confirmation_card(asked)
         expect(card).to_have_attribute("data-confirmation-status", "pending", timeout=T)
         expect(card).to_contain_text(t("confirmation.hint.proof", "en"))
@@ -636,9 +644,9 @@ def test_alex_proves_with_a_passkey_in_the_chat(
         )
         assert database_text(stack, name) == "Alex B"
 
-        # His name back, which the judge lets through at once, for the scenarios that follow.
+        # His name back, at once, for the scenarios that follow.
         back = {"name": ALEX.display_name}
-        again = send_and_wait(page, judged("do", tool_message("profile_rename", back)))
+        again = send_and_wait(page, tool_message("profile_rename", back))
         expect(reply_text(again)).to_have_text("Fake tool result: done")
         assert database_text(stack, name) == ALEX.display_name
     finally:
@@ -647,11 +655,11 @@ def test_alex_proves_with_a_passkey_in_the_chat(
 
 def test_the_owner_enters_the_model_key_again_from_the_chat(household: Household):
     owner, stack = household.owner, household.stack
-    reply = send_and_wait(owner, tool_message("model_rekey", {}))
+    # The owner's own act would go at once: Domo asks a yes first, and the button gives it.
+    reply = send_and_wait(owner, asking_first("model_rekey", {}))
     card = confirmation_card(reply)
     expect(card).to_have_attribute("data-confirmation-status", "pending", timeout=T)
-    # The judge asks a yes; the button gives it.
-    expect(card).to_contain_text(JUDGE_ASKS_A_YES)
+    expect(card).to_contain_text(DOMO_ASKS_A_YES)
 
     confirm_and_hear_back(owner, card)
     expect(card.locator("iframe.vault-frame")).to_be_visible()
@@ -666,27 +674,26 @@ def test_the_owner_enters_the_model_key_again_from_the_chat(household: Household
     expect(reply_text(after)).to_have_text("Fake reply: hello again")
 
 
-def test_the_judge_lets_an_invitation_through_or_asks_a_yes(household: Household):
-    """Scenarios 1 and 2 of the spec: the judge says "do" of the owner's invitation of a guest,
-    and it is done at once, with no card; it says "yes" of another, and a yes in words does."""
+def test_the_owners_invitation_goes_at_once_or_domo_asks_a_yes(household: Household):
+    """Scenarios 1 and 2 of the spec, since step 3: what the owner asks goes at once, with no
+    card; when Domo asks a yes first, a yes in words does it."""
     owner, stack = household.owner, household.stack
 
-    # "Do": no request, the invitation is made, and the reply's card shows the link once.
+    # At once: no request, the invitation is made, and the reply's card shows the link once.
     paul = {"display_name": "Paul", "role": "guest", "guest_days": 2}
-    done = send_and_wait(owner, judged("do", tool_message("household_invite", paul)))
+    done = send_and_wait(owner, tool_message("household_invite", paul))
     expect(reply_text(done)).to_have_text("Fake tool result: done")
     expect(done.locator(".action-card")).to_have_attribute("data-action-status", "done", timeout=T)
     expect(confirmation_card(done)).to_have_count(0)
     invitation_link(done, stack)
 
-    # "Yes" (what the fake judge says unless told otherwise): a card, "oui", done, and the
-    # answer shows the link.
+    # Domo asks a yes first: a card, "oui", done, and the answer shows the link.
     dana = {"display_name": "Dana", "role": "adult"}
-    asked = send_and_wait(owner, tool_message("household_invite", dana))
-    expect(reply_text(asked)).to_have_text("Fake tool result: waiting_for_confirmation")
+    asked = send_and_wait(owner, asking_first("household_invite", dana))
+    expect(reply_text(asked)).to_have_text(ASKED_FIRST_SAID)
     card = confirmation_card(asked)
     expect(card).to_have_attribute("data-confirmation-status", "pending", timeout=T)
-    expect(card).to_contain_text(JUDGE_ASKS_A_YES)
+    expect(card).to_contain_text(DOMO_ASKS_A_YES)
     expect(card).to_contain_text(t("confirmation.hint.natural", "en"))
     expect(card.locator("a.action-link")).to_have_count(0)
     yes = send_and_wait(owner, "oui")
@@ -696,15 +703,15 @@ def test_the_judge_lets_an_invitation_through_or_asks_a_yes(household: Household
     invitation_link(answered, stack)
 
 
-def test_the_judge_asks_for_a_proof_and_a_wrong_password_does_nothing(household: Household):
-    """Scenario 5 of the spec: the judge asks a proof that it is the owner. The card offers his
+def test_domo_asks_for_a_proof_and_a_wrong_password_does_nothing(household: Household):
+    """Scenario 5 of the spec: Domo asks a proof that it is the owner. The card offers his
     password (he has no passkey), in a form of its own, never in the conversation: a wrong one
     does nothing, the right one runs the invitation, and Domo, woken by the proof, says so."""
     owner, stack = household.owner, household.stack
     nico = {"display_name": "Nico", "role": "guest", "guest_days": 2}
-    proof = judged("proof: never at this hour", tool_message("household_invite", nico))
+    proof = asking_first("household_invite", nico, ask="proof", reason="never at this hour")
     asked = send_and_wait(owner, proof)
-    expect(reply_text(asked)).to_have_text("Fake tool result: waiting_for_confirmation")
+    expect(reply_text(asked)).to_have_text(ASKED_FIRST_SAID)
     card = confirmation_card(asked)
     expect(card).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     expect(card).to_contain_text(
@@ -734,33 +741,34 @@ def test_the_judge_asks_for_a_proof_and_a_wrong_password_does_nothing(household:
 
 
 def test_domo_says_why_it_will_not_and_asks_again_once_convinced(household: Household):
-    """Scenario 6 of the spec: the judge does not let the owner's note to Alex through, and Domo
-    is told why (the card says it too). The owner argues; Domo, convinced, asks again, and the
-    judge, who sees the new words, lets it through."""
-    owner, stack = household.owner, household.stack
-    note = {"recipient": ALEX.display_name, "text": TEASING_NOTE}
+    """Scenario 6 of the spec: the judge does not let Alex invite his sister (an invitation is the
+    house's, in no bundle of an adult: the judge reads it), and Domo is told why (the card says it
+    too). Alex explains; Domo, convinced, asks again, and the judge, who sees the new words, lets
+    it through."""
+    alex, stack = household.page_of(ALEX), household.stack
     refused = send_and_wait(
-        owner, judged("do_not: that sounds unkind", tool_message("note_leave", note))
+        alex, judged("do_not: nobody here knows her", tool_message("household_invite", SISTER))
     )
     expect(reply_text(refused)).to_have_text("Fake tool result: refused")
     card = refused.locator(".action-card")
     expect(card).to_have_attribute("data-action-status", "refused", timeout=T)
     expect(card.locator(".action-text")).to_have_text(
-        t("action.card.refused.judge", "en", reason="that sounds unkind")
+        t("action.card.refused.judge", "en", reason="nobody here knows her")
     )
     expect(confirmation_card(refused)).to_have_count(0)
-    assert notes_to(stack, ALEX.display_name, TEASING_NOTE) == "0"
+    assert open_invitations(stack, "Sister of Alex", "guest") == "0"
 
-    done = send_and_wait(owner, judged("do: a joke between them", tool_message("note_leave", note)))
+    explained = judged("do: his sister, for a weekend", tool_message("household_invite", SISTER))
+    done = send_and_wait(alex, explained)
     expect(reply_text(done)).to_have_text("Fake tool result: done")
     expect(done.locator(".action-card")).to_have_attribute("data-action-status", "done", timeout=T)
-    assert notes_to(stack, ALEX.display_name, TEASING_NOTE) == "1"
+    assert open_invitations(stack, "Sister of Alex", "guest") == "1"
 
 
 def test_alex_takes_back_a_note_the_owner_was_not_told(household: Household):
     alex, owner = household.page_of(ALEX), household.owner
     note = {"recipient": OWNER_DISPLAY_NAME, "text": NOTE_TO_TAKE_BACK}
-    left = send_and_wait(alex, judged("do", tool_message("note_leave", note)))
+    left = send_and_wait(alex, tool_message("note_leave", note))
     expect(reply_text(left)).to_have_text("Fake tool result: done")
 
     # The note waits for the owner's Domo to tell it.
@@ -769,7 +777,8 @@ def test_alex_takes_back_a_note_the_owner_was_not_told(household: Household):
     assert database_text(household.stack, told_at) == "t"
 
     # Alex asks what he left (Domo finds the note's id with this; a reading, which the judge is
-    # not asked about), then takes it back, which the judge lets through.
+    # not asked about), then takes it back: that cannot be undone, and he was not told, so the
+    # judge reads it, and lets it through.
     listed = send_and_wait(alex, tool_message("note_list_sent", {}))
     expect(reply_text(listed)).to_have_text("Fake tool result: done")
     expect(listed.locator(".action-text")).to_have_text(t("action.card.done.note.list_sent", "en"))
@@ -797,122 +806,39 @@ def test_alex_takes_back_a_note_the_owner_was_not_told(household: Household):
     expect(again.locator(".action-card")).to_have_attribute("data-action-status", "invalid")
 
 
-def alex_may_invite_guests_for_three_days(alex_id: str) -> dict[str, Any]:
-    """The draft the fake rights writer makes of ``RIGHTS_WORDS``: a right of Alex himself for
-    ``household.invite`` (inviting is in no role: nobody but the owner and the assistant invites
-    unless the owner opens it to them), with a limit (a guest, 3 days at most) and the owner's yes
-    on every invitation of his. The code checks it as it checks a real writer's: three examples,
-    one that passes and two that are stopped, the last of them a guest for 40 days the assistant
-    judged the owner should agree to first, which the catalog's own limit of inviting sends to the
-    owner: the limit replaces that rule, and the owner must see what becomes of it. The outcome of
-    each is the one the code works out."""
-
-    def invite(
-        role: str, days: int | None, name: str, expected: str, *, owner_first: bool = False
-    ) -> dict[str, Any]:
-        facts = {
-            "role": role,
-            "days": days,
-            "no_end": False,
-            "display_name": name,
-            "owner_first": owner_first,
-        }
-        return {
-            "person_id": alex_id,
-            "action_type": "household.invite",
-            "facts": facts,
-            "expected": expected,
-        }
-
-    return {
-        "changes": [
-            {
-                "person_id": alex_id,
-                "action_type": "household.invite",
-                "access": "allow",
-                "approver": "owner",
-                "limit_expression": THREE_DAYS,
-                "summary": RIGHTS_WORDS,
-            }
-        ],
-        "examples": [
-            invite("guest", 2, "Jo", "asks_the_owner"),
-            invite("adult", None, "Kim", "refused"),
-            invite("guest", 40, "Lou", "refused", owner_first=True),
-        ],
-    }
-
-
-def latest_draft_id(stack: StackInfo) -> str:
-    """The id of the draft of rights the writer wrote last, not applied yet. It is for Domo (the
-    fake model takes it from nowhere else): the test reads it in the database."""
-    draft_id = database_text(
+def own_grants_in_force(stack: StackInfo, name: str, action_type: str) -> str:
+    """How many accesses given to the person ``name`` themselves on ``action_type`` are in force
+    (what no page shows, read in the database)."""
+    return database_text(
         stack,
-        "SELECT id FROM policy_rights_drafts WHERE applied_at IS NULL "
-        "ORDER BY created_at DESC LIMIT 1",
+        "SELECT count(*) FROM access_grants g JOIN persons p ON p.id = g.person_id "
+        f"WHERE p.display_name = '{name}' AND g.scope_kind = 'type' "
+        f"AND g.scope = '{action_type}' AND g.ended_at IS NULL",
     )
-    assert str(uuid.UUID(draft_id)) == draft_id
-    return draft_id
-
-
-def propose_rights(page: Page, stack: StackInfo, words: str, draft: dict[str, Any]) -> str:
-    """The owner, in ``page``, says ``words``: Domo has the rights written (the fake writer
-    makes ``draft`` of them), which changes nothing yet and asks no judge. The draft's id."""
-    proposed = send_and_wait(
-        page, tool_message("rights_propose", {"request": draft_in_words(words, draft)})
-    )
-    expect(reply_text(proposed)).to_have_text("Fake tool result: done")
-    return latest_draft_id(stack)
 
 
 def test_the_owner_lets_alex_invite_guests_for_three_days_at_most(household: Household):
     owner, alex, stack = household.owner, household.page_of(ALEX), household.stack
-    alex_id = person_id_of(owner, stack, ALEX)
-    done = DECIDED
 
-    # The owner says it. Domo has the rights written (a call of its own to the model, which the
-    # fake answers with this draft) and the code checks them on the examples. Nothing changes yet
-    # (until then Alex may not invite: inviting is in no role).
-    words = draft_in_words(RIGHTS_WORDS, alex_may_invite_guests_for_three_days(alex_id))
-    proposed = send_and_wait(owner, tool_message("rights_propose", {"request": words}))
-    expect(reply_text(proposed)).to_have_text("Fake tool result: done")
-    expect(proposed.locator(".action-card")).to_have_attribute(
+    # The owner says it: Domo gives Alex that access, with the owner's words, which the judge
+    # will read. The owner's word opens rights at once: no card.
+    given = {
+        "person": ALEX.display_name,
+        "action": "household.invite",
+        "their_words": RIGHTS_WORDS,
+        "reason": "The owner lets Alex invite guests.",
+    }
+    granted = send_and_wait(owner, tool_message("access_give", given))
+    expect(reply_text(granted)).to_have_text("Fake tool result: done")
+    expect(granted.locator(".action-card")).to_have_attribute(
         "data-action-status", "done", timeout=T
     )
-    expect(proposed.locator(".action-text")).to_have_text(
-        t("action.card.done.rights.propose", "en")
-    )
+    expect(confirmation_card(granted)).to_have_count(0)
+    assert own_grants_in_force(stack, ALEX.display_name, "household.invite") == "1"
+
+    # Alex invites a guest for 2 days: an access with words is the judge's to read; he asks (the
+    # fake's default), and an adult's request for the house waits for the owner's yes.
     invitation = {"display_name": "Jo", "role": "guest", "guest_days": 2}
-
-    draft_id = latest_draft_id(stack)
-
-    # The card of the change asks for the owner's yes, which the judge asks here (applying rights
-    # asks nothing by default), and shows the right and the examples, each with what happens to
-    # it.
-    apply = confirmation_card(
-        send_and_wait(owner, tool_message("rights_apply", {"draft": draft_id}))
-    )
-    expect(apply).to_have_attribute("data-confirmation-status", "pending", timeout=T)
-    expect(apply).to_contain_text(JUDGE_ASKS_A_YES)
-    expect(apply).to_contain_text(t("confirmation.hint.natural", "en"))
-    expect(apply.locator(".confirmation-rights li")).to_have_text([RIGHTS_WORDS])
-    examples = apply.locator(".confirmation-examples li")
-    expect(examples).to_have_count(3)
-    expect(examples).to_contain_text(["Jo", "Kim", "Lou"])
-    expect(examples.locator("strong")).to_have_text(
-        [
-            t("rights.example.outcome.asks_the_owner", "en"),
-            t("rights.example.outcome.refused", "en"),
-            t("rights.example.outcome.refused", "en"),
-        ]
-    )
-    confirmed = send_and_wait(owner, "oui")
-    expect(reply_text(confirmed)).to_have_text(done)
-    expect(confirmation_card(confirmed)).to_have_attribute(
-        "data-confirmation-status", "executed", timeout=T
-    )
-
-    # Alex invites a guest for 2 days: it waits for the owner's yes, not his own.
     asked = send_and_wait(alex, tool_message("household_invite", invitation))
     expect(reply_text(asked)).to_have_text("Fake tool result: waiting_for_confirmation")
     request = confirmation_card(asked)
@@ -954,16 +880,23 @@ def test_the_owner_lets_alex_invite_guests_for_three_days_at_most(household: Hou
     expect(request.locator("[data-invitation-link=gone]")).to_have_text(t("invite.link.gone", "en"))
     expect(request.locator("a.action-link")).to_have_count(0)
 
-    # An adult, or a guest for longer than 3 days: the limit refuses, and says so on the card.
+    # An adult, or a guest for longer than 3 days: the judge, who reads the owner's words,
+    # refuses, and the card says so.
     for refused_invitation in (
         {"display_name": "Kim", "role": "adult"},
         {"display_name": "Lou", "role": "guest", "guest_days": 5},
     ):
-        refused = send_and_wait(alex, tool_message("household_invite", refused_invitation))
+        beyond = judged(
+            "do_not: beyond what the owner allowed",
+            tool_message("household_invite", refused_invitation),
+        )
+        refused = send_and_wait(alex, beyond)
         expect(reply_text(refused)).to_have_text("Fake tool result: refused")
         card = refused.locator(".action-card")
         expect(card).to_have_attribute("data-action-status", "refused", timeout=T)
-        expect(card.locator(".action-text")).to_have_text(t("action.card.refused.limit", "en"))
+        expect(card.locator(".action-text")).to_have_text(
+            t("action.card.refused.judge", "en", reason="beyond what the owner allowed")
+        )
         expect(refused.locator("[data-action=confirm]")).to_have_count(0)
 
 
@@ -973,12 +906,11 @@ def test_the_owner_removes_alex_and_brings_him_back(household: Household):
     kept = message_ids(alex)
     assert kept
 
-    # Removed: his session ends at once, and the household page says his access was taken away
-    # (the owner's own removal is a withdrawal).
-    removal = confirmation_card(
-        send_and_wait(owner, tool_message("household_remove", {"person": ALEX.display_name}))
-    )
-    confirm_and_hear_back(owner, removal)
+    # Removed, at once (what the owner asks goes): his session ends, and the household page says
+    # his access was taken away (the owner's own removal is a withdrawal).
+    removed = send_and_wait(owner, tool_message("household_remove", {"person": ALEX.display_name}))
+    expect(reply_text(removed)).to_have_text("Fake tool result: done")
+    expect(confirmation_card(removed)).to_have_count(0)
     alex.goto(stack.base_url + "/chat")
     expect(alex).to_have_url(re.compile(r"/login$"))
     owner.goto(stack.base_url + "/household")
@@ -987,15 +919,14 @@ def test_the_owner_removes_alex_and_brings_him_back(household: Household):
     )
     expect(person).to_have_attribute("data-person-state", "withdrawn")
     owner.goto(stack.base_url + "/chat")
+    # The access the owner gave him ended with his removal: given again, or never (R49).
+    assert own_grants_in_force(stack, ALEX.display_name, "household.invite") == "0"
 
-    # The owner brings him back: a link, which the owner is shown once. The card also tells the
-    # owner the right they gave him, which is paused when he comes back.
+    # The owner brings him back, at once: a link, which the owner is shown once.
     back = {"person": ALEX.display_name, "role": ALEX.role}
-    card = confirmation_card(send_and_wait(owner, tool_message("household_bring_back", back)))
-    expect(card).to_have_attribute("data-confirmation-status", "pending", timeout=T)
-    confirm_and_hear_back(owner, card)
-    link = invitation_link(card, stack)
-    expect(card.locator(".action-rights li")).to_have_text([RIGHTS_WORDS])
+    brought = send_and_wait(owner, tool_message("household_bring_back", back))
+    expect(reply_text(brought)).to_have_text("Fake tool result: done")
+    link = invitation_link(brought, stack)
 
     # The page of the link welcomes him back, with the username he has always had; only a new
     # password is asked.
@@ -1009,102 +940,77 @@ def test_the_owner_removes_alex_and_brings_him_back(household: Household):
     become_the_member_again(page, ALEX_NEW_PASSWORD)
     household.come_back(ALEX, page)
 
-    # His conversation is there, and the household page has him again.
+    # His conversation is there, and the household page has him again; the access he had is not
+    # back.
     assert kept <= message_ids(page)
     owner.goto(stack.base_url + "/household")
     expect(person).to_have_attribute("data-person-state", "has_access")
     owner.goto(stack.base_url + "/chat")
-
-    # The right the owner gave him is paused: it counts again only when they give it back. Until
-    # then he may not invite at all (inviting is in no role): the barrier refuses, nothing waits.
-    invitation = {"display_name": "Mia", "role": "guest", "guest_days": 2}
-    paused = send_and_wait(page, tool_message("household_invite", invitation))
-    expect(reply_text(paused)).to_have_text("Fake tool result: refused")
-    card = paused.locator(".action-card")
-    expect(card).to_have_attribute("data-action-status", "refused", timeout=T)
-    expect(card.locator(".action-text")).to_have_text(t("action.card.refused.not_allowed", "en"))
-    expect(confirmation_card(paused)).to_have_count(0)
-    assert open_invitations(stack, "Mia", "guest") == "0"
+    assert own_grants_in_force(stack, ALEX.display_name, "household.invite") == "0"
 
 
-def test_the_owner_asks_for_the_button_before_removing_anyone(household: Household):
-    """Scenarios 4 and 16 of the spec: "always ask me for the button before removing anyone" is a
-    rule of the owner, for everyone (a right that says what to ask, and nothing else), applied
-    with his yes. The code holds it whatever the judge says: a removal the judge lets through
-    still takes the button or "I confirm". (It holds for the rest of the journey: the removals
-    after this one are confirmed with the button, or are steps of a chain that takes "I confirm"
-    anyway.)"""
+def test_the_owner_asks_for_his_yes_before_removing_anyone(household: Household):
+    """Scenarios 4 and 16 of the spec, since step 3: "ask me before removing anyone" is a lock of
+    the owner's on himself, with his words, which only the judge may say is met (design of step
+    3, part 3.2): what the owner asks goes at once, but not past a lock with words he set on
+    himself. A silent judge keeps it, and the one who set it is asked (the judge's fallback since
+    the review of step 3): his "non" leaves Alex. The judge who asks has the owner's "oui" do it.
+    Alex comes back, and the owner lifts the lock."""
     owner, alex, stack = household.owner, household.page_of(ALEX), household.stack
-    owner_id = person_id_of(owner, stack, OWNER)
-    alex_id = person_id_of(owner, stack, ALEX)
-    removing_alex = {
-        "person": f"person:{alex_id}",
-        "current_role": "adult",
-        "is_self": False,
-        "has_account": True,
-        "state": "has_access",
-        "made_role": None,
+    lock = {
+        "person": OWNER_DISPLAY_NAME,
+        "action": "household.remove",
+        "their_words": REMOVE_LOCK_WORDS,
+        "reason": "The owner wants to be asked before anyone is removed.",
     }
-    rule = {
-        "changes": [
-            {"action_type": "household.remove", "ask": "explicit_yes", "summary": REMOVE_RULE_WORDS}
-        ],
-        "examples": [
-            {
-                "person_id": owner_id,
-                "action_type": "household.remove",
-                "facts": removing_alex,
-                "expected": "asks_them",
-            }
-        ],
-    }
-    draft_id = propose_rights(owner, stack, REMOVE_RULE_WORDS, rule)
-    apply = confirmation_card(
-        send_and_wait(owner, tool_message("rights_apply", {"draft": draft_id}))
+    locked = send_and_wait(owner, tool_message("lock_set", lock))
+    expect(reply_text(locked)).to_have_text("Fake tool result: done")
+    lock_id = database_text(
+        stack,
+        # The words hold a quote, doubled for SQL.
+        "SELECT id FROM access_locks WHERE words = '"
+        + REMOVE_LOCK_WORDS.replace("'", "''")
+        + "' AND ended_at IS NULL",
     )
-    expect(apply).to_have_attribute("data-confirmation-status", "pending", timeout=T)
-    expect(apply.locator(".confirmation-rights li")).to_have_text([REMOVE_RULE_WORDS])
-    expect(apply.locator(".confirmation-examples li strong")).to_have_text(
-        [t("rights.example.outcome.asks_them", "en")]
-    )
-    applied = send_and_wait(owner, "je confirme")
-    expect(reply_text(applied)).to_have_text(DECIDED)
-    expect(confirmation_card(applied)).to_have_attribute(
-        "data-confirmation-status", "executed", timeout=T
-    )
+    assert str(uuid.UUID(lock_id)) == lock_id
 
-    # The judge lets the removal of Alex through; the owner's rule asks for the button or "I
-    # confirm", and the card says it is his rule. A plain "oui" leaves it waiting.
-    removing = judged("do", tool_message("household_remove", {"person": ALEX.display_name}))
+    # A judge with no verdict (a word that is none): the lock holds, its setter is asked; his
+    # "non" refuses the removal.
+    removing = tool_message("household_remove", {"person": ALEX.display_name})
+    silent = send_and_wait(owner, judged("allow", removing))
+    expect(reply_text(silent)).to_have_text("Fake tool result: waiting_for_confirmation")
+    expect(confirmation_card(silent)).to_have_attribute(
+        "data-confirmation-status", "pending", timeout=T
+    )
+    declined = send_and_wait(owner, "non")
+    expect(reply_text(declined)).to_have_text("Fake decided: refused")
+    alex.goto(stack.base_url + "/chat")
+    expect(alex).to_have_url(re.compile(r"/chat$"))  # still in the household
+
+    # The judge reads the owner's words and asks him: a card; his "oui" removes Alex, whose
+    # session ends.
     asked = send_and_wait(owner, removing)
     expect(reply_text(asked)).to_have_text("Fake tool result: waiting_for_confirmation")
     removal = confirmation_card(asked)
     expect(removal).to_have_attribute("data-confirmation-status", "pending", timeout=T)
-    expect(removal).to_contain_text(t("confirmation.asked.rule.explicit_yes.yours", "en"))
-    expect(removal).to_contain_text(t("confirmation.hint.explicit", "en"))
-    plain = send_and_wait(owner, "oui")
-    expect(reply_text(plain)).to_have_text("Fake reply: oui")  # Domo answers; nothing decided
-    owner.reload()
-    expect(removal).to_have_attribute("data-confirmation-status", "pending", timeout=T)
-    alex.goto(stack.base_url + "/chat")
-    expect(alex).to_have_url(re.compile(r"/chat$"))  # still in the household
-
-    # "Je confirme": Alex is removed; his session ends.
-    confirmed = send_and_wait(owner, "je confirme")
+    expect(removal).to_contain_text(JUDGE_ASKS_A_YES)
+    confirmed = send_and_wait(owner, "oui")
     expect(reply_text(confirmed)).to_have_text(DECIDED)
     alex.goto(stack.base_url + "/chat")
     expect(alex).to_have_url(re.compile(r"/login$"))
 
-    # The owner brings him back for the scenarios that follow (no rule on that: a yes, the
-    # button), and Alex comes back with a new password.
+    # The owner brings him back for the scenarios that follow (the lock is on removing alone: at
+    # once), and Alex comes back with a new password. Then the owner lifts his lock.
     back = {"person": ALEX.display_name, "role": ALEX.role}
-    card = confirmation_card(send_and_wait(owner, tool_message("household_bring_back", back)))
-    expect(card).to_have_attribute("data-confirmation-status", "pending", timeout=T)
-    confirm_and_hear_back(owner, card)
+    brought = send_and_wait(owner, tool_message("household_bring_back", back))
     page = household.new_page()
-    page.goto(invitation_link(card, stack))
+    page.goto(invitation_link(brought, stack))
     become_the_member_again(page, ALEX_THIRD_PASSWORD)
     household.come_back(ALEX, page)
+    lifted = send_and_wait(owner, tool_message("lock_lift", {"id": lock_id}))
+    expect(reply_text(lifted)).to_have_text("Fake tool result: done")
+    ended = f"SELECT ended_at IS NOT NULL FROM access_locks WHERE id = '{lock_id}'"
+    assert database_text(stack, ended) == "t"
 
 
 def model_calls(stack: StackInfo) -> int:
@@ -1118,8 +1024,9 @@ def test_a_button_wakes_domo_who_stays_silent_after_a_no_and_answers_after_a_yes
     owner = household.owner
     eve = {"display_name": "Eve", "role": "adult"}
 
+    # What the owner asks goes at once: Domo asks a yes first, so that there is a button.
     # A no, by the button: Domo is woken and has nothing to add; nothing appears, then or later.
-    card = confirmation_card(send_and_wait(owner, tool_message("household_invite", eve)))
+    card = confirmation_card(send_and_wait(owner, asking_first("household_invite", eve)))
     expect(card).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     before = assistant_replies(owner).count()
     asked_the_model = model_calls(household.stack)
@@ -1129,13 +1036,13 @@ def test_a_button_wakes_domo_who_stays_silent_after_a_no_and_answers_after_a_yes
     assert model_calls(household.stack) > asked_the_model
 
     # A yes, by the button: a bubble appears in the open page, which is not reloaded.
-    card = confirmation_card(send_and_wait(owner, tool_message("household_invite", eve)))
+    card = confirmation_card(send_and_wait(owner, asking_first("household_invite", eve)))
     reply = confirm_and_hear_back(owner, card)
     expect(reply_text(reply)).not_to_have_text(t("confirmation.reply.executed", "en"))
 
     # A yes said in words: it is Domo's answer that shows, not the sentence made in advance.
     fay = {"display_name": "Fay", "role": "adult"}
-    asked = send_and_wait(owner, tool_message("household_invite", fay))
+    asked = send_and_wait(owner, asking_first("household_invite", fay))
     expect(confirmation_card(asked)).to_have_attribute(
         "data-confirmation-status", "pending", timeout=T
     )
@@ -1153,26 +1060,26 @@ def test_the_owner_keeps_a_list_of_successors_that_an_adult_cannot_see(household
     paper = t("successors.access.paper_code", "en")
     brother = "mon frère"
 
-    # Justine joins the household, as an adult.
+    # Justine joins the household, as an adult (the owner's invitation goes at once).
     invitation = {"display_name": JUSTINE.display_name, "role": JUSTINE.role}
-    invite = confirmation_card(send_and_wait(owner, tool_message("household_invite", invitation)))
-    confirm_and_hear_back(owner, invite)
+    invite = send_and_wait(owner, tool_message("household_invite", invitation))
     household.join(JUSTINE, invitation_link(invite, stack))
 
     # The list: Justine first, then Paul, who is outside the household and whose door is opened
-    # with a code kept on paper (another Paul than the guest invited in scenario 8). The judge
-    # asks a firm yes of it here (nothing asks one by default): a plain yes leaves it
+    # with a code kept on paper (another Paul than the guest invited in scenario 8). Domo asks
+    # a firm yes of it first (the owner's own act would go at once): a plain yes leaves it
     # waiting; the card shows the list before and after; the explicit yes changes it.
     places = [
         {"person": JUSTINE.display_name},
         {"name": "Paul", "relation": brother, "access": "paper_code"},
     ]
-    setting = judged(FIRM, tool_message("successors_set", {"successors": places}))
+    listing = {"successors": places}
+    setting = asking_first("successors_set", listing, ask="explicit_yes", reason=BIG_STEP)
     asked = send_and_wait(owner, setting)
-    expect(reply_text(asked)).to_have_text("Fake tool result: waiting_for_confirmation")
+    expect(reply_text(asked)).to_have_text(ASKED_FIRST_SAID)
     request = confirmation_card(asked)
     expect(request).to_have_attribute("data-confirmation-status", "pending", timeout=T)
-    expect(request).to_contain_text(JUDGE_ASKS_A_FIRM_YES)
+    expect(request).to_contain_text(DOMO_ASKS_A_FIRM_YES)
     expect(request.locator(".confirmation-successors-before")).to_have_text(
         t("confirmation.successors.before", "en", list=t("successors.none", "en"))
     )
@@ -1197,13 +1104,13 @@ def test_the_owner_keeps_a_list_of_successors_that_an_adult_cannot_see(household
     assert database_text(stack, in_order) == f"{JUSTINE.display_name},Paul"
 
     # An adult asks for the list: refused. (Domo does not even offer him the tool; the fake model
-    # calls it all the same and the barrier refuses.)
+    # calls it all the same and the base refuses: it is the owner's alone.)
     seen_by_alex = send_and_wait(alex, tool_message("successors_show", {}))
     expect(reply_text(seen_by_alex)).to_have_text("Fake tool result: refused")
     expect(seen_by_alex.locator(".action-card")).to_have_attribute("data-action-status", "refused")
 
-    # The owner says that Justine died: the judge lets it through, it is noted at once, with no
-    # yes, and Paul comes first.
+    # The owner says that Justine died: it cannot be undone and he was not told, so the judge
+    # reads it, and lets it through: it is noted at once, with no yes, and Paul comes first.
     died = send_and_wait(
         owner, judged("do", tool_message("successors_note_death", {"name": JUSTINE.display_name}))
     )
@@ -1227,10 +1134,11 @@ def test_the_owner_keeps_a_list_of_successors_that_an_adult_cannot_see(household
     # same function by the owner's tool, by his context and by the card of a change of the list,
     # which shows the list as it is now ("Before"): there the living are numbered, and Justine is
     # not. (The fake model tells Domo's tool result by its status only, so the card is what a
-    # test can read.) The owner asks for the same list again, reads the card, and says no.
+    # test can read.) The owner asks for the same list again, Domo asks a yes first, the owner
+    # reads the card, and says no.
     stored_ranks = "SELECT string_agg(rank::text, ',' ORDER BY rank) FROM successors"
     assert database_text(stack, stored_ranks) == "1,2"
-    reading = send_and_wait(owner, tool_message("successors_set", {"successors": places}))
+    reading = send_and_wait(owner, asking_first("successors_set", listing))
     request = confirmation_card(reading)
     expect(request).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     # A day as the page says it, in English (``Nov 10, 2026``).
@@ -1264,21 +1172,18 @@ def test_a_chain_stopped_after_a_button_keeps_its_first_step_and_wakes_domo(
         },
         {"tool": "household_cancel_invitation", "arguments": {"display_name": "Dana"}},
     ]
-    asked = send_and_wait(owner, tool_message("do_in_order", {"steps": steps}))
-    expect(reply_text(asked)).to_have_text("Fake tool result: waiting_for_confirmation")
+    # The owner's chain would go at once: Domo asks a yes first, so that it waits for the button.
+    asked = send_and_wait(owner, asking_first("do_in_order", {"steps": steps}))
+    expect(reply_text(asked)).to_have_text(ASKED_FIRST_SAID)
     chain = confirmation_card(asked)
     expect(chain).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     expect(chain.locator(".confirmation-steps li")).to_have_count(2)
 
     # Before the button, the second step becomes impossible: the owner cancels Dana's invitation
-    # in words (the chain's card is not the one this reply shows, so "oui" answers this one).
+    # in words, at once.
     cancel = {"display_name": "Dana"}
-    cancelling = send_and_wait(owner, tool_message("household_cancel_invitation", cancel))
-    expect(confirmation_card(cancelling)).to_have_attribute(
-        "data-confirmation-status", "pending", timeout=T
-    )
-    cancelled = send_and_wait(owner, "oui")
-    expect(reply_text(cancelled)).to_have_text(DECIDED)
+    cancelled = send_and_wait(owner, tool_message("household_cancel_invitation", cancel))
+    expect(reply_text(cancelled)).to_have_text("Fake tool result: done")
 
     # Then the button of the chain: the first step is done, the second fails, the card says so,
     # and Domo, woken, is told (the fake says what became of it).
@@ -1355,26 +1260,27 @@ def test_the_owner_changes_a_chain_that_waits_for_a_yes(household: Household):
         ),
         step("note_leave", {"recipient": ALEX.display_name, "text": NOTE_OF_A_CHANGED_CHAIN}),
     ]
-    asked = send_and_wait(owner, tool_message("do_in_order", {"steps": two_days}))
+    asked = send_and_wait(owner, asking_first("do_in_order", {"steps": two_days}))
     chain = confirmation_card(asked)
     expect(chain).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     old_id = request_id(chain)
 
     # "Yes, but 5 days": the classifier reads a change, which lets Domo change this request in
-    # this turn, and he gives the whole chain back as he understood it.
+    # this turn, and he gives the whole chain back as he understood it, and asks again, not sure
+    # he did (the owner's change alone would run it at once).
     five_days = [
         step(
             "household_change_role", {"person": SAM.display_name, "role": "guest", "guest_days": 5}
         ),
         two_days[1],
     ]
-    change = {"request_id": old_id, "arguments": {"steps": five_days}, "ask_again": False}
+    change = {"request_id": old_id, "arguments": {"steps": five_days}, "ask_again": True}
     changed = send_and_wait(owner, tool_message("confirmation_amend", change))
     expect(reply_text(changed)).to_have_text("Fake tool result: done")
 
-    # The judge judges the changed chain, with what changed, and asks a yes of it (the words of
-    # the change do not give a yes the judge asks again): the changed chain is a new card, which
-    # replaces the old one, and a plain "oui" runs it.
+    # Domo asks a yes of the changed chain (the words of the change do not give a yes he asks
+    # again): the changed chain is a new card, which replaces the old one, and a plain "oui"
+    # runs it.
     new_id = database_text(stack, f"SELECT replaced_by FROM confirmations WHERE id = '{old_id}'")
     assert str(uuid.UUID(new_id)) == new_id
     owner.reload()
@@ -1382,7 +1288,8 @@ def test_the_owner_changes_a_chain_that_waits_for_a_yes(household: Household):
     again = changed.locator(f'.confirmation-card[data-confirmation-id="{new_id}"]')
     expect(again).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     expect(again.locator(".confirmation-steps li")).to_have_count(2)
-    expect(again).to_contain_text(JUDGE_ASKS_A_YES)
+    not_sure = t("confirmation.asked.domo.not_sure", "en")
+    expect(again).to_contain_text(t("confirmation.asked.domo.yes", "en", reason=not_sure))
     expect(again).to_contain_text(t("confirmation.hint.natural", "en"))
 
     confirmed = send_and_wait(owner, "oui")
@@ -1391,42 +1298,44 @@ def test_the_owner_changes_a_chain_that_waits_for_a_yes(household: Household):
     assert notes_to(stack, ALEX.display_name, NOTE_OF_A_CHANGED_CHAIN) == "1"
 
 
-def test_a_chain_is_judged_once_and_asks_what_the_judge_asks(household: Household):
-    """Scenario 11 of the spec: a chain is one request, one card and one verdict of the judge for
-    all its steps, and a step checked in its turn (its person changes with an earlier step) no
-    longer asks a yes of its own. A chain that hands the owner's role over asks nothing by default
-    (2026-11-15); when the judge asks a firm yes of it, it takes the button or "I confirm"."""
+def test_a_chain_is_one_request_and_asks_what_domo_asks(household: Household):
+    """Scenario 11 of the spec: a chain is one request, one card and one decision for all its
+    steps, and a step checked in its turn (its person changes with an earlier step) no longer asks
+    a yes of its own. When Domo asks a firm yes of a chain that hands the owner's role over, it
+    takes the button or "I confirm"."""
     owner, stack = household.owner, household.stack
     natural, explicit = t("confirmation.hint.natural", "en"), t("confirmation.hint.explicit", "en")
 
     # Fay's name is taken until her invitation (scenario 13) is cancelled, so inviting her again
-    # as a guest is checked in its turn: one card, the judge's yes, and a plain "oui" does it all.
+    # as a guest is checked in its turn: one card, the yes Domo asks first, and a plain "oui"
+    # does it all.
     fay = [
         step("household_cancel_invitation", {"display_name": "Fay"}),
         step("household_invite", {"display_name": "Fay", "role": "guest", "guest_days": 2}),
     ]
-    asked = send_and_wait(owner, tool_message("do_in_order", {"steps": fay}))
-    expect(reply_text(asked)).to_have_text("Fake tool result: waiting_for_confirmation")
+    asked = send_and_wait(owner, asking_first("do_in_order", {"steps": fay}))
+    expect(reply_text(asked)).to_have_text(ASKED_FIRST_SAID)
     chain = confirmation_card(asked)
     expect(chain).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     expect(chain.locator(".confirmation-steps li[data-checked-in-turn]")).to_have_count(1)
-    expect(chain).to_contain_text(JUDGE_ASKS_A_YES)
+    expect(chain).to_contain_text(DOMO_ASKS_A_YES)
     expect(chain).to_contain_text(natural)
     expect(reply_text(send_and_wait(owner, "oui"))).to_have_text(DECIDED)
     assert open_invitations(stack, "Fay", "adult") == "0"
     assert open_invitations(stack, "Fay", "guest") == "1"
 
-    # The hand-over of the owner's role: the judge asks a firm yes of the chain, so it takes "I
-    # confirm" (a plain "oui" leaves it waiting). It waits for Gil to join; Domo
-    # drops it, and Gil's invitation stays.
+    # The hand-over of the owner's role: Domo asks a firm yes of the chain, so it takes "I
+    # confirm" (a plain "oui" leaves it waiting). It waits for Gil to join; Domo drops it, and
+    # Gil's invitation stays.
     gil = [
         step("household_invite", {"display_name": "Gil", "role": "adult"}),
         step("household_transfer_ownership", {"person": "Gil"}, after_arrival_of="Gil"),
     ]
-    held = send_and_wait(owner, judged(FIRM, tool_message("do_in_order", {"steps": gil})))
+    firm = asking_first("do_in_order", {"steps": gil}, ask="explicit_yes", reason=BIG_STEP)
+    held = send_and_wait(owner, firm)
     waiting = confirmation_card(held)
     expect(waiting).to_have_attribute("data-confirmation-status", "pending", timeout=T)
-    expect(waiting).to_contain_text(JUDGE_ASKS_A_FIRM_YES)
+    expect(waiting).to_contain_text(DOMO_ASKS_A_FIRM_YES)
     expect(waiting).to_contain_text(explicit)
     expect(reply_text(send_and_wait(owner, "oui"))).to_have_text("Fake reply: oui")
     assert open_invitations(stack, "Gil", "adult") == "0"
@@ -1450,8 +1359,8 @@ def test_a_chain_is_judged_once_and_asks_what_the_judge_asks(household: Househol
 def test_a_chain_waits_for_someone_to_join_and_goes_on_by_itself(household: Household):
     owner, stack = household.owner, household.stack
 
-    # "Invite Hal as an adult, and leave him a welcome once he is here": the judge asks a yes of
-    # the chain, "oui", the invitation is made and the chain pauses.
+    # "Invite Hal as an adult, and leave him a welcome once he is here": Domo asks a yes of the
+    # chain first, "oui", the invitation is made and the chain pauses.
     hal = [
         step("household_invite", {"display_name": HAL.display_name, "role": HAL.role}),
         step(
@@ -1460,7 +1369,7 @@ def test_a_chain_waits_for_someone_to_join_and_goes_on_by_itself(household: Hous
             after_arrival_of=HAL.display_name,
         ),
     ]
-    chain = confirmation_card(send_and_wait(owner, tool_message("do_in_order", {"steps": hal})))
+    chain = confirmation_card(send_and_wait(owner, asking_first("do_in_order", {"steps": hal})))
     expect(chain).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     expect(reply_text(send_and_wait(owner, "oui"))).to_have_text("Fake decided: paused")
 
@@ -1493,17 +1402,15 @@ def test_a_chain_waits_for_someone_to_join_and_goes_on_by_itself(household: Hous
         step("household_invite", {"display_name": "Ida", "role": "guest", "guest_days": 2}),
         step("note_leave", {"recipient": "Ida", "text": "x"}, after_arrival_of="Ida"),
     ]
-    stopped = confirmation_card(send_and_wait(owner, tool_message("do_in_order", {"steps": ida})))
+    stopped = confirmation_card(send_and_wait(owner, asking_first("do_in_order", {"steps": ida})))
     expect(stopped).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     expect(reply_text(send_and_wait(owner, "oui"))).to_have_text("Fake decided: paused")
+    # The owner cancels her invitation, at once. The bubble that answers it comes first, the
+    # wake's after it.
     cancel = {"display_name": "Ida"}
-    cancelling = send_and_wait(owner, tool_message("household_cancel_invitation", cancel))
-    expect(confirmation_card(cancelling)).to_have_attribute(
-        "data-confirmation-status", "pending", timeout=T
-    )
-    # The bubble that answers the "oui" comes first, the wake's after it.
     replies = assistant_replies(owner).count()
-    expect(reply_text(send_and_wait(owner, "oui"))).to_have_text(DECIDED)
+    cancelling = send_and_wait(owner, tool_message("household_cancel_invitation", cancel))
+    expect(reply_text(cancelling)).to_have_text("Fake tool result: done")
     heard = wait_for_a_new_reply(owner, replies + 1, timeout_ms=RESUME_MS)
     expect(reply_text(heard)).to_have_text("Fake decided: failed", timeout=T)
     owner.reload()
@@ -1519,15 +1426,14 @@ def test_domo_takes_up_the_failed_step_of_a_chain_again_with_a_change(household:
         step("household_invite", {"display_name": "Joy", "role": "adult"}),
         step("note_leave", {"recipient": ALEX.display_name, "text": NOTE_OF_A_RESUMED_CHAIN}),
     ]
-    chain = confirmation_card(send_and_wait(owner, tool_message("do_in_order", {"steps": joy})))
+    chain = confirmation_card(send_and_wait(owner, asking_first("do_in_order", {"steps": joy})))
     expect(chain).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     chain_id = request_id(chain)
 
-    # Before the button, Joy is invited in words: her name is taken.
+    # Before the button, Joy is invited in words, at once: her name is taken.
     joy_alone = {"display_name": "Joy", "role": "adult"}
-    invited = confirmation_card(send_and_wait(owner, tool_message("household_invite", joy_alone)))
-    expect(invited).to_have_attribute("data-confirmation-status", "pending", timeout=T)
-    expect(reply_text(send_and_wait(owner, "je confirme"))).to_have_text(DECIDED)
+    invited = send_and_wait(owner, tool_message("household_invite", joy_alone))
+    expect(reply_text(invited)).to_have_text("Fake tool result: done")
 
     # The button: the first step fails (the name is taken), and the rest is not done.
     confirm_and_hear_back(owner, chain, said="Fake decided: failed", status="failed")
@@ -1536,12 +1442,11 @@ def test_domo_takes_up_the_failed_step_of_a_chain_again_with_a_change(household:
     )
     assert notes_to(stack, ALEX.display_name, NOTE_OF_A_RESUMED_CHAIN) == "0"
 
-    # "Take it up again with Joy B": the failed step changed, then the rest. The judge, told the
-    # chain's history and what changed, asks a yes again: a new card.
+    # "Take it up again with Joy B": the failed step changed, then the rest. Domo asks a yes of
+    # the rest first: a new card.
     joy_b = [step("household_invite", {"display_name": "Joy B", "role": "adult"}), joy[1]]
     again = {"request_id": chain_id, "steps": joy_b}
-    taken_up = send_and_wait(owner, tool_message("chain_continue", again))
-    expect(reply_text(taken_up)).to_have_text("Fake tool result: done")
+    taken_up = send_and_wait(owner, asking_first("chain_continue", again))
     new_card = confirmation_card(taken_up)
     expect(new_card).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     confirm_and_hear_back(owner, new_card)
@@ -1554,18 +1459,17 @@ def test_domo_takes_up_the_failed_step_of_a_chain_again_with_a_change(household:
 
 def test_a_chain_with_two_links_leaves_each_behind_its_own_button(household: Household):
     owner, stack = household.owner, household.stack
-    # Sam is removed first, with the button that the owner's rule asks for (scenario 12).
-    removal = confirmation_card(
-        send_and_wait(owner, tool_message("household_remove", {"person": SAM.display_name}))
-    )
-    confirm_and_hear_back(owner, removal)
+    # Sam is removed first, at once (the owner's lock of scenario 12 was lifted).
+    removed = send_and_wait(owner, tool_message("household_remove", {"person": SAM.display_name}))
+    expect(reply_text(removed)).to_have_text("Fake tool result: done")
 
-    # "Bring Sam back as a child and invite Léa": one card, one yes, two links.
+    # "Bring Sam back as a child and invite a cousin of Dana": one card (Domo asks a yes first),
+    # one yes, two links.
     both = [
         step("household_bring_back", {"person": SAM.display_name, "role": "child"}),
-        step("household_invite", {"display_name": LEA, "role": "adult"}),
+        step("household_invite", {"display_name": COUSIN, "role": "adult"}),
     ]
-    chain = confirmation_card(send_and_wait(owner, tool_message("do_in_order", {"steps": both})))
+    chain = confirmation_card(send_and_wait(owner, asking_first("do_in_order", {"steps": both})))
     expect(chain).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     confirm_and_hear_back(owner, chain)
 
@@ -1576,8 +1480,8 @@ def test_a_chain_with_two_links_leaves_each_behind_its_own_button(household: Hou
     expect(chain.locator('[data-step="1"] [data-action="show-link"]')).to_have_count(1)
     expect(chain.locator('[data-step="2"] [data-action="show-link"]')).to_have_count(1)
     sam_link = show_link(chain, 1, stack)
-    lea_link = show_link(chain, 2, stack)
-    assert sam_link != lea_link
+    cousin_link = show_link(chain, 2, stack)
+    assert sam_link != cousin_link
 
     # Neither link is stored anywhere: no model ever had one.
     for table in (
@@ -1600,67 +1504,45 @@ def test_a_chain_with_two_links_leaves_each_behind_its_own_button(household: Hou
     assert database_text(stack, role) == "child"
 
 
-def sam_may_invite_with_an_adults_yes(sam_id: str) -> dict[str, Any]:
-    """The draft the fake rights writer makes of ``SAM_RIGHTS_WORDS``: a right of Sam himself for
-    ``household.invite``, each invitation of his waiting for an adult's yes, and an example that
-    shows it (Sam invites Tom, a guest, for 7 days: it waits for an adult)."""
-    return {
-        "changes": [
-            {
-                "person_id": sam_id,
-                "action_type": "household.invite",
-                "access": "allow",
-                "approver": "adult",
-                "summary": SAM_RIGHTS_WORDS,
-            }
-        ],
-        "examples": [
-            {
-                "person_id": sam_id,
-                "action_type": "household.invite",
-                "facts": {
-                    "role": "guest",
-                    "days": 7,
-                    "no_end": False,
-                    "display_name": "Tom",
-                    "owner_first": False,
-                },
-                "expected": "asks_an_adult",
-            }
-        ],
-    }
-
-
 def test_an_adult_says_yes_with_a_change_to_a_childs_request_in_their_own_chat(
     household: Household,
 ):
-    owner, alex, stack = household.owner, household.page_of(ALEX), household.stack
+    alex, stack = household.page_of(ALEX), household.stack
     sam = household.page_of(SAM)
 
-    # The owner lets Sam invite, with an adult's yes (applying rights takes his yes).
-    sam_id = person_id_of(owner, stack, SAM)
-    draft_id = propose_rights(
-        owner, stack, SAM_RIGHTS_WORDS, sam_may_invite_with_an_adults_yes(sam_id)
-    )
-    apply = confirmation_card(
-        send_and_wait(owner, tool_message("rights_apply", {"draft": draft_id}))
-    )
-    expect(apply.locator(".confirmation-rights li")).to_have_text([SAM_RIGHTS_WORDS], timeout=T)
-    expect(reply_text(send_and_wait(owner, "oui"))).to_have_text(DECIDED)
+    # Alex asks to be asked first before Sam invites anyone: an "ask me first" lock of an adult on
+    # a child, which the judge lets through (writing access is in no bundle).
+    lock = {
+        "person": SAM.display_name,
+        "action": "household.invite",
+        "ask_me_first": True,
+        "reason": "Alex wants to be asked before Sam invites someone.",
+    }
+    locked = send_and_wait(alex, judged("do", tool_message("lock_set", lock)))
+    expect(reply_text(locked)).to_have_text("Fake tool result: done")
 
-    # Sam invites Tom for 7 days: the judge lets it through, and it waits for an adult all the
-    # same (the right says so).
+    # Sam invites Tom for 7 days: the judge lets it through, and it waits for Alex's yes all the
+    # same (his lock says so), in Alex's own conversation (``conversation.execution._waits``, the
+    # person concerned): Sam's reply shows only a line that it waits for Alex, no request card.
     tom = {"display_name": "Tom", "role": "guest", "guest_days": 7}
     asked = send_and_wait(sam, judged("do", tool_message("household_invite", tom)))
     expect(reply_text(asked)).to_have_text("Fake tool result: waiting_for_confirmation")
-    request = confirmation_card(asked)
-    expect(request.locator(".action-text")).to_have_text(t("action.card.waiting.adult", "en"))
-    rid = request_id(request)
+    expect(confirmation_card(asked)).to_have_count(0)
+    waiting = asked.locator(".action-card")
+    expect(waiting.locator(".action-text")).to_have_text(
+        t("action.card.waiting.concerned", "en", name=ALEX.display_name), timeout=T
+    )
+    rid = database_text(
+        stack,
+        "SELECT id FROM confirmations WHERE tool_name = 'household_invite' "
+        "AND arguments->>'display_name' = 'Tom' AND status = 'pending'",
+    )
+    assert str(uuid.UUID(rid)) == rid
 
-    # Alex has Domo show it in his own chat, then says "yes, but 3 days, not more". The judge
-    # judges the changed invitation for Sam, with Sam's words (never Alex's), and lets it through
-    # again: Alex's change is the adult's yes, so the changed invitation is made at once, and what
-    # he said is noted for Sam.
+    # Alex has Domo show it in his own chat, then says "yes, but 3 days, not more". The changed
+    # invitation is decided again for Sam: Alex's lock asks his yes again, a plain yes of a rule,
+    # which his change gives, so the changed invitation is made at once, and what he said is
+    # noted for Sam.
     shown = send_and_wait(alex, tool_message("confirmation_remind", {"request_id": rid}))
     expect(reply_text(shown)).to_have_text("Fake tool result: done")
     before = assistant_replies(sam).count()
@@ -1679,23 +1561,32 @@ def test_an_adult_says_yes_with_a_change_to_a_childs_request_in_their_own_chat(
     noted = f"SELECT approver_note FROM confirmations WHERE id = '{rid}'"
     assert database_text(stack, noted) == FIRM_NOTE
 
-    # Sam's open page hears from Domo, woken in his conversation. The link is Sam's to show, on
-    # his card, and nowhere on Alex's page.
+    # Sam's open page hears from Domo, woken in his conversation. The link is nowhere on Alex's
+    # page. (Sam's reply holds no card of the request, so no page shows him the link's button:
+    # a finding for whoever owns ruling R24, not checked here.)
     heard = wait_for_a_new_reply(sam, before)
     expect(reply_text(heard)).to_have_text(DECIDED, timeout=T)
-    sam.reload()
-    expect(request).to_have_attribute("data-confirmation-status", "executed", timeout=T)
-    expect(request.locator("[data-action=show-link]")).to_have_count(1)
     alex.reload()
     expect(changed).to_be_visible(timeout=T)
     on_alex_page = alex.locator(f'[data-confirmation-id="{rid}"] [data-action=show-link]')
     expect(on_alex_page).to_have_count(0)
     expect(changed.locator("[data-action=show-link]")).to_have_count(0)
 
+    # Alex lifts his lock: Sam's next requests go to the judge again.
+    lock_id = database_text(
+        stack,
+        "SELECT l.id FROM access_locks l JOIN persons p ON p.id = l.person_id "
+        f"WHERE p.display_name = '{SAM.display_name}' AND l.ask_first_of IS NOT NULL "
+        "AND l.ended_at IS NULL",
+    )
+    lifted = send_and_wait(alex, judged("do", tool_message("lock_lift", {"id": lock_id})))
+    expect(reply_text(lifted)).to_have_text("Fake tool result: done")
+
 
 def test_a_child_drops_their_request_that_waits_for_an_adult(household: Household):
     sam, stack = household.page_of(SAM), household.stack
     uma = {"display_name": "Uma", "role": "guest", "guest_days": 7}
+    # The judge asks a yes (the fake's default): a child's request waits for any adult.
     request = confirmation_card(send_and_wait(sam, tool_message("household_invite", uma)))
     expect(request).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     expect(request.locator(".action-text")).to_have_text(t("action.card.waiting.adult", "en"))
@@ -1714,39 +1605,35 @@ def test_a_stay_a_death_undone_a_note_to_oneself_leaving_and_kept_notes(househol
     owner, alex, stack = household.owner, household.page_of(ALEX), household.stack
 
     # Ivy, a guest for 2 days, joins; then she stays 5 days from now after all.
+    # (The owner's acts go at once.)
     ivy_invitation = {"display_name": IVY.display_name, "role": IVY.role, "guest_days": 2}
-    invite = confirmation_card(
-        send_and_wait(owner, tool_message("household_invite", ivy_invitation))
-    )
-    confirm_and_hear_back(owner, invite)
+    invite = send_and_wait(owner, tool_message("household_invite", ivy_invitation))
     ivy = household.join(IVY, invitation_link(invite, stack))
     assert stay_ends_in(stack, IVY.display_name, 2)
     longer = {"person": IVY.display_name, "role": "guest", "guest_days": 5}
-    stay = confirmation_card(send_and_wait(owner, tool_message("household_change_role", longer)))
-    expect(stay).to_have_attribute("data-confirmation-status", "pending", timeout=T)
-    confirm_and_hear_back(owner, stay)
+    stay = send_and_wait(owner, tool_message("household_change_role", longer))
+    expect(reply_text(stay)).to_have_text("Fake tool result: done")
     assert stay_ends_in(stack, IVY.display_name, 5)
 
-    # "Justine is not dead": the judge asks a firm yes before putting her back (nothing asks one
-    # by default), so "oui" is not enough.
+    # "Justine is not dead": Domo asks a firm yes first before putting her back, so "oui" is not
+    # enough.
     deceased = (
         "SELECT s.deceased_at IS NOT NULL FROM successors s "
         f"JOIN persons p ON p.id = s.person_id WHERE p.display_name = '{JUSTINE.display_name}'"
     )
     assert database_text(stack, deceased) == "t"
     undo = {"name": JUSTINE.display_name}
-    undoing = confirmation_card(
-        send_and_wait(owner, judged(FIRM, tool_message("successors_undo_death", undo)))
-    )
+    firmly = asking_first("successors_undo_death", undo, ask="explicit_yes", reason=BIG_STEP)
+    undoing = confirmation_card(send_and_wait(owner, firmly))
     expect(undoing).to_contain_text(t("confirmation.hint.explicit", "en"), timeout=T)
     expect(reply_text(send_and_wait(owner, "oui"))).to_have_text("Fake reply: oui")
     assert database_text(stack, deceased) == "t"
     expect(reply_text(send_and_wait(owner, "je confirme"))).to_have_text(DECIDED)
     assert database_text(stack, deceased) == "f"
 
-    # Alex leaves himself a note, which the judge lets through: his own Domo shows it to him.
+    # Alex leaves himself a note, at once: his own Domo shows it to him.
     to_himself = {"recipient": ALEX.display_name, "text": NOTE_TO_ONESELF}
-    left = send_and_wait(alex, judged("do", tool_message("note_leave", to_himself)))
+    left = send_and_wait(alex, tool_message("note_leave", to_himself))
     expect(reply_text(left)).to_have_text("Fake tool result: done")
     mine = send_and_wait(
         alex, tool_message("note_show", {"note": note_id_of(stack, NOTE_TO_ONESELF)})
@@ -1758,27 +1645,25 @@ def test_a_stay_a_death_undone_a_note_to_oneself_leaving_and_kept_notes(househol
         timeout=T,
     )
 
-    # The owner leaves Ivy two notes, and keeps one of them a month (all three let through by the
-    # judge).
+    # The owner leaves Ivy two notes, and keeps one of them a month (all three at once).
     for text in (KEPT_NOTE, ERASED_NOTE):
         note = {"recipient": IVY.display_name, "text": text}
-        left = send_and_wait(owner, judged("do", tool_message("note_leave", note)))
+        left = send_and_wait(owner, tool_message("note_leave", note))
         expect(reply_text(left)).to_have_text("Fake tool result: done")
     kept_id = database_text(stack, f"SELECT id FROM notes WHERE text = '{KEPT_NOTE}'")
     in_a_month = database_text(stack, "SELECT (current_date + 30)::text")
     keep = {"note": kept_id, "until": in_a_month}
-    kept = send_and_wait(owner, judged("do", tool_message("note_keep", keep)))
+    kept = send_and_wait(owner, tool_message("note_keep", keep))
     expect(reply_text(kept)).to_have_text("Fake tool result: done")
 
-    # Ivy leaves the household herself (the judge asks her yes): her page shows Domo's last
-    # words, and her next page is the sign-in. Her session ends as she leaves: the next ask of her
+    # Ivy leaves the household herself, at once (her own act): her page shows Domo's last words,
+    # and her next page is the sign-in. Her session ends as she leaves: the next ask of her
     # window "To approve" (every 15 seconds, an htmx request, answered 401 with the way to the
     # sign-in) would take her page there at once, perhaps before those words are read. The window
     # is taken out of her page first, so that nothing asks for her until she opens a page.
-    leaving = confirmation_card(send_and_wait(ivy, tool_message("household_leave", {})))
-    expect(leaving).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     ivy.locator("#approvals").evaluate("zone => zone.remove()")
-    expect(reply_text(send_and_wait(ivy, "oui"))).to_have_text(DECIDED)
+    left_herself = send_and_wait(ivy, tool_message("household_leave", {}))
+    expect(reply_text(left_herself)).to_have_text("Fake tool result: done")
     ivy.goto(stack.base_url + "/chat")
     expect(ivy).to_have_url(re.compile(r"/login$"))
     # Two passes of the upkeep later (every 5 seconds here), the note that was not kept is
@@ -1787,10 +1672,18 @@ def test_a_stay_a_death_undone_a_note_to_oneself_leaving_and_kept_notes(househol
     assert notes_to(stack, IVY.display_name, ERASED_NOTE) == "0"
     assert notes_to(stack, IVY.display_name, KEPT_NOTE) == "1"
 
-    # Removing someone else stays the owner's: Alex is refused.
-    refused = send_and_wait(alex, tool_message("household_remove", {"person": SAM.display_name}))
-    expect(reply_text(refused)).to_have_text("Fake tool result: refused")
-    expect(refused.locator(".action-card")).to_have_attribute("data-action-status", "refused")
+    # Removing someone is the house's: Alex's removal of Sam goes to the judge, who asks, and it
+    # waits for the owner's yes. Alex drops it.
+    asked = send_and_wait(alex, tool_message("household_remove", {"person": SAM.display_name}))
+    expect(reply_text(asked)).to_have_text("Fake tool result: waiting_for_confirmation")
+    removal = confirmation_card(asked)
+    expect(removal.locator(".action-text")).to_have_text(t("action.card.waiting.owner", "en"))
+    dropped = send_and_wait(
+        alex, tool_message("confirmation_expire", {"request_id": request_id(removal)})
+    )
+    expect(reply_text(dropped)).to_have_text("Fake tool result: done")
+    alex.reload()
+    expect(removal).to_have_attribute("data-confirmation-status", "expired", timeout=T)
 
 
 def approvals_zone_asks(page: Page) -> int:
@@ -1828,9 +1721,10 @@ def test_an_adult_s_yes_for_a_child_is_weighed_before_it_runs(household: Househo
         household.stack,
     )
 
-    # Sam invites someone the weighing sends to the owner.
+    # Sam invites someone the weighing sends to the owner: the judge asks, and it waits for any
+    # adult.
     first = {"display_name": WEIGHING_OWNER_MARKER, "role": "guest", "guest_days": 2}
-    asked = send_and_wait(sam, judged("do", tool_message("household_invite", first)))
+    asked = send_and_wait(sam, tool_message("household_invite", first))
     expect(reply_text(asked)).to_have_text("Fake tool result: waiting_for_confirmation")
     # The owner's yes below wakes Domo in Sam's conversation; his open page finds that reply by
     # asking every few seconds. It is waited for before Sam writes again, or it would be counted
@@ -1861,7 +1755,7 @@ def test_an_adult_s_yes_for_a_child_is_weighed_before_it_runs(household: Househo
 
     # Sam invites someone the weighing declines: Alex's yes ends it refused, with the reason.
     second = {"display_name": WEIGHING_DECLINE_MARKER, "role": "guest", "guest_days": 2}
-    send_and_wait(sam, judged("do", tool_message("household_invite", second)))
+    send_and_wait(sam, tool_message("household_invite", second))
     alex.reload()
     waiting = alex.locator("#approvals .confirmation-card")
     expect(waiting).to_have_count(1, timeout=T)
@@ -1875,18 +1769,17 @@ def test_an_adult_s_yes_for_a_child_is_weighed_before_it_runs(household: Househo
     ).to_contain_text(WEIGHING_DECLINE_REASON, timeout=T)
 
 
-def test_a_child_waits_for_an_adult_whatever_the_judge_says(household: Household):
-    """Scenario 3 of the spec: what a child asks an adult for waits for an adult, whatever the
-    judge says; its verdict only says how that adult says yes. Sam may invite with an adult's
-    yes (scenario 21): the judge asks a proof, so the adult who answers proves it is them, in
-    their window "To approve", which reloads itself every 15 seconds and must not take away the
-    password being typed (``passkeys.js`` holds it back). Then Sam asks to leave, the judge lets
-    it through, and it waits for an adult all the same: the owner says yes."""
+def test_an_adult_proves_it_is_them_for_a_childs_request(household: Household):
+    """Scenario 3 of the spec, since step 3: a child's request the judge asks a yes of waits for
+    any adult, and what Domo asks more is asked of that adult: Domo asks a proof of Sam's
+    invitation, so the adult who answers proves it is them, in their window "To approve", which
+    reloads itself every 15 seconds and must not take away the password being typed
+    (``passkeys.js`` holds it back). Then Sam leaves: his own act, at once."""
     owner, sam, stack = household.owner, household.page_of(SAM), household.stack
 
     vic = {"display_name": "Vic", "role": "guest", "guest_days": 2}
-    asked = send_and_wait(sam, judged("proof: x", tool_message("household_invite", vic)))
-    expect(reply_text(asked)).to_have_text("Fake tool result: waiting_for_confirmation")
+    asked = send_and_wait(sam, asking_first("household_invite", vic, ask="proof", reason="x"))
+    expect(reply_text(asked)).to_have_text(ASKED_FIRST_SAID)
     request = confirmation_card(asked)
     expect(request.locator(".action-text")).to_have_text(
         t("action.card.waiting.adult", "en"), timeout=T
@@ -1926,20 +1819,12 @@ def test_a_child_waits_for_an_adult_whatever_the_judge_says(household: Household
     expect(reply_text(heard)).to_have_text(DECIDED, timeout=T)
     assert open_invitations(stack, "Vic", "guest") == "1"
 
-    # Sam asks to leave: the judge lets it through, and it waits for an adult all the same.
-    leaving = send_and_wait(sam, judged("do", tool_message("household_leave", {})))
-    expect(reply_text(leaving)).to_have_text("Fake tool result: waiting_for_confirmation")
-    request = confirmation_card(leaving)
-    expect(request).to_have_attribute("data-confirmation-status", "pending", timeout=T)
-    expect(request.locator(".action-text")).to_have_text(t("action.card.waiting.adult", "en"))
-    expect(request.locator("[data-action=confirm]")).to_have_count(0)
-
-    # The owner approves it from "To approve": Sam has left, his next page is the sign-in.
-    owner.reload()
-    waiting = owner.locator("#approvals .confirmation-card")
-    expect(waiting).to_have_count(1, timeout=T)
-    expect(waiting).to_contain_text(t("confirmation.hint.approver", "en"))
-    confirm_with_the_button(waiting)
+    # Sam leaves: his own act, which changes nothing for anyone else, at once (no fixed
+    # protection of a child: ruling of 2026-12-06). His window "To approve" is taken out of his
+    # page first, as Ivy's was (scenario 23). His next page is the sign-in.
+    sam.locator("#approvals").evaluate_all("zones => zones.forEach((zone) => zone.remove())")
+    left = send_and_wait(sam, tool_message("household_leave", {}))
+    expect(reply_text(left)).to_have_text("Fake tool result: done")
     sam.goto(stack.base_url + "/chat")
     expect(sam).to_have_url(re.compile(r"/login$"))
 
@@ -1949,15 +1834,15 @@ def test_the_owner_leaves_in_one_sentence(household: Household):
     old_owner_id = person_id_of(owner, stack, OWNER)
     alex_id = person_id_of(owner, stack, ALEX)
 
-    # "Give my role to Alex and remove me": one card with two steps, and one yes. The judge asks
-    # a firm one here (nothing asks it by default; the owner's own rule on removing someone,
-    # scenario 12, asks as much): a plain "oui" leaves it waiting.
+    # "Give my role to Alex and remove me": one card with two steps, and one yes. Domo asks a
+    # firm one here: a plain "oui" leaves it waiting.
     steps = [
         {"tool": "household_transfer_ownership", "arguments": {"person": ALEX.display_name}},
         {"tool": "household_remove", "arguments": {"person": OWNER_DISPLAY_NAME}},
     ]
-    asked = send_and_wait(owner, judged(FIRM, tool_message("do_in_order", {"steps": steps})))
-    expect(reply_text(asked)).to_have_text("Fake tool result: waiting_for_confirmation")
+    firm = asking_first("do_in_order", {"steps": steps}, ask="explicit_yes", reason=BIG_STEP)
+    asked = send_and_wait(owner, firm)
+    expect(reply_text(asked)).to_have_text(ASKED_FIRST_SAID)
     chain = confirmation_card(asked)
     expect(chain).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     expect(chain.locator(".confirmation-steps li")).to_have_count(2)
@@ -2009,8 +1894,9 @@ def test_a_chain_hands_the_role_over_once_the_invited_person_has_joined(househol
     alex, stack = household.page_of(ALEX), household.stack
     alex.goto(stack.base_url + "/chat")
 
-    # "Invite Kim as an adult and give her my role once she is here": the judge asks a yes of
-    # the chain, Alex gives it, the invitation is made, and the chain pauses.
+    # "Invite Kim as an adult and give her my role once she is here": a yes is asked of the
+    # chain (by Domo, and by the judge for what cannot be undone), Alex gives it, the invitation
+    # is made, and the chain pauses.
     kim = [
         step("household_invite", {"display_name": KIM.display_name, "role": KIM.role}),
         step(
@@ -2019,7 +1905,7 @@ def test_a_chain_hands_the_role_over_once_the_invited_person_has_joined(househol
             after_arrival_of=KIM.display_name,
         ),
     ]
-    chain = confirmation_card(send_and_wait(alex, tool_message("do_in_order", {"steps": kim})))
+    chain = confirmation_card(send_and_wait(alex, asking_first("do_in_order", {"steps": kim})))
     expect(chain).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     expect(reply_text(send_and_wait(alex, "je confirme"))).to_have_text("Fake decided: paused")
     alex.reload()
@@ -2027,9 +1913,8 @@ def test_a_chain_hands_the_role_over_once_the_invited_person_has_joined(househol
     link = show_link(chain, 1, stack)
 
     # Kim joins: the chain goes on by itself, under the yes Alex gave it (he asked for it and
-    # was understood: nothing asks him again, since 2026-11-15, unless a rule of his own asks
-    # more than that yes gave). Domo, woken, says so in his open page: Kim is the owner, the
-    # only one.
+    # was understood: nothing asks him again). Domo, woken, says so in his open page: Kim is the
+    # owner, the only one.
     before = assistant_replies(alex).count()
     household.join(KIM, link)
     heard = wait_for_a_new_reply(alex, before, timeout_ms=RESUME_MS)
@@ -2042,66 +1927,23 @@ def test_a_chain_hands_the_role_over_once_the_invited_person_has_joined(househol
 # --- after the second hand-over (scenario 26): Kim is the owner -----------------------------------
 
 
-def test_the_owner_tells_domo_never_to_ask_her(household: Household):
-    """Spec 6.3 (scenarios 17 and 18), as it stands since 2026-11-15 (nothing is asked by default
-    any more: there is no yes to lift): the owner may tell Domo not to ask her before one of her
-    own actions, for herself only (never for a role, nor for everyone: it would pass to a later
-    owner). Kim, the owner now, says it for handing her role over, "not at all", then for applying
-    rights, "when Domo judges he understood her". Each is a change of rights, judged like any
-    other: the first waits for the yes the judge asks, the second is applied at once. With the
-    hand-over "not at all", the judge may still ask her a proof that it is her; rights the judge
-    lets through are applied at once; and the last hand-over, which the judge lets through, makes
-    Alex the owner with no card."""
+def test_the_owner_refuses_a_proof_gives_access_and_hands_her_role_over(household: Household):
+    """Kim, the owner now. Domo doubts it is her who asks to hand her role over and asks a proof
+    first: she refuses it, and Domo, woken, says nothing. She gives Alex back his access to invite
+    guests, 3 days at most: the owner's word, at once. Then the hand-over the judge lets through
+    (it cannot be undone: the judge reads it) makes Alex the owner, with no card."""
     kim, stack = household.page_of(KIM), household.stack
     kim.goto(stack.base_url + "/chat")
-    kim_id = person_id_of(kim, stack, KIM)
-    alex_id = person_id_of(kim, stack, ALEX)
-    hand_over = tool_message("household_transfer_ownership", {"person": ALEX.display_name})
+    handing = {"person": ALEX.display_name}
+    hand_over = tool_message("household_transfer_ownership", handing)
 
-    # "Never ask me again before handing my role over": the judge asks a yes of this change of
-    # rights (the fake judge's answer when the words do not say), and the card shows its example.
-    to_alex = {
-        "from": f"person:{kim_id}",
-        "to": f"person:{alex_id}",
-        "requester_role": "owner",
-        "to_role": "adult",
-        "to_has_account": True,
-        "to_child": False,
-    }
-    never = {
-        "changes": [
-            {
-                "person_id": kim_id,
-                "action_type": "household.transfer_ownership",
-                "ask": "never",
-                "summary": HAND_OVER_LIFT_WORDS,
-            }
-        ],
-        "examples": [
-            {
-                "person_id": kim_id,
-                "action_type": "household.transfer_ownership",
-                "facts": to_alex,
-                "expected": "domo_judges",
-            }
-        ],
-    }
-    draft_id = propose_rights(kim, stack, HAND_OVER_LIFT_WORDS, never)
-    applying = send_and_wait(kim, tool_message("rights_apply", {"draft": draft_id}))
-    expect(reply_text(applying)).to_have_text("Fake tool result: waiting_for_confirmation")
-    apply = confirmation_card(applying)
-    expect(apply).to_have_attribute("data-confirmation-status", "pending", timeout=T)
-    expect(apply).to_contain_text(JUDGE_ASKS_A_YES)
-    expect(apply.locator(".confirmation-examples li strong")).to_have_text(
-        [t("rights.example.outcome.domo_judges", "en")]
+    doubted = send_and_wait(
+        kim,
+        asking_first(
+            "household_transfer_ownership", handing, ask="proof", reason="not sure it is you"
+        ),
     )
-    expect(reply_text(send_and_wait(kim, "oui"))).to_have_text(DECIDED)
-
-    # The judge doubts it is Kim who asks to hand her role over: a proof, the one thing still
-    # asked of a hand-over she said "not at all" about. Nothing is handed over; she refuses it, and
-    # Domo, woken, says nothing.
-    doubted = send_and_wait(kim, judged("proof: not sure it is you", hand_over))
-    expect(reply_text(doubted)).to_have_text("Fake tool result: waiting_for_confirmation")
+    expect(reply_text(doubted)).to_have_text(ASKED_FIRST_SAID)
     proof = confirmation_card(doubted)
     expect(proof).to_have_attribute("data-confirmation-status", "pending", timeout=T)
     expect(proof).to_contain_text(
@@ -2114,48 +1956,17 @@ def test_the_owner_tells_domo_never_to_ask_her(household: Household):
     no_new_reply(kim, before)
     assert database_text(stack, OWNERS) == KIM.display_name
 
-    # "Do not wait for my yes on rights when you understood me": a change of rights too, which
-    # the judge lets through: it is applied at once, with no card (applying rights asks nothing
-    # by default).
-    when_understood = {
-        "changes": [
-            {
-                "person_id": kim_id,
-                "action_type": "rights.apply",
-                "ask": "judge",
-                "summary": RIGHTS_LIFT_WORDS,
-            }
-        ],
-        "examples": [
-            {
-                "person_id": kim_id,
-                "action_type": "rights.apply",
-                "facts": {},
-                "expected": "domo_judges",
-            }
-        ],
+    # The owner gives Alex back the access he lost when he was removed (scenario 11): at once.
+    given = {
+        "person": ALEX.display_name,
+        "action": "household.invite",
+        "their_words": RIGHTS_WORDS,
+        "reason": "The owner lets Alex invite guests again.",
     }
-    draft_id = propose_rights(kim, stack, RIGHTS_LIFT_WORDS, when_understood)
-    lifting = send_and_wait(kim, judged("do", tool_message("rights_apply", {"draft": draft_id})))
-    expect(reply_text(lifting)).to_have_text("Fake tool result: done")
-    expect(confirmation_card(lifting)).to_have_count(0)
-
-    # Rights the judge lets through are applied at once: Alex may invite guests again, 3 days
-    # at most (the right he had was paused when he came back).
-    draft_id = propose_rights(
-        kim, stack, RIGHTS_WORDS, alex_may_invite_guests_for_three_days(alex_id)
-    )
-    applied = send_and_wait(kim, judged("do", tool_message("rights_apply", {"draft": draft_id})))
-    expect(reply_text(applied)).to_have_text("Fake tool result: done")
-    expect(applied.locator(".action-card")).to_have_attribute(
-        "data-action-status", "done", timeout=T
-    )
-    expect(confirmation_card(applied)).to_have_count(0)
-    in_force = (
-        "SELECT count(*) FROM policy_rights WHERE action_type = 'household.invite' "
-        f"AND person_id = '{alex_id}' AND revoked_at IS NULL AND paused_at IS NULL"
-    )
-    assert database_text(stack, in_force) == "1"
+    granted = send_and_wait(kim, tool_message("access_give", given))
+    expect(reply_text(granted)).to_have_text("Fake tool result: done")
+    expect(confirmation_card(granted)).to_have_count(0)
+    assert own_grants_in_force(stack, ALEX.display_name, "household.invite") == "1"
 
     # And the hand-over the judge lets through is done at once, with no card: Alex is the owner.
     handed = send_and_wait(kim, judged("do", hand_over))

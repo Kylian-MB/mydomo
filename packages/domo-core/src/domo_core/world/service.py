@@ -2,7 +2,7 @@
 and a thing is found by its words (spec 3.5).
 
 The code bounds what a tool does: ``apply`` only ever writes rows of the tool it is given, and no
-field named in a row's ``locked`` is written by a source. Everything else is Domo's to judge:
+field named in a row's ``pinned`` is written by a source. Everything else is Domo's to judge:
 nothing here refuses a correction."""
 
 import json
@@ -15,6 +15,9 @@ from typing import Any, Final, Literal, cast
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domo_core.access.marks import DANGERS, WHY_MOST, Danger, kind_loosens_the_start
+from domo_core.access.marks import by_hand as kind_by_hand
+from domo_core.access.marks import danger as kind_danger
 from domo_core.accounts.models import Person
 from domo_core.madetools.models import MadeTool
 from domo_core.world.match import folded, matches, words_of
@@ -100,20 +103,20 @@ class Applied:
 
 
 # Whose a name of the world is: the source's, as a system of the house wrote it (outside words), or
-# the household's, as a person or Domo gave it (a correction, ``locked``).
+# the household's, as a person or Domo gave it (a correction, ``pinned``).
 type NamedBy = Literal["source", "household"]
 
 
 def place_named_by(row: Place) -> NamedBy:
     """Whose ``row``'s name is: the household's when nobody's tool made the place, or somebody
     renamed it; the source's otherwise."""
-    return "household" if row.tool_id is None or "name" in row.locked else "source"
+    return "household" if row.tool_id is None or "name" in row.pinned else "source"
 
 
 def thing_named_by(row: Thing) -> NamedBy:
     """Whose the name ``row`` is shown by is: the household's when somebody named it (a sync never
     writes it again), the source's otherwise."""
-    return "household" if "name" in row.locked else "source"
+    return "household" if "name" in row.pinned else "source"
 
 
 @dataclass(frozen=True)
@@ -238,7 +241,7 @@ async def apply(
     now: datetime,
 ) -> Applied:
     """Puts what a tool saw in the world. It only writes rows of ``tool_id``, by ``(tool_id,
-    source_id)``; a field named in a row's ``locked`` is never written; a state only moves
+    source_id)``; a field named in a row's ``pinned`` is never written; a state only moves
     forward in time, from a moment ``AHEAD_AT_MOST`` past ``now`` at most."""
     latest = now + AHEAD_AT_MOST
     things = [
@@ -277,11 +280,11 @@ async def _upsert_places(
         row = rows.get(place.source_id)
         if row is None:
             row = Place(
-                tool_id=tool_id, source_id=place.source_id, name=place.name, names=[], locked=[]
+                tool_id=tool_id, source_id=place.source_id, name=place.name, names=[], pinned=[]
             )
             session.add(row)
             rows[place.source_id] = row
-        if "name" not in row.locked:
+        if "name" not in row.pinned:
             row.name = place.name
         row.seen_at = now
         if row.gone_at is not None:
@@ -291,10 +294,39 @@ async def _upsert_places(
     for place in seen:
         row = rows[place.source_id]
         parent = rows.get(place.parent_source_id) if place.parent_source_id else None
-        if "parent" not in row.locked:
+        if "parent" not in row.pinned:
             row.parent_id = parent.id if parent is not None and parent is not row else None
     await session.flush()
     return rows
+
+
+async def kind_marks(session: AsyncSession, kinds: Iterable[str]) -> dict[str, str]:
+    """The marks the household gave whole kinds (``world_kinds.harms_or_opens``), by kind."""
+    wanted = set(kinds)
+    if not wanted:
+        return {}
+    rows = await session.execute(
+        select(WorldKind.kind, WorldKind.harms_or_opens).where(
+            WorldKind.kind.in_(wanted), WorldKind.harms_or_opens.is_not(None)
+        )
+    )
+    return {kind: cast(str, mark) for kind, mark in rows}
+
+
+def _loosens(row: Thing, kind: str, marks: dict[str, str]) -> bool:
+    """Whether a source calling the known thing ``row`` a ``kind`` would loosen what decides its
+    access (design of step 3, part 3.7: a person or the assistant corrects its marks, never a
+    tool): a smaller danger, or commanded by hand where it was not, by the kinds' marks (the
+    household's ``marks`` over the code's) where no one set the thing's own; the keys given on a
+    kind would follow it too."""
+    before = kind_danger(row.kind, row.harms_or_opens, marks.get(row.kind))
+    after = kind_danger(kind, row.harms_or_opens, marks.get(kind))
+    hand = kind_by_hand(kind, row.by_hand) and not kind_by_hand(row.kind, row.by_hand)
+    return (
+        DANGERS.index(after) < DANGERS.index(before)
+        or hand
+        or (before != "no" and kind != row.kind)
+    )
 
 
 async def _upsert_things(
@@ -308,23 +340,26 @@ async def _upsert_things(
         session, Thing, tool_id, (thing.source_id for thing in seen)
     )
     wanted_places = {t.place_source_id for t in seen if t.place_source_id} - place_rows.keys()
+    marks = await kind_marks(session, {t.kind for t in seen} | {row.kind for row in rows.values()})
     place_rows = {**place_rows, **await _rows_of_tool(session, Place, tool_id, wanted_places)}
     for thing in seen:
         row = rows.get(thing.source_id)
         if row is None:
             row = Thing(
-                tool_id=tool_id, source_id=thing.source_id, kind=thing.kind, names=[], locked=[]
+                tool_id=tool_id, source_id=thing.source_id, kind=thing.kind, names=[], pinned=[]
             )
             session.add(row)
             rows[thing.source_id] = row
-        locked = row.locked
-        if "name" not in locked and thing.name is not None:
+        pinned = row.pinned
+        if "name" not in pinned and thing.name is not None:
             row.name = thing.name
-        if "place" not in locked:
+        if "place" not in pinned:
             place = place_rows.get(thing.place_source_id) if thing.place_source_id else None
             row.place_id = place.id if place is not None else None
         row.source_name = thing.source_name
-        row.kind = thing.kind
+        # A known thing keeps its kind when the source's new one would loosen its access.
+        if not _loosens(row, thing.kind, marks):
+            row.kind = thing.kind
         row.can = list(thing.can)
         # A state only moves forward, on the source's clock when it gives its moment.
         at = now if thing.state_at is None else thing.state_at
@@ -773,8 +808,8 @@ def _names_kept(
 
 
 def _lock(row: Place | Thing, field: str) -> None:
-    if field not in row.locked:
-        row.locked = [*row.locked, field]
+    if field not in row.pinned:
+        row.pinned = [*row.pinned, field]
 
 
 async def _place_named(
@@ -803,7 +838,7 @@ async def _place_named(
             return row
     if not make:
         return None
-    row = Place(name=name.strip(), tool_id=None, names=[], locked=[], changed_at=now)
+    row = Place(name=name.strip(), tool_id=None, names=[], pinned=[], changed_at=now)
     session.add(row)
     await session.flush()
     return row
@@ -818,13 +853,18 @@ async def set_thing(
     drop_names: list[str] | None = None,
     place: str | None = None,
     owner: uuid.UUID | Literal["house"] | None = None,
+    by_hand: bool | Literal["kind"] | None = None,
+    danger: Danger | Literal["kind"] | None = None,
+    why: str | None = None,
     by: str,
     now: datetime,
 ) -> ThingSeen:
-    """Corrects a thing, given by its ``ref``: what is set is locked, so a later sync keeps it.
+    """Corrects a thing, given by its ``ref``: what is set is pinned, so a later sync keeps it.
     ``place`` is a place by name (made, as a place of no tool, when it does not exist); ``owner``
-    a person's id, or ``"house"``. ``by`` is who corrects (the caller's record: the world keeps
-    the correction, not the author)."""
+    a person's id, or ``"house"``; ``by_hand`` and ``danger`` its two marks (``access.marks``;
+    ``"kind"``: back to its kind's). ``by`` is who corrects (the caller's record: the world keeps
+    the correction, not the author). A tool never calls this: only a person or the assistant
+    corrects the world (``tools.world_tools``)."""
     tool_name, _, source_id = ref.partition(":")
     thing = (
         await session.execute(
@@ -853,6 +893,13 @@ async def set_thing(
     if owner is not None:
         thing.owner_person_id = None if owner == "house" else owner
         _lock(thing, "owner")
+    if by_hand is not None:
+        thing.by_hand = None if by_hand == "kind" else by_hand
+    if danger is not None:
+        # The words of why go with the mark they explain, never alone (review W3): a mark taken
+        # away or changed takes them too, the same mark again with none keeps them.
+        thing.danger_why = _why_kept(thing.harms_or_opens, thing.danger_why, danger, why)
+        thing.harms_or_opens = None if danger == "kind" else danger
     thing.changed_at = now
     await session.flush()
     [shown] = [
@@ -871,10 +918,12 @@ async def set_place(
     names: list[str] | None = None,
     drop_names: list[str] | None = None,
     parent: str | None = None,
+    owner: uuid.UUID | Literal["house"] | None = None,
     by: str,
     now: datetime,
 ) -> Place:
-    """Corrects a place, given by its name or identifier: what is set is locked."""
+    """Corrects a place, given by its name or identifier: what is set is pinned. ``owner``: whose
+    room it is, a person's id, or ``"house"`` (a common room)."""
     row = await _place_named(session, name_or_id, make=False, now=now)
     if row is None:
         raise NoSuchPlace(name_or_id)
@@ -889,9 +938,32 @@ async def set_place(
         assert above is not None
         row.parent_id = above.id if above.id != row.id else None
         _lock(row, "parent")
+    if owner is not None:
+        row.owner_person_id = None if owner == "house" else owner
     row.changed_at = now
     await session.flush()
     return row
+
+
+class StartNotLoosened(Exception):
+    """A whole kind of the code's starting list made less dangerous: it is loosened thing by thing
+    only (design of step 3, part 3.7)."""
+
+
+def _why(text: str | None) -> str | None:
+    return None if text is None or not text.strip() else text.strip()[:WHY_MOST]
+
+
+def _why_kept(
+    mark: str | None, kept: str | None, danger: Danger | Literal["kind"], why: str | None
+) -> str | None:
+    """The words of why after ``danger`` is set over ``mark``: none on no mark; the words given;
+    else those kept when the mark is the same."""
+    if danger in ("kind", "no"):
+        return None
+    if why is not None:
+        return _why(why)
+    return kept if mark == danger else None
 
 
 async def set_kind(
@@ -900,9 +972,16 @@ async def set_kind(
     names: list[str] | None,
     now: datetime,
     drop_names: list[str] | None = None,
+    *,
+    danger: Danger | Literal["kind"] | None = None,
+    why: str | None = None,
 ) -> WorldKind:
-    """The names people give a kind of thing (what a search for them finds): ``names`` added to
-    those it has, ``drop_names`` taken out."""
+    """What the household says of a kind of thing: the names people give it (what a search for
+    them finds), ``names`` added to those it has, ``drop_names`` taken out; its mark (``danger``,
+    over the code's: ``"kind"`` takes it away) and a few words of why. ``StartNotLoosened`` when
+    the mark would lower a kind of the code's starting list."""
+    if danger is not None and danger != "kind" and kind_loosens_the_start(kind, danger):
+        raise StartNotLoosened(kind)
     row = await session.get(WorldKind, kind)
     given = _names_kept([] if row is None else row.names, names, drop_names)
     if row is None:
@@ -910,6 +989,9 @@ async def set_kind(
         session.add(row)
     else:
         row.names, row.changed_at = given, now
+    if danger is not None:
+        row.danger_why = _why_kept(row.harms_or_opens, row.danger_why, danger, why)
+        row.harms_or_opens = None if danger == "kind" else danger
     await session.flush()
     return row
 

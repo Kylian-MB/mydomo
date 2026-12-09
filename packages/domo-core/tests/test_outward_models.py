@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 import pytest
 from alembic import command
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import NO_RISK, Risks
 from domo_core.migrate import alembic_config
 from domo_core.outward.literal import is_a_host, literal_zone, open_risks
 from domo_core.outward.models import (
@@ -18,7 +19,6 @@ from domo_core.outward.models import (
     ServiceAccount,
     account_ref,
 )
-from domo_core.policy.catalog import NO_RISK, Risks
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession

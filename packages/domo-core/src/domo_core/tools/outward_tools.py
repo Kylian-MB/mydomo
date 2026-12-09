@@ -24,9 +24,9 @@ barrier applies first. Neither kind is ever a step of a chain (``NeverAStep``, r
 either opens on a yes only when it is the owner's own on that very request.
 
 **Accounts** are the person's to give (spec 5.8: "who gives an account opens the form
-themselves"): ``account_ask`` is judged as the person of the turn (a child asks for an account of
-their own, a guest for none; a house account is given by the owner or an adult), and as Domo on
-his own. Its account is described for good when it is asked (its name, whose, its hosts and its
+themselves"): ``account_ask`` is judged as the person of the turn, with no fixed rule for a child
+or a guest (natural access and the judge decide, as for any act of theirs), and as Domo on his
+own. Its account is described for good when it is asked (its name, whose, its hosts and its
 place: ``outward.service.ask_account``), the form shows its name, its hosts and where it is placed
 (a text Domo writes, ``chat.account.purpose.<kind>``, with the giver's form texts,
 ``llm.provider_keys.KeyForm``), and the form's request is made from the row, never from what a model
@@ -48,7 +48,7 @@ owner's, all), and on his own the house's.
 Every act is audited, metadata only (``outward.address_opened``, ``outward.address_closed``,
 ``outward.account_asked``, ``outward.account_removed``, ``outward.account_shared``): the host, the
 port, the tool, the account's name, the kind of its place, for whom; never a value, a path, a form's
-token or its link. The barrier's decision is audited for every call (``policy.decision``).
+token or its link. What the judge said of a call is audited by access itself (``access.judge``).
 """
 
 import re
@@ -69,9 +69,16 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domo_core.accounts.actors import is_child, is_visiting
+from domo_core.access.actor import Actor, actor_label, domo_actor
+from domo_core.access.decide import Approver
+from domo_core.access.gate import gate_of
+from domo_core.accounts.actors import is_visiting
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import MADE_PREFIX, NET_OPEN_HOST
+from domo_core.actions.described import DescribedAction, FactValue
+from domo_core.actions.open_catalog import load_policy
 from domo_core.audit.log import append_audit
+from domo_core.confirmations.asks import Asked
 from domo_core.confirmations.models import Confirmation
 from domo_core.gatekeeper_client import GatekeeperError
 from domo_core.household.service import resolve_person
@@ -105,12 +112,6 @@ from domo_core.outward.service import (
 )
 from domo_core.outward.service import close_address as close_the_address
 from domo_core.people.owners_rules import owner_now, whose
-from domo_core.policy.actions import DescribedAction, FactValue
-from domo_core.policy.asks import Asked
-from domo_core.policy.catalog import MADE_PREFIX, NET_OPEN_HOST
-from domo_core.policy.open_catalog import load_policy
-from domo_core.policy.rights import Approver, load_rights
-from domo_core.policy.roles import Actor, actor_label, domo_actor
 from domo_core.tools.context import InvalidArguments, ToolContext, ToolOutcome, WaitsForAYes
 from domo_core.tools.notes import MAX_NOTE_LENGTH, note_text_from
 
@@ -167,13 +168,8 @@ _REMOVED_SINCE: Final = (
     "removed_by_owner: the owner removed this account since it was asked: call account_ask "
     "again, and it is weighed with that removal. Nothing was done"
 )
-_HOUSE_ACCOUNT: Final = (
-    "a house account is given by the owner or an adult: ask one of them, or ask for an account of "
-    'the person\'s own (for: "me"). Nothing was done'
-)
 _NO_GIVER: Final = (
-    "you act on your own: say who gives the account (giver), someone of the household who is not "
-    "a guest"
+    "you act on your own: say who gives the account (giver), someone of the household"
 )
 _GIVER_IS_THEM: Final = (
     "in someone's conversation the account is theirs to give: leave giver and note out (on your "
@@ -189,13 +185,7 @@ _NOT_A_STEP: Final = (
     "the same answer"
 )
 _NOTE_SECRET: Final = "the note looks like it holds a secret: none goes in a note. Nothing was done"
-_NOT_THEIR_OWN: Final = (
-    "a child removes an account of their own only, never the house's nor someone else's. Nothing "
-    "was done"
-)
-_GUEST_GIVES_NONE: Final = "a guest gives no account. Nothing was done"
 _NO_ACCOUNT: Final = "no account of this name is there for whom you said"
-_NOT_THEIRS: Final = "only whoever gave this account removes it, or the owner. Nothing was done"
 _NOBODY_S_OWN: Final = (
     'on your own, name the account by whose it is: for "house", or "person" with of'
 )
@@ -277,8 +267,8 @@ async def _tool_open_to_them(session: AsyncSession, ctx: ToolContext, tool: str 
     if tool is None or await tool_named(session, tool) is None:
         return
     policy = await load_policy(session)
-    rights = await load_rights(session)
-    if not rights.resolve(ctx.turn_subject, f"{MADE_PREFIX}{tool}", policy).allowed:
+    gate = await gate_of(session, ctx.turn_subject, policy, ctx.clock())
+    if not gate.open(f"{MADE_PREFIX}{tool}"):
         raise InvalidArguments("not_possible", _CLOSED_TOOL)
 
 
@@ -288,9 +278,10 @@ def _by(ctx: ToolContext) -> str:
 
 
 async def _domo_opens_the_host(session: AsyncSession, ctx: ToolContext) -> bool:
-    """Whether Domo's own rights give him ``net.open_host`` (a right of the owner's)."""
-    rights = await load_rights(session)
-    return rights.resolve(domo_actor(), NET_OPEN_HOST, ctx.policy).allowed
+    """Whether a grant gives Domo ``net.open_host`` now: the base keeps a port of the machine
+    from him until the owner gives it (``access.gate``)."""
+    gate = await gate_of(session, domo_actor(), ctx.policy, ctx.clock(), in_their_turn=False)
+    return gate.granted(NET_OPEN_HOST)
 
 
 async def _the_owner_s_yes(session: AsyncSession, ctx: ToolContext) -> uuid.UUID | None:
@@ -829,8 +820,8 @@ class _Ask:
 
 
 async def _giver(session: AsyncSession, ctx: ToolContext, given: _Ask) -> Person:
-    """Who gives the account: the person of the turn, or, on his own, whom Domo names (never a
-    guest); a house account only an owner's or an adult's."""
+    """Who gives the account: the person of the turn, or, on his own, whom Domo names; whether
+    they may give it, a house account included, is access's."""
     if ctx.on_his_own:
         if given.giver_name is None:
             raise InvalidArguments("invalid", _NO_GIVER)
@@ -841,12 +832,8 @@ async def _giver(session: AsyncSession, ctx: ToolContext, given: _Ask) -> Person
         if given.giver_name is not None or given.note is not None:
             raise InvalidArguments("invalid", _GIVER_IS_THEM)
         giver = ctx.person
-    # A guest gives none; someone of another role only passing by is the judge's to weigh (the
-    # owner's answer of 2026-11-27, "Domo juge": the case says where they stand).
-    if giver.role == "guest":
-        raise InvalidArguments("not_possible", _GUEST_GIVES_NONE)
-    if given.for_ == "house" and (giver.role not in ("owner", "adult") or is_child(giver)):
-        raise InvalidArguments("not_possible", _HOUSE_ACCOUNT)
+    # Who may give which account is access's (design of step 3, part 3.8, decision 0030): no
+    # fixed rule for a child or a guest here, their locks and the judge decide.
     return giver
 
 
@@ -934,8 +921,8 @@ class AccountAsk:
             "name, and template with {value}, as Bearer {value}), a user name and a password sent "
             "as Basic (kind basic), or put in the body of a login request (kind login: its path, "
             "encoding form or json, user_field and password_field). Describe it for good: its "
-            "name, whose it is (for: me, the account of whoever gives it; house, the household's, "
-            "which a child does not give), the hosts it is sent to and where it is placed; this "
+            "name, whose it is (for: me, the account of whoever gives it; house, the "
+            "household's), the hosts it is sent to and where it is placed; this "
             "never changes afterwards, and an account given again with other hosts is another "
             "account. The person types it in a safe form shown to them once: it goes from them "
             "straight into the encrypted vault, you never see it, so never ask for it in the "
@@ -1191,20 +1178,18 @@ async def _account_named(
 
 
 async def _removable(session: AsyncSession, ctx: ToolContext, given: _Whose) -> ServiceAccount:
-    """The account to remove: whoever gave it, or the owner; on his own, Domo's act on any one
-    he names by whose it is (the owner, D8: one that no longer serves), judged with his own
-    rights like his other acts of his own, a doubt waiting for whom it belongs to."""
+    """The account to remove, whoever's it is (access asks whom it belongs to); on his own,
+    Domo's act on any one he names by whose it is (the owner, D8: one that no longer serves),
+    judged with his own rights like his other acts of his own, a doubt waiting for whom it
+    belongs to."""
     if ctx.on_his_own:
         if given.for_ == "me":
             raise InvalidArguments("invalid", _NOBODY_S_OWN)
         account, _ = await _account_named(session, ctx, given)
         return account
-    account, owner = await _account_named(session, ctx, given)
-    theirs = account.given_by == ctx.person.id or (owner is not None and owner.id == ctx.person.id)
-    if is_child(ctx.person) and account.person_id != ctx.person.id:
-        raise InvalidArguments("not_possible", _NOT_THEIR_OWN)
-    if not theirs and ctx.person.role != "owner":
-        raise InvalidArguments("not_possible", _NOT_THEIRS)
+    # Whose it is, not a role, says who answers (review W6): someone else's, or the house's, is
+    # decided by access like any thing that is not theirs.
+    account, _ = await _account_named(session, ctx, given)
     return account
 
 
@@ -1216,13 +1201,13 @@ class AccountRemove:
     definition = ToolDefinition(
         name="account_remove",
         description=(
-            "Remove an account when whoever gave it wants it gone (the owner only, for an account "
-            "someone else gave): nothing uses it any more, at once, and its secret stays in the "
-            "vault, where nothing can use it; to be sure, they change it at the service. It "
-            "cannot be undone: an account given again is another. When it was the owner only who "
-            "removed it, that is weighed whenever it is asked again. On your own, you may remove "
-            "one that no longer "
-            "serves (for: house, or person with of), when you judge it right."
+            "Remove an account when whoever gave it wants it gone (an account someone else "
+            "gave, or the house's, is weighed first): nothing uses it any more, at once, and its "
+            "secret stays in the vault, where nothing can use it; to be sure, they change it at "
+            "the service. It cannot be undone: an account given again is another. A removal "
+            "made by the owner only is weighed whenever it is asked again. On your own, you may "
+            "remove one that no longer serves (for: house, or person with of), when you judge it "
+            "right."
         ),
         parameters={
             "type": "object",

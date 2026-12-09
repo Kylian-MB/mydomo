@@ -18,6 +18,7 @@ import pytest
 from chat_support import ChatPilot
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
+from domo_core.actions.catalog import DEFAULT_POLICY, is_silent, needs_the_judge
 from domo_core.audit.models import AuditEntry
 from domo_core.chat.store import ConversationStore
 from domo_core.conversation.execution import execute_allowed
@@ -28,7 +29,6 @@ from domo_core.llm.models import ModelLesson
 from domo_core.llm.types import ToolCall
 from domo_core.memory.models import Memory
 from domo_core.memory.service import SOURCE_UNSURE_VOICE, keep, source_of
-from domo_core.policy.catalog import DEFAULT_POLICY, is_silent, needs_the_judge
 from domo_core.tools.context import InvalidArguments, NamesPeople, ToolContext, ToolOutcome
 from domo_core.tools.registry import TOOLS
 from domo_core.trust import service
