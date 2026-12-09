@@ -685,7 +685,9 @@ async def test_a_dry_run_leaves_nothing(tools_base, house_login):
 async def test_a_dry_run_past_the_core_s_deadline_is_lost_and_refuses_what_follows(
     tools_base, house_login
 ):
-    short = bounded(request_seconds=1)
+    # Opening the trial counts in its seconds too: one second may pass on a loaded runner before
+    # the read begins. Three still end well before the five the read sleeps.
+    short = bounded(request_seconds=3)
     async with tools_base.trial(house_login, short) as trial:
         tried = {"space": "common", "trial": trial, "bounds": short}
         late = await read(tools_base, house_login, "SELECT pg_sleep(5)", **tried)
