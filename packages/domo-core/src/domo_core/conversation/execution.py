@@ -1599,6 +1599,9 @@ async def _through_access(
         run_ctx = (
             replace(ctx, described_action=action) if action.action_type in WARNED_FACTS else ctx
         )
+        if outcome.fallback:
+            # Nobody read what it carries: the tool keeps out what only a judge's reading lets in.
+            run_ctx = replace(run_ctx, judge_silent=True)
         # Who it was decided for, while it runs: whom the tool records as having acted.
         run_ctx.judged_as = actor
         try:

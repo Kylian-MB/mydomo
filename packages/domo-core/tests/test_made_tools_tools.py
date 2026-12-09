@@ -1169,6 +1169,8 @@ async def test_a_tool_with_things_in_the_world_keeps_no_key_on_an_operation(
         when="2030-01-08T23:00:00+00:00", arguments={"do": "act"}, **{"for": "house"},
     )  # fmt: skip
     assert refused.code == "not_possible"
+    # Its true reason, not « name the operation », which it did (review-5).
+    assert refused.detail is not None and "does not say which things" in refused.detail
     assert await trigger_rows(session_factory) == []
 
 

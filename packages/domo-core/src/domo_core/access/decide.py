@@ -78,6 +78,9 @@ class Go:
     # The judge's kept verdict that let it through (``access_verdicts``), when his model did: the
     # act it leads to is tied to it (``judge.acted``, B13).
     verdict_id: UUID | None = None
+    # It went by the judge's fallback, his model silent (review-5 W1): what only his reading
+    # would let in (a why from outside) is not written.
+    fallback: bool = False
 
 
 @dataclass(frozen=True)
@@ -381,7 +384,7 @@ async def from_verdict(
     comes to: ``Go``, ``Stop``, or ``Ask`` of whom the code says (part 3.4). Also for a chain,
     whose steps the judge reads once as a whole (``access.chain``)."""
     if verdict.verdict == "do":
-        return Go("judge", reason=verdict.reason)
+        return Go("judge", reason=verdict.reason, fallback=verdict.fallback)
     if verdict.verdict == "do_not":
         return Stop("judge", verdict.reason)
     setter = setter_of(question, why)

@@ -443,6 +443,9 @@ class ToolContext:
     # Whether the judge of the turn let the launch of one of his tools that runs go (``Go``
     # by ``judge``): set on the copy of the context that launch runs on, never on the turn's.
     launch_judged: bool = False
+    # Whether the call that runs went by the judge's fallback, his model silent (``Go.fallback``,
+    # review-5 W1): set on the copy of the context it runs on, never on the turn's.
+    judge_silent: bool = False
     # What was kept aside in the conversation and what it did lately (``conversation.shelf``);
     # ``None`` outside a turn, and for someone heard at a page signed in as another person. Never
     # in a representation of the context: a result may hold anything a program gave back.

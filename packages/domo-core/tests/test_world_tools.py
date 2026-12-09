@@ -285,10 +285,18 @@ async def test_in_a_turn_marked_by_words_from_outside_a_name_is_judged_and_a_why
     from dataclasses import replace
 
     theirs = replace(ctx, said="Mark it as opening: it opens the garden gate.")
+    # Their words picked and put in another order are not their words (review-5).
+    picked = replace(ctx, said="It does not open the garden gate, it opens the shed.")
+    assert (await tool.describe(why, picked.actor, picked)).facts != {}
     assert theirs.outside_text
     assert (await tool.describe(why, theirs.actor, theirs)).facts == {}
     done = await TOOLS["world_set"].execute(why, theirs)
     assert "not kept" not in json.dumps(done.model_result)
+    # Read by the judge, it is written; let go by his fallback, it is not (review-5 W1).
+    silent = await TOOLS["world_set"].execute(why, replace(ctx, judge_silent=True))
+    assert silent.model_result["why"].startswith("not written")
+    read = await TOOLS["world_set"].execute(why, ctx)
+    assert "why" not in read.model_result or not read.model_result["why"].startswith("not")
 
 
 async def test_bad_arguments_are_the_model_s_form(ctx: ToolContext):

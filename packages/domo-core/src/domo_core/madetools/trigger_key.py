@@ -47,7 +47,7 @@ from domo_core.confirmations.decisions import Allow, Decision, NeedsApproval, Re
 from domo_core.madetools.access_of import ProgramJudge, audit_program_decision, program_decision
 from domo_core.madetools.models import MadeTool
 from domo_core.madetools.risks import operations_of
-from domo_core.madetools.touched import Touched, touched_by
+from domo_core.madetools.touched import Touched, called_of, touched_by
 from domo_core.tools.context import InvalidArguments, WaitsForAYes
 
 if TYPE_CHECKING:
@@ -64,6 +64,16 @@ NEEDS_A_YES: Final = (
 NOT_SAID: Final = (
     "the launch this trigger stands for does not say which operation of the tool it calls, and "
     "one of them acts in the house: name the operation in its `do` argument"
+)
+# The two other launches whose things are not read (review-5): naming `do` again changes nothing.
+NOT_TARGETED: Final = (
+    "the operation this trigger calls does not say which things it acts on, and the tool acts on "
+    "things of the house: it cannot be set for later as it is; it needs an operation that names "
+    "its things, or someone to ask for it when the time comes"
+)
+NOTHING_KNOWN: Final = (
+    "the launch this trigger stands for acts on the whole house, and nothing the house knows "
+    "takes it: name the things or a room it is for"
 )
 
 
@@ -188,7 +198,11 @@ async def judged_key(
         session, who, described(tool.name), decision, tool=tool.name, when="trigger"
     )
     if touched.unread and touched.operation is None and not isinstance(decision, Refuse):
-        raise InvalidArguments("not_possible", NOT_SAID)
+        # Its true reason, or he would name `do` again and again (review-5).
+        if touched.targeted:
+            raise InvalidArguments("not_possible", NOTHING_KNOWN)
+        named = called_of(operations_of(tool.operations), arguments) is not None
+        raise InvalidArguments("not_possible", NOT_TARGETED if named else NOT_SAID)
     match decision:
         case Allow(rule=None):
             return touched

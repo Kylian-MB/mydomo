@@ -42,6 +42,7 @@ from domo_core.household.service import resolve_person
 from domo_core.llm.types import JsonObject, ToolDefinition
 from domo_core.madetools.models import MadeTool
 from domo_core.tools.context import InvalidArguments, OutsideSource, ToolContext, ToolOutcome
+from domo_core.tools.notes import exact_text_in
 from domo_core.world import service
 from domo_core.world.models import Thing, WorldKind
 from domo_core.world.service import (
@@ -88,6 +89,11 @@ _MARKS: Final = ("by_hand", "danger")
 # What names a thing or a place: free, but judged after words from outside (review-3 X5). The
 # house's words for a kind give nothing to anyone: never judged.
 _NAMING: Final = ("name", "names", "drop_names")
+# Why a mark's words of why were not written: data for the model, never shown as is (review-5 W1).
+_WHY_NOT_READ: Final = (
+    "not written: these words are not the person's own and nobody could read them; say it again "
+    "in their words if they gave a reason"
+)
 # A thing's two marks (``access.marks``), as the model says them: "kind" puts back its kind's.
 _BY_HAND: Final[dict[str, bool | Literal["kind"]]] = {"yes": True, "no": False, "kind": "kind"}
 _DANGERS: Final[tuple[str, ...]] = (*DANGERS, "kind")
@@ -315,10 +321,7 @@ def _why_from_outside(arguments: JsonObject, ctx: ToolContext) -> bool:
     why = arguments.get("why")
     if not ctx.outside_text or not isinstance(why, str) or not why.strip():
         return False
-    said = {
-        word for message in ctx.said_messages for word in re.findall(r"\w+", message.casefold())
-    }
-    return not all(word in said for word in re.findall(r"\w+", why.casefold()))
+    return exact_text_in(ctx.said_messages, why) is None
 
 
 def _their_own_room_names(arguments: JsonObject, ctx: ToolContext) -> bool:
@@ -470,11 +473,18 @@ class WorldSet:
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
         _form(arguments)
-        # A why from outside reached here through the judge, who read it (wave-4 G4): kept.
+        # A why from outside reached here through the judge (wave-4 G4): kept when he read it;
+        # when he was silent and his fallback let the call go, the mark is written and the why
+        # is not (a why already there stays), and the model is told (review-5 W1).
+        unread = ctx.judge_silent and _why_from_outside(arguments, ctx)
+        if unread:
+            arguments = {name: value for name, value in arguments.items() if name != "why"}
         try:
             target = _target(arguments)
             async with ctx.session_factory() as session:
                 result = await self._set(session, target, arguments, ctx)
+                if unread:
+                    result = {**result, "why": _WHY_NOT_READ}
                 # Last, before the commit: what was corrected, never a name or a place.
                 await append_audit(
                     session,
