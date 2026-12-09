@@ -188,6 +188,11 @@ async def touched_by(
         rows = await session.execute(touched.add_columns(Thing.source_id))
         ids = {source_id: str(thing_id) for thing_id, source_id in rows.all()}
         known = list(dict.fromkeys(ids[source] for source in held if source in ids))
+        if held and not known and isinstance(kind, str) and kind:
+            # A room the world knows, that its kind narrowed to nothing: a tool may read ``kind``
+            # in a sense of its own, so what it acts on is not read; judged (wave-5 H3). A room
+            # nobody knows stays as it is (R124).
+            return Touched(unread=True, targeted=True)
         ruled = await _ruled(session, touched)
         return Touched(tuple(uuid.UUID(one) for one in known), ruled, False, targeted=True)
     else:

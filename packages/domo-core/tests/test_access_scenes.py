@@ -554,6 +554,15 @@ def test_a_mark_s_why_not_their_own_words_goes_to_the_judge() -> None:
     assert decide(_ask(ALEX, effect=Effect(), **facts)) == Yes("natural")
 
 
+def test_his_own_more_careful_mark_is_his_even_after_outside_words() -> None:
+    # Wave-5 H2: the list of what can harm is his to extend, his own turn too: no judge, so a
+    # silent one never holds the mark back. What opens rights stays judged.
+    facts = {"action_type": "world.set", "house_gesture": False, "outside_before": True}
+    assert decide(_ask(ASSISTANT, effect=Effect(), **facts)) == Yes("natural")
+    opens = _ask(ASSISTANT, effect=Effect(opens_rights=True), **facts)
+    assert not isinstance(decide(opens), Yes)
+
+
 def test_a_trigger_s_key_on_the_whole_tool_covers_no_thing() -> None:
     # Wave-4 G3: a trigger kept a key on ``made.home`` for a call that touched no thing; from its
     # run, a launch of that tool on the front door is not covered by it.

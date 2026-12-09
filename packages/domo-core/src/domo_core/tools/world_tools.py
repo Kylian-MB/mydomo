@@ -314,6 +314,29 @@ async def _opens(arguments: JsonObject, ctx: ToolContext) -> bool:
     )
 
 
+async def _why_read(arguments: JsonObject, ctx: ToolContext) -> bool:
+    """Whether the judge, asked about a mark's words of why alone, said do himself (never his
+    fallback): the words are then written (wave-5 H2)."""
+    from domo_core.access.decide import Verdict
+    from domo_core.conversation.access_step import judged_once
+
+    why = arguments.get("why")
+    action = DescribedAction(
+        connector="core",
+        action_type=WORLD_SET_ACTION_TYPE,
+        target=None,
+        effect="self_profile",
+        destination="household",
+        facts={WORDS_FROM_OUTSIDE: True, "why": why if isinstance(why, str) else ""},
+    )
+    actor = ctx.judged_as or ctx.actor
+    verdict = await judged_once(
+        ctx, actor, action, says="writes why a thing of the house is marked",
+        why=("these words of why are not the person's own",),
+    )  # fmt: skip
+    return isinstance(verdict, Verdict) and verdict.verdict == "do" and not verdict.fallback
+
+
 def _why_from_outside(arguments: JsonObject, ctx: ToolContext) -> bool:
     """Whether a mark's words of why, after words from outside in the turn, are not the
     person's own: then the judge reads them (wave-4 G4), never dropped in silence. A why made of
@@ -464,19 +487,27 @@ class WorldSet:
             target=None,
             effect="self_profile",
             destination="household",
-            facts={
-                **({OPENS_RIGHTS: True} if opens else {}),
-                # A why from outside: the judge reads its words (wave-4 G4).
-                **({WORDS_FROM_OUTSIDE: True, "why": why} if isinstance(why, str) else {}),
-            },
+            facts=(
+                # A call that opens rights is judged whole, a why from outside with its words
+                # (wave-4 G4); a mark made more careful is never held back by its why (H2), which
+                # ``execute`` has read alone.
+                {OPENS_RIGHTS: True, **({"why": why} if isinstance(why, str) else {})}
+                if opens
+                else {}
+            ),
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
         _form(arguments)
-        # A why from outside reached here through the judge (wave-4 G4): kept when he read it;
-        # when he was silent and his fallback let the call go, the mark is written and the why
-        # is not (a why already there stays), and the model is told (review-5 W1).
-        unread = ctx.judge_silent and _why_from_outside(arguments, ctx)
+        # A why from outside (wave-4 G4) is written only on the judge's own do: with the call
+        # when it opens rights (his fallback is no reading, review-5 W1), else read alone here.
+        # Anything else, the mark is written and the why is not (one already there stays), and
+        # the model is told: the more careful mark is never held back (wave-5 H2).
+        unread = _why_from_outside(arguments, ctx) and (
+            ctx.judge_silent
+            if await _opens(arguments, ctx)
+            else not await _why_read(arguments, ctx)
+        )
         if unread:
             arguments = {name: value for name, value in arguments.items() if name != "why"}
         try:

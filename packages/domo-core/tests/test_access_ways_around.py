@@ -313,33 +313,29 @@ async def test_a_launch_s_decision_is_audited_once(session_factory, live_clock):
 
 
 async def test_what_a_listen_hands_a_run_marks_its_chain_as_words_from_outside(
-    session_factory, live_clock, monkeypatch
+    session_factory, live_clock
 ):
-    # Review-3 T3: the events a listen hands to a run come from outside the household; what the
-    # run sets is decided after words from outside.
-    import domo_core.madetools.means as means
-
+    # Review-3 T3, review-4 F1: the events a listen hands to a run come from outside the
+    # household. The run begins by the trigger's key, but what it sets on what opens the house is
+    # decided after words from outside: the same key no longer passes it (wave-5 H5: what the
+    # run could and could not do, not which method was read).
     _, tool = await _house(session_factory, TARGETED)
     lamp = await _thing(session_factory, "light.living")
-    marked: list[bool] = []
-    real = means.setter_of
-
-    async def spying(session: Any, scope: Any, policy_base: Any) -> Setter:
-        marked.append(scope.chain.sets_marked())
-        return await real(session, scope, policy_base)
-
-    monkeypatch.setattr(means, "setter_of", spying)
+    door = await _thing(session_factory, "lock.front")
+    answers: list[Any] = []
 
     async def program(request: Any, ask: FakeAsk) -> None:
-        await ask({"do": "begin", "operation": "act"})
+        answers.append(await ask({"do": "begin", "operation": "act"}))
         at = (live_clock() + timedelta(hours=1)).isoformat()
-        await ask({"do": "later", "at": at, "arguments": LAMP})
+        answers.append(await ask({"do": "later", "at": at, "arguments": LOCK}))
 
     async with session_factory() as writer:
         trigger = MadeToolTrigger(tool_id=tool.id, kind="time", due_at=NOW, arguments={})
         writer.add(trigger)
         await writer.flush()
-        await keep_for_trigger(writer, domo_actor(), trigger.id, None, "made.home", things=[lamp])
+        await keep_for_trigger(
+            writer, domo_actor(), trigger.id, None, "made.home", things=[lamp, door]
+        )
         await writer.commit()
     deps = deps_of(session_factory, live_clock, by_program(home=program), [])
     fired = await launch(
@@ -347,7 +343,8 @@ async def test_what_a_listen_hands_a_run_marks_its_chain_as_words_from_outside(
         trigger_id=trigger.id, heard=True,
     )  # fmt: skip
     assert fired.status == "done", fired
-    assert marked == [True]
+    assert "ok" in answers[0], answers
+    assert "refused" in answers[1], answers
 
 
 async def test_a_listen_s_run_keyed_on_the_front_door_fires_by_its_key(session_factory, live_clock):
@@ -680,6 +677,91 @@ async def test_a_trigger_s_firing_counts_in_a_lock_of_a_number_of_times(
         for _ in range(2)
     ]
     assert [one.status for one in fired] == ["done", "refused"], fired
+    async with session_factory() as reader:
+        assert len(list(await reader.scalars(select(AccessLockUse)))) == 1
+
+
+def _begins_told(operation: str, answers: list[Any]) -> Any:
+    async def program(request: Any, ask: FakeAsk) -> None:
+        answers.append(await ask({"do": "begin", "operation": operation}))
+
+    return program
+
+
+@pytest.mark.parametrize("scope", ["thing", "place", "kind"])
+async def test_a_counted_firing_is_not_stopped_by_its_own_count(
+    session_factory, live_clock, scope: str
+):
+    # Wave-5 H1: « the lamp, once a day » for Dana, on the lamp, its room or its kind, and her
+    # trigger: the firing counts its one use and its own begin acts; the next firing is refused.
+    people, tool = await _house(session_factory, TARGETED)
+    dana = people["Dana"]
+    lamp = await _thing(session_factory, "light.living")
+    async with session_factory() as writer:
+        row = await writer.get(Thing, lamp)
+        assert row is not None and row.place_id is not None
+        on = {"thing": str(lamp), "place": str(row.place_id), "kind": row.kind}[scope]
+        writer.add(
+            AccessLock(subject_kind="person", person_id=dana.id, scope_kind=scope, scope=on,
+                       reason="the owner's cap", set_by=f"person:{people['Alex'].id}", times=1)
+        )  # fmt: skip
+        trigger = MadeToolTrigger(tool_id=tool.id, kind="time", due_at=NOW, arguments=LAMP,
+                                  for_person_id=dana.id)  # fmt: skip
+        writer.add(trigger)
+        await writer.flush()
+        await keep_for_trigger(
+            writer, actor_of(dana), trigger.id, dana.id, "made.home", things=[lamp]
+        )
+        await writer.commit()
+    answers: list[Any] = []
+    deps = deps_of(session_factory, live_clock, by_program(home=_begins_told("act", answers)), [])
+    fired = [
+        await launch(
+            deps,
+            tool.id,
+            arguments=LAMP,
+            for_whom=ForWhom(dana),
+            cause="trigger",
+            trigger_id=trigger.id,
+        )  # fmt: skip
+        for _ in range(2)
+    ]
+    assert [one.status for one in fired] == ["done", "refused"], fired
+    assert len(answers) == 1 and "ok" in answers[0], answers
+    async with session_factory() as reader:
+        assert len(list(await reader.scalars(select(AccessLockUse)))) == 1
+
+
+async def test_a_counted_launch_inside_a_program_is_not_stopped_by_its_own_count(
+    session_factory, live_clock
+):
+    # Wave-5 H1: « the lamp, once a day » on the assistant; a program of his launches the house
+    # tool on it: that launch counts its use, and its own begin still acts.
+    people, _ = await _house(session_factory, TARGETED)
+    await add_tool(session_factory, "outer")
+    lamp = await _thing(session_factory, "light.living")
+    async with session_factory() as writer:
+        writer.add(
+            AccessLock(subject_kind="assistant", scope_kind="thing", scope=str(lamp),
+                       reason="the owner's cap", set_by=f"person:{people['Alex'].id}", times=1)
+        )  # fmt: skip
+        await writer.commit()
+    launched: list[Any] = []
+    begun: list[Any] = []
+
+    async def outer(request: Any, ask: FakeAsk) -> None:
+        launched.append(await ask({"do": "tool", "name": "home", "arguments": LAMP}))
+
+    sandbox = by_program(outer=outer, home=_begins_told("act", begun))
+    async with session_factory() as reader:
+        tool_id = await reader.scalar(select(MadeTool.id).where(MadeTool.name == "outer"))
+    assert tool_id is not None
+    done = await launch(
+        deps_of(session_factory, live_clock, sandbox, []), tool_id, arguments={},
+        for_whom=ForWhom(HOUSE.person), cause="turn",
+    )  # fmt: skip
+    assert done.status == "done", done
+    assert len(begun) == 1 and "ok" in begun[0], (launched, begun)
     async with session_factory() as reader:
         assert len(list(await reader.scalars(select(AccessLockUse)))) == 1
 

@@ -29,18 +29,18 @@ async def count_done(
     policy: PolicyTables,
     now: datetime,
     things: Sequence[UUID] = (),
-) -> None:
+) -> tuple[UUID, ...]:
     """One more use of each lock with a number of times that covers ``action``, done for
     ``actor``: a person, the assistant on his own or a voice nobody knows (those two counted with
     no person, review-3 X10). Reads the locks only when one has a number of times. Flushed, not
-    committed."""
+    committed. Returns the uses written: the run of that very act sets them aside (wave-5 H1)."""
     any_counted = await session.scalar(
         select(AccessLock.id)
         .where(AccessLock.times.is_not(None), AccessLock.ended_at.is_(None))
         .limit(1)
     )
     if any_counted is None:
-        return
+        return ()
     # Here, not at the top: the household's settings read the access tables.
     from domo_core.household.settings import load_policy_settings
 
@@ -50,6 +50,10 @@ async def count_done(
     asking = Asking(actor, "none" if his else "written", things=tuple(things))
     question = await gather(session, asking, action, policy, now, local_now=local)
     person_id = None if his or actor.standing == "unknown" else actor.person_id
-    for lock_id in counted_locks(question):
-        session.add(AccessLockUse(lock_id=lock_id, person_id=person_id, at=now))
+    uses = [
+        AccessLockUse(lock_id=lock_id, person_id=person_id, at=now)
+        for lock_id in counted_locks(question)
+    ]
+    session.add_all(uses)
     await session.flush()
+    return tuple(use.id for use in uses)

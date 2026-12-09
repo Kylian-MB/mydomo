@@ -1365,10 +1365,13 @@ async def test_the_judge_is_told_when_a_trigger_fires(
     await _home(session_factory)
     await run(
         "tool_launch_when", context(sam, session_factory), name="home",
-        when="2030-01-08T23:00:00+00:00", arguments={"do": "act", "ids": ["lock.front"]},
+        when="2030-01-08T23:00:00+00:00",
+        arguments={"do": "act", "ids": ["lock.front"], "service": "unlock"},
     )  # fmt: skip
     [facts] = seen
     assert facts["fires"] == "at 2030-01-08T23:00:00+00:00"
+    # And what it will do (wave-5 H4): « unlock at 23:00 » is not « lock at 23:00 ».
+    assert (facts["operation"], facts["service"]) == ("act", "unlock")
 
 
 async def test_a_trigger_whose_launch_waits_for_a_yes_is_never_a_step(

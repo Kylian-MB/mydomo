@@ -112,6 +112,9 @@ class Asking:
     operation: str | None = None
     not_counting: UUID | None = None
     things_unread: bool = False
+    # The uses of a lock the launch this gesture runs in counted already (``caps.count_done``):
+    # one act is counted once, never stopped by its own count (wave-5 H1).
+    uses_aside: tuple[UUID, ...] = ()
 
 
 def who_of(actor: Actor, roles: Iterable[UUID] = ()) -> Who:
@@ -427,7 +430,11 @@ async def times_used(
 
 
 async def lock_uses(
-    session: AsyncSession, row: AccessLock, person_id: UUID | None, local_now: datetime
+    session: AsyncSession,
+    row: AccessLock,
+    person_id: UUID | None,
+    local_now: datetime,
+    aside: tuple[UUID, ...] = (),
 ) -> int:
     """How many acts the lock ``row`` covered and let go for ``person_id`` (``access_lock_uses``),
     in all or in its calendar period of now; ``None``: the assistant's or a voice nobody knows,
@@ -443,6 +450,7 @@ async def lock_uses(
                 else AccessLockUse.person_id == person_id
             ),
             *([] if row.per is None else [AccessLockUse.at >= period_start(row.per, local_now)]),
+            *([] if not aside else [AccessLockUse.id.not_in(aside)]),
         )
     )
     return found or 0
@@ -523,6 +531,7 @@ async def rules_of(
     *,
     local_now: datetime | None = None,
     not_counting: UUID | None = None,
+    uses_aside: tuple[UUID, ...] = (),
 ) -> tuple[Rule, ...]:
     """The grants and locks in force on who asks: on them, their roles and everyone (a person);
     on "someone" and everyone (a voice nobody knows; a person the house is not sure of is bound by
@@ -562,7 +571,7 @@ async def rules_of(
             if isinstance(row, AccessGrant):
                 used = await times_used(session, row, at, not_counting)
             elif row.times is not None:
-                used = await lock_uses(session, row, who.person_id, at)
+                used = await lock_uses(session, row, who.person_id, at, uses_aside)
             rules.append(_as_rule(row, used))
     return tuple(rules)
 
@@ -623,6 +632,7 @@ async def gather(
         asking.grant_ids,
         local_now=local_now,
         not_counting=asking.not_counting,
+        uses_aside=asking.uses_aside,
     )
     present: tuple[tuple[UUID, UUID | None], ...] = ()
     if any(rule.present_person is not None for rule in rules):

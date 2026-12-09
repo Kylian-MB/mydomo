@@ -513,6 +513,14 @@ def _natural(question: Question) -> bool:
     """Natural access for an act that touches no thing of the world: what is the person's own,
     read or undone, or quiet (never weighed: the assistant's bookkeeping of what is theirs)."""
     who, effect = question.who, question.effect
+    if (
+        who.kind == "assistant"
+        and question.action_type == WORLD_SET
+        and not (effect.opens_rights or effect.words_from_outside)
+    ):
+        # What he adds to what can harm, his own turn too, after words from outside too: the list
+        # is his to extend (2026-12-08; wave-5 H2).
+        return True
     if who.kind != "person" or who.unsure:
         return False
     if question.things_unread:

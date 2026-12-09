@@ -81,6 +81,24 @@ NOTHING_KNOWN: Final = (
 FIRES_FACT: Final = "fires"
 
 
+# What the judge of a trigger reads of the launch it stands for (wave-5 H4): « lock at 22:00 » and
+# « unlock at 03:00 » are not the same door at another hour. Data, cut short; never ids.
+_TOLD_ARGUMENTS: Final = {
+    "do": "operation", "service": "service", "state": "state", "kind": "kind", "place": "place"
+}  # fmt: skip
+_TOLD_LENGTH: Final = 60
+
+
+def told_of(arguments: JsonObject) -> dict[str, str]:
+    """The launch's operation and what its gesture says (service, state, kind, place), as the
+    judge of a trigger reads them."""
+    return {
+        fact: value[:_TOLD_LENGTH]
+        for argument, fact in _TOLD_ARGUMENTS.items()
+        if isinstance(value := arguments.get(argument), str) and value.strip()
+    }
+
+
 def _fires(action: "DescribedAction", fires: dict[str, str]) -> "DescribedAction":
     return action if not fires else replace(action, facts={**action.facts, **fires})
 
@@ -133,7 +151,7 @@ async def _decided(
     touched = await touched_by(session, tool.id, operations_of(tool.operations), arguments)
     for_house = setter.actor.subject == "domo"
     policy = await load_policy(session, setter.policy_base)
-    fires = {} if setter.fires is None else {FIRES_FACT: setter.fires}
+    fires = {**told_of(arguments), **({} if setter.fires is None else {FIRES_FACT: setter.fires})}
     if for_house and setter.asked_by is not None:
         theirs = await program_decision(
             session,

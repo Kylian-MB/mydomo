@@ -185,6 +185,17 @@ async def test_a_room_or_house_gesture_carries_only_the_things_it_applies_to(
         )
     assert lights.ids == (ids["light.living"],)
     assert locks.unread
+    # A known room that a kind narrows to nothing: not read (wave-5 H3); an unknown room stays
+    # read as nothing there (R124).
+    async with session_factory() as reader:
+        narrowed = await touched_by(
+            reader, tool.id, operations, {"do": "act", "place": "Living room", "kind": "fan"}
+        )
+        nowhere = await touched_by(
+            reader, tool.id, operations, {"do": "act", "place": "Attic of nobody", "kind": "fan"}
+        )
+    assert narrowed.unread
+    assert not nowhere.unread and nowhere.ids == ()
 
 
 async def test_the_whole_house_with_no_thing_in_the_world_is_a_gesture_not_read(session_factory):

@@ -464,6 +464,9 @@ class LaunchScope:
     # covers its tool and, when its arguments name one (``do``), that operation alone; a tool it
     # launches is judged with that key (level 0 alone), never with the house's own tools.
     trigger_id: uuid.UUID | None = None
+    # The uses of locks this launch, or one it runs in, counted when judged (``caps.count_done``):
+    # its begins set them aside, so one act is never stopped by its own count (wave-5 H1).
+    uses_aside: tuple[uuid.UUID, ...] = ()
 
     def trigger_covers(self, operation: str) -> bool:
         """Whether this launch may begin ``operation``: any, unless a trigger's key names one."""
@@ -1006,6 +1009,7 @@ class Means:
                 self._deps.clock(),
                 judge=self._judge(),
                 outside_before=self._scope.chain.marked(),
+                uses_aside=self._scope.uses_aside,
             )
             judged = judge_under_yes(
                 decision,
@@ -1251,6 +1255,7 @@ class Means:
                 things_unread=touched.unread,
                 operation=touched.operation,
                 outside_before=self._scope.chain.marked(),
+                uses_aside=self._scope.uses_aside,
                 # Within a trigger's launch, its key is what covers the things (review N1).
                 grant_ids=(
                     None

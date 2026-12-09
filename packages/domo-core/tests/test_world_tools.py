@@ -263,11 +263,16 @@ async def test_what_opens_rights_says_so_and_a_kind_s_names_do_not(ctx: ToolCont
     assert moved.facts == {"opens_rights": True} and named.facts == {}
 
 
-async def test_in_a_turn_marked_by_words_from_outside_a_name_is_judged_and_a_why_not_kept(
-    ctx: ToolContext,
+async def test_in_a_turn_marked_by_words_from_outside_a_name_is_judged_and_a_why_read_alone(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ):
-    # Review-3 X5, X6: a name and a why are free, but not after words from outside (a device that
-    # names itself « lumière du salon » must not get a lock that name); there they open rights.
+    # Review-3 X5: a name is free, but not after words from outside (a device that names itself
+    # « lumière du salon » must not get a lock that name); there it opens rights.
+    from dataclasses import replace
+
+    from access_support import judge_with
+    from domo_core.access.decide import Verdict
+
     tool = TOOLS["world_set"]
     name = {"thing": "lights:light.desk", "names": ["lumière du salon"]}
     why = {"thing": "lights:light.desk", "danger": "opens", "why": "it opens the garden gate"}
@@ -275,28 +280,25 @@ async def test_in_a_turn_marked_by_words_from_outside_a_name_is_judged_and_a_why
     assert (await tool.describe(why, ctx.actor, ctx)).facts == {}
     ctx.raise_outside_text()
     assert (await tool.describe(name, ctx.actor, ctx)).facts == {"opens_rights": True}
-    # A why that is not the person's own words is read by the judge, its words with it; never
-    # dropped in silence (wave-4 G4).
-    assert (await tool.describe(why, ctx.actor, ctx)).facts == {
-        "words_from_outside": True,
-        "why": "it opens the garden gate",
-    }
-    # Their own words of this turn are theirs: kept, unjudged.
-    from dataclasses import replace
-
+    # A mark made more careful is never held back by its why (wave-5 H2): the call is decided
+    # without it, and its words are read alone.
+    assert (await tool.describe(why, ctx.actor, ctx)).facts == {}
+    # Their own words of this turn, a passage of one message, are theirs: kept, unjudged.
     theirs = replace(ctx, said="Mark it as opening: it opens the garden gate.")
-    # Their words picked and put in another order are not their words (review-5).
+    judge = judge_with(monkeypatch, Verdict("do_not"))
+    done = await tool.execute(why, theirs)
+    assert "why" not in done.model_result and judge.asked == []
+    # Their words picked and put in another order are not their words (review-5): judged.
     picked = replace(ctx, said="It does not open the garden gate, it opens the shed.")
-    assert (await tool.describe(why, picked.actor, picked)).facts != {}
-    assert theirs.outside_text
-    assert (await tool.describe(why, theirs.actor, theirs)).facts == {}
-    done = await TOOLS["world_set"].execute(why, theirs)
-    assert "not kept" not in json.dumps(done.model_result)
-    # Read by the judge, it is written; let go by his fallback, it is not (review-5 W1).
-    silent = await TOOLS["world_set"].execute(why, replace(ctx, judge_silent=True))
-    assert silent.model_result["why"].startswith("not written")
-    read = await TOOLS["world_set"].execute(why, ctx)
-    assert "why" not in read.model_result or not read.model_result["why"].startswith("not")
+    for verdict in (Verdict("do_not"), Verdict("ask"), Verdict("do", fallback=True)):
+        judge.answers(verdict)
+        kept = await tool.execute(why, picked)
+        assert kept.status == "done" and kept.model_result["why"].startswith("not written")
+    # His own do writes it.
+    judge.answers(Verdict("do"))
+    read = await tool.execute(why, picked)
+    assert read.status == "done" and "why" not in read.model_result
+    assert len(judge.asked) == 4
 
 
 async def test_bad_arguments_are_the_model_s_form(ctx: ToolContext):

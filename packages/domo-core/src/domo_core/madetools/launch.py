@@ -343,6 +343,8 @@ class _Ready:
     # A trigger's launch (design of step 3, part 3.8), or one within it: the trigger whose key
     # covers this tool and, when its arguments name one (``do``), that operation alone.
     trigger_id: uuid.UUID | None = None
+    # The uses of locks this launch counted when judged: its run's begins set them aside.
+    uses_aside: tuple[uuid.UUID, ...] = ()
 
 
 def _entry(
@@ -543,6 +545,8 @@ async def _launched(
         settings=ready.settings,
         sealed=sealed,
         trigger_id=ready.trigger_id,
+        # What this launch counted, and what the launch it runs in did: set aside by its begins.
+        uses_aside=(*(() if within is None else within.uses_aside), *ready.uses_aside),
     )
     launched = await _run(deps, ready, scope, nested=within is not None, steps=steps)
     if within is None and chain is None:
@@ -579,6 +583,7 @@ async def _judged(
     outside_before: bool = False,
     audited: bool = True,
     counted: bool = False,
+    uses: list[uuid.UUID] | None = None,
 ) -> Launched | None:
     """Access's word on launching the tool ``name`` for ``who`` (``access_of.program_decision``),
     thing by thing: the things its arguments name (``touched``, ``madetools.touched``), as a
@@ -588,7 +593,8 @@ async def _judged(
     trigger's launch reads the grant its trigger keeps (``trigger_id``, ``triggers.grant_of``)
     among the grants. Nobody can say yes outside a turn: what needs it is refused. A launch a
     trigger made that is refused is no longer silent: it is noted as a fact, and Domo is woken
-    once with the reason (``refusal_noted``); a turn reads its own refusal."""
+    once with the reason (``refusal_noted``); a turn reads its own refusal. ``uses``: where the
+    uses of the locks it counted are told, for its run to set aside (wave-5 H1)."""
     # A launch for the house is judged as Domo's (``domo_actor``): it is the house's.
     action = described(name, for_house=who.subject == "domo")
     policy = await load_policy(session, deps.policy_base)
@@ -621,7 +627,9 @@ async def _judged(
         if counted:
             # A trigger's firing, or a launch inside a program, is one more use of each lock
             # with a number of times that covers it, as an act of a turn is (review-4 F7).
-            await count_done(session, who, action, policy, now, touched.ids)
+            counted_uses = await count_done(session, who, action, policy, now, touched.ids)
+            if uses is not None:
+                uses.extend(counted_uses)
         return None
     # Nobody can be asked here: a doubt on who asks needs someone's word, as an agreement does.
     reason = decision.reason if isinstance(decision, Refuse) else "needs_confirmation"
@@ -722,6 +730,7 @@ async def _judged_and_counted(
                 return Launched("refused", {"reason": "not_allowed"})
         who = domo_actor() if person is None else for_whom.actor(person)
         actor = actor_label(who)
+        uses: list[uuid.UUID] = []
         if cause != "turn" or (person is None and not judged_as_domo):
             # A turn judged its call already (for the house, as Domo's); any other launch is
             # judged now.
@@ -731,6 +740,7 @@ async def _judged_and_counted(
                 who,
                 name,
                 now,
+                uses=uses,
                 cause=cause,
                 tool_id=tool.id,
                 about=None if person is None else person.id,
@@ -795,6 +805,7 @@ async def _judged_and_counted(
             return aside
         tool.last_launched_at = now
         ready = _Ready(
+            uses_aside=tuple(uses),
             tool_id=tool.id,
             name=name,
             code=version.code,

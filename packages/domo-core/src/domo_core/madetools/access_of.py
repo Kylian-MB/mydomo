@@ -117,6 +117,7 @@ async def program_decision(
     his_tools: bool = True,
     outside_before: bool = False,
     operation: str | None = None,
+    uses_aside: tuple[UUID, ...] = (),
 ) -> Decision:
     """Access's word on ``action`` for ``actor`` (see the module docstring), as a ``Decision``.
     ``grant_ids``: the grants that count, when only some do (a trigger's own). ``things``: what the
@@ -140,6 +141,7 @@ async def program_decision(
         amount_cents=amount_cents,
         grant_ids=grant_ids,
         operation=operation if things_unread else None,
+        uses_aside=uses_aside,
     )
     question = await gather(session, asking, action, policy, now, local)
     answer = decide(question)
