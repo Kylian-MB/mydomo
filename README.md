@@ -597,8 +597,9 @@ heating by yourself" (a lock on the assistant). A lock is on a person, a role,
 everyone, a voice nobody knows, or the assistant; on a thing, a room, a kind,
 an action, or everything; with an end, hours, days, a number of times or an
 amount if you say so. A number of times counts every act it lets through, the
-assistant's own, a voice nobody knows and each step of a chain included. A
-lock wins over any access.
+assistant's own, a voice nobody knows, each step of a chain, each firing of
+what was set for later and each launch inside a program included. A lock wins
+over any access.
 
 - **Who sets one:** you, on anyone; an adult, on a child; anyone, on what is
   theirs; the assistant, when he judges it needed. Each one lifts their own
