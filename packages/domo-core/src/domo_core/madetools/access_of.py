@@ -18,6 +18,7 @@ covers it (``cost_granted``: what was a standing agreement, design of step 3, pa
 """
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import Final
 from uuid import UUID
@@ -85,9 +86,11 @@ async def audit_program_decision(
         "target": action.target,
         "rule_id": None,
     }
+    # Who decided: the code (and by what: natural access, a grant, the owner), or the judge.
+    details["by"] = decision.by or "code"
     match decision:
         case Allow(rule=None):
-            details |= {"decision": "go", "by": "code"}
+            details |= {"decision": "go"}
         case Allow(rule=ask):
             details |= {"decision": "ask", "ask": ask, "approver": "self"}
         case NeedsApproval(approver=approver):
@@ -142,11 +145,11 @@ async def program_decision(
     answer = decide(question)
     match answer:
         case Yes():
-            return Allow()
+            return Allow(by=answer.by)
         case No():
-            return Refuse(REFUSALS[answer.reason])
+            return Refuse(REFUSALS[answer.reason], by=answer.reason)
         case AskFirst():
-            return _stop_for(await asked_first(session, answer, now))
+            return replace(_stop_for(await asked_first(session, answer, now)), by="ask first")
         case NoRule():
             mine = is_made(action.action_type) or action.action_type == PROGRAM_BEGIN
             if (
@@ -163,18 +166,18 @@ async def program_decision(
                 # what its key does not cover does not go (design of step 3, part 3.8). With a
                 # judge at hand (his idea in a turn), a gesture on what harms or opens, or on
                 # things not known, reads him, as the direct call does (review-3 T4).
-                return Allow()
+                return Allow(by="his tools")
             if judge is None:
-                return Allow(rule="yes")
+                return Allow(rule="yes", by="code")
             verdict = await judge(question, answer, action)
             outcome = await from_verdict(session, question, answer, verdict, now)
             match outcome:
                 case Go():
-                    return Allow()
+                    return Allow(by="judge")
                 case Stop():
-                    return Refuse("not_allowed")
+                    return Refuse("not_allowed", by="judge")
                 case Ask():
-                    return _stop_for(outcome)
+                    return replace(_stop_for(outcome), by="judge")
 
 
 async def cost_granted(

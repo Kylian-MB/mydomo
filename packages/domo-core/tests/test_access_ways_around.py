@@ -682,3 +682,39 @@ async def test_a_trigger_s_firing_counts_in_a_lock_of_a_number_of_times(
     assert [one.status for one in fired] == ["done", "refused"], fired
     async with session_factory() as reader:
         assert len(list(await reader.scalars(select(AccessLockUse)))) == 1
+
+
+async def _launch_entries(session_factory: Any) -> list[dict[str, Any]]:
+    async with session_factory() as reader:
+        entries = (
+            await reader.scalars(select(AuditEntry).where(AuditEntry.action == "access.decision"))
+        ).all()
+    return [entry.details for entry in entries if entry.details.get("when") == "launch"]
+
+
+async def test_what_a_listen_heard_is_journaled_when_it_does_not_go(session_factory, live_clock):
+    # Wave-4 G5: a heard launch that went through stays quiet; one refused or asked leaves its
+    # line, with who decided.
+    _, tool = await _house(session_factory, TARGETED)
+    door = await _thing(session_factory, "lock.front")
+    async with session_factory() as writer:
+        keyed = MadeToolTrigger(tool_id=tool.id, kind="time", due_at=NOW, arguments=LOCK)
+        bare = MadeToolTrigger(tool_id=tool.id, kind="time", due_at=NOW, arguments=LOCK)
+        writer.add_all([keyed, bare])
+        await writer.flush()
+        await keep_for_trigger(writer, domo_actor(), keyed.id, None, "made.home", things=[door])
+        await writer.commit()
+    deps = deps_of(session_factory, live_clock, by_program(home=_begins("act")), [])
+    went = await launch(
+        deps, tool.id, arguments=LOCK, for_whom=ForWhom(HOUSE.person), cause="trigger",
+        trigger_id=keyed.id, heard=True,
+    )  # fmt: skip
+    assert went.status == "done", went
+    assert await _launch_entries(session_factory) == []
+    stopped = await launch(
+        deps, tool.id, arguments=LOCK, for_whom=ForWhom(HOUSE.person), cause="trigger",
+        trigger_id=bare.id, heard=True,
+    )  # fmt: skip
+    assert stopped.status == "refused", stopped
+    [entry] = await _launch_entries(session_factory)
+    assert entry["decision"] in ("ask", "stop") and entry["by"]

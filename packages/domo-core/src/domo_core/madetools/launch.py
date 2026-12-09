@@ -613,7 +613,9 @@ async def _judged(
     # One entry for the launch's decision, committed with it (ruling 2 of the third check); not
     # for what a listen heard or a catch-up, which its ``listen.heard`` line counts once a
     # minute: hundreds a minute would bury the journal (R103).
-    if audited:
+    if audited or not (isinstance(decision, Allow) and decision.rule is None):
+        # What a listen heard and went through stays quiet; a refusal or an ask never does
+        # (wave-4 G5).
         await audit_program_decision(session, who, action, decision, tool=name, when="launch")
     if isinstance(decision, Allow) and decision.rule is None:
         if counted:
@@ -738,7 +740,8 @@ async def _judged_and_counted(
                     session, tool.id, operations_of(tool.operations), arguments
                 ),
                 outside_before=outside_before,
-                audited=not heard and not catching_up,
+                # A person's own event trigger is theirs: each launch of it is in the journal.
+                audited=person is not None or not (heard or catching_up),
                 # A turn counts its own call (``conversation.execution``); any other launch is
                 # counted here.
                 counted=cause != "turn",

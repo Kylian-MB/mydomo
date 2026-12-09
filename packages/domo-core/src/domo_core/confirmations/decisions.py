@@ -7,7 +7,7 @@ a single call, a chain, a program's gesture or a replayed yes waits for it (``to
 here is audited: access keeps the judge's verdicts (``access_verdicts``), the journal the acts.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from domo_core.confirmations.asks import Ask
@@ -23,6 +23,8 @@ class Allow:
     (an "ask me first" they answer, a program's stop for their own yes)."""
 
     rule: Ask | None = None
+    # Who decided, for the journal (``madetools.access_of``): never part of the decision.
+    by: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,7 @@ class NeedsApproval:
     """Someone else agrees first: an adult or the owner (``access.decide`` says whom)."""
 
     approver: Literal["adult", "owner"]
+    by: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,7 @@ class Refuse:
     """It does not go, and nobody is asked."""
 
     reason: RefusalReason
+    by: str | None = field(default=None, compare=False)
 
 
 Decision = Allow | NeedsApproval | Refuse
