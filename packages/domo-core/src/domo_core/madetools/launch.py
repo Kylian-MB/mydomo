@@ -98,6 +98,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.actor import Actor, Standing, actor_label, domo_actor
+from domo_core.access.caps import count_done
 from domo_core.access.grants import trigger_grant_ids
 from domo_core.accounts.actors import actor_of
 from domo_core.accounts.models import Person
@@ -577,6 +578,7 @@ async def _judged(
     touched: Touched = NOTHING,
     outside_before: bool = False,
     audited: bool = True,
+    counted: bool = False,
 ) -> Launched | None:
     """Access's word on launching the tool ``name`` for ``who`` (``access_of.program_decision``),
     thing by thing: the things its arguments name (``touched``, ``madetools.touched``), as a
@@ -614,6 +616,10 @@ async def _judged(
     if audited:
         await audit_program_decision(session, who, action, decision, tool=name, when="launch")
     if isinstance(decision, Allow) and decision.rule is None:
+        if counted:
+            # A trigger's firing, or a launch inside a program, is one more use of each lock
+            # with a number of times that covers it, as an act of a turn is (review-4 F7).
+            await count_done(session, who, action, policy, now, touched.ids)
         return None
     # Nobody can be asked here: a doubt on who asks needs someone's word, as an agreement does.
     reason = decision.reason if isinstance(decision, Refuse) else "needs_confirmation"
@@ -733,6 +739,9 @@ async def _judged_and_counted(
                 ),
                 outside_before=outside_before,
                 audited=not heard and not catching_up,
+                # A turn counts its own call (``conversation.execution``); any other launch is
+                # counted here.
+                counted=cause != "turn",
             )
             if refused is not None:
                 return refused

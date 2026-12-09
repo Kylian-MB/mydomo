@@ -16,7 +16,7 @@ from domo_core.access.actor import domo_actor
 from domo_core.access.decide import Verdict
 from domo_core.access.grants import keep_for_trigger
 from domo_core.access.level0 import NoRule, Question
-from domo_core.access.models import AccessGrant, AccessLock
+from domo_core.access.models import AccessGrant, AccessLock, AccessLockUse
 from domo_core.accounts.actors import actor_of
 from domo_core.actions.catalog import DEFAULT_POLICY
 from domo_core.actions.described import DescribedAction
@@ -642,3 +642,43 @@ async def test_on_his_own_an_offered_launch_carries_his_idea_s_judge(
     assert offer is not None
     await offer.execute({}, replace(tool_context, on_his_own=True))
     assert len(judges) == 1 and judges[0] is not None
+
+
+async def test_a_trigger_s_firing_counts_in_a_lock_of_a_number_of_times(
+    session_factory, live_clock
+):
+    # Review-4 F7: « the lamp, once a day » for Dana, and her trigger « every hour »: each firing
+    # is one use of the cap; once it is used, the next firing is refused.
+    people, tool = await _house(session_factory, TARGETED)
+    dana = people["Dana"]
+    lamp = await _thing(session_factory, "light.living")
+    async with session_factory() as writer:
+        writer.add(
+            AccessLock(subject_kind="person", person_id=dana.id, scope_kind="type",
+                       scope="made.home", reason="the owner's cap",
+                       set_by=f"person:{people['Alex'].id}", times=1)
+        )  # fmt: skip
+        trigger = MadeToolTrigger(tool_id=tool.id, kind="time", due_at=NOW, arguments=LAMP,
+                                  for_person_id=dana.id)  # fmt: skip
+        writer.add(trigger)
+        await writer.flush()
+        await keep_for_trigger(
+            writer, actor_of(dana), trigger.id, dana.id, "made.home", things=[lamp]
+        )
+        await writer.commit()
+    sandbox = by_program(home=_begins("act"))
+    deps = deps_of(session_factory, live_clock, sandbox, [])
+    fired = [
+        await launch(
+            deps,
+            tool.id,
+            arguments=LAMP,
+            for_whom=ForWhom(dana),
+            cause="trigger",
+            trigger_id=trigger.id,
+        )  # fmt: skip
+        for _ in range(2)
+    ]
+    assert [one.status for one in fired] == ["done", "refused"], fired
+    async with session_factory() as reader:
+        assert len(list(await reader.scalars(select(AccessLockUse)))) == 1
