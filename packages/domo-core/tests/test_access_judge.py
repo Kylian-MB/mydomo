@@ -169,9 +169,45 @@ async def test_things_alike_are_told_once_with_how_many(session):
     question = _question(*lights, DOOR, who=Who("person", alex.id, adult=True), where=Where())
     await judge(question, WHY, ACT, "act")
     sent = json.loads(model.calls[0].messages[0].content)  # pyright: ignore[reportAttributeAccessIssue]
-    alike, door = sent["things"]
+    [alike] = [one for one in sent["things"] if "count" in one]
+    [door] = [one for one in sent["things"] if "count" not in one]
     assert alike["count"] == 40 and len(alike["names"]) == 3 and alike["kind"] == "light"
     assert "count" not in door and door["harms_or_opens"] == "opens"
+
+
+async def test_a_gesture_not_read_tells_the_judge_so_and_the_locks_it_may_be_under(session):
+    # Wave-4 G2: Dana, locked out of the hall, calls a tool that does not say on what it acts:
+    # the dossier says so, and names the room locked for her.
+    from domo_core.access.level0 import Rule
+
+    dana = Person(display_name="Dana", role="adult")
+    hall = Place(name="Hall", names=[], pinned=[])
+    session.add_all([dana, hall])
+    await session.flush()
+    lock = Rule(uuid4(), "lock", "place", str(hall.id))
+    model = FakeChatModel(["ask: not sure"], judge=None)
+    judge = AccessJudge(session, model, TurnContext(name="Dana", words=["ouvre tout"]), NOW)
+    question = _question(who=Who("person", dana.id, adult=True), where=Where(),
+                         things_unread=True, rules=(lock,))  # fmt: skip
+    await judge(question, WHY, ACT, "act")
+    sent = json.loads(model.calls[0].messages[0].content)  # pyright: ignore[reportAttributeAccessIssue]
+    assert sent["things"] == [] and "may be on anything" in sent["things_not_said"]
+    assert sent["locks_on"] == [{"locked": "room", "on": "Hall"}]
+
+
+async def test_what_harms_or_opens_is_never_told_as_alike(session):
+    # Wave-4 G7: two doors alike in all but their name are told one by one, names whole.
+    alex = Person(display_name="Alex", role="adult")
+    session.add(alex)
+    await session.flush()
+    model = FakeChatModel(["do: fine"], judge=None)
+    judge = AccessJudge(session, model, TurnContext(name="Alex", words=["ouvre tout"]), NOW)
+    doors = [ThingFacts(uuid4(), "lock", None, by_hand=True, danger="opens") for _ in range(5)]
+    question = _question(*doors, who=Who("person", alex.id, adult=True), where=Where())
+    await judge(question, WHY, ACT, "act")
+    sent = json.loads(model.calls[0].messages[0].content)  # pyright: ignore[reportAttributeAccessIssue]
+    assert len(sent["things"]) == 5
+    assert all("count" not in one for one in sent["things"])
 
 
 async def test_the_dossier_says_the_age_who_else_is_home_and_who_went_out_together(session):

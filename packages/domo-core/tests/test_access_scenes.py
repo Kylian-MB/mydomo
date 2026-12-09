@@ -533,6 +533,29 @@ def test_an_unsure_voice_proves_who_it_is_for_a_gesture_not_read() -> None:
     assert not _sensitive(_ask(unsure, LIVING_LIGHT, where=_in(LIVING)))
 
 
+def test_a_gesture_not_read_after_outside_words_is_never_let_go_by_code() -> None:
+    # Wave-4 G1: the owner surely present, in a turn marked by a tool's output; a gesture that
+    # does not say on what it acts may open: never Yes("owner"). Nor a trigger's operation key.
+    marked = _ask(OWNER, where=_in(HALL), things_unread=True, outside_before=True)
+    assert not isinstance(decide(marked), Yes)
+    key = Rule(uuid4(), "grant", "operation", "tool:act", kept_by_trigger=True)
+    fired = _ask(ASSISTANT, things_unread=True, operation="tool:act", rules=(key,),
+                 outside_before=True)  # fmt: skip
+    assert not isinstance(decide(fired), Yes)
+
+
+def test_a_trigger_s_key_on_the_whole_tool_covers_no_thing() -> None:
+    # Wave-4 G3: a trigger kept a key on ``made.home`` for a call that touched no thing; from its
+    # run, a launch of that tool on the front door is not covered by it.
+    key = Rule(uuid4(), "grant", "type", "made.home", kept_by_trigger=True)
+    door = _ask(ASSISTANT, FRONT_DOOR, action_type="made.home", rules=(key,))
+    assert not isinstance(decide(door), Yes)
+    unread = _ask(ASSISTANT, action_type="made.home", things_unread=True, rules=(key,))
+    assert not isinstance(decide(unread), Yes)
+    bare = _ask(ASSISTANT, action_type="made.home", rules=(key,))
+    assert decide(bare) == Yes("grant", key.id)
+
+
 # --- a lock on a type of programs (review-3 X1) ------------------------------------------------
 
 

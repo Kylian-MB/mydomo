@@ -295,6 +295,14 @@ def _covers(rule: Rule, question: Question, thing: ThingFacts | None) -> bool:
         case "type":
             if (
                 rule.kind == "grant"
+                and rule.kept_by_trigger
+                and (thing is not None or question.things_unread)
+            ):
+                # A trigger keeps a key on the whole tool only for a call that touches no thing:
+                # it never covers a later or a launch of that tool on things (wave-4 G3).
+                return False
+            if (
+                rule.kind == "grant"
                 and (thing is not None or question.things_unread)
                 and rule.scope in PROGRAM_TYPES
             ):
@@ -522,6 +530,9 @@ def _sensitive(question: Question, thing: ThingFacts | None) -> bool:
     effect = question.effect
     if effect.costs or effect.irreversible or effect.opens_rights or question.whose == "other":
         return True
+    if question.things_unread or question.unknown_things:
+        # What it acts on is not read: it may harm or open (wave-4 G1).
+        return True
     if thing is not None:
         theirs = thing.whose()
         return thing.danger != "no" or (theirs is not None and theirs != question.who.person_id)
@@ -643,11 +654,18 @@ def unread_under_a_lock(question: Question) -> bool:
     back for them (a lock on a thing, a room or a kind): no such lock can be read on it, so
     nothing lets it go by itself, the owner surely present or his own tools neither (review-3
     X7)."""
-    return question.things_unread and any(
-        rule.kind == "lock"
+    return question.things_unread and bool(locks_on_things(question))
+
+
+def locks_on_things(question: Question) -> tuple[Rule, ...]:
+    """The locks in force on a thing, a room or a kind that hold the one asking back: what a
+    gesture that does not say on what it acts may be on (the judge is told them, wave-4 G2)."""
+    return tuple(
+        rule
+        for rule in question.rules
+        if rule.kind == "lock"
         and rule.scope_kind in ("thing", "place", "kind")
         and _lock_holds(rule, question)
-        for rule in question.rules
     )
 
 

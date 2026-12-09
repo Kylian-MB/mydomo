@@ -40,7 +40,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domo_core.access.decide import Verdict
-from domo_core.access.level0 import NoRule, Question
+from domo_core.access.level0 import NoRule, Question, locks_on_things
 from domo_core.access.models import AccessVerdict
 from domo_core.access.question import OPENS_THE_HOUSE, Sighting, sightings
 from domo_core.accounts.models import Person
@@ -302,13 +302,19 @@ ALIKE_NAMES: Final = 3
 def _alike(things: list[dict[str, JsonValue]]) -> list[JsonValue]:
     """``things`` with the things alike in all but their name told once: their count and a few
     of their names (third check V2: « éteins tout » touches hundreds of switches, and a dossier
-    of hundreds of lines kept the judge past his time). What he weighs (kind, room, whose, what
+    of hundreds of lines kept the judge past his time). Only plain things: what harms or opens is
+    told one by one. What he weighs (kind, room, whose, what
     harms or opens and why, whether the code had a rule) is kept for each one; only names go."""
     groups: dict[str, list[dict[str, JsonValue]]] = {}
+    told: list[JsonValue] = []
     for thing in things:
+        if thing.get("harms_or_opens") not in (None, "no"):
+            # What harms or opens is told one by one, its name whole: a name tells a cellar
+            # door from a knife cabinet of the same kind in the same room (wave-4 G7).
+            told.append(thing)
+            continue
         key = json.dumps({k: v for k, v in thing.items() if k != "name"}, sort_keys=True)
         groups.setdefault(key, []).append(thing)
-    told: list[JsonValue] = []
     for alike in groups.values():
         if len(alike) == 1:
             told.append(alike[0])
@@ -409,10 +415,46 @@ async def dossier(
         "memories": list(context.memories),
         "now": now.strftime("%A %Y-%m-%d %H:%M"),
     }
+    if question.things_unread:
+        # What the code could not read: the gesture may be on anything (wave-4 G2).
+        case_json["things_not_said"] = NOT_SAID
+    if question.things_unread or question.unknown_things:
+        locked = await _locks_told(session, question)
+        if locked:
+            case_json["locks_on"] = locked
     if context.idea is not None:
         case_json["idea"] = context.idea
     case_json.update(context.extra)
     return case_json
+
+
+# What the dossier says of a gesture that does not say on what it acts (wave-4 G2).
+NOT_SAID: Final = "it does not say on what it acts: it may be on anything of the house"
+
+
+async def _locks_told(session: AsyncSession, question: Question) -> list[JsonValue]:
+    """The locks on a thing, a room or a kind that hold the one asking back, each by what it is
+    on (a thing's or a room's name, a kind): a gesture not read may be on one of them."""
+    told: list[JsonValue] = []
+    for rule in locks_on_things(question):
+        on: str = rule.scope
+        try:
+            key = UUID(rule.scope)
+        except ValueError:
+            key = None
+        if rule.scope_kind == "thing" and key is not None:
+            row = await session.get(Thing, key)
+            on = (row.name or row.source_name or row.source_id) if row is not None else on
+        elif rule.scope_kind == "place" and key is not None:
+            place = await session.get(Place, key)
+            on = place.name if place is not None else on
+        told.append(
+            {
+                "locked": {"thing": "thing", "place": "room", "kind": "kind"}[rule.scope_kind],
+                "on": on,
+            }
+        )
+    return told
 
 
 async def ask_model(
