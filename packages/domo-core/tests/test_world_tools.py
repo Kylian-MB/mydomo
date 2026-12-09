@@ -275,10 +275,20 @@ async def test_in_a_turn_marked_by_words_from_outside_a_name_is_judged_and_a_why
     assert (await tool.describe(why, ctx.actor, ctx)).facts == {}
     ctx.raise_outside_text()
     assert (await tool.describe(name, ctx.actor, ctx)).facts == {"opens_rights": True}
-    # A why with a mark made more careful goes at once; its words are not kept (X6).
-    assert (await tool.describe(why, ctx.actor, ctx)).facts == {}
-    done = await TOOLS["world_set"].execute(why, ctx)
-    assert done.model_result["why"] == "not kept: words from outside came before it in the turn"
+    # A why that is not the person's own words is read by the judge, its words with it; never
+    # dropped in silence (wave-4 G4).
+    assert (await tool.describe(why, ctx.actor, ctx)).facts == {
+        "opens_rights": True,
+        "why": "it opens the garden gate",
+    }
+    # Their own words of this turn are theirs: kept, unjudged.
+    from dataclasses import replace
+
+    theirs = replace(ctx, said="Mark it as opening: it opens the garden gate.")
+    assert theirs.outside_text
+    assert (await tool.describe(why, theirs.actor, theirs)).facts == {}
+    done = await TOOLS["world_set"].execute(why, theirs)
+    assert "why" not in done.model_result or done.model_result["why"] == why["why"]
 
 
 async def test_bad_arguments_are_the_model_s_form(ctx: ToolContext):

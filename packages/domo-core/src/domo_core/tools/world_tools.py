@@ -307,7 +307,21 @@ async def _opens(arguments: JsonObject, ctx: ToolContext) -> bool:
             and any(arguments.get(name) is not None for name in _NAMING)
             and not _their_own_room_names(arguments, ctx)
         )
+        or _why_from_outside(arguments, ctx)
     )
+
+
+def _why_from_outside(arguments: JsonObject, ctx: ToolContext) -> bool:
+    """Whether a mark's words of why, after words from outside in the turn, are not the
+    person's own: then the judge reads them (wave-4 G4), never dropped in silence. A why made of
+    the person's own words of this turn (« the knives are in it ») is theirs, kept unjudged."""
+    why = arguments.get("why")
+    if not ctx.outside_text or not isinstance(why, str) or not why.strip():
+        return False
+    said = {
+        word for message in ctx.said_messages for word in re.findall(r"\w+", message.casefold())
+    }
+    return not all(word in said for word in re.findall(r"\w+", why.casefold()))
 
 
 def _their_own_room_names(arguments: JsonObject, ctx: ToolContext) -> bool:
@@ -443,13 +457,19 @@ class WorldSet:
         # judged as before: a device that names itself must not get a lock its name (review-3
         # X5); a why is then not kept unless the judge read the call (``execute``, X6).
         opens = await _opens(arguments, ctx)
+        why = arguments.get("why") if _why_from_outside(arguments, ctx) else None
         return DescribedAction(
             connector="core",
             action_type=self.action_type,
             target=None,
             effect="self_profile",
             destination="household",
-            facts={OPENS_RIGHTS: True} if opens else {},
+            facts=(
+                # What he judges of a why from outside is its words (wave-4 G4).
+                {OPENS_RIGHTS: True, **({"why": why} if isinstance(why, str) else {})}
+                if opens
+                else {}
+            ),
         )
 
     async def execute(self, arguments: JsonObject, ctx: ToolContext) -> ToolOutcome:
