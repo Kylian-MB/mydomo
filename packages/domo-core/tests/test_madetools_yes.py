@@ -367,6 +367,36 @@ async def test_friday_up_to_40_euros_once_a_week(session_factory, dana):
     assert shop.ordered == 2
 
 
+async def test_the_owner_s_order_past_his_agreement_waits_for_his_yes_whatever_the_judge_says(
+    session_factory, live_clock, alex
+):
+    # The judge eval's ``agreement_used_up_for_the_week`` (fourth check): his 38 euros order,
+    # his only agreement of the week used. Whatever the judge's verdict, the code asks his yes
+    # for a cost no agreement covers: nothing is ordered, nothing declared.
+    tool = await add_tool(session_factory, "order", ORDER)
+    await keep_agreement(session_factory, tool.id, alex)
+    shop = Shop(price=3800)
+    deps = deps_at(session_factory, live_clock, by_program(order=shop), [])
+    first = await launch(
+        deps, tool.id, arguments=ARGUMENTS, for_whom=ForWhom(alex), cause="turn",
+        chain=Chain(turn_waits=True, judge=_do),
+    )  # fmt: skip
+    assert first.status == "done", first
+    again = await launch(
+        deps, tool.id, arguments=ARGUMENTS, for_whom=ForWhom(alex), cause="turn",
+        chain=Chain(turn_waits=True, judge=_do),
+    )  # fmt: skip
+    assert again.status == "stopped", again
+    assert shop.ordered == 1
+    assert len(await spending(session_factory)) == 1
+
+
+async def _do(question: Any, why: Any, action: Any) -> Any:
+    from domo_core.access.decide import Verdict
+
+    return Verdict("do")
+
+
 async def test_two_launches_at_once_under_once_a_week_pass_once(session_factory, live_clock, dana):
     tool = await add_tool(session_factory, "order", ORDER)
     await keep_agreement(session_factory, tool.id, dana)
