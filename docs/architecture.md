@@ -327,12 +327,8 @@ preuve est demandée si la chose est sensible.
   choses que son lancement ; la lecture d'un oui dit en mots ; la pesée du oui d'un autre adulte ;
   une demande changée ; chaque nom de pièce appris après le premier rangement. Deux consignes de
   modèle lisent encore la voix (étape 4).
-- Ce qu'un programme fait une fois lancé n'est pas lu chose par chose partout : une sortie est
-  décidée sur sa zone, ce qu'elle écrit et son compte, pas sur la chose qu'elle commande. Le cœur
-  lit les choses d'un lancement d'après ses arguments ; un outil que l'assistant construit et qui
-  trouverait lui-même les choses d'une pièce n'est tenu que par la forme que la consigne de
-  construction lui donne. À l'étape 4, le cœur trouve les choses et donne leurs identifiants au
-  programme.
+- Le cœur lit les choses d'un lancement d'après ses arguments, et l'outil `home` les retrouve de son
+  côté. À l'étape 4, le cœur trouve les choses et donne leurs identifiants au programme.
 - La clé d'un déclencheur n'est liée ni à la version de l'outil ni aux arguments jugés : un outil
   refait la garde. Celle d'un déclencheur sur une pièce garde les choses de la pièce au moment où
   il a été posé. La clé du déclencheur qu'une écoute pose pour elle-même est écrite sans être
