@@ -1,9 +1,10 @@
 # Un enfant et ce qui peut blesser : Domo juge
 
-Décidé le 2026-12-06, complété le même jour. État : en vigueur, à construire (étape 3 de la
-restructuration).
+Décidé le 2026-12-06, complété le même jour. État : en vigueur, construit à l'étape 3 de la
+restructuration (0.19.0).
 
-Précise : la décision 0023 (ce qui est « naturel » pour un enfant). Remplace : « les protections d'un
+Précise : la décision 0023 (ce qui est « naturel » pour un enfant). Précisée par : la décision 0034 (la
+liste de ce qui peut blesser est à Domo). Remplace : « les protections d'un
 enfant quel que soit son rôle », gardées dans le socle par la décision 0018.
 
 ## Tes mots
@@ -35,6 +36,8 @@ sait, et qu'il pèse : un enfant de seize ans n'est pas un enfant de six ans.
 
 ## Où ça se voit
 
-- À construire : `docs/superpowers/specs/2026-12-06-etape-3-l-acces-naturel-design.md`, parties 3.2 et
+- `access/level0.py` (`_natural_thing` : pour un enfant, ce qui peut blesser ou ouvrir n'a pas de
+  règle), `access/judge.py`.
+- La conception : `docs/superpowers/specs/2026-12-06-etape-3-l-acces-naturel-design.md`, parties 3.2 et
   3.8.
 - La règle dont elle découle : décision 0005 (le code garde le socle, le reste est le jugement de Domo).
