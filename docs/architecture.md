@@ -3,7 +3,8 @@
 Ce document dit **ce qui est vrai dans le code aujourd'hui**. Il est mis à jour à chaque fusion d'une
 étape de la restructuration ; s'il contredit une conception plus ancienne, c'est lui qui a raison.
 
-État décrit : la 0.19.0 (l'étape 3 de la restructuration). Dernière mise à jour : 2026-12-09, sur le code fusionné.
+État décrit : la 0.19.2 (l'étape 3 de la restructuration, fusionnée à la 0.19.0 ; les 0.19.1 et 0.19.2
+n'ont corrigé que des essais). Dernière mise à jour : 2026-12-10, sur le code fusionné.
 
 Où va le projet : `superpowers/specs/2026-12-02-analyse-et-projet-de-restructuration.md`, sa revue du
 2026-12-06 (`…-revue-du-plan-domo-cree-ses-connexions.md`) et la conception de chaque étape à côté. Ce
