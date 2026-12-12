@@ -206,7 +206,7 @@ before it is used.
   When an advisory calls for a fix younger than 14 days, adopt that one package
   only (`exclude-newer-package` in `[tool.uv]`) and say why in the commit message.
 - **Docker base images** are pinned by digest (`compose.yaml`, the Dockerfiles,
-  the backup commands of the READMEs). Choose a tag whose version was released at
+  the backup commands of the guides). Choose a tag whose version was released at
   least 14 days ago, then take its index digest with
   `docker buildx imagetools inspect <image>:<tag>`. Rebuild and run the stack
   tests.
@@ -219,9 +219,12 @@ before it is used.
 ## Conventions
 
 - The repository language is English: code, comments, commit messages, pull
-  requests and the user documentation (`README.md`, `SECURITY.md`, this file).
-  Two things are in French, the owner's language: `README.fr.md`, and `docs/`
-  (the architecture, the owner's decisions and the designs).
+  requests and the user documentation (`README.md`, `docs/guide.md`, `SECURITY.md`,
+  this file). The rest is in French, the owner's language: `README.fr.md`,
+  `docs/guide.fr.md`, and the other documents of `docs/` (the architecture, the
+  owner's decisions and the designs).
+- `README.md` stays short: it says what MyDomo is. The details of a feature go in
+  `docs/guide.md`, and both exist in French.
 - `docs/architecture.md` says what is true in the code today, and
   `docs/decisions/` holds one page per decision of the owner. Read them before
   a change of design; the documents under `docs/history/` are outdated and no
