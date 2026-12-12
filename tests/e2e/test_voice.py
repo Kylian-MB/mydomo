@@ -63,7 +63,6 @@ LEARN_AT = (
     T0 + timedelta(hours=2, seconds=30),
 )
 READ_AT = T0 + timedelta(days=1)
-POSTGRES_IMAGE = "pgvector/pgvector:pg17"
 
 pytestmark = [
     pytest.mark.speech_models,
@@ -179,12 +178,10 @@ def _cut(wav: bytes, start: float, end: float) -> bytes:
 @pytest.fixture(scope="module")
 def database_url() -> Iterator[str]:
     from domo_core.migrate import upgrade_to_head
-    from testcontainers.community.postgres import PostgresContainer
 
-    database = PostgresContainer(POSTGRES_IMAGE, driver="asyncpg").with_command(
-        "postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off"
-    )
-    with database as container:
+    from tests.throwaway_postgres import throwaway_postgres
+
+    with throwaway_postgres() as container:
         url = container.get_connection_url()
         upgrade_to_head(url)
         yield url

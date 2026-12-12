@@ -1,7 +1,8 @@
 """Fixtures of the core's tests: a real PostgreSQL with pgvector, and per-test isolation.
 
-The database is a throwaway ``pgvector/pgvector:pg17`` container (testcontainers), started once
-per test session and migrated to the latest revision. Tests reach it through:
+The database is a throwaway ``pgvector/pgvector:pg17`` container (testcontainers), its data held in
+memory (``tests/throwaway_postgres.py``), started once per test session and migrated to the latest
+revision. Tests reach it through:
 
 * ``database_url``: the asyncpg URL of that database (use it to configure the code under test);
 * ``settings``: a ``CoreSettings`` that points at it;
@@ -181,7 +182,8 @@ from web_support import (
 )
 from web_support import audit_actions as audit_actions_in
 
-POSTGRES_IMAGE = "pgvector/pgvector:pg17"
+from tests.throwaway_postgres import full_database_said, throwaway_postgres
+
 # Tables the reset keeps: the migration's bookkeeping, and the single seeded row of setup_state.
 _RESET_KEEP = ("alembic_version", "setup_state")
 # The URL of the migrated database, once the session fixture has made it (empty before, and when
@@ -260,11 +262,7 @@ def postgres_container() -> Iterator[PostgresContainer]:
         pytest.fail(f"The database tests need a running Docker engine: {error}", pytrace=False)
     if engine_os != "linux":
         pytest.skip(f"the database tests need a Linux container engine (found: {engine_os})")
-    # A throwaway database: nothing has to survive a crash, so no test waits on the disk.
-    database = PostgresContainer(POSTGRES_IMAGE, driver="asyncpg").with_command(
-        "postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off"
-    )
-    with database as container:
+    with throwaway_postgres() as container:
         yield container
 
 
@@ -272,7 +270,8 @@ def postgres_container() -> Iterator[PostgresContainer]:
 def database_url(postgres_container: PostgresContainer) -> str:
     """The asyncpg URL of the test database, migrated to the latest revision."""
     url = postgres_container.get_connection_url()
-    upgrade_to_head(url)
+    with full_database_said(postgres_container):
+        upgrade_to_head(url)
     _migrated_database_urls.append(url)
     return url
 
@@ -348,7 +347,9 @@ def house_texts(request: pytest.FixtureRequest) -> None:
     writes it (see the module docstring). A module whose instance must have no text yet defines
     a fixture of this name that does nothing."""
     if "database_url" in request.fixturenames:
-        run_async(_write_house_texts(request.getfixturevalue("database_url")))
+        database_url = request.getfixturevalue("database_url")
+        with full_database_said(request.getfixturevalue("postgres_container")):
+            run_async(_write_house_texts(database_url))
 
 
 @pytest.fixture(autouse=True)
@@ -373,7 +374,8 @@ def _reset_database_after_test(request: pytest.FixtureRequest) -> Iterator[None]
     by the tests that do not touch it)."""
     yield
     if _migrated_database_urls and "database_url" in request.fixturenames:
-        run_async(_reset_database(_migrated_database_urls[0]))
+        with full_database_said(request.getfixturevalue("postgres_container")):
+            run_async(_reset_database(_migrated_database_urls[0]))
 
 
 @pytest.fixture
