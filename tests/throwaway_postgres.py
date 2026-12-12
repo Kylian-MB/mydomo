@@ -16,7 +16,7 @@ from testcontainers.community.postgres import PostgresContainer
 
 IMAGE = "pgvector/pgvector:pg17"
 DATA_DIRECTORY = "/var/lib/postgresql/data"
-DATA_SIZE = "2g"
+DATA_SIZE = "1g"
 COMMAND = "postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off"
 # The log of past changes is kept short (1 GB by default before it is recycled): it is memory here.
 IN_MEMORY_COMMAND = f"{COMMAND} -c max_wal_size=256MB"

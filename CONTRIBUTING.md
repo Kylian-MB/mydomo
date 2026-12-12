@@ -181,7 +181,7 @@ PostgreSQL container (`pgvector/pgvector:pg17`, through testcontainers): they
 need a running Docker engine with Linux containers, and are skipped where the
 engine only runs Windows containers.
 
-Its data stay in the memory of the machine that runs the engine, 2 GB at most
+Its data stay in the memory of the machine that runs the engine, 1 GB at most
 for each pytest worker (`tests/throwaway_postgres.py`); an engine that cannot do
 that keeps them on the disk, and a warning of pytest says so.
 
